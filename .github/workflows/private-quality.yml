@@ -25,6 +25,8 @@ jobs:
           node-version: '22'
       - name: Source and locale checks
         run: python3 tests/source_lang_check.py
+      - name: Pinned-number consistency (docs / README / site)
+        run: python3 tests/docs_numbers.py
       - name: Prepare isolated test settings and speech models
         run: |
           python3 -m pip install faster-whisper
