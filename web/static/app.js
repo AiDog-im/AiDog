@@ -31,9 +31,10 @@ function t(key, fallback) { return dict[key] !== undefined ? dict[key] : (fallba
 /* --- discoverability car: the Help view's Telegram command table -------- *
    Rendered from the SAME cmd.help.body pack key the /help command answers
    with, so the console table and the bot can never drift apart: each pack
-   line is "<command> — <description>". A line without the separator keeps
-   its own text (honest, never invented). Repainted on every language switch
-   (loadLang) — the view itself fetches nothing. */
+   line is either a group guide (beginner car — plain language, no "/"
+   prefix) rendered as its own row, or "<command> — <description>". A command
+   line without the separator keeps its own text (honest, never invented).
+   Repainted on every language switch (loadLang) — the view fetches nothing. */
 function renderHelpCmds() {
   const box = document.getElementById("helpTgList");
   if (!box) return;
@@ -49,6 +50,13 @@ function renderHelpCmds() {
     return;
   }
   rows.forEach(line => {
+    if (line[0] !== "/") {                   // group guide, not a command
+      const head = document.createElement("div");
+      head.className = "help-row help-group";
+      head.textContent = line;
+      box.appendChild(head);
+      return;
+    }
     const dash = line.indexOf(" — ");
     const cmd = line.split(/\s+/)[0];       // first token: /help, /model, …
     const row = document.createElement("div");
@@ -95,6 +103,7 @@ async function loadLang(lang) {
   renderCommunity();           // delta4: reason note / filter / rows re-translate
   renderHall();                // car F: task-hall card text follows the language too
   renderFleet(); renderFleetApprovals();
+  refreshHelpStart();   // the Help next step re-translates too
   if (memBrowseData) renderMemoryBrowse();   // the memory entries + provenance
   if (memForgetState) memForgetRender();     // the open confirmation follows
   if (sessData) renderSessions(sessQuery);   // the session hits + their actions
@@ -1518,6 +1527,92 @@ function renderWriteTarget() {
     el.appendChild(document.createTextNode(tpl.slice(at + 3)));
   }
   el.dataset.rendered = full;
+  // keep an OPEN panel truthful when the active profile changes underneath it
+  const _wp = document.getElementById("wbPanel");
+  if (_wp && !_wp.hidden) renderWriteTargetPanel();
+}
+
+/* batch 4-5 follow-up (2026-12-01): the amber strip was read-only, so a
+   newcomer could read "profile default" and have nowhere to go with it.
+   It is now a disclosure: the tag line is the button, the panel says in one
+   sentence what a profile is, lists what GET /api/profiles already reports,
+   and the ONE action jumps to the profile card that already lives in
+   Settings. No new backend, no new write path — the entry point was the
+   missing half. */
+function wbFill(tpl, p) {
+  const at = tpl.indexOf("{p}");
+  return at >= 0 ? tpl.slice(0, at) + p + tpl.slice(at + 3) : tpl;
+}
+
+function renderWriteTargetPanel() {
+  const lead = document.getElementById("wbLead");
+  if (!lead) return;
+  const p = (statusData && typeof statusData.profile === "string" &&
+             statusData.profile) ? statusData.profile : "default";
+  lead.textContent = wbFill(t("wb.lead",
+    "Everything you change here — settings, memory, chat history and " +
+    "approval decisions — is saved under one profile, and right now that " +
+    "profile is {p}."), p);
+
+  const list = document.getElementById("wbList");
+  if (!list) return;
+  list.textContent = "";
+  const rows = (profData && Array.isArray(profData.profiles))
+    ? profData.profiles : null;
+  if (!rows || !rows.length) {
+    const empty = document.createElement("p");
+    empty.className = "wb-empty";
+    empty.textContent = t("wb.unavailable",
+      "The profile list could not be read — the profile card in Settings has the detail.");
+    list.appendChild(empty);
+    return;
+  }
+  rows.forEach(row => {
+    const name = String((row && row.name) || "");
+    if (!name) return;
+    const chip = document.createElement("span");
+    const active = row.active || (p === name) || (!name && p === "default");
+    chip.className = "wb-chip" +
+      (active ? " is-active" : "") + (row.default ? " is-default" : "");
+    const bits = [name];
+    if (active) bits.push(t("wb.activeMark", "current"));
+    if (row.default) bits.push(t("prof.defaultBadge", "default"));
+    chip.textContent = bits.join(" · ");
+    chip.title = name;
+    list.appendChild(chip);
+  });
+}
+
+const wbToggleEl = document.getElementById("wbToggle");
+if (wbToggleEl) {
+  wbToggleEl.addEventListener("click", async () => {
+    const panel = document.getElementById("wbPanel");
+    const open = wbToggleEl.getAttribute("aria-expanded") === "true";
+    wbToggleEl.setAttribute("aria-expanded", open ? "false" : "true");
+    if (panel) panel.hidden = open;
+    if (open) return;
+    renderWriteTargetPanel();
+    if (!profData) {                 // first open only: one read, then cached
+      await refreshProfiles();
+      renderWriteTargetPanel();
+    }
+  });
+}
+
+const wbManageEl = document.getElementById("wbManage");
+if (wbManageEl) {
+  wbManageEl.addEventListener("click", () => {
+    const panel = document.getElementById("wbPanel");
+    if (panel) panel.hidden = true;
+    if (wbToggleEl) wbToggleEl.setAttribute("aria-expanded", "false");
+    setView("settings", true);
+    const block = document.getElementById("profBlock");
+    if (block) {
+      block.scrollIntoView({ block: "center", behavior: "smooth" });
+      const first = block.querySelector("input, button");
+      if (first) first.focus({ preventScroll: true });
+    }
+  });
 }
 
 function renderStatus() {
@@ -10803,7 +10898,8 @@ function renderMemoryBrowse() {
 /* One browsable entry: the heading, its PROVENANCE (the admission channel
    in plain words + the opaque source id), its REVISION HISTORY (batch 4-3,
    hashes and times only — a forgotten entry's history never reaches this
-   list at all) and the per-entry FORGET action.
+   list at all), the OUT-OF-BAND marker (a current text no write point ever
+   recorded — a direct file edit) and the per-entry FORGET action.
    The action is rendered only for a slot the forget API can address — the
    UI never invents an endpoint and never guesses a slot. */
 function memBrowseEntryHtml(entry, groupSlot) {
@@ -10813,6 +10909,7 @@ function memBrowseEntryHtml(entry, groupSlot) {
   const body = `<div class="stat-note mem-entry-text">${escapeHtml(
     entry.excerpt || "")}</div>`;
   const hist = memBrowseHistHtml(entry);
+  const ext = memBrowseExtHtml(entry);
   // The action needs a REAL heading: the forget API addresses an entry by
   // its heading, so an entry without one (a whole file with no heading)
   // is shown honestly but cannot be addressed from here.
@@ -10831,7 +10928,32 @@ function memBrowseEntryHtml(entry, groupSlot) {
   return `<details class="mem-entry"><summary>` +
     `<span class="mem-entry-title">${escapeHtml(title)}</span>` +
     `<span class="mem-entry-prov">${memForgetProvHtml(entry)}</span>` +
-    `</summary><div class="mem-entry-body">${body}${hist}${action}</div></details>`;
+    `</summary><div class="mem-entry-body">${body}${hist}${ext}${action}</div></details>`;
+}
+
+/* The out-of-band marker (batch 4-3, gap 2): a version of this entry the
+   product never recorded — the text now in the file arrived through a
+   write no write point saw (a direct file edit). Rendered only while the
+   API found one; the rows carry the same facts as a revision (when, which
+   operation, opaque digest) and never any text — the text is already the
+   excerpt above. Suppression is applied server-side before this list
+   exists, so a forgotten version never reaches this block. */
+function memBrowseExtHtml(entry) {
+  const list = (entry && Array.isArray(entry.external)) ? entry.external : [];
+  if (!list.length) return "";
+  const rows = list.map(h => {
+    const when = new Date(Number(h.ts) * 1000).toLocaleString();
+    return `<div class="mem-hist-row">${escapeHtml(when)} · ${escapeHtml(
+      String(h.op || "external"))} · <code>${escapeHtml(
+      String(h.digest || "").slice(0, 12))}</code></div>`;
+  }).join("");
+  return `<details class="mem-entry-hist mem-entry-ext"><summary>${escapeHtml(
+    t("memory.history.external", "written outside the product"))} (${list.length})</summary>` +
+    `<div class="mem-hist-list">${rows}</div>` +
+    `<div class="stat-note">${escapeHtml(
+      t("memory.history.note",
+        "hashes and times only — the text stays in the memory files"))}
+    </div></details>`;
 }
 
 /* The revision history of one entry (batch 4-3): WHEN it changed, WHICH
@@ -14423,6 +14545,7 @@ async function refreshJourney() {
   try { jrnData = await fetch("/api/journey").then(r => r.json()); }
   catch (e) { /* keep the last paint */ }
   renderJourney();
+  refreshHelpStart();   // Help mirrors the SAME next step (one data source)
 }
 
 /* one delegated listener for every journey/welcome deep link in Overview */
@@ -14509,18 +14632,23 @@ function syncCredSetState(w, isSet) {
 let setGroup = "all";
 
 /* --- round C (P3): two-tier Settings ---------------------------------- */
-/* Advanced (DEFAULT, owner ruling) is today's view byte-for-byte; Guided
-   shows the six cards most people touch and hides the group chips (they
-   would filter a six-card set into nonsense). The choice is remembered per
-   browser; Access and Backup stay visible in both tiers. */
+/* Guided is the SHIPPED DEFAULT (novice-usability directive, 2026-12-01):
+   a first-time visitor opens Settings on the six cards most people touch,
+   not on the 25-card wall, and the group chips are folded away (they would
+   filter a six-card set into nonsense). Round C had shipped Advanced as the
+   default so the view stayed byte-for-byte for existing users; the owner's
+   later "make configuration novice-usable" ruling supersedes that — the
+   choice is remembered per browser, so anyone who picks Advanced keeps it,
+   and nothing is ever removed, only hidden. Access and Backup stay visible
+   in both tiers. */
 const SET_TIER_KEY = "aidog_settings_tier";
 const GUIDED_CARDS = ["consoleCard", "usageCard", "modelCard",
                       "backupCard", "tgCard", "accessCard"];
 let setTier = (() => {
   try {
     const v = localStorage.getItem(SET_TIER_KEY);
-    return (v === "guided" || v === "advanced") ? v : "advanced";
-  } catch (e) { return "advanced"; }   // private mode: Advanced, no persistence
+    return (v === "guided" || v === "advanced") ? v : "guided";
+  } catch (e) { return "guided"; }   // private mode: the shipped default
 })();
 
 function applyTier() {
@@ -15809,6 +15937,84 @@ renderExchange();    // exchange panel paints its honest fallback at once
 renderExtensions();  // car D: the curated board renders from settings
 refreshJourney();    // car D: adoption ladder + moments (local facts)
 wireExNav();         // 0.5.56: group chips + search + exchange nav toggle
+
+/* --- novice pass 2 (2026-12-01): the first-visit welcome ---------------
+   The measured problem: a fresh Overview opened on raw technical state
+   ("usage source unavailable", "VOICE LOCKED", "0/5 online") with the
+   journey card at top=1693px — nothing said WHAT this product is. This
+   banner answers that in one sentence and offers ONE next step.
+   State is localStorage `aidog_nb_seen`, per browser and local only —
+   never telemetry. The CTA marks it too, so nobody is welcomed twice.
+   Deliberately at TOP LEVEL and not inside the skipboot branch: skipboot
+   only skips the boot animation and must not change what a visitor sees. */
+const NB_KEY = "aidog_nb_seen";
+
+function nbSeen() {
+  try { return localStorage.getItem(NB_KEY) === "1"; }
+  catch (e) { return false; }        // private mode: welcome every visit
+}
+
+function nbHide() {
+  const el = document.getElementById("nbWelcome");
+  if (el) el.hidden = true;
+}
+
+function nbPaint() {
+  const el = document.getElementById("nbWelcome");
+  if (el) el.hidden = nbSeen();
+}
+
+function nbDismiss() {
+  try { localStorage.setItem(NB_KEY, "1"); }
+  catch (e) { /* private mode: this visit only */ }
+  nbHide();
+}
+
+nbPaint();
+const nbDismissEl = document.getElementById("nbDismiss");
+if (nbDismissEl) nbDismissEl.addEventListener("click", nbDismiss);
+const nbGoEl = document.getElementById("nbGo");
+if (nbGoEl) nbGoEl.addEventListener("click", () => {
+  nbDismiss();
+  setView("chat", true);
+});
+
+/* --- novice pass 2 item 3 (2026-12-01): Help as the "I'm lost" hub -----
+   Help opened straight onto "Telegram commands" — mechanisms, not an
+   answer to "how do I start", even though the welcome banner now promises
+   "Help is always one click away". This card leads with the journey's OWN
+   next step (same jrnData, same JRN_NEXT — never a second copy that could
+   drift) plus one action to Chat, and the sections below become reference.
+   The span carries only the sentence, so its text compares verbatim with
+   #jrnNext in the test. */
+function refreshHelpStart() {
+  const nextEl = document.getElementById("helpStartNext");
+  if (!nextEl) return;
+  const d = jrnData;
+  const key = (d && typeof d === "object" && d.next) ? d.next : "l4";
+  const nx = JRN_NEXT[key] || JRN_NEXT.l4;
+  nextEl.textContent = t(nx[0], nx[1]);
+  const goEl = document.getElementById("helpStartGo");
+  if (goEl) {
+    if (nx[2]) {
+      goEl.hidden = false;
+      goEl.textContent = t("jrn.go", "GO");
+      goEl.dataset.jrnGo = nx[2];
+    } else {
+      goEl.hidden = true;
+      goEl.dataset.jrnGo = "";
+    }
+  }
+}
+
+refreshHelpStart();   // paint before the async journey arrives (honest l4)
+const nbHelpChat = document.getElementById("helpStartChat");
+if (nbHelpChat) nbHelpChat.addEventListener("click", () => setView("chat", true));
+const nbHelpGo = document.getElementById("helpStartGo");
+if (nbHelpGo) nbHelpGo.addEventListener("click", () => {
+  const target = nbHelpGo.dataset.jrnGo;
+  if (target) setView(target, true);
+});
 wireSelfRange();   // C2 B-1: window inputs + quick ranges + JSON export
 setInterval(tickClock, 1000); tickClock();
 setInterval(refreshUsage, 60000);

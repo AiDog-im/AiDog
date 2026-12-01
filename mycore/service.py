@@ -107,6 +107,29 @@ evaluates and logs channel replies without transmitting them, exactly like
 TG sends; any channel failure costs one CHANNEL_* log line, never a dead
 loop.
 
+Queueing steering — the TG producer (batch 4-2's Telegram leg):
+
+    The loop above is single-threaded: while one turn runs (model + tools)
+    getUpdates is not polled, so a follow-up instruction used to wait for
+    the WHOLE run. The producer closes that gap without a second consumer:
+    the EXISTING typing-heartbeat thread probes getUpdates(timeout=0)
+    once per beat interval — from the second beat on, so a short turn pays
+    nothing and the turn-start queue take has already happened. The main
+    loop is blocked in the turn, so there is never a second concurrent
+    getUpdates (no 409) and never a second run_turn: the producer only
+    ever writes to the queue/journal. Same-session plain text (allowlist,
+    non-command) -> mycore.steer.SteerQueue.enqueue (uid = update_id
+    idempotent, key `tg:<session file>`, isolated from the console's
+    `console:` keys); everything else — another session/topic, a command,
+    media, a refused admission — -> the durable inbound journal
+    (mycore.steer.InboundJournal). The shared offset advances past an
+    update ONLY AFTER its record is on disk, because passing an offset to
+    getUpdates is a BATCH confirmation of everything below it. The drain
+    at the top of each loop iteration hands journaled updates back to the
+    SAME handle_update pipeline after the turn ends, so commands, other
+    sessions and media keep their exact pre-existing semantics — delayed,
+    never lost, never doubled (journal uid dedupe covers a crash replay).
+
 Credentials: the poll token comes from MYCORE_TG_TOKEN at call time through
 TgClient.polling_token() (README contract 2 — never logged, never echoed).
 Observation scrubbing: chat replies never carry stack traces, absolute
@@ -150,6 +173,7 @@ from .assembly import (build_system_stack, resolve_capability_path,
 from .loop import run_turn
 from .model import ChatClient
 from .session import Session, visible_session_messages
+from .steer import INBOUND_NAME, InboundJournal, SteerError, SteerQueue
 from .tg import POLL_BOT_ENV, TgClient, TgError
 from .tools import build_registry, resolve_disabled_tools
 
@@ -198,9 +222,13 @@ INBOX_MAX_BYTES = 5_000_000             # document download cap before save
 #     the locale packs), and
 #   * web/server.py's botmenu.commands allow-list (imported from here, so
 #     the console can never offer a command the service does not answer).
-BOT_COMMANDS: tuple = ("help", "reset", "rewind", "model", "status", "lang",
-                       "learn", "reflect", "evolution", "cron", "checkpoint",
-                       "sniff", "fleet", "version", "forget")
+# The published menu order IS the /help body order (menu lock test): a
+# beginner reads /help top-down, so `/start` leads and the groups below
+# (everyday -> memory -> automation -> advanced) follow that same order.
+BOT_COMMANDS: tuple = ("start", "help", "status", "reset", "model", "lang",
+                       "learn", "forget", "rewind", "cron", "reflect",
+                       "evolution", "checkpoint", "sniff", "fleet",
+                       "version")
 
 # Honest one-line replies. The English constants stay importable (tests and
 # tooling compare against them); live replies resolve the SAME keys through
@@ -318,6 +346,28 @@ def redact_chat(value: object) -> str:
     """Chat id for logs: id:<last4> only — full ids never enter service.log."""
     s = str(value)
     return "id:" + (s[-4:] if len(s) >= 4 else s)
+
+
+def tg_turn_key(path: Path | str) -> str:
+    """The steering-queue key of a chat-service session: the session FILE
+    name under the `tg:` prefix (the console's chat_turn_key uses
+    `console:`), so the two surfaces can never collide inside one shared
+    queue file and a key never carries a path."""
+    return "tg:" + Path(path).name
+
+
+def _inbound_kind(msg: dict) -> str:
+    """The log kind word for one inbound message — the same
+    text/media/other classification as handle_update's IN line, plus
+    `command` for a slash text (the producer defers commands on purpose)."""
+    text = msg.get("text")
+    if isinstance(text, str) and text.strip():
+        return "command" if text.strip().startswith("/") else "text"
+    if any(isinstance(msg.get(k), dict)
+           for k in ("voice", "audio", "video_note", "photo",
+                     "document", "sticker")):
+        return "media"
+    return "other"
 
 
 def _pid_alive(pid: int) -> bool:
@@ -676,6 +726,23 @@ class ChatService:
         self._tw: _Typewriter | None = None      # backlog: THIS turn's TG preview
         # (single poll loop — one turn at a time; every deliver path consumes
         # or clears it, so a stale preview can never leak into a later send)
+        # Queueing steering (batch 4-2, the TG producer): the shared ack
+        # offset (run loop + the heartbeat-thread probe), the live-turn flag
+        # that stops the probe claiming AFTER a turn ends, and the two
+        # durable stores — one queue per session key (shared with the
+        # console through the `tg:` / `console:` prefixes) and the inbound
+        # journal for everything that may not be steered. Off by default:
+        # run() enables the producer, --once never does.
+        self._offset: int | None = None
+        self._offset_lock = threading.Lock()
+        self._in_flight: int | None = None   # uid the MAIN loop is handling
+        # (only it may not be acked by a probe: it carries no durable
+        # record yet, so a crash mid-turn must still redeliver it)
+        self._turn_live = False
+        self._steer_on = False
+        self._steer_poll_err = 0
+        self._steer_q = SteerQueue(state=self.state, directory=self.sessions)
+        self._inbound = InboundJournal(self.state / INBOUND_NAME)
         self.log = ServiceLog(self.state / LOG_NAME, now=now)
         self.lang = self._load_lang()
         # HARD token gate (tg.py): dedicated MYCORE_TG_TOKEN required here too
@@ -787,9 +854,16 @@ class ChatService:
         Stops on self._stop (SIGTERM/SIGINT finish the current turn first),
         on --once after at most one handled update (or one empty fetch), or
         by raising TgError after max_poll_errors consecutive failures.
-        Returns the number of handled updates.
+        Returns the number of handled updates (drain-handled included; an
+        update the steering producer consumed on the beat thread is owned
+        by the queue/journal and is not counted here).
+
+        The offset lives on the instance (not a local): the typing-heartbeat
+        producer shares it, and both sides advance it only past durably
+        recorded updates — a skip means "someone already owns this uid"
+        (the producer journaled it, or the journal holds it from before a
+        restart), never "drop it".
         """
-        offset: int | None = None
         processed = 0
         errors = 0
         # channel-only (0.5.85, user report #4): no token -> no getUpdates,
@@ -797,6 +871,15 @@ class ChatService:
         # mission/ledger/release-check) still runs; the loop is paced by a
         # 1s tick because there is no long-poll to block on.
         tg_poll = self.tg.has_token and not self.channel_only
+        with self._offset_lock:
+            self._offset = None            # each run starts at Telegram's own
+            self._turn_live = False        # unconfirmed tail (pre-existing)
+            self._in_flight = None
+        # The TG steering producer rides the typing heartbeat (module
+        # docstring): off in --once (tooling keeps its exact one-update
+        # semantics and never consumes a second update on a beat), off in
+        # dry-run (that mode has no heartbeat), off without a token.
+        self._steer_on = bool(tg_poll and not once and not self.dry_run)
         self.log.write("LOOP_START", f"mode={'once' if once else 'poll'}"
                        f"{' channel-only' if not tg_poll else ''}")
         # Batch 4 item 4: the first turn of a fresh service must not pay the
@@ -817,10 +900,32 @@ class ChatService:
             self._sync_bot_menu()
         try:
             while not self._stop:
+                if not once:
+                    # Inbound-journal drain (TG steering producer): the
+                    # updates a previous turn deferred are handled here,
+                    # BEFORE the next fetch, so the oldest instruction is
+                    # always answered first and a crash-replayed entry is
+                    # consumed exactly once. Marked done only AFTER the
+                    # handle: a crash in between re-handles once (the
+                    # honest duplicate window) instead of dropping.
+                    for entry in self._drain_inbound():
+                        if self._stop:
+                            break
+                        self.handle_update(entry["update"])
+                        processed += 1
+                        try:
+                            self._inbound.mark_done(entry["uid"])
+                        except SteerError as e:
+                            self.log.write("INBOUND_ERR", "phase=mark",
+                                           f"code={e.code}")
+                        if self._stop:
+                            break
                 if tg_poll:
                     timeout = 0 if once else DEFAULT_POLL_TIMEOUT
+                    with self._offset_lock:
+                        off = self._offset
                     try:
-                        updates = self.tg.get_updates(offset=offset,
+                        updates = self.tg.get_updates(offset=off,
                                                       timeout=timeout)
                     except TgError as e:
                         if once:
@@ -858,9 +963,38 @@ class ChatService:
                     if not isinstance(upd, dict):
                         continue
                     uid = upd.get("update_id")
-                    if isinstance(uid, int):
-                        offset = uid + 1          # ack bookkeeping
-                    self.handle_update(upd)
+                    if isinstance(uid, int) and not isinstance(uid, bool):
+                        with self._offset_lock:
+                            # Ack bookkeeping (unchanged) plus the
+                            # producer's ownership tests: a uid below the
+                            # shared offset was already steered/journaled
+                            # by the beat thread, and a uid the journal
+                            # still holds is a redelivery from before a
+                            # restart — either way the drain owns it, and
+                            # the offset moves past it so it is confirmed
+                            # exactly once (never handled twice here).
+                            owned = ((self._offset is not None
+                                      and uid < self._offset)
+                                     or self._journal_holds(uid))
+                            self._offset = max(self._offset or 0, uid + 1)
+                            if not owned:
+                                # claimed AND in flight in one step, so a
+                                # probe can never snapshot "nothing in
+                                # flight" between the claim and the handle
+                                self._in_flight = uid
+                        if owned:
+                            continue
+                        try:
+                            self.handle_update(upd)
+                        finally:
+                            with self._offset_lock:
+                                if self._in_flight == uid:
+                                    self._in_flight = None
+                    else:
+                        # not ackable (no integer update_id): handled, never
+                        # claimed — the same bookkeeping as before the
+                        # producer existed.
+                        self.handle_update(upd)
                     processed += 1
                     if once or self._stop:
                         break
@@ -1559,6 +1693,13 @@ class ChatService:
         arg = " ".join(parts[1:]).strip()
         self.log.write("CMD", f"chat={redact_chat(chat_id)}", f"cmd={name}")
 
+        # Beginner surface (N1): Telegram's Start button sends `/start`, so
+        # without this branch the FIRST thing a non-technical user pressed
+        # answered "unknown command". The reply is a plain-language welcome
+        # (pack keys cmd.start.*) — no engine names, no paths, no internals.
+        if name == "start":
+            return (self._t("cmd.start.title") + "\n"
+                    + self._t("cmd.start.body"))
         if name == "help":
             return (self._t("cmd.help.title") + "\n"
                     + self._t("cmd.help.body"))
@@ -3115,7 +3256,172 @@ class ChatService:
                                    f"err={type(e).__name__}")
 
     # ------------------------------------------------------------ turn ------
-    def _typing_heartbeat(self, chat_id: int | str):
+    # ------------------------------------- queueing steering (TG producer) --
+    def _steer_target(self, upd: dict, session_key: int | str) -> str | None:
+        """The queue key for `upd` when it MAY be steered into the session
+        `session_key` that is running, else None (the update rides the
+        journal and the normal pipeline after this turn). Fail-closed at
+        every gate: only a plain NON-command text from the ALLOWLIST for
+        the SAME session/topic qualifies — commands, media, other
+        topics/chats and unauthorized senders keep their exact existing
+        semantics, merely deferred to the end of the turn."""
+        msg = upd.get("message")
+        if not isinstance(msg, dict):
+            return None
+        text = msg.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        if text.strip().startswith("/"):
+            return None
+        frm = msg.get("from")
+        if not isinstance(frm, dict) or frm.get("id") not in self.allowlist:
+            return None
+        chat = msg.get("chat")
+        if not isinstance(chat, dict):
+            return None
+        cid = chat.get("id")
+        if not isinstance(cid, int) or isinstance(cid, bool):
+            return None
+        tid = msg.get("message_thread_id")
+        if not isinstance(tid, int) or isinstance(tid, bool):
+            tid = None
+        if (f"{cid}:{tid}" if tid is not None else cid) != session_key:
+            return None
+        return tg_turn_key(self._session_path(session_key))
+
+    def _journal_holds(self, uid: int) -> bool:
+        """True when the inbound journal already owns `uid` (a redelivery
+        after a restart must not be handled twice). A damaged journal is
+        one honest line and False: refusing here would strand the update
+        forever, and the drain that owns those entries cannot run either."""
+        try:
+            return self._inbound.contains(uid)
+        except SteerError as e:
+            self.log.write("INBOUND_ERR", "phase=contains", f"code={e.code}")
+            return False
+
+    def _steer_one(self, upd: dict, uid: int, session_key: int | str) -> None:
+        """Record ONE fetched update durably (called with the offset lock
+        held): same-session plain text goes to the queue, everything else —
+        another session/topic, a command, media, a refused admission —
+        keeps its full update in the inbound journal. The shared offset
+        advances past `uid` only after that record is on disk; a storage
+        failure propagates (SteerError) and leaves the offset untouched,
+        so Telegram redelivers instead of confirming an unrecorded update.
+        """
+        if self._offset is not None and uid < self._offset:
+            return                             # the main loop claimed it
+        if self._inbound.contains(uid):
+            self._offset = max(self._offset or 0, uid + 1)
+            return                             # already recorded (redelivery)
+        msg = upd.get("message")
+        cid = (msg.get("chat", {}).get("id")
+               if isinstance(msg, dict) and isinstance(msg.get("chat"), dict)
+               else None)
+        chat = (redact_chat(cid) if isinstance(cid, int)
+                and not isinstance(cid, bool) else "unknown")
+        kind = _inbound_kind(msg) if isinstance(msg, dict) else "other"
+        key = self._steer_target(upd, session_key)
+        if key is not None:
+            admitted = False
+            try:
+                self._steer_q.enqueue(key, msg["text"].strip(), uid=uid)
+                admitted = True
+            except SteerError as e:
+                # Admission refused (suppressed / full / over-long / ledger
+                # unavailable) or the queue unreadable: fall back to the
+                # journal — the update is still durably owned and rides the
+                # normal pipeline after this turn, exactly as it would
+                # have without the producer.
+                self.log.write("STEER_IN", f"chat={chat}", f"kind={kind}",
+                               "dest=wait", f"code={e.code}")
+            if admitted:
+                # A journal failure here propagates (offset untouched): the
+                # queued uid idempotency makes the redelivery a dup, never
+                # a second item — and the wait-record below must never run
+                # for text the queue already owns.
+                self._inbound.record(uid, "steer")
+                self._offset = max(self._offset or 0, uid + 1)
+                self.log.write("STEER_IN", f"chat={chat}", f"kind={kind}",
+                               "dest=steer", f"key={key}")
+                return
+        else:
+            self.log.write("STEER_IN", f"chat={chat}", f"kind={kind}",
+                           "dest=wait")
+        self._inbound.record(uid, "wait", update=upd)   # raises on failure
+        self._offset = max(self._offset or 0, uid + 1)
+
+    def _steer_tick(self, session_key: int | str | None) -> None:
+        """One producer probe (module docstring: queueing steering, TG
+        leg). Runs on the typing-heartbeat thread while the main loop is
+        blocked in this turn: a NON-blocking getUpdates from the shared
+        offset, then — under the offset lock, so the main loop's claim can
+        never race it — steer the same session's plain text, journal the
+        rest, and advance the offset only past durably recorded updates.
+        Never starts a turn, never raises into the beat: any failure is
+        one honest log line and the batch stops with the offset where it
+        is (the main loop keeps those updates for after the turn).
+        """
+        if not self._steer_on or session_key is None:
+            return
+        with self._offset_lock:
+            if not self._turn_live:
+                return                 # the turn ended: leave them to the loop
+            # NEVER ack the update the main loop is handling right now: it
+            # has no durable record yet, so a crash mid-turn must still
+            # redeliver it (the pre-producer contract). Everything below
+            # the in-flight uid is finished or journal-owned and safe to
+            # confirm; with no turn in flight the shared offset is exactly
+            # the pre-producer "next fetch" value.
+            snap = (self._in_flight if self._in_flight is not None
+                    else self._offset)
+        try:
+            updates = self.tg.get_updates(offset=snap, timeout=0)
+        except Exception as e:  # noqa: BLE001 — a probe must never break a beat
+            self._steer_poll_err += 1
+            detail = str(e)[:120] if isinstance(e, TgError) else type(e).__name__
+            self.log.write("STEER_POLL_ERR", f"n={self._steer_poll_err}",
+                           f"err={detail}")
+            return
+        if self._steer_poll_err:
+            # recovery is observable here too (the POLL_RECOVER convention).
+            self.log.write("STEER_POLL_RECOVER", f"n={self._steer_poll_err}")
+            self._steer_poll_err = 0
+        for upd in updates:
+            if not isinstance(upd, dict):
+                continue
+            uid = upd.get("update_id")
+            if not isinstance(uid, int) or isinstance(uid, bool):
+                continue               # not ackable: the main loop owns it
+            try:
+                with self._offset_lock:
+                    if not self._turn_live:
+                        break          # turn ended mid-probe: stop claiming
+                    self._steer_one(upd, uid, session_key)
+            except SteerError as e:
+                self.log.write("STEER_TICK_ERR", f"code={e.code}")
+                break
+            except Exception as e:  # noqa: BLE001 — belt: one line, stop
+                self.log.write("STEER_TICK_ERR", f"err={type(e).__name__}")
+                break
+
+    def _drain_inbound(self) -> list[dict]:
+        """The journal's pending entries, oldest first (run loop only).
+        A missing journal costs one stat; a damaged one is one honest line
+        and NO drain — the entries stay put instead of being guessed at."""
+        try:
+            if not self._inbound.path.exists():
+                return []
+            items = self._inbound.pending()
+        except SteerError as e:
+            self.log.write("INBOUND_ERR", "phase=drain", f"code={e.code}")
+            return []
+        if items:
+            self.log.write("INBOUND_DRAIN", f"n={len(items)}")
+        return items
+
+    def _typing_heartbeat(self, chat_id: int | str,
+                          session_key: int | str | None = None):
         """Start a best-effort `typing` indicator for one pipeline turn and
         return the stop callable (always `finally`-stopped by _pipeline).
 
@@ -3130,6 +3436,13 @@ class ChatService:
         beat fires on the daemon thread right away (the model call
         overlaps it), then repeats every TYPING_INTERVAL_SEC until the
         stop callable runs.
+
+        The beat thread is ALSO the TG steering producer's host (module
+        docstring): after each interval it runs one non-blocking
+        getUpdates probe — from the SECOND beat on, so a short turn pays
+        nothing and the turn-start queue take has already happened. The
+        probe fails soft (one log line, the beat goes on); a slow probe
+        only stretches the next typing beat, never the turn.
         """
         if self.dry_run or not isinstance(chat_id, int):
             # Channel turns carry str session keys: typing is a Telegram-only
@@ -3151,6 +3464,8 @@ class ChatService:
                         return
                 if stop.wait(TYPING_INTERVAL_SEC):
                     return
+                if session_key is not None:
+                    self._steer_tick(session_key)   # the producer probe
 
         threading.Thread(target=beat, name="typing-heartbeat",
                          daemon=True).start()
@@ -3226,7 +3541,15 @@ class ChatService:
                                   if code == "budget_usd"
                                   else f"{int(ctx.get('limit') or 0):,}"))
         stop_base = leash.stop_baseline()   # car 7: STOP kills THIS turn
-        stop_beat = self._typing_heartbeat(chat_id)
+        # Queueing steering (batch 4-2): the producer probe rides the
+        # typing heartbeat for THIS session, and `_turn_live` (set before
+        # the beat thread can start, cleared in the finally under the same
+        # lock) stops a late probe claiming an update after the turn ended
+        # — such an update stays with the main loop and runs normally.
+        steer_key = session_key if session_key is not None else chat_id
+        with self._offset_lock:
+            self._turn_live = True
+        stop_beat = self._typing_heartbeat(chat_id, session_key=steer_key)
         scheduler.set_origin(chat_id)   # cron tool remembers where it was asked
         self._fire_hooks("turn_start", chat_id)
         try:
@@ -3235,6 +3558,8 @@ class ChatService:
                                        thread_id=thread_id, stream=stream)
         finally:
             stop_beat()
+            with self._offset_lock:
+                self._turn_live = False
             scheduler.clear_origin()
             self._fire_hooks("turn_end", chat_id)
 
@@ -3280,7 +3605,60 @@ class ChatService:
             runtime_facts=cli.resolve_runtime_facts(cfg.model))
         messages = stack + history
         pre_ids = {id(m) for m in messages}
+
+        # Queueing steering (batch 4-2, the Telegram leg's consumer): what
+        # the producer queued while a PREVIOUS run of this session worked
+        # lands before the owner's own row (chronological), after a
+        # `recover` that closes that run's crash window (rows in the
+        # transcript -> committed, missing -> back to pending). Fail-closed:
+        # an unreadable queue or ledger logs one reason word and injects
+        # NOTHING — the items stay queued. An empty queue costs two fast
+        # path reads: no file, no ledger, no settings (short-turn rule).
+        key = tg_turn_key(path)
+        taken: list[dict] = []
+        try:
+            self._steer_q.recover(
+                key, [m.get("content") for m in history
+                      if m.get("role") == "user"
+                      and isinstance(m.get("content", ""), str)])
+            decided = self._steer_q.take(key)
+        except SteerError as e:
+            self.log.write("STEER", "phase=start", f"code={e.code}")
+            decided = []
+        live = [i for i in decided if not i.get("dropped")]
+        for item in live:
+            messages.append({"role": "user", "content": item["text"]})
+            taken.append(item)
+        if decided:
+            self.log.write("STEER", "phase=start", f"merged={len(live)}",
+                           f"dropped={len(decided) - len(live)}")
+
         messages.append({"role": "user", "content": text})
+
+        def steer_take() -> list[str]:
+            """The run's merge point (loop.run_turn's `steer`): one cheap
+            queue read first — an empty queue costs one read and touches
+            neither ledger nor settings (batch 4-2's zero-overhead rule) —
+            then the leash gate (a held run takes no instruction, exactly
+            as it holds a NEW turn), then take. A refusal or an unreadable
+            queue injects NOTHING and leaves the items queued: fail-closed
+            is the queue's contract, never the loop's."""
+            if not self._steer_q.remaining(key):
+                return []
+            if not self._gate()[0]:
+                return []
+            try:
+                items = self._steer_q.take(key)
+            except SteerError as e:
+                self.log.write("STEER", "phase=merge", f"code={e.code}")
+                return []
+            if not items:
+                return []
+            kept = [i for i in items if not i.get("dropped")]
+            taken.extend(kept)
+            self.log.write("STEER", "phase=merge", f"merged={len(kept)}",
+                           f"dropped={len(items) - len(kept)}")
+            return [i["text"] for i in kept]
 
         chat_fn = self.chat or ChatClient(cfg).chat
         self.log.write("TURN_START", f"chat={redact_chat(chat_id)}",
@@ -3316,7 +3694,8 @@ class ChatService:
             res = run_turn(messages, chat_fn, self.registry,
                            on_event=on_event, budget_chars=self._budget(),
                            on_delta=tw.push if tw else None,
-                           should_stop=lambda: leash.stop_requested(stop_base))
+                           should_stop=lambda: leash.stop_requested(stop_base),
+                           steer=steer_take)
         except Exception as e:  # noqa: BLE001 — run_turn never raises; belt anyway
             self.log.write("TURN_CRASH", f"chat={redact_chat(chat_id)}",
                            f"err={type(e).__name__}")
@@ -3333,6 +3712,16 @@ class ChatService:
         except OSError as e:
             self.log.write("SESSION_APPEND_ERR", f"chat={redact_chat(chat_id)}",
                            f"err={type(e).__name__}")
+            # The queue's commit point (batch 4-2): rows NOT on disk ->
+            # release, so the merged items ride the next turn instead of
+            # vanishing with this one (a crash between append and commit is
+            # closed by the next turn's `recover` either way).
+            if taken:
+                self._steer_q.release(taken)
+        else:
+            if taken:
+                # rows on disk -> the merged items leave the queue for good
+                self._steer_q.commit(taken)
 
         self.log.write("TURN_END", f"chat={redact_chat(chat_id)}",
                        f"stop={res.stop}", f"iters={res.iterations}",

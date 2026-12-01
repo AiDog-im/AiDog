@@ -1,9 +1,12 @@
-"""mycore.memoryview — a read-only view of the curated memory files.
+"""mycore.memoryview — a read-only view of the memory slots.
 
 Need-B B-11 (the UX advice, adopted): the owner should be able to SEE what
 the product remembers — the curated memory was a gauge and nothing else.
-This module turns the two curated Markdown slots into browsable ENTRIES so
-the console can list, search and show the original text.
+This module turns the memory slots into browsable ENTRIES so the console
+can list, search and show the original text. Batch 4-3 gap 3 added the
+LEARNED slot to the same view (it was already in the API's contract for
+the forget control, but the console never listed it): one more group in
+the SAME read model, no new view.
 
 Design rules (the same ones the rest of the product follows):
 
@@ -19,6 +22,10 @@ Design rules (the same ones the rest of the product follows):
     deterministic source id of the text it owns (mycore.memforget.source_id)
     — the two facts the owner-facing forget control needs, and nothing
     more: no path, no credential, no new body text.
+  * NO SILENT EDITS. A current entry whose text has no recorded version
+    (a direct file edit the product never saw) carries `external` — the
+    read-time detector for the run_bash gap, suppression-filtered like
+    every other history face (mycore.memorylog.external_for_view).
 
 Stdlib only; English comments (repo i18n policy).
 """
@@ -34,7 +41,7 @@ MAX_CHARS = 20000
 MAX_EXCERPT = 600
 MAX_QUERY = 120
 
-SLOTS = ("MEMORY_curated.md", "USER_curated.md")
+SLOTS = ("MEMORY_curated.md", "USER_curated.md", "EVOLUTION_learned.md")
 
 
 def _read(path: Path) -> tuple[str, str]:
@@ -96,8 +103,10 @@ def collect(repo: Path | None = None, query: str = "",
     if body is not None:
         mem = Path(body) / "MEMORY_curated.md"
         usr = Path(body) / "USER_curated.md"
+        lrn = Path(body) / "EVOLUTION_learned.md"
     else:
         mem, usr = pp.memory_slots(root)
+        lrn = pp.learned_path(root)
     q = str(query or "").strip()[:MAX_QUERY].lower()
     slots: list[dict] = []
     try:
@@ -112,7 +121,25 @@ def collect(repo: Path | None = None, query: str = "",
     # entry below with the same suppression rules the view already applied.
     history_records, history_dropped = memorylog.load_records(root)
     history_truncated = False
-    for label, path in (("memory", mem), ("user", usr)):
+    # Batch 4-3 gap 2: the current form of every entry the FILTERED files
+    # hold — the baseline the out-of-band-edit detector compares the log
+    # against. Built BEFORE the query narrows the list, for the same
+    # reason the history keys are.
+    external_by_slot: dict = {}
+    for label, path in (("memory", mem), ("user", usr), ("learned", lrn)):
+        text, error = _read(path)
+        if error:
+            continue
+        try:
+            ts = float(path.stat().st_mtime)
+        except OSError:
+            ts = 0.0
+        filtered = memforget.filter_slot(path, text, tombstones=snapshot)
+        external_by_slot[label] = memorylog.entry_forms(
+            filtered, memforget.channel_for_path(path), ts)
+    external, external_truncated = memorylog.external_for_view(
+        snapshot, external_by_slot, history_records, repo=root)
+    for label, path in (("memory", mem), ("user", usr), ("learned", lrn)):
         text, error = _read(path)
         if error:
             slots.append({"slot": label, "available": False,
@@ -139,7 +166,8 @@ def collect(repo: Path | None = None, query: str = "",
             """One entry as the API returns it: the browse facts plus the
             bounded revision history (absent while there is none — a
             response with nothing revised stays exactly as small as it
-            was)."""
+            was) and, only when the product never recorded the text it
+            now holds, the out-of-band `external` marker."""
             payload = history.get((label, e["title"]))
             out = {
                 "title": e["title"][:120],
@@ -155,6 +183,9 @@ def collect(repo: Path | None = None, query: str = "",
             }
             if payload:
                 out["history"] = payload["records"]
+            ext = external.get((label, e["title"]))
+            if ext:
+                out["external"] = ext
             return out
         slots.append({
             "slot": label,
@@ -176,7 +207,7 @@ def collect(repo: Path | None = None, query: str = "",
         # dropped (bounded retention, counted honestly) and whether a read
         # face had to bound what it returned.
         "history_dropped": history_dropped,
-        "history_truncated": history_truncated,
+        "history_truncated": history_truncated or external_truncated,
         "note": "the curated memory files are read-only here; editing and "
                 "archiving are a separate, human-approved action",
     }

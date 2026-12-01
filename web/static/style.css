@@ -186,6 +186,28 @@ body {
   border: 1px dashed rgba(101, 88, 214, .4); border-radius: 6px; }
 .update-banner .btn-x { margin-left: auto; }
 
+/* --- novice pass 2 (2026-12-01): the first-visit welcome ---------------
+   Answers WHAT this is at the very top of Overview, before any technical
+   state a newcomer cannot parse. Amber-free on purpose — it is an
+   introduction, not a warning — and the controls stay outside any
+   role=status live region (interactive elements must not live inside one). */
+.nb-welcome {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 14px; margin: 0 0 14px; padding: 13px 16px;
+  background: var(--blue-wash);
+  border: 1px solid var(--blue-dim);
+  border-left: 3px solid var(--blue-deep);
+  border-radius: 10px;
+}
+.nb-welcome[hidden] { display: none; }
+.nb-body { min-width: 0; }
+.nb-title { font-weight: 700; font-size: 14.5px; color: var(--navy);
+  margin-bottom: 3px; }
+.nb-lead { line-height: 1.5; font-size: 13.5px; }
+.nb-hint { margin-top: 5px; }
+.nb-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.nb-x { opacity: .78; font-weight: 500; }
+
 /* -------------------------------------------------------------- sidebar --- */
 .sidebar {
   grid-area: side;
@@ -2407,6 +2429,10 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   overflow-wrap: anywhere; }
 .help-row a:hover { text-decoration: underline; }
 .help-row .help-txt { color: var(--muted); font-size: 13px; line-height: 1.55; }
+/* group guide rows (beginner car): plain-language headers, not commands */
+.help-row.help-group { color: var(--navy); font-weight: 600; font-size: 12.5px;
+  border-bottom: 0; padding-top: 14px; }
+.help-row.help-group:first-child { padding-top: 4px; }
 #bmCmdList { display: flex; flex-wrap: wrap; gap: 2px 18px; margin-top: 4px; }
 #bmCmdList .bk-box code { font-family: var(--mono); font-size: 12px;
   color: var(--navy); font-weight: 600; }
@@ -2738,6 +2764,39 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 }
 .wb-text { min-width: 0; overflow-wrap: anywhere; }
 .wb-profile { font-family: var(--mono); font-weight: 700; }
+/* The strip is a disclosure, not decoration: the whole tag line is the
+   hit target, the caret reports state, and focus stays visible for
+   keyboard users. The amber wash stays put so the strip still reads as
+   one object before and after it opens. */
+.wb-toggle {
+  display: flex; align-items: center; gap: 10px; flex: 1 1 auto;
+  min-width: 0; margin: 0; padding: 2px 0;
+  border: 0; background: none; font: inherit; color: inherit;
+  text-align: left; cursor: pointer; border-radius: 6px;
+}
+.wb-toggle:focus-visible { outline: 2px solid #001633; outline-offset: 3px; }
+.wb-caret {
+  flex: none; margin-left: auto; font-size: 11px; line-height: 1;
+  color: #a05a04; transition: transform .15s ease;
+}
+.wb-toggle[aria-expanded="true"] .wb-caret { transform: rotate(180deg); }
+.wb-panel {
+  flex-basis: 100%; margin-top: 8px; padding-top: 8px;
+  border-top: 1px dashed #e98667;
+}
+.wb-lead { margin: 0 0 8px; font-size: 13px; line-height: 1.55; }
+.wb-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.wb-chip {
+  font-family: var(--mono); font-size: 12px; padding: 3px 10px;
+  border-radius: 999px; background: #fff; border: 1px solid #e98667;
+  color: #001633;
+}
+.wb-chip.is-active { background: #001633; color: #fcfcfa; border-color: #001633; }
+.wb-chip.is-default { border-style: dashed; }
+.wb-empty { font-size: 12.5px; color: #a05a04; margin: 0 0 10px; }
+.wb-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.wb-actions .btn { font-size: 12.5px; padding: 6px 14px; }
+.wb-note { font-size: 12px; color: #4a5a6b; }
 /* .main drops to 16/14px padding below 1000px and the topbar stops being
    sticky there, so the bleed and the sticky offset follow it exactly —
    a -24px bleed at 320px would push the strip past the viewport edge. */

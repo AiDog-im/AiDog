@@ -226,6 +226,16 @@ class Api:
             if doc.get("action") in ("clear", "rewind", "fork"):
                 return route.fulfill(json={"ok": True})
             return route.fulfill(body=SSE, content_type="text/event-stream")
+        if method == "GET" and path == "/api/profiles":
+            # the write-target disclosure reads this face; two profiles so
+            # the list, the default badge and the active chip all render
+            return route.fulfill(json={
+                "active": "studio",
+                "profiles": [
+                    {"name": "default", "default": True, "active": False},
+                    {"name": "studio", "default": False, "active": True},
+                ],
+            })
         if method != "GET":
             return route.fulfill(status=404, json={})
         if path.startswith("/api/"):
@@ -611,7 +621,9 @@ def test_banner_default_and_packs(browser, api: Api) -> list[str]:
     packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
                               .read_text(encoding="utf-8"))
              for lang in ("en", "zh")}
-    wanted = ["wb.tag", "wb.body", "chat.foldReason", "chat.foldTool",
+    wanted = ["wb.tag", "wb.body", "wb.hint", "wb.lead", "wb.manage",
+              "wb.note", "wb.unavailable", "wb.activeMark",
+              "chat.foldReason", "chat.foldTool",
               "chat.foldRows", "chat.foldToggle", "cmdk.open", "cmdk.title",
               "cmdk.ph", "cmdk.hint", "cmdk.none", "cmdk.groupViews",
               "cmdk.groupModels", "cmdk.groupActions", "cmdk.focus",
@@ -657,6 +669,525 @@ def test_banner_default_and_packs(browser, api: Api) -> list[str]:
 
 
 # --------------------------------------- 5. keyboard reach + spring sheet ---
+# ------------------------------- 4c. write banner is a disclosure --------
+def test_write_banner_disclosure(browser, api: Api) -> list[str]:
+    """The amber strip used to be inert text: a newcomer could read
+    'profile default' and have nowhere to go with it. It must open, explain
+    what a profile is, list the profiles, and land on the card that manages
+    them — one action, no new backend."""
+    page, errors = open_console(browser, api, view="overview")
+    page.wait_for_timeout(500)
+
+    closed = page.evaluate("""() => {
+      const t = document.getElementById('wbToggle');
+      const p = document.getElementById('wbPanel');
+      return { expanded: t.getAttribute('aria-expanded'), hidden: p.hidden,
+               isButton: t.tagName === 'BUTTON',
+               controls: t.getAttribute('aria-controls') };
+    }""")
+    check("W1 the strip starts closed and is a real button",
+          closed["expanded"] == "false" and closed["hidden"]
+          and closed["isButton"] and closed["controls"] == "wbPanel",
+          str(closed))
+
+    page.click("#wbToggle")
+    page.wait_for_timeout(500)
+    opened = page.evaluate("""() => ({
+      expanded: document.getElementById('wbToggle').getAttribute('aria-expanded'),
+      hidden: document.getElementById('wbPanel').hidden,
+      lead: document.getElementById('wbLead').textContent,
+      chips: [...document.querySelectorAll('#wbList .wb-chip')]
+                .map(c => c.textContent),
+      buttons: document.querySelectorAll('#wbPanel button').length,
+      manage: !!document.getElementById('wbManage')
+    })""")
+    check("W2 opening it explains the profile in one plain sentence",
+          opened["expanded"] == "true" and not opened["hidden"]
+          and "studio" in opened["lead"] and len(opened["lead"]) > 60,
+          str(opened))
+    check("W3 the panel lists the profiles from GET /api/profiles",
+          len(opened["chips"]) >= 2
+          and any("default" in c for c in opened["chips"])
+          and any("studio" in c for c in opened["chips"]),
+          str(opened["chips"]))
+    check("W4 the panel offers exactly one action",
+          opened["manage"] and opened["buttons"] == 1, str(opened))
+
+    for sel in (".wb-toggle", ".wb-lead", ".wb-note", ".wb-chip"):
+        c = contrast(page, sel)
+        check(f"W5 contrast {sel} clears WCAG AA (4.5:1)",
+              (not c.get("missing")) and c["ratio"] >= 4.5, str(c))
+
+    page.click("#wbManage")
+    page.wait_for_timeout(900)
+    landed = page.evaluate("""() => ({
+      view: (document.querySelector('.view.is-active') || {}).id,
+      block: !!document.getElementById('profBlock'),
+      visible: (() => { const b = document.getElementById('profBlock');
+                        if (!b) return false;
+                        const r = b.getBoundingClientRect();
+                        return r.height > 8 && r.top < window.innerHeight
+                               && r.bottom > 0; })(),
+      expanded: document.getElementById('wbToggle').getAttribute('aria-expanded'),
+      panelHidden: document.getElementById('wbPanel').hidden
+    })""")
+    check("W6 Manage profiles lands on Settings with the card in view",
+          landed["view"] == "view-settings" and landed["block"]
+          and landed["visible"], str(landed))
+    check("W7 the panel collapses itself after the jump",
+          landed["expanded"] == "false" and landed["panelHidden"], str(landed))
+
+    # keyboard reachability: the disclosure is a button, so Enter toggles it
+    page.evaluate("() => document.getElementById('wbToggle').focus()")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(350)
+    check("W8 the disclosure is keyboard operable",
+          page.evaluate("""() => document.getElementById('wbToggle')
+                              .getAttribute('aria-expanded')""") == "true",
+          "enter did not open the panel")
+    page.close()
+    return errors
+
+
+# ---------------------- 6. Settings two-tier (the novice default) -------
+# The six cards a fresh browser must see; everything else waits behind
+# ADVANCED. Kept as literals on purpose: a silent edit to GUIDED_CARDS in
+# app.js must trip this test rather than quietly reshape the newcomer view.
+GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
+                   "backupCard", "tgCard", "accessCard"]
+
+
+def test_settings_tier(browser, api: Api) -> list[str]:
+    """Pass 2 of the novice-usability run: the 25-card Settings wall.
+
+    A fresh browser must land on GUIDED — the six cards a newcomer touches,
+    group chips folded away — never on the wall. ADVANCED is one click or
+    one focus+Enter away; the choice survives a reload AND a language
+    switch; the cards Guided hides stay in the DOM (nothing is ever
+    removed); and the Access card, which owns the save controls, is visible
+    in both tiers.
+    """
+    page, errors = open_console(browser, api, view="settings")
+    page.wait_for_selector("#setTools")
+
+    def snap():
+        return page.evaluate("""() => {
+          const cards = [...document.querySelectorAll(
+              '#view-settings .set-grid > .card')];
+          const vis = cards.filter(c => !c.classList.contains('is-filtered'));
+          const chips = document.querySelector('.set-chips');
+          const active = document.querySelector('.set-tier-btn.is-active');
+          return {
+            stored: localStorage.getItem('aidog_settings_tier'),
+            active: active ? active.dataset.tier : null,
+            total: cards.length,
+            shown: vis.length,
+            shownIds: vis.map(c => c.id),
+            chipsHidden: !!chips && getComputedStyle(chips).display === 'none',
+            accessVisible: !document.getElementById('accessCard')
+                .classList.contains('is-filtered'),
+            lang: document.documentElement.lang
+          };
+        }""")
+
+    s = snap()
+    check("GT1 a fresh browser has no stored tier yet",
+          s["stored"] is None, str(s))
+    check("GT2 it lands on GUIDED, not on the 25-card wall",
+          s["active"] == "guided" and s["shown"] == 6, str(s))
+    check("GT3 the six Guided cards are the newcomer set",
+          len(s["shownIds"]) == 6
+          and set(s["shownIds"]) == set(GUIDED_CARD_IDS), str(s["shownIds"]))
+    check("GT4 the other cards are hidden, not removed from the DOM",
+          s["total"] == 25, str(s))
+    check("GT5 Guided folds the group chips away",
+          s["chipsHidden"], str(s))
+    check("GT6 Access (the save controls) stays visible in Guided",
+          s["accessVisible"], str(s))
+
+    # ADVANCED opens every card and remembers itself across a reload
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    page.wait_for_timeout(150)
+    s = snap()
+    check("GT7 ADVANCED shows every card",
+          s["active"] == "advanced" and s["shown"] == 25
+          and s["total"] == 25, str(s))
+    check("GT8 the choice is written to this browser",
+          s["stored"] == "advanced", str(s))
+
+    page.reload()
+    page.wait_for_selector("#setTools")
+    s = snap()
+    check("GT9 the tier survives a reload",
+          s["stored"] == "advanced" and s["shown"] == 25, str(s))
+
+    # a language switch repaints the page but must not drop the choice
+    page.click("#langBtn")
+    page.wait_for_function(
+        "() => document.documentElement.lang === 'zh'", timeout=4000)
+    s = snap()
+    check("GT10 a language switch keeps the tier",
+          s["stored"] == "advanced" and s["shown"] == 25
+          and s["lang"] == "zh", str(s))
+
+    # keyboard: the tier buttons are in the tab order and Enter activates
+    check("GT11 both tier buttons are in the tab order",
+          page.evaluate("""() => [...document.querySelectorAll('.set-tier-btn')]
+              .every(b => b.tabIndex >= 0 && !b.disabled)"""), "")
+    page.focus('.set-tier-btn[data-tier="guided"]')
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(150)
+    s = snap()
+    check("GT12 focus+Enter switches back to Guided",
+          s["active"] == "guided" and s["shown"] == 6
+          and s["stored"] == "guided", str(s))
+
+    # the copy that tells a newcomer what the two tiers mean
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    wanted = ["set.tierGuided", "set.tierAdvanced", "set.tierHint"]
+    check("GT13 both packs carry the tier keys",
+          all(k in packs["en"] and k in packs["zh"] for k in wanted),
+          str([k for k in wanted
+               if k not in packs["en"] or k not in packs["zh"]]))
+    check("GT14 the zh tier copy really is Chinese",
+          all(any("\u4e00" <= c <= "\u9fff" for c in packs["zh"][k])
+              for k in wanted),
+          str({k: packs["zh"].get(k) for k in wanted}))
+    page.close()
+    return errors
+
+
+# --------------------- 7. first-visit welcome (novice pass 2) -----------
+def _wait_attached(page, sel: str, timeout: int = 3000) -> bool:
+    """True when the node exists. A missing node must fail ONE check with a
+    clear reason, not blow up the whole suite with a Playwright timeout —
+    a crash tells you less than an honest FAIL."""
+    try:
+        page.wait_for_selector(sel, state="attached", timeout=timeout)
+        return True
+    except Exception:  # noqa: BLE001 — absence is the finding, not a crash
+        return False
+
+
+def test_welcome_banner(browser, api: Api) -> list[str]:
+    """Pass 2 of the novice-usability run: the FIRST SCREEN.
+
+    Measured before this car (not assumed): a fresh Overview opened on raw
+    technical state — "usage source unavailable", "VOICE LOCKED", "0/5
+    online" — while the journey card sat at top=1693px. Nothing told a
+    newcomer WHAT this product was. So the welcome must (a) show on the very
+    first visit, (b) sit inside the first screen, (c) say what this is in
+    plain words, (d) offer ONE next step that really lands on Chat, and (e)
+    never show again once dismissed — across a reload and a language switch.
+    """
+    key = "aidog_nb_seen"
+
+    def snap(page):
+        return page.evaluate("""(k) => {
+          const el = document.getElementById('nbWelcome');
+          const r = el.getBoundingClientRect();
+          return {
+            stored: localStorage.getItem(k),
+            hidden: el.hidden,
+            top: Math.round(r.top),
+            bottom: Math.round(r.bottom),
+            vh: window.innerHeight,
+            text: (el.textContent || '').replace(/\\s+/g, ' ').trim(),
+            cta: (el.querySelector('[data-nb-go]') || {}).textContent || '',
+            lang: document.documentElement.lang
+          };
+        }""", key)
+
+    # --- a first visit --------------------------------------------------
+    page, errors = open_console(browser, api, view="overview")
+    if not _wait_attached(page, "#nbWelcome"):
+        check("NB1 a first visit shows the welcome (nothing stored yet)",
+              False, "#nbWelcome missing from the DOM entirely")
+        page.close()
+        return errors
+    s = snap(page)
+    check("NB1 a first visit shows the welcome (nothing stored yet)",
+          s["stored"] is None and not s["hidden"], str(s))
+    check("NB2 it sits inside the first screen, not 1693px down",
+          s["top"] >= 0 and s["bottom"] <= s["vh"], str(s))
+    check("NB3 it says what this is, in more than a label",
+          len(s["text"]) > 60, s["text"][:100])
+    check("NB4 it offers one next step in a real button",
+          bool(s["cta"].strip()), s["cta"])
+
+    # --- the next step must actually land on Chat -----------------------
+    page.click("#nbWelcome [data-nb-go]")
+    page.wait_for_timeout(350)
+    landed = page.evaluate("""(k) => ({
+      view: (document.querySelector('.view.is-active') || {}).id || '',
+      stored: localStorage.getItem(k),
+      gone: document.getElementById('nbWelcome').hidden
+    })""", key)
+    check("NB5 the next step lands on Chat, marks the visit, hides itself",
+          landed["view"] == "view-chat" and landed["stored"] == "1"
+          and landed["gone"], str(landed))
+
+    page.reload()
+    page.wait_for_timeout(500)
+    s = snap(page)
+    check("NB6 the dismissal survives a reload",
+          s["stored"] == "1" and s["hidden"], str(s))
+    page.close()
+
+    # --- the X path, on a fresh browser --------------------------------
+    page2, _ = open_console(browser, api, view="overview")
+    if not _wait_attached(page2, "#nbWelcome"):
+        check("NB7 a fresh browser sees it again (dismissal is per browser)",
+              False, "#nbWelcome missing")
+        page2.close()
+        return errors
+    check("NB7 a fresh browser sees it again (dismissal is per browser)",
+          not snap(page2)["hidden"], str(snap(page2)))
+    page2.click("#nbDismiss")
+    page2.wait_for_timeout(250)
+    s = snap(page2)
+    check("NB8 the X dismisses and remembers too",
+          s["hidden"] and s["stored"] == "1", str(s))
+    page2.close()
+
+    # --- language switch: the copy must be bilingual --------------------
+    page3, _ = open_console(browser, api, view="overview", lang="zh")
+    if not _wait_attached(page3, "#nbWelcome"):
+        check("NB9 a zh session shows the welcome in Chinese",
+              False, "#nbWelcome missing")
+        page3.close()
+        return errors
+    s = snap(page3)
+    check("NB9 a zh session shows the welcome in Chinese",
+          not s["hidden"] and s["lang"] == "zh"
+          and any("\u4e00" <= c <= "\u9fff" for c in s["text"]),
+          s["text"][:80])
+    page3.close()
+
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    wanted = ["nb.title", "nb.lead", "nb.hint", "nb.go", "nb.dismiss"]
+    check("NB10 both packs carry the welcome keys",
+          all(k in packs["en"] and k in packs["zh"] for k in wanted),
+          str([k for k in wanted
+               if k not in packs["en"] or k not in packs["zh"]]))
+    check("NB11 the zh welcome copy really is Chinese",
+          all(any("\u4e00" <= c <= "\u9fff" for c in packs["zh"][k])
+              for k in wanted),
+          str({k: packs["zh"].get(k) for k in wanted}))
+    check("NB12 the en pack carries no Chinese",
+          not [k for k in wanted
+               if any("\u4e00" <= c <= "\u9fff" for c in packs["en"][k])], "")
+    return errors
+
+
+# --------------- 8. Help as the "I'm lost" landing pad -----------------
+def test_help_start_here(browser, api: Api) -> list[str]:
+    """Pass 2 item 3: Help must be where a lost novice lands.
+
+    Measured before this car: Help opened straight onto "Telegram
+    commands" — a list of mechanisms — with no answer to "how do I start",
+    even though the welcome banner now promises "Help is always one click
+    away". The fix is a Start-here card that reuses the journey's OWN
+    next-step text (single data source, so the two views can never drift)
+    plus one action to Chat, while the existing three sections stay exactly
+    where they were, now framed as reference.
+    """
+    page, errors = open_console(browser, api, view="help")
+    if not _wait_attached(page, "#helpStart"):
+        check("HS1 Help opens with a Start-here card",
+              False, "#helpStart missing from the DOM entirely")
+        page.close()
+        return errors
+
+    def texts():
+        return page.evaluate("""() => ({
+          start: (document.getElementById('helpStartNext') || {}).textContent || '',
+          lead: (document.getElementById('helpStartLead') || {}).textContent || '',
+          ref: (document.getElementById('helpStartRef') || {}).textContent || '',
+          sections: ['help.tg.title', 'help.cli.title', 'help.docs.title']
+            .map(k => !!document.querySelector('h2[data-i18n="' + k + '"]'))
+        })""")
+
+    s = texts()
+    check("HS1 Help opens with a Start-here card",
+          bool(s["start"].strip()), s["start"][:70])
+    check("HS2 the three reference sections are still there",
+          all(s["sections"]), str(s["sections"]))
+    check("HS3 the old content is framed as reference, not the front door",
+          len(s["ref"].strip()) > 20, s["ref"][:70])
+
+    # --- the next step must be the JOURNEY's own text, not a copy -------
+    help_next = s["start"].strip()
+    page.click('.nav-item[data-view="overview"]')
+    page.wait_for_timeout(500)
+    jrn = page.evaluate(
+        "() => (document.getElementById('jrnNext') || {}).textContent || ''")
+    jrn = jrn.strip()
+    base = jrn[:-2].strip() if jrn.endswith("GO") else jrn
+    check("HS4 the Help next-step is the journey's own text (one source)",
+          bool(help_next) and bool(base) and help_next == base,
+          f"help={help_next[:60]!r} journey={base[:60]!r}")
+
+    # --- the one action must really land on Chat ------------------------
+    page.click('.nav-item[data-view="help"]')
+    page.wait_for_timeout(350)
+    page.click("#helpStartChat")
+    page.wait_for_timeout(350)
+    landed = page.evaluate(
+        "() => (document.querySelector('.view.is-active') || {}).id || ''")
+    check("HS5 the Start-here action lands on Chat",
+          landed == "view-chat", landed)
+    page.close()
+
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    wanted = ["help.start.title", "help.start.lead",
+              "help.start.chat", "help.start.ref"]
+    check("HS6 both packs carry the Start-here keys",
+          all(k in packs["en"] and k in packs["zh"] for k in wanted),
+          str([k for k in wanted
+               if k not in packs["en"] or k not in packs["zh"]]))
+    check("HS7 the zh Start-here copy really is Chinese",
+          all(any("\u4e00" <= c <= "\u9fff" for c in packs["zh"][k])
+              for k in wanted),
+          str({k: packs["zh"].get(k) for k in wanted}))
+    check("HS8 the en pack carries no Chinese",
+          not [k for k in wanted
+               if any("\u4e00" <= c <= "\u9fff" for c in packs["en"][k])], "")
+    return errors
+
+
+# ------------- 9. /help reads as plain language on EVERY bot ------------
+def test_help_is_plain_language(browser, api: Api) -> list[str]:
+    """Pass 2 item 4: the /help body a newcomer reads on ANY bot channel.
+
+    The command layer is shared — `service.py:_handle_channel_inbound` calls
+    the SAME `_command` as Telegram — so this copy is what every channel
+    answers with, not just TG. Measured before this car: the Advanced group
+    named internals ("SNIFF board", "sub-agent fleets", "per-clone") and the
+    zh line for /checkpoint exposed the code function names
+    write_file/edit_file. Reworded WITHOUT touching a single command name or
+    group line, so the menu lock (BOT_COMMANDS == /help body == dispatcher,
+    16 entries) and the >=5 group-guide lines stay exactly as strict as
+    before — this test needs no page, it asserts the shipped copy itself.
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    en = packs["en"].get("cmd.help.body", "")
+    zh = packs["zh"].get("cmd.help.body", "")
+
+    # the jargon a non-technical reader cannot parse — one list per language.
+    # The zh words are written as \u escapes on purpose: srclint forbids CJK
+    # literals in source (they belong in the locale pack only). Spelled out:
+    #   \u565c\u63a2\u9762\u677f = "sniff panel"   \u9010\u5206\u8eab = "per-clone"
+    #   \u5199\u6587\u4ef6 = "write_file"     \u7f16\u8f91\u6587\u4ef6 = "edit_file"
+    banned = {
+        "en": ["SNIFF board", "sub-agent", "per-clone"],
+        "zh": ["\u565c\u63a2\u9762\u677f", "\u9010\u5206\u8eab",
+               "write_file", "edit_file"],
+    }
+    for lang, body in (("en", en), ("zh", zh)):
+        hits = [w for w in banned[lang] if w in body]
+        check(f"HP1 the {lang} /help body names no internals a novice cannot parse",
+              not hits, str(hits))
+
+    # structure must survive the rewording: same command lines, both langs
+    def cmds(body: str) -> list[str]:
+        return [ln.split()[0].lstrip("/") for ln in body.split("\n")
+                if ln.strip().startswith("/")]
+    check("HP2 en and zh list the same commands in the same order",
+          cmds(en) == cmds(zh) and len(cmds(en)) > 0, str(cmds(en)))
+    check("HP3 both keep the no-commands-needed promise up front",
+          ("No commands needed" in en or "type" in en.lower())
+          # zh promise, escaped for the same srclint reason as above:
+          #   \u4e0d\u7528\u8bb0 = "no need to memorise"   \u6253\u5b57 = "just type"
+          and ("\u4e0d\u7528\u8bb0" in zh or "\u6253\u5b57" in zh),
+          f"en={en[:60]!r} zh={zh[:40]!r}")
+    guides_en = [ln for ln in en.split("\n")
+                 if ln.strip() and not ln.strip().startswith("/")]
+    guides_zh = [ln for ln in zh.split("\n")
+                 if ln.strip() and not ln.strip().startswith("/")]
+    check("HP4 the group guides survive in both languages (>=5 each)",
+          len(guides_en) >= 5 and len(guides_zh) >= 5,
+          f"en={len(guides_en)} zh={len(guides_zh)}")
+    return errors
+
+
+# --------- 10. explanatory copy a novice must actually be able to read ---
+# Structural jargon in copy whose WHOLE job is to explain something.
+# Deliberately exempt: command names inside a command list (the user typed
+# them, so cron/sniff are context, not jargon) and the ctl.*T tooltips,
+# which name the exact config key so a bug report can say which one changed.
+#
+# The zh words are written as \u escapes because srclint forbids CJK
+# literals in source (they belong in the locale pack only). Spelled out:
+#   \u786e\u5b9a\u6027 = "deterministic"    \u53ef\u8def\u7531 = "routable"
+#   \u8def\u7531\u5668 = "router"           \u6302\u8f7d = "mounted"
+#   \u5b50\u4ee3\u7406 = "sub-agent"
+PLAIN_CASES = {
+    "skl.mountedNote": (["deterministic", "routable", "router"],
+                        ["\u786e\u5b9a\u6027", "\u53ef\u8def\u7531",
+                         "\u8def\u7531\u5668"]),
+    "view.skills.sub": (["mounted"], ["\u6302\u8f7d"]),
+    "gal.empty":       (["mounted"], ["\u6302\u8f7d"]),
+    "ctl.subPar":      (["Sub-agent"], ["\u5b50\u4ee3\u7406"]),
+    "ctl.subIters":    (["Sub-agent"], ["\u5b50\u4ee3\u7406"]),
+    # zh already reads as plain prose ("every order waits for your
+    # decision"), so only the en side is checked here
+    "ex.capNote":      (["fail-closed"], []),
+}
+
+
+def test_plain_language_explanations(browser, api: Api) -> list[str]:
+    """Pass 2 follow-through: 155 explanatory keys were scanned and seven
+    carried structural jargon a novice cannot parse — this pins the six we
+    reworded (the seventh, a config-key tooltip, is exempt on purpose).
+    Measured with a scan, not a hunch: skl.mountedNote alone read
+    "mounted = routable by the deterministic router" in en.
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+
+    for lang in ("en", "zh"):
+        hits: dict[str, list[str]] = {}
+        missing: list[str] = []
+        for key, (en_words, zh_words) in PLAIN_CASES.items():
+            body = packs[lang].get(key)
+            if body is None:
+                missing.append(key)
+                continue
+            words = en_words if lang == "en" else zh_words
+            found = [w for w in words if w in body]
+            if found:
+                hits[key] = found
+        check(f"PL1 the {lang} explanatory copy names no internals",
+              not missing and not hits,
+              f"missing={missing} jargon={hits}")
+
+    # the rewording must leave real sentences, not empty shells
+    thin = [k for k in PLAIN_CASES
+            if any(len(str(packs[l].get(k, "")).strip()) < 12
+                   for l in ("en", "zh"))]
+    check("PL2 every reworded key still carries a real sentence",
+          not thin, str(thin))
+
+    # and the reader must be told what the switch DOES, not just what it is
+    note_en = packs["en"].get("skl.mountedNote", "").lower()
+    check("PL3 the skills note explains on/off in plain words",
+          "off" in note_en and ("never used" in note_en or "not used"
+                                in note_en), note_en[:120])
+    return errors
+
+
 def test_a11y_and_sheet(browser, api: Api) -> list[str]:
     page, errors = open_console(browser, api, view="overview")
     page.wait_for_selector("#cmdkBtn")
@@ -763,6 +1294,12 @@ def main() -> int:
             errors += test_stream_render(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())
+            errors += test_write_banner_disclosure(browser, Api())
+            errors += test_settings_tier(browser, Api())
+            errors += test_welcome_banner(browser, Api())
+            errors += test_help_start_here(browser, Api())
+            errors += test_help_is_plain_language(browser, Api())
+            errors += test_plain_language_explanations(browser, Api())
             errors += test_a11y_and_sheet(browser, Api())
         finally:
             browser.close()

@@ -373,13 +373,17 @@ Routes:
                                    state-file guard — NO --force on this
                                    route, the default profile is refused
                                    before any subprocess runs)
-  GET  /api/memory             -> the read-only browsable view of the curated
-                                   memory slots (local-only, no auth): every
+  GET  /api/memory             -> the read-only browsable view of the memory
+                                   slots (local-only, no auth): every
                                    entry carries its provenance — the
                                    admission channel (curated:memory |
-                                   curated:user) and the opaque source id
-                                   (mycore.memforget.source_id) of the text
-                                   it owns
+                                   curated:user | learned) and the opaque
+                                   source id (mycore.memforget.source_id)
+                                   of the text it owns, its bounded
+                                   revision history and, when the text it
+                                   now holds was never recorded by the
+                                   product (a direct file edit), the
+                                   `external` marker
   GET  /api/memory/forget/preview
                                -> READ-ONLY (no auth, like the other read
                                    faces): ?slot=memory|user|learned &title=
@@ -6830,12 +6834,12 @@ def _forget_affects(slot: str) -> dict:
     """Which surfaces a forget of this slot silences.
 
     injection: the system stack injects all three memory slots (assembly).
-    memory_view: the console memory view lists the two CURATED slots — the
-    learned slot is not part of that view.
+    memory_view: the console memory view lists all three slots — batch 4-3
+    gap 3 added the learned slot to that same view.
     profile_coverage: the owner profile is built from the curated slots
     (profiling.curated_memory_text) — the learned slot is not part of it."""
     return {"injection": True,
-            "memory_view": slot in ("memory", "user"),
+            "memory_view": slot in ("memory", "user", "learned"),
             "profile_coverage": slot in ("memory", "user")}
 
 

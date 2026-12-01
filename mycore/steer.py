@@ -29,6 +29,21 @@ Three rules, in priority order:
 Isolation: one queue file per profile (the state root), one ITEM key per
 session — a run only ever takes its own key's items.
 
+The INBOUND JOURNAL (the TG steering producer's intake, driven from
+mycore.service's typing heartbeat) is this module's sibling: while one
+turn runs the single-threaded service cannot poll getUpdates, so a probe
+on the beat thread consumes the pending updates — plain text for the
+session that is running is admitted to THIS queue (uid = update_id),
+everything else is recorded in `steer_inbound.json` and handed back to
+the normal pipeline by the drain after the turn. BOTH records land
+BEFORE the shared offset advances past their update_id, because passing
+an offset to getUpdates is a BATCH confirmation: an update that was
+acknowledged without a record would be lost. Bounded like the queue
+(INBOUND_MAX; a full journal evicts the oldest DONE record first, else
+the oldest entry, counted honestly in `dropped`), atomic replace, one
+in-process lock — the service is the single writer (its pidfile keeps a
+second consumer out).
+
 The module never echoes message text: a refusal carries a reason WORD and
 an English detail line, exactly like the other gates.
 """
@@ -52,6 +67,13 @@ except ImportError:                  # in-process lock, never crash on it
 QUEUE_NAME = "steer_queue.json"
 LOCK_NAME = "steer_queue.lock"
 VERSION = 1
+
+# The TG producer's durable intake (mycore.service): one JSON document
+# beside the queue, holding every update the probe consumed while a turn
+# ran — `dest=steer` records are dedupe-only (the queue owns the text),
+# `dest=wait` entries keep the full update until the drain handles them.
+INBOUND_NAME = "steer_inbound.json"
+INBOUND_MAX = 50                    # entries kept (honest oldest-drop over)
 
 MAX_ITEMS = 5                        # per session key (the console's bar)
 MAX_CHARS = 4000                     # per item, refusing never truncating
@@ -374,6 +396,7 @@ class SteerQueue:
             i.get("id") in ids and i.get("state") == "inflight"
             for i in doc["items"]))
 
+
     def recover(self, key: str, persisted_texts) -> int:
         """Close the crash window of an inflight item.
 
@@ -408,3 +431,133 @@ class SteerQueue:
             i.get("key") == key and i.get("state") == "inflight"
             for i in doc["items"]))
         return decided
+
+# ------------------------------------------------------ inbound journal ----
+
+class InboundJournal:
+    """The durable inbound journal of the TG steering producer.
+
+    One entry per consumed update_id: `{uid, dest, state, ts[, update]}`
+    with `dest` in ("steer", "wait") and `state` in ("pending", "done").
+    `dest=steer` means the text went to the queue — the entry is a pure
+    dedupe record (state done immediately) that survives a crash between
+    "queued" and "acked", so a redelivered update can never become a
+    second queue item or a second turn. `dest=wait` keeps the full update
+    (another session/topic, a command, media, a refused admission) until
+    the service's drain hands it to the normal pipeline.
+
+    Contract: `record()` is called BEFORE the shared offset advances —
+    getUpdates(offset=X) confirms every update below X, so a record that
+    is not on disk must never be acknowledged. A storage failure raises
+    SteerError and the caller leaves the offset untouched (fail-closed:
+    redelivered, never acknowledged-and-lost). A damaged file is a
+    refusal (`unreadable`), never an empty journal.
+    """
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        self._lock = threading.Lock()      # in-process writers/reads
+        self.dropped = 0                   # honest session-lifetime count
+
+    # ------------------------------------------------------------ storage --
+    def _read(self) -> list[dict]:
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        except OSError:
+            raise SteerError("unreadable") from None
+        try:
+            doc = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            raise SteerError("unreadable") from None
+        items = doc.get("items") if isinstance(doc, dict) else None
+        if not isinstance(items, list):
+            raise SteerError("unreadable")
+        clean = []
+        for it in items:
+            if (isinstance(it, dict) and isinstance(it.get("uid"), int)
+                    and not isinstance(it.get("uid"), bool)
+                    and it.get("dest") in ("steer", "wait")
+                    and it.get("state") in ("pending", "done")):
+                clean.append(it)
+        return clean
+
+    def _write(self, items: list[dict]) -> None:
+        """Atomic replace: a crash leaves the old journal or the new one,
+        never a half-written file."""
+        tmp: Path | None = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"version": 1, "items": items},
+                                      ensure_ascii=False, indent=1) + "\n",
+                           encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError:
+            if tmp is not None:
+                try:
+                    tmp.unlink()
+                except OSError:            # best effort, never raise here
+                    pass
+            raise SteerError("not_writable") from None
+
+    # ------------------------------------------------------------ public --
+    def contains(self, uid: int) -> bool:
+        """True when `uid` is already recorded (pending OR done): a
+        redelivery after a restart must not be consumed or handled twice."""
+        with self._lock:
+            return any(it["uid"] == uid for it in self._read())
+
+    def record(self, uid: int, dest: str, update: dict | None = None) -> str:
+        """Durably record one consumed update BEFORE the offset advances.
+
+        Returns "ok" (new) or "dup" (already recorded — idempotent).
+        Bounded: at INBOUND_MAX the oldest DONE entry is evicted first
+        (pure dedupe history), else the oldest entry — an honest, counted
+        loss (`dropped`), never a silent one. Raises SteerError when
+        nothing durable could be written.
+        """
+        if dest not in ("steer", "wait"):
+            raise SteerError("not_writable")
+        with self._lock:
+            items = self._read()
+            for it in items:
+                if it["uid"] == uid:
+                    return "dup"
+            while len(items) >= INBOUND_MAX:
+                idx = next((i for i, it in enumerate(items)
+                            if it.get("state") == "done"), 0)
+                items.pop(idx)
+                self.dropped += 1
+            entry: dict = {"uid": uid, "dest": dest,
+                           "state": "done" if dest == "steer" else "pending",
+                           "ts": time.time()}
+            if dest == "wait" and isinstance(update, dict):
+                entry["update"] = update
+            items.append(entry)
+            self._write(items)
+            return "ok"
+
+    def pending(self) -> list[dict]:
+        """The entries the drain still owns, oldest first:
+        [{"uid", "update"}] — `dest=wait` and pending only."""
+        with self._lock:
+            items = self._read()
+        return [{"uid": it["uid"], "update": it["update"]} for it in items
+                if it.get("dest") == "wait" and it.get("state") == "pending"
+                and isinstance(it.get("update"), dict)]
+
+    def mark_done(self, uid: int) -> None:
+        """The drain handled `uid`: done stays on disk as the redelivery
+        dedupe record until the bound evicts it. No-op for a missing or
+        already-done entry (idempotent)."""
+        with self._lock:
+            items = self._read()
+            hit = False
+            for it in items:
+                if it["uid"] == uid and it["state"] == "pending":
+                    it["state"] = "done"
+                    hit = True
+            if hit:
+                self._write(items)

@@ -393,7 +393,7 @@ def main() -> int:
               status == 200 and isinstance(view, dict), f"status={status}")
         check("B2 the view carries the admission channel of every entry",
               entries and all(e.get("channel") in
-                              ("curated:memory", "curated:user")
+                              ("curated:memory", "curated:user", "learned")
                               for e in entries), str(entries)[:200])
         check("B3 the view carries the opaque source id of every entry",
               entries and all(str(e.get("source_id") or "").startswith("src_")
@@ -530,7 +530,7 @@ def main() -> int:
               "touches",
               status == 200 and body.get("channel") == "learned"
               and body.get("affects") == {"injection": True,
-                                          "memory_view": False,
+                                          "memory_view": True,
                                           "profile_coverage": False},
               str(body)[:200])
         status, body, _ = console.forget("learned", LEARNED_TITLE)

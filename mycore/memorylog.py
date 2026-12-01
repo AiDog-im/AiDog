@@ -41,9 +41,12 @@ suppression invariant that outranks every one of them:
     the profile scope, so a foreign record never matches a local tombstone.
 
 Coverage is honest: the recorded write paths are the lint-gated /learn
-append (mycore.evolution.learn_memory) and the console backup restore
-(web.server.backup_apply_memory). Deploy-time sync/restore scripts and
-direct file edits made outside the product (run_bash) are NOT recorded.
+append (mycore.evolution.learn_memory), the console backup restore
+(web.server.backup_apply_memory) and the deploy-time snapshot refresh
+(deploy/aidog_memory.py::sync). Direct file edits made outside the
+product (run_bash) cannot be intercepted at the write point, so the READ
+faces detect them instead: a current entry whose text has no recorded
+version is reported as an `external` revision (see external_for_view).
 
 Stdlib only; English-only source (repo i18n policy).
 """
@@ -74,7 +77,10 @@ FILE_NAME = "timeline.jsonl" # one JSON object per line (+ one meta line)
 LOCK_NAME = ".lock"
 
 SLOT_LABELS = ("memory", "user", "learned")
-OPS = ("learn", "restore")   # the recorded write surfaces (see module doc)
+# The PERSISTED write surfaces. `external` is deliberately NOT here: it is
+# synthesised at read time and must never land in the log (a record the
+# product did not write is not a record the product can vouch for).
+OPS = ("learn", "restore", "sync")
 
 # ----------------------------------------------------------------- limits --
 MAX_TOTAL = 2000             # records kept on disk (write-side retention)
@@ -454,32 +460,53 @@ def _suppressed(snapshot: memforget.TombstoneSet, rec: dict,
     return (channel, rec["digest"]) in snapshot.pairs
 
 
-def _visible_titles(repo: Path | None, state: Path | str | None,
-                    snapshot: memforget.TombstoneSet) -> dict[str, set]:
-    """{slot: {headings}} of the entries the SUPPRESSION-FILTERED current
-    slot files still hold — rule 2 of supremacy. An absent or unreadable
-    slot yields no titles, so its history is withheld (the safe
-    direction), never guessed."""
-    visible: dict[str, set] = {slot: set() for slot in SLOT_LABELS}
+def _visible_current(repo: Path | None, state: Path | str | None,
+                     snapshot: memforget.TombstoneSet) -> dict:
+    """{slot: {title: [(digest, ts)]}} of the entries the SUPPRESSION-
+    FILTERED current slot files still hold — rule 2 of supremacy, in the
+    form the external-change detector needs (the same split and the same
+    marker-stripped digest the view derives, so the two can never
+    disagree about what a version is). An absent or unreadable slot
+    yields no entries, so its history is withheld (the safe direction),
+    never guessed. `ts` is the file's own mtime — read-only, never
+    written."""
+    current: dict = {slot: {} for slot in SLOT_LABELS}
     for slot in SLOT_LABELS:
         path = slot_file(slot, repo)
         try:
             text = path.read_text(encoding="utf-8")
+            ts = float(path.stat().st_mtime)
         except (OSError, ValueError):
             continue
         channel = channel_of(slot)
         try:
             filtered = memforget.filter_slot(path, text, repo=repo,
                                              state=state, tombstones=snapshot)
-            _, chunks = memforget.split_sections(
-                filtered, *memforget.levels_for(channel))
         except (memforget.MemforgetError, ValueError):
             continue
-        if chunks:
-            visible[slot].update(chunk["heading"] for chunk in chunks)
-        elif filtered.strip():
-            visible[slot].add("")
-    return visible
+        current[slot] = entry_forms(filtered, channel, ts)
+    return current
+
+
+def entry_forms(text: str, channel: str, ts: float) -> dict:
+    """{title: [(digest, ts)]} of the STORED entries of one CURRENT file.
+
+    The split and the digest are the ones the memory view and the
+    suppression filter use (split_sections + strip_markers + digest_of),
+    so an entry's current form here is byte-identical to the form a
+    record of it would carry. A file with no heading at all is ONE entry
+    (the whole file), exactly as the view shapes it."""
+    min_level, max_level = memforget.levels_for(channel)
+    _, chunks = memforget.split_sections(text, min_level, max_level)
+    out: dict = {}
+    if chunks:
+        for chunk in chunks:
+            body = memforget.strip_markers(chunk["body"])
+            out.setdefault(chunk["heading"], []).append(
+                (memforget.digest_of(body), ts))
+    elif text.strip():
+        out.setdefault("", []).append((memforget.digest_of(text), ts))
+    return out
 
 
 def history_for_view(snapshot: memforget.TombstoneSet | None,
@@ -542,6 +569,92 @@ def _public(rec: dict) -> dict:
             "digest": rec["digest"]}
 
 
+def external_for_view(snapshot: memforget.TombstoneSet | None,
+                      current: dict, records: list[dict], *,
+                      repo: Path | None = None,
+                      per_entry: int = READ_PER_ENTRY,
+                      max_total: int = READ_MAX_TOTAL
+                      ) -> tuple[dict, bool]:
+    """The out-of-band edits a write point could never record — read-time
+    detection for the `run_bash` gap (batch 4-3).
+
+    `current` is {slot: {title: [(digest, ts)]}} of the SUPPRESSION-
+    FILTERED current slot files (entry_forms / _visible_current);
+    `records` is the on-disk log. A current version whose digest has NO
+    recorded predecessor for the same (slot, title) arrived through a
+    write the product did not record — a direct file edit. Returns
+    ({(slot, title): [public records]}, truncated).
+
+    Why the log's own records are the baseline instead of a persisted
+    mtime/size fingerprint:
+
+      * attribution — the digest tells WHICH entry changed; a file
+        fingerprint can only say that the file changed, and naming every
+        entry in it "externally changed" would be a lie;
+      * no new state — the digests are already persisted and bounded, so
+        there is no second file to keep atomic, bounded and in sync, and
+        a READ still creates nothing (the module's read-creates-nothing
+        rule, an existing test);
+      * no mtime trust — mtime is coarse, copy tools preserve it
+        (shutil.copy2) and a clock step rewrites it, so a fingerprint
+        built on it reports phantom changes.
+
+    HONEST LIMITS (documented, not hidden): an entry that was NEVER
+    recorded has no baseline and is not reported (we cannot prove it
+    changed); a DELETED entry cannot be reported either, because rule 2
+    hides the whole group of a heading the filtered file no longer
+    holds — distinguishing a bash deletion from a suppression is exactly
+    what the suppression invariant forbids.
+
+    Supremacy: `current` only ever comes from the FILTERED files (rule
+    2 by construction), every candidate still passes rule 3 here, and an
+    unknown snapshot raises LedgerUnavailable (rule 1). Bounded to
+    per_entry records per entry and max_total overall."""
+    if snapshot is None:
+        raise memforget.LedgerUnavailable(memforget.LEDGER_UNAVAILABLE)
+    known: dict = {}
+    for rec in records:
+        known.setdefault((rec["slot"], rec["title"]), set()).add(
+            rec["digest"])
+    stream: list[dict] = []
+    seen_keys: set = set()
+    for slot in SLOT_LABELS:
+        titles = current.get(slot) or {}
+        if not titles:
+            continue
+        channel = channel_of(slot)
+        for title, forms in titles.items():
+            key = (slot, title)
+            if key not in known:
+                continue          # unknown baseline: never invent a change
+            for digest, ts in forms:
+                marker = (key, digest)
+                if digest in known[key] or marker in seen_keys:
+                    continue
+                seen_keys.add(marker)
+                rec = {"ts": float(ts), "slot": slot,
+                       "title": str(title)[:MAX_TITLE], "op": "external",
+                       "id": memforget.source_id_from_digest(
+                           channel, digest, repo=repo),
+                       "digest": digest}
+                if _suppressed(snapshot, rec, channel):
+                    continue      # rule 3: this version is silenced
+                stream.append(rec)
+    truncated = False
+    if len(stream) > max_total:
+        stream = stream[len(stream) - max_total:]
+        truncated = True
+    out: dict = {}
+    for rec in stream:
+        key = (rec["slot"], rec["title"])
+        bucket = out.setdefault(key, [])
+        if len(bucket) >= per_entry:
+            truncated = True
+            continue
+        bucket.append(_public(rec))
+    return out, truncated
+
+
 def timeline(slot: str | None = None, title: str | None = None, *,
              repo: Path | None = None, state: Path | str | None = None
              ) -> dict:
@@ -555,19 +668,32 @@ def timeline(slot: str | None = None, title: str | None = None, *,
         raise TimelineError("unknown memory slot")
     snapshot = memforget.load_set(repo, state)   # fail-closed here
     records, dropped = load_records(repo, state)
-    visible = _visible_titles(repo, state, snapshot)
+    current = _visible_current(repo, state, snapshot)
+    visible = {name: set(titles) for name, titles in current.items()}
     grouped, truncated = history_for_view(snapshot, visible, records)
+    # Batch 4-3 gap 2: the current text a write point never recorded (a
+    # direct file edit) is reported alongside the recorded history.
+    external, ext_cut = external_for_view(snapshot, current, records,
+                                          repo=repo)
+    truncated = truncated or ext_cut
     entries = []
+    external_total = 0
     for (g_slot, g_title), payload in grouped.items():
         if slot is not None and g_slot != slot:
             continue
         if title is not None and g_title != title:
             continue
-        entries.append({"slot": g_slot, "title": g_title,
-                        "revisions": payload["revisions"],
-                        "records": payload["records"]})
+        entry = {"slot": g_slot, "title": g_title,
+                 "revisions": payload["revisions"],
+                 "records": payload["records"]}
+        ext = external.get((g_slot, g_title))
+        if ext:
+            entry["external"] = ext
+            external_total += len(ext)
+        entries.append(entry)
     return {"slot": slot or "", "title": title if title is not None else "",
             "entries": entries,
             "records_total": sum(len(e["records"]) for e in entries),
+            "external_total": external_total,
             "dropped": dropped, "truncated": truncated,
             "limits": LIMITS_NOTE}

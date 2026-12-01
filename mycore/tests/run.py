@@ -2756,10 +2756,10 @@ def test_service() -> None:
                                 transport=fake_m, chat=ok_chat,
                                 repo=menu_repo, now=nowf)
             svc_m.run(once=True)
-            check("menu: absent block -> the full 15-command menu published",
+            check("menu: absent block -> the full 16-command menu published",
                   len(fake_m.menus) == 1
                   and fake_m.menus[0][0] == "setMyCommands"
-                  and len(fake_m.menus[0][1]) == 15,
+                  and len(fake_m.menus[0][1]) == 16,
                   str(fake_m.menus)[:200])
             menu_entries = fake_m.menus[0][1] if fake_m.menus else []
             check("menu: every entry is {command, description} from menu.<cmd>",
@@ -14377,19 +14377,22 @@ def test_delta2() -> None:
     _branches = re.findall(r'(?m)^\s*if name == "([a-z_]+)"', _src)
     _en_pack = _i18n_lock.pack("en") or {}
     _zh_pack = _i18n_lock.pack("zh") or {}
+    # Group-guide lines (beginner car) carry no "/" prefix and are NOT
+    # commands, so only command lines join the tuple — the equality below
+    # stays exactly as strict as it was when the body was flat.
     _help_names = [ln.split()[0].lstrip("/")
                    for ln in (_en_pack.get("cmd.help.body") or "").split("\n")
-                   if ln.strip()]
-    check("menu lock: BOT_COMMANDS == /help body == dispatcher branches (15)",
+                   if ln.strip().startswith("/")]
+    check("menu lock: BOT_COMMANDS == /help body == dispatcher branches (16)",
           tuple(_help_names) == tuple(_svc_menu.BOT_COMMANDS)
           and set(_branches) == set(_svc_menu.BOT_COMMANDS)
-          and len(_svc_menu.BOT_COMMANDS) == 15,
+          and len(_svc_menu.BOT_COMMANDS) == 16,
           f"help={_help_names} branches={_branches}")
     check("menu lock: web.server validates against the SAME constant",
           ws.BOT_COMMANDS is _svc_menu.BOT_COMMANDS, str(ws.BOT_COMMANDS))
     _no_desc = [n for n in _svc_menu.BOT_COMMANDS
                 if "menu." + n not in _en_pack or "menu." + n not in _zh_pack]
-    check("menu lock: menu.<cmd> exists in both packs for all 15",
+    check("menu lock: menu.<cmd> exists in both packs for all 16",
           not _no_desc, str(_no_desc))
     _too_long = [n for n in _svc_menu.BOT_COMMANDS
                  if len(_en_pack.get("menu." + n, "")) > 120
@@ -22436,7 +22439,7 @@ def test_memforget() -> None:
             check("memforget: with nothing forgotten the memory view is "
                   "unchanged",
                   [e["title"] for s in view["slots"] for e in s["entries"]]
-                  == ["Facts", "Notes", "Profile"],
+                  == ["Facts", "Notes", "Profile", "2026-01-02 (learn)"],
                   str(view)[:160])
             check("memforget: the read paths create no ledger file",
                   not (Path(td) / "memforget").exists(),
@@ -23080,6 +23083,263 @@ def test_memorylog() -> None:
                 os.environ[k] = saved[k]
 
 
+def test_memorylog_write_gaps() -> None:
+    """Batch 4-3 write-surface gaps — the sync on the record, an
+    out-of-band edit detected at read time, the learned slot in the view.
+
+    Design authority: docs/design/memory_timeline_design.md.
+
+    Covered: `deploy/aidog_memory.py sync` records exactly the entries its
+    refresh changed (op=sync), a no-op refresh records nothing and an
+    unwritable timeline never fails a sync (fail-soft); a direct file edit
+    (the run_bash gap) surfaces as `external` while the text still matches
+    its record and while the entry was never recorded it does not; a
+    forgotten entry's external marker never appears; the detection writes
+    NOTHING (the log is byte-identical after a read) and an unverifiable
+    ledger withholds the whole view; the console memory view lists the
+    LEARNED slot with its provenance and drops it once forgotten."""
+    import contextlib
+    import io
+    import importlib.util as _ilu
+    from mycore import memorylog as ml
+    from mycore import memforget as mf
+    from mycore import memoryview as mv
+
+    keys = ("AIDOG_PROFILE", "AIDOG_PROFILES_DIR", "AIDOG_MC_STATE")
+    saved = {k: os.environ.get(k) for k in keys}
+
+    def _env(state=None, profile=None, profiles=None) -> None:
+        for k in keys:
+            os.environ.pop(k, None)
+        if state is not None:
+            os.environ["AIDOG_MC_STATE"] = str(state)
+        if profiles is not None:
+            os.environ["AIDOG_PROFILES_DIR"] = str(profiles)
+        if profile is not None:
+            os.environ["AIDOG_PROFILE"] = str(profile)
+
+    def _repo(root: Path, memory: str = "# Facts\n\nthe owner prefers local "
+                                         "tools\n\n# Notes\n\nsecond entry "
+                                         "about the console\n",
+              user: str = "# Profile\n\nwrites in Chinese\n",
+              learned: str = "") -> Path:
+        repo = Path(root) / "repo"
+        mem_dir = repo / "overlay" / "memory"
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        (mem_dir / "MEMORY_curated.md").write_text(memory, encoding="utf-8")
+        (mem_dir / "USER_curated.md").write_text(user, encoding="utf-8")
+        if learned:
+            (mem_dir / "EVOLUTION_learned.md").write_text(learned,
+                                                          encoding="utf-8")
+        return repo
+
+    def _entries(view: dict, label: str) -> list:
+        for slot in view.get("slots", []):
+            if slot.get("slot") == label:
+                return slot.get("entries", [])
+        return []
+
+    def _load_sync_module():
+        """deploy/aidog_memory.py loaded by path (it is a script, not a
+        package member)."""
+        spec = _ilu.spec_from_file_location("aidog_memory_gap",
+                                            REPO / "deploy" /
+                                            "aidog_memory.py")
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    try:
+        # --------------------------- 1. the deploy sync is on the record ---
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            profiles = root / "profiles"
+            mem_dir = profiles / "alpha" / "body" / "memory"
+            mem_dir.mkdir(parents=True)
+            state = root / "state"
+            state.mkdir()
+            mem_text = "# Facts\n\nthe owner prefers local tools\n"
+            usr_text = "# Profile\n\nwrites in Chinese\n"
+            (mem_dir / "MEMORY_curated.md").write_text(mem_text,
+                                                       encoding="utf-8")
+            (mem_dir / "USER_curated.md").write_text(usr_text,
+                                                     encoding="utf-8")
+            src = root / "src"
+            src.mkdir()
+            (src / "MEMORY.md").write_text("# MEMORY\n\n## Note\npi side\n",
+                                           encoding="utf-8")
+            home = root / "home"
+            _env(state=state, profiles=profiles, profile="alpha")
+            mod = _load_sync_module()
+            mod.SRC, mod.DST = src, home
+            mod.PERSONA = root / "no-such-persona"
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = mod.sync()
+            records = ml.load_records(state=state)[0]
+            check("memorygap: a sync records the entries its refresh changed",
+                  rc == 0 and len(records) == 2
+                  and all(r["op"] == "sync" for r in records)
+                  and {r["slot"] for r in records} == {"memory", "user"}
+                  and "sync ok" in out.getvalue(),
+                  str(records)[:200] + out.getvalue()[-160:])
+            check("memorygap: the sync record is readable as a revision",
+                  any(e["title"] == "Facts" and e["revisions"] == 1
+                      for e in ml.timeline(repo=REPO, state=state)["entries"]),
+                  str(ml.timeline(repo=REPO, state=state))[:200])
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc2 = mod.sync()
+            check("memorygap: a refresh that changed nothing records nothing",
+                  rc2 == 0 and len(ml.load_records(state=state)[0]) == 2,
+                  str(len(ml.load_records(state=state)[0])))
+            # fail-soft: an unwritable timeline must never fail a sync —
+            # and the failing log is asked to record a REAL change here
+            (mem_dir / "MEMORY_curated.md").write_text(
+                mem_text + "\n# Notes\n\nsecond entry\n", encoding="utf-8")
+            log_bytes = ml.timeline_path(state=state).read_bytes()
+            ml.timeline_path(state=state).unlink()
+            ml.timeline_path(state=state).mkdir(parents=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc3 = mod.sync()
+            check("memorygap: an unwritable timeline never fails the sync",
+                  rc3 == 0 and "sync ok" in out.getvalue(),
+                  out.getvalue()[-200:])
+            ml.timeline_path(state=state).rmdir()
+            ml.timeline_path(state=state).write_bytes(log_bytes)
+            # the sync records nothing a suppression already removed
+            mf.forget(mf.CHANNEL_CURATED_MEMORY, "the owner prefers local "
+                                                  "tools", state=state)
+            (mem_dir / "MEMORY_curated.md").write_text(
+                "# Facts\n\nthe owner prefers local tools and tea\n",
+                encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                mod.sync()
+            blob = json.dumps(ml.timeline(repo=REPO, state=state),
+                              ensure_ascii=False)
+            check("memorygap: a suppressed section never enters the sync "
+                  "record",
+                  "the owner prefers local" not in blob, blob[:200])
+
+        # ------------------ 2. an out-of-band edit, detected at read time --
+        with tempfile.TemporaryDirectory() as td:
+            _env(state=td)
+            repo = _repo(td)
+            mem_path = repo / "overlay" / "memory" / "MEMORY_curated.md"
+            original = mem_path.read_text(encoding="utf-8")
+            ml.record_slot_write("memory", "# Facts\n\nolder wording\n",
+                                 original, "restore", repo=repo, state=td)
+            view = mv.collect(repo)
+            facts = [e for e in _entries(view, "memory")
+                     if e["title"] == "Facts"][0]
+            check("memorygap: a text that matches its record is not external",
+                  "external" not in facts and facts["revisions"] == 1,
+                  str(facts)[:200])
+            # run_bash: the file is edited with no write point in sight
+            edited = original.replace(
+                "the owner prefers local tools",
+                "the owner prefers local tools and tea")
+            mem_path.write_text(edited, encoding="utf-8")
+            log_before = ml.timeline_path(state=td).read_bytes()
+            view = mv.collect(repo)
+            facts = [e for e in _entries(view, "memory")
+                     if e["title"] == "Facts"][0]
+            ext = facts.get("external") or []
+            check("memorygap: a direct file edit surfaces as external",
+                  facts["revisions"] == 1 and len(ext) == 1
+                  and ext[0]["op"] == "external"
+                  and ext[0]["digest"] == mf.digest_of(
+                      "the owner prefers local tools and tea")
+                  and set(ext[0]) == {"ts", "op", "id", "digest"},
+                  str(facts)[:240])
+            notes = [e for e in _entries(view, "memory")
+                     if e["title"] == "Notes"][0]
+            check("memorygap: an untouched entry carries no external marker",
+                  "external" not in notes, str(notes)[:160])
+            grouped = ml.timeline(repo=repo, state=td)["entries"]
+            check("memorygap: the standalone read face carries the marker "
+                  "too",
+                  any(e["title"] == "Facts" and e.get("external")
+                      for e in grouped), str(grouped)[:240])
+            # an entry the timeline never recorded has no baseline
+            mem_path.write_text(edited + "\n# Brand new\n\nwritten by bash\n",
+                                encoding="utf-8")
+            view = mv.collect(repo)
+            fresh = [e for e in _entries(view, "memory")
+                     if e["title"] == "Brand new"]
+            check("memorygap: an entry with no recorded version is not "
+                  "invented as external",
+                  len(fresh) == 1 and fresh[0]["revisions"] == 0
+                  and "external" not in fresh[0], str(fresh)[:200])
+            check("memorygap: the detection wrote nothing",
+                  ml.timeline_path(state=td).read_bytes() == log_before,
+                  "the timeline changed during a read")
+            # suppression outranks the detector: a forgotten entry's
+            # external marker never reaches the view
+            mf.forget_entry(mem_path, "Facts", repo=repo, state=td)
+            view = mv.collect(repo)
+            blob = json.dumps(view, ensure_ascii=False)
+            check("memorygap: a forgotten entry's external marker never "
+                  "appears",
+                  all(e["title"] != "Facts"
+                      for e in _entries(view, "memory"))
+                  and "and tea" not in blob, str(view)[:200])
+            # fail-closed: an unverifiable ledger withholds everything
+            led = Path(td) / "memforget" / "tombstones.jsonl"
+            led.parent.mkdir(parents=True, exist_ok=True)
+            if led.is_dir():
+                shutil.rmtree(led)
+            elif led.exists():
+                led.unlink()
+            led.mkdir()
+            mf.invalidate_cache()
+            held = mv.collect(repo)
+            check("memorygap: an unverifiable ledger withholds the marker "
+                  "as well",
+                  held.get("suppression") == "unavailable"
+                  and "external" not in json.dumps(held), str(held)[:160])
+            led.rmdir()
+            mf.invalidate_cache()
+
+        # -------------------------------- 3. the learned slot in the view ---
+        with tempfile.TemporaryDirectory() as td:
+            _env(state=td)
+            learned_text = ("# LEARNED MEMORY\n\n## 2026-01-02 (learn)\n\n"
+                            "- the deploy pipeline runs on fridays\n\n")
+            repo = _repo(td, learned=learned_text)
+            view = mv.collect(repo)
+            check("memorygap: the console memory view lists the learned slot",
+                  [s["slot"] for s in view["slots"]]
+                  == ["memory", "user", "learned"],
+                  str([s["slot"] for s in view["slots"]]))
+            learned = view["slots"][2]
+            entries = learned["entries"]
+            check("memorygap: the learned entries carry their provenance",
+                  learned["available"] is True and len(entries) == 1
+                  and entries[0]["title"] == "2026-01-02 (learn)"
+                  and entries[0]["channel"] == mf.CHANNEL_LEARNED
+                  and str(entries[0]["source_id"]).startswith("src_")
+                  and "fridays" in entries[0]["excerpt"],
+                  str(entries)[:240])
+            check("memorygap: the learned slot reports its history like "
+                  "every other slot",
+                  entries[0]["revisions"] == 0
+                  and "history" not in entries[0]
+                  and "external" not in entries[0], str(entries)[:200])
+            mf.forget_entry(repo / "overlay" / "memory" /
+                            "EVOLUTION_learned.md", "2026-01-02 (learn)",
+                            repo=repo, state=td)
+            view = mv.collect(repo)
+            check("memorygap: a forgotten learned entry leaves the view",
+                  all(e["title"] != "2026-01-02 (learn)"
+                      for e in _entries(view, "learned")), str(view)[:200])
+    finally:
+        for k in keys:
+            os.environ.pop(k, None)
+            if saved[k] is not None:
+                os.environ[k] = saved[k]
+
+
 def test_memory_forget_api() -> None:
     """The owner-facing forget control — the API half (stage 2).
 
@@ -23146,7 +23406,8 @@ def test_memory_forget_api() -> None:
                   "of every entry",
                   entries and all(e.get("channel") in
                                   (mf.CHANNEL_CURATED_MEMORY,
-                                   mf.CHANNEL_CURATED_USER) for e in entries),
+                                   mf.CHANNEL_CURATED_USER,
+                                   mf.CHANNEL_LEARNED) for e in entries),
                   str(entries)[:160])
             check("forget-api: the memory view carries the opaque source id "
                   "of every entry",
@@ -23303,7 +23564,7 @@ def test_memory_forget_api() -> None:
                   "the surfaces it touches",
                   code == 200 and payload.get("channel") == mf.CHANNEL_LEARNED
                   and payload.get("affects") == {"injection": True,
-                                                 "memory_view": False,
+                                                 "memory_view": True,
                                                  "profile_coverage": False},
                   str(payload)[:200])
             learned_preview = ws.collect_memory_forget_preview(
@@ -24981,6 +25242,502 @@ def test_queue_steering() -> None:
               and str(alpha) in str(queue(alpha).path))
 
 
+# ---------------------------- batch 4-2: the TG steering producer -----------
+def test_tg_steering_producer() -> None:
+    """Queueing steering — the TG producer (batch 4-2's Telegram leg).
+
+    The service is single-threaded (getUpdates -> handle_update ->
+    run_turn), so while a turn runs the typing-heartbeat thread's
+    NON-blocking getUpdates(timeout=0) probe is the only thing that sees
+    new updates. Nine contract points, all offline:
+
+      (1) an update arriving DURING a long turn is fetched by the probe,
+          queued under `tg:<session file>` and merged into the LIVE run
+          at its next iteration — one run_turn, one reply;
+      (2) update_id idempotency at three layers: the shared offset, the
+          journal's uid records, the queue's own uid key;
+      (3) offset batch-confirmation never loses an unhandled update: a
+          crash AFTER the ack drains from the journal, a crash BEFORE it
+          is skipped by uid and drained exactly once (never twice);
+      (4) routing: same-session plain text -> the queue (`tg:` key),
+          another chat / a command / media -> the inbound journal;
+      (5) suppression: refused at admission (journaled, never queued),
+          dropped at the merge while queued, an unreadable ledger fails
+          CLOSED — never treated as an empty set;
+      (6) the producer path only ever enqueues: no second run_turn, no
+          second handle_update, never two concurrent runs;
+      (7) the journal is bounded — over INBOUND_MAX the oldest entry is
+          dropped with an honest count (done records first);
+      (8) cross-profile isolation: two state roots never share a queue
+          or a journal;
+      (9) guards unchanged: a non-allowlisted sender is never queued and
+          is denied by the normal pipeline on the drain; --once keeps the
+          producer off (exactly one short poll, no probe, no journal).
+    """
+    import time as _t
+    from mycore import memforget as mf
+    from mycore import session as ss
+    from mycore import service as svc_mod
+    from mycore.service import ChatService, tg_turn_key
+    from mycore.steer import INBOUND_MAX, InboundJournal
+    from mycore.tg import POLL_BOT_ENV
+
+    OWNER = 111
+    CHAT = 123456789
+    KEY = tg_turn_key(f"{CHAT}.jsonl")     # "tg:123456789.jsonl"
+    saved_tok = os.environ.get(POLL_BOT_ENV)
+    old_interval = svc_mod.TYPING_INTERVAL_SEC
+    ok_chat = lambda messages=None, tools=None, **kw: fake_response(text="pong")  # noqa: E731
+    try:
+        os.environ[POLL_BOT_ENV] = "second-bot-TEST-token"
+        svc_mod.TYPING_INTERVAL_SEC = 0.05   # fast beats for the probe legs
+
+        class AckTg(FakeTgTransport):
+            """getUpdates with TELEGRAM'S ack semantics: a request that
+            carries an offset confirms every update below it and removes
+            it from the pending tail — the batch-confirmation rule, for
+            real. `stop_after` sets svc._stop once N polls have happened
+            so a run() loop exits deterministically."""
+
+            def __init__(self):
+                super().__init__()
+                self.tail: list = []
+                self.acked: list = []
+                self.gets = 0
+                self.stop_after = None
+                self.svc = None
+
+            def push(self, upd: dict) -> None:
+                self.tail.append(upd)
+
+            def __call__(self, url, payload, timeout):
+                if url.rsplit("/", 1)[-1] == "getUpdates":
+                    import urllib.parse as up
+                    self.gets += 1
+                    form = up.parse_qs(payload.decode("utf-8"))
+                    raw = form.get("offset", [None])[0]
+                    if raw is not None:
+                        off = int(raw)
+                        keep = []
+                        for u in self.tail:
+                            if u.get("update_id", -1) < off:
+                                self.acked.append(u["update_id"])
+                            else:
+                                keep.append(u)
+                        self.tail = keep
+                    if (self.stop_after is not None
+                            and self.gets >= self.stop_after
+                            and self.svc is not None):
+                        self.svc._stop = True
+                    return json.dumps({"ok": True, "result": list(self.tail)})
+                return super().__call__(url, payload, timeout)
+
+        # --------------------------- 1 + 6. a long turn, mid-run arrival --
+        with tempfile.TemporaryDirectory() as td:
+            fake = FakeTgTransport()
+            svc = ChatService(Path(td), frozenset({OWNER}), transport=fake,
+                              chat=ok_chat)
+            svc._steer_on = True            # run() would set this; direct
+            handles: list = []
+            orig_handle = svc.handle_update
+
+            def counting_handle(upd):
+                handles.append(upd)
+                return orig_handle(upd)
+
+            svc.handle_update = counting_handle
+            # the follow-up arrives WHILE the turn runs: only the beat
+            # thread's probe can see it
+            fake.updates = [mk_update(501, OWNER, CHAT, "add the second step")]
+            seen: list = []
+            calls = {"n": 0}
+
+            def long_chat(messages=None, tools=None, **kw):
+                calls["n"] += 1
+                seen.append([m.get("content") for m in messages])
+                if calls["n"] == 1:
+                    deadline = _t.time() + 3.0
+                    while _t.time() < deadline and not svc._steer_q.pending(KEY):
+                        _t.sleep(0.01)
+                    return fake_response(calls=[("read_file",
+                                                 {"path": "/no/such/probe"})])
+                return fake_response(text="done")
+
+            svc.chat = long_chat
+            # the invariant: never two concurrent run_turn calls
+            orig_rt = svc_mod.run_turn
+            conc = {"cur": 0, "max": 0}
+
+            def counting_rt(*a, **kw):
+                conc["cur"] += 1
+                conc["max"] = max(conc["max"], conc["cur"])
+                try:
+                    return orig_rt(*a, **kw)
+                finally:
+                    conc["cur"] -= 1
+
+            svc_mod.run_turn = counting_rt
+            try:
+                svc.handle_update(mk_update(500, OWNER, CHAT,
+                                            "do the long task"))
+            finally:
+                svc_mod.run_turn = orig_rt
+            log = svc.log.read_text()
+            check("tg-producer: a mid-run update is fetched by the probe, "
+                  "queued under the tg: key and merged into the LIVE run",
+                  len(seen) == 2
+                  and not any(isinstance(c, str) and "add the second step" in c
+                              for c in seen[0])
+                  and any(isinstance(c, str) and "add the second step" in c
+                          for c in seen[1])
+                  and "dest=steer" in log and "phase=merge" in log,
+                  str([len(s) for s in seen]))
+            sess_rows = (Path(td) / "sessions" / f"{CHAT}.jsonl").read_text(
+                encoding="utf-8")
+            check("tg-producer: ONE run_turn, ONE reply, the merged "
+                  "instruction persisted, the queue drained — the producer "
+                  "never handled the update itself",
+                  conc["max"] == 1 and len(handles) == 1
+                  and log.count("TURN_START") == 1
+                  and fake.sends == [(str(CHAT), "done")]
+                  and "add the second step" in sess_rows
+                  and svc._steer_q.pending(KEY) == [],
+                  f"conc={conc} handles={len(handles)} sends={fake.sends}")
+
+        # ------------------------------------------- 2. uid idempotency --
+        with tempfile.TemporaryDirectory() as td:
+            fake = FakeTgTransport([mk_update(601, OWNER, CHAT,
+                                              "same instruction")])
+            svc = ChatService(Path(td), frozenset({OWNER}), transport=fake,
+                              chat=ok_chat)
+            svc._steer_on = True
+            svc._turn_live = True
+            svc._steer_tick(CHAT)
+            svc._steer_tick(CHAT)          # the transport replays the batch
+            check("tg-producer: a replayed fetch never queues twice "
+                  "(shared-offset guard), one item, offset advanced",
+                  len(svc._steer_q.pending(KEY)) == 1
+                  and svc._offset == 602,
+                  str(svc._steer_q.pending(KEY)))
+            svc._offset = None              # a restart's in-memory state
+            svc._steer_tick(CHAT)
+            check("tg-producer: a redelivery after a restart is stopped by "
+                  "the journal's uid record",
+                  len(svc._steer_q.pending(KEY)) == 1
+                  and svc._inbound.contains(601),
+                  str(svc._steer_q.pending(KEY)))
+            svc._offset = None
+            svc._inbound.path.unlink()      # even with both guards gone
+            svc._steer_tick(CHAT)
+            check("tg-producer: the queue's own uid key is the third "
+                  "layer — dup, never a second item",
+                  len(svc._steer_q.pending(KEY)) == 1,
+                  str(svc._steer_q.pending(KEY)))
+
+        # --------------- 3. offset batch confirmation / crash replay (A) --
+        # A: recorded AND acked, crash before the drain -> the journal
+        # carries the update through the restart (no loss).
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            ack1 = AckTg()
+            svc1 = ChatService(state, frozenset({OWNER}), transport=ack1,
+                               chat=ok_chat)
+            svc1._steer_on = True
+            svc1._turn_live = True
+            ack1.push(mk_update(101, OWNER, 999888777, "deferred instruction"))
+            svc1._steer_tick(CHAT)          # journaled, offset -> 102
+            svc1._steer_tick(CHAT)          # passes the offset: ACKED
+            check("tg-producer: the offset advances only after the record "
+                  "is on disk, and the next probe confirms the batch",
+                  ack1.acked == [101] and svc1._offset == 102
+                  and [e["uid"] for e in svc1._inbound.pending()] == [101],
+                  f"acked={ack1.acked} offset={svc1._offset}")
+            # crash: a NEW service over the same state; Telegram has
+            # nothing left to redeliver — the drain must still handle it.
+            ack2 = AckTg()
+            svc2 = ChatService(state, frozenset({OWNER}), transport=ack2,
+                               chat=ok_chat)
+            ack2.svc = svc2
+            ack2.stop_after = 1
+            got: list = []
+            orig2 = svc2.handle_update
+
+            def counting2(upd):
+                got.append(upd.get("update_id"))
+                return orig2(upd)
+
+            svc2.handle_update = counting2
+            n = svc2.run()
+            check("tg-producer: an acked-but-undrained update survives the "
+                  "crash — drained exactly once from the journal",
+                  got == [101] and n == 1 and svc2._inbound.pending() == [],
+                  f"got={got} n={n}")
+
+        # --------------- 3. offset batch confirmation / crash replay (B) --
+        # B: recorded but NOT yet acked (crash before the confirming poll):
+        # the redelivered update is skipped by uid and drained once.
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            ack1 = AckTg()
+            svc1 = ChatService(state, frozenset({OWNER}), transport=ack1,
+                               chat=ok_chat)
+            svc1._steer_on = True
+            svc1._turn_live = True
+            ack1.push(mk_update(201, OWNER, 999888777, "unacked instruction"))
+            svc1._steer_tick(CHAT)          # recorded; NO confirming poll
+            ack2 = AckTg()
+            ack2.push(mk_update(201, OWNER, 999888777, "unacked instruction"))
+            svc2 = ChatService(state, frozenset({OWNER}), transport=ack2,
+                               chat=ok_chat)
+            ack2.svc = svc2
+            ack2.stop_after = 2
+            got = []
+            orig = svc2.handle_update
+
+            def counting(upd):
+                got.append(upd.get("update_id"))
+                return orig(upd)
+
+            svc2.handle_update = counting
+            n = svc2.run()
+            check("tg-producer: a crash BEFORE the ack redelivers the "
+                  "update — journal uid dedupe keeps it to ONE handle and "
+                  "the batch confirms it exactly once",
+                  got == [201] and n == 1 and ack2.acked == [201],
+                  f"got={got} n={n} acked={ack2.acked}")
+
+        # ------------- 3C. a probe must NEVER ack the in-flight update ----
+        # The main loop claims BEFORE it handles (pre-existing bookkeeping);
+        # a probe that confirmed that uid would make a mid-turn crash lose
+        # the message — no durable record, no redelivery. The probe passes
+        # the in-flight uid instead, so only the post-turn fetch acks it.
+        with tempfile.TemporaryDirectory() as td:
+            fake_i = AckTg()
+            fake_i.push(mk_update(401, OWNER, CHAT, "in flight"))
+            svc = ChatService(Path(td), frozenset({OWNER}), transport=fake_i,
+                              chat=ok_chat)
+            acked_probe: list = []
+
+            def wait_chat(messages=None, tools=None, **kw):
+                deadline = _t.time() + 3.0
+                while _t.time() < deadline and fake_i.gets < 2:
+                    _t.sleep(0.01)         # the probe (2nd poll) has fired
+                acked_probe.extend(fake_i.acked)
+                return fake_response(text="pong")
+
+            svc.chat = wait_chat
+            fake_i.svc = svc
+            fake_i.stop_after = 3          # main fetch, probe, post-turn fetch
+            got = []
+            orig = svc.handle_update
+
+            def counting_i(upd):
+                got.append(upd.get("update_id"))
+                return orig(upd)
+
+            svc.handle_update = counting_i
+            old_int = svc_mod.TYPING_INTERVAL_SEC
+            svc_mod.TYPING_INTERVAL_SEC = 0.5   # one probe, no stray tick
+            try:
+                n = svc.run()
+            finally:
+                svc_mod.TYPING_INTERVAL_SEC = old_int
+            check("tg-producer: a probe NEVER confirms the update the main "
+                  "loop is still handling (a mid-turn crash must still "
+                  "redeliver it) — only the post-turn fetch acks it",
+                  acked_probe == [] and got == [401] and n == 1
+                  and fake_i.acked == [401],
+                  f"probe_acked={acked_probe} got={got} "
+                  f"acked={fake_i.acked} gets={fake_i.gets}")
+
+        # ------------------------------------------------- 4. routing ----
+        with tempfile.TemporaryDirectory() as td:
+            fake = FakeTgTransport()
+            svc = ChatService(Path(td), frozenset({OWNER}), transport=fake,
+                              chat=ok_chat)
+            svc._steer_on = True
+            svc._turn_live = True
+            voice = {"update_id": 704,
+                     "message": {"message_id": 2,
+                                 "from": {"id": OWNER, "is_bot": False,
+                                          "first_name": "x"},
+                                 "chat": {"id": CHAT, "type": "private"},
+                                 "date": 0,
+                                 "voice": {"duration": 1, "file_id": "v",
+                                           "file_unique_id": "vu"}}}
+            fake.updates = [mk_update(701, OWNER, CHAT, "steer this"),
+                            mk_update(702, OWNER, 999888777, "other chat"),
+                            mk_update(703, OWNER, CHAT, "/status"),
+                            voice]
+            svc._steer_tick(CHAT)
+            log = svc.log.read_text()
+            pend = svc._inbound.pending()
+            check("tg-producer: same-session plain text goes to the tg: "
+                  "queue, every other update to the inbound journal "
+                  "(full payload, arrival order)",
+                  [i["text"] for i in svc._steer_q.pending(KEY)]
+                  == ["steer this"]
+                  and [e["uid"] for e in pend] == [702, 703, 704]
+                  and [e["update"]["update_id"] for e in pend]
+                  == [702, 703, 704],
+                  f"queue={svc._steer_q.pending(KEY)} "
+                  f"journal={[e['uid'] for e in pend]}")
+            check("tg-producer: the offset confirms the whole consumed "
+                  "batch; log kinds are honest and content-free",
+                  svc._offset == 705 and log.count("dest=steer") == 1
+                  and log.count("dest=wait") == 3
+                  and "kind=command" in log and "kind=media" in log
+                  and "steer this" not in log and "other chat" not in log,
+                  f"offset={svc._offset}")
+
+        # -------------------------------------- 5. suppression (D31) -----
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sessions").mkdir(parents=True, exist_ok=True)
+            fake = FakeTgTransport()
+            svc = ChatService(root, frozenset({OWNER}), transport=fake,
+                              chat=ok_chat)
+            svc._steer_on = True
+            svc._turn_live = True
+            secret = "the suppressed steering probe must never be queued"
+            mf.forget(mf.CHANNEL_SESSION,
+                      ss.message_identity({"role": "user", "content": secret}),
+                      state=root)
+            mf.invalidate_cache()
+            fake.updates = [mk_update(801, OWNER, CHAT, secret)]
+            svc._steer_tick(CHAT)
+            check("tg-producer: a suppressed source is REFUSED at "
+                  "admission — journaled for the normal pipeline, never "
+                  "queued",
+                  svc._steer_q.pending(KEY) == []
+                  and [e["uid"] for e in svc._inbound.pending()] == [801]
+                  and "code=suppressed" in svc.log.read_text(),
+                  svc.log.read_text()[-200:])
+            # forgotten WHILE it waited: dropped at the merge on the TG key
+            later = "forgotten while it waited in the tg queue"
+            svc._steer_q.enqueue(KEY, later)
+            mf.forget(mf.CHANNEL_SESSION,
+                      ss.message_identity({"role": "user", "content": later}),
+                      state=root)
+            mf.invalidate_cache()
+            decided = svc._steer_q.take(KEY)
+            check("tg-producer: forgotten while queued -> dropped at the "
+                  "merge on the tg: key (4-2's rule holds on this path)",
+                  len(decided) == 1 and decided[0].get("dropped") is True
+                  and svc._steer_q.pending(KEY) == [])
+            # an unreadable ledger fails CLOSED on admission
+            mf.ledger_dir(state=root).mkdir(parents=True, exist_ok=True)
+            mf.ledger_path(state=root).write_bytes(b"{broken}\n")
+            mf.invalidate_cache()
+            fake.updates = [mk_update(802, OWNER, CHAT, "another instruction")]
+            svc._steer_tick(CHAT)
+            check("tg-producer: an unreadable ledger fails CLOSED — the "
+                  "update is refused (and journaled), never queued as if "
+                  "nothing were forgotten",
+                  svc._steer_q.pending(KEY) == []
+                  and [e["uid"] for e in svc._inbound.pending()] == [801, 802]
+                  and "code=ledger_unavailable" in svc.log.read_text(),
+                  svc.log.read_text()[-200:])
+            mf.ledger_path(state=root).unlink()
+            mf.invalidate_cache()
+
+        # ---------------------------------------- 7. journal is bounded --
+        with tempfile.TemporaryDirectory() as td:
+            j = InboundJournal(Path(td) / "steer_inbound.json")
+            for i in range(40):
+                j.record(1000 + i, "steer")
+            for i in range(15):
+                j.record(2000 + i, "wait", update={"update_id": 2000 + i})
+            check("tg-producer: the journal is bounded at INBOUND_MAX — "
+                  "the oldest DONE records evict first, every pending "
+                  "update survives, the drop is counted",
+                  len(j._read()) == INBOUND_MAX and j.dropped == 5
+                  and len(j.pending()) == 15
+                  and not j.contains(1000) and j.contains(1039)
+                  and j.contains(2014),
+                  f"len={len(j._read())} dropped={j.dropped}")
+            j2 = InboundJournal(Path(td) / "only_pending.json")
+            for i in range(INBOUND_MAX + 3):
+                j2.record(3000 + i, "wait", update={"update_id": 3000 + i})
+            check("tg-producer: with ONLY pending entries the oldest "
+                  "pending is dropped — honestly counted, never silent",
+                  len(j2._read()) == INBOUND_MAX and j2.dropped == 3
+                  and not j2.contains(3000) and j2.contains(3003),
+                  f"dropped={j2.dropped}")
+
+        # ---------------------------------- 8. cross-profile isolation ----
+        with tempfile.TemporaryDirectory() as ta, \
+                tempfile.TemporaryDirectory() as tb:
+            fake_a = FakeTgTransport([mk_update(901, OWNER, CHAT,
+                                                "alpha only")])
+            a = ChatService(Path(ta), frozenset({OWNER}), transport=fake_a,
+                            chat=ok_chat)
+            a._steer_on = True
+            a._turn_live = True
+            a._steer_tick(CHAT)
+            b = ChatService(Path(tb), frozenset({OWNER}),
+                            transport=FakeTgTransport(), chat=ok_chat)
+            check("tg-producer: one queue and one journal per profile "
+                  "state root — a probe never crosses profiles",
+                  a._steer_q.path != b._steer_q.path
+                  and a._inbound.path != b._inbound.path
+                  and len(a._steer_q.pending(KEY)) == 1
+                  and b._steer_q.pending(KEY) == []
+                  and not b._inbound.path.exists()
+                  and str(a._steer_q.path).startswith(str(ta)),
+                  f"a={a._steer_q.path} b={b._steer_q.path}")
+
+        # ---------------------------------------- 9. guards stay in force -
+        with tempfile.TemporaryDirectory() as td:
+            fake = FakeTgTransport([mk_update(951, 999, CHAT,
+                                              "stranger text")])
+            svc = ChatService(Path(td), frozenset({OWNER}), transport=fake,
+                              chat=ok_chat)
+            svc._steer_on = True
+            svc._turn_live = True
+            svc._steer_tick(CHAT)
+            check("tg-producer: a non-allowlisted sender is never queued "
+                  "(fail-closed) — it rides the journal to the normal "
+                  "deny path",
+                  svc._steer_q.pending(KEY) == []
+                  and [e["uid"] for e in svc._inbound.pending()] == [951])
+            for entry in svc._drain_inbound():
+                svc.handle_update(entry["update"])
+                svc._inbound.mark_done(entry["uid"])
+            slog = svc.log.read_text()
+            check("tg-producer: on the drain the stranger is DENIED "
+                  "exactly as the pipeline always did — no reply, honest "
+                  "log, no message text",
+                  fake.sends == [] and "DENY" in slog
+                  and "stranger text" not in slog,
+                  slog[-200:])
+
+        # --once: the producer must stay OFF (one update, one short poll)
+        with tempfile.TemporaryDirectory() as td:
+            fake = FakeTgTransport([mk_update(961, OWNER, CHAT, "first"),
+                                    mk_update(962, OWNER, CHAT, "second")])
+
+            def slow_chat(messages=None, tools=None, **kw):
+                _t.sleep(0.25)              # long enough for ~5 beat probes
+                return fake_response(text="pong")
+
+            svc = ChatService(Path(td), frozenset({OWNER}), transport=fake,
+                              chat=slow_chat)
+            n = svc.run(once=True)
+            check("tg-producer: --once keeps the producer off — exactly "
+                  "one short poll, one handle, no probe, no journal",
+                  n == 1 and fake.polls == 1 and svc._steer_on is False
+                  and not svc._inbound.path.exists(),
+                  f"n={n} polls={fake.polls} on={svc._steer_on}")
+    finally:
+        svc_mod.TYPING_INTERVAL_SEC = old_interval
+        if saved_tok is None:
+            os.environ.pop(POLL_BOT_ENV, None)
+        else:
+            os.environ[POLL_BOT_ENV] = saved_tok
+        mf.invalidate_cache()
+
+
 # ------------------------------------- batch 4 item 4: the perf trio ------
 def _seed_transcript(path: Path, triples: int) -> None:
     """A realistic console transcript written through the REAL Session
@@ -25411,6 +26168,99 @@ def test_warm_body_layer() -> None:
         mf.invalidate_cache()
 
 
+def test_beginner_onboarding() -> None:
+    """Beginner usability car (N1/N2/N3) — the path a completely
+    non-technical user walks: the Telegram Start button, the regrouped
+    /help body and the plain-language console nav tooltips. Offline: a
+    ChatService with a null transport, static file reads, no network."""
+    from lib import i18n as _i18n_b
+    from mycore.service import BOT_COMMANDS as _BC
+    from mycore.service import ChatService as _Svc
+    from mycore.tg import POLL_BOT_ENV as _POLL
+
+    en = _i18n_b.pack("en") or {}
+    zh = _i18n_b.pack("zh") or {}
+
+    # ------------------------------------------------- N1: /start answers --
+    check("beginner: /start leads the published command list",
+          bool(_BC) and _BC[0] == "start", str(_BC))
+    for _pk, _lang in ((en, "en"), (zh, "zh")):
+        check(f"beginner: {_lang} pack carries the welcome strings",
+              all(k in _pk for k in ("cmd.start.title", "cmd.start.body",
+                                     "menu.start")), "locale drift")
+        _body = _pk.get("cmd.start.body", "")
+        check(f"beginner: {_lang} welcome points at /help at the end",
+              "/help" in _body, _body[-80:])
+        check(f"beginner: {_lang} welcome says NO commands are needed",
+              ("command" in _body.lower() and "type" in _body.lower())
+              or "命令" in _body, _body[:80])  # i18n-allow — the zh welcome wording
+        check(f"beginner: {_lang} welcome offers >=3 try-me examples",
+              _body.count("·") >= 3, str(_body.count("·")))
+    _saved_poll = os.environ.get(_POLL)
+    os.environ[_POLL] = "second-bot-TEST-token"
+    try:
+        _root = Path(tempfile.mkdtemp(prefix="beginner-cmd-"))
+        (_root / "web").mkdir()
+        (_root / "web" / "settings.json").write_text("{}", encoding="utf-8")
+        (_root / "sessions").mkdir()
+        _svc = _Svc(_root, frozenset({111}), transport=None,
+                    chat=lambda *a, **k: None, repo=_root)
+        _out = _svc._command(111, "/start")
+        # THE mutation assertion: before N1 this exact call answered
+        # cmd.unknown ("unknown command — send /help for the list").
+        check("beginner: /start answers the welcome, never cmd.unknown",
+              isinstance(_out, str)
+              and _out == (en.get("cmd.start.title", "") + "\n"
+                           + en.get("cmd.start.body", ""))
+              and "unknown command" not in _out, str(_out)[:160])
+    finally:
+        if _saved_poll is None:
+            os.environ.pop(_POLL, None)
+        else:
+            os.environ[_POLL] = _saved_poll
+
+    # -------------------------------------- N2: /help grouped for beginners -
+    for _pk, _lang in ((en, "en"), (zh, "zh")):
+        _body = _pk.get("cmd.help.body", "")
+        _lines = [ln for ln in _body.split("\n") if ln.strip()]
+        _cmds = [ln.split()[0].lstrip("/") for ln in _lines
+                 if ln.strip().startswith("/")]
+        _guides = [ln for ln in _lines if not ln.strip().startswith("/")]
+        check(f"beginner: {_lang} /help lists every command, in menu order",
+              tuple(_cmds) == tuple(_BC), str(_cmds))
+        check(f"beginner: {_lang} /help carries plain-language group guides",
+              len(_guides) >= 5, str(_guides))
+        check(f"beginner: {_lang} command lines keep '<cmd> — desc' shape",
+              all(" — " in ln for ln in _lines
+                  if ln.strip().startswith("/")), "separator missing")
+        check(f"beginner: {_lang} /help keeps only the short syntax",
+              "del <id>" not in _body and "confirm <" not in _body,
+              "long grammar still in the body")
+    _docs = (REPO / "docs" / "commands.md").read_text(encoding="utf-8")
+    check("beginner: the full command grammar stays in docs/commands.md",
+          "catchup <id> on|off" in _docs and "/rewind [n]" in _docs,
+          "docs/commands.md lost the grammar")
+
+    # -------------------------------------- N3: plain-language nav tooltips -
+    _html = (REPO / "web" / "static" / "index.html").read_text(
+        encoding="utf-8")
+    _navs = [(m.group(1), m.group(0)) for m in re.finditer(
+        r'<button class="nav-item[^"]*"[^>]*?data-view="([a-z]+)"[^>]*?>',
+        _html, re.S)]
+    check("beginner: every console nav item is in the shell",
+          len(_navs) == 11 and len({v for v, _ in _navs}) == 11,
+          str([v for v, _ in _navs]))
+    _no_tip = [v for v, _tag in _navs
+               if 'title="' not in _tag
+               or f'data-i18n-t="view.{v}.sub"' not in _tag]
+    check("beginner: every nav item carries its view.<name>.sub tooltip",
+          not _no_tip, str(_no_tip))
+    _no_key = [v for v, _ in _navs
+               if f"view.{v}.sub" not in en or f"view.{v}.sub" not in zh]
+    check("beginner: every nav tooltip key exists in both packs",
+          not _no_key, str(_no_key))
+
+
 def main() -> int:
     # Car A (P8): per-suite accounting — every suite reports its own
     # pass/fail delta so a regression names its suite, not just a total.
@@ -25512,15 +26362,18 @@ def main() -> int:
         test_unavailable_forget_ledger,
         test_memforget,
         test_memorylog,
+        test_memorylog_write_gaps,
         test_memory_forget_api,
         test_profiling_forget,
         test_session_forget,
         test_session_forget_read_paths,
         test_cross_session_recall,
         test_queue_steering,
+        test_tg_steering_producer,
         test_history_paging,
         test_append_no_reread,
         test_warm_body_layer,
+        test_beginner_onboarding,
     ]
     rows = []
     for fn in suites:

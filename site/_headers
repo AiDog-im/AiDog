@@ -1,0 +1,8 @@
+# Response headers for the static site (Cloudflare Pages `_headers`).
+# Added2026-12-01 after a third-party teardown observed the missing pair;
+# CSP is deliberately absent — the page runs inline script, and a CSP that
+# cannot be verified end-to-end is theatre, not a control.
+/*
+  X-Frame-Options: DENY
+  Strict-Transport-Security: max-age=31536000
+  X-Permitted-Cross-Domain-Policies: none

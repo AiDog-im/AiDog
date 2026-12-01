@@ -37,6 +37,14 @@ Profile isolation: the curated slots are read through the ACTIVE PROFILE
 (lib/profile_paths.py), the same seam the console and mycore/profiling.py
 use, so a named profile syncs ITS OWN curated memory and never the
 repository's. See curated_slots() for the one narrow fallback.
+
+Memory timeline (batch 4-3 gap 1): a snapshot refresh REWRITES the
+curated layer of the product home, and that is a revision the owner most
+wants to see. After every successful refresh sync() records the entries
+whose stored form changed in the side-band timeline
+(mycore/memorylog.py, op="sync") — fail-soft: a timeline that cannot be
+written never fails or changes a sync, and a deploy tree with no kernel
+records nothing.
 """
 from __future__ import annotations
 
@@ -234,6 +242,35 @@ def memforget_module():
         return None
 
 
+def memorylog_module():
+    """The memory revision timeline (mycore.memorylog), or None.
+
+    Lazy and fail-soft like memforget_module(): a copied deploy/ tree may
+    have no kernel at all, and a timeline failure must never fail a sync.
+    None means "no timeline available here" — the sync then records
+    nothing (the same honest degradation as a missing ledger)."""
+    root = str(REPO)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from mycore import memorylog  # noqa: PLC0415 — sibling kernel package
+        return memorylog
+    except Exception:  # noqa: BLE001 — the kernel may be absent or broken
+        pass
+    try:
+        import importlib.util  # noqa: PLC0415
+        path = REPO / "mycore" / "memorylog.py"
+        spec = importlib.util.spec_from_file_location("aidog_memorylog", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        return module
+    except Exception:  # noqa: BLE001 — no timeline, no crash
+        return None
+
+
 def store_channel(path, module=None):
     """The admission channel of the store a memory file belongs to."""
     mf = module if module is not None else memforget_module()
@@ -327,6 +364,60 @@ def _missing_slot(path) -> int:
     return 0
 
 
+# ------------------------------------------------------- the memory timeline --
+# Batch 4-3 gap 1: the refresh is a write surface. The two files it
+# rewrites ARE the curated layer of the product home, so they are recorded
+# under the same slot labels the memory view, the forget control and the
+# timeline use. Everything here is fail-soft: the timeline is side-band and
+# a log failure must never fail or change a sync.
+
+
+def _snapshot_targets() -> tuple:
+    """((slot label, product-home file), …) of the curated layer sync
+    rewrites. Read at call time so a test seam that moves the home is
+    honoured."""
+    return (("memory", DST / "MEMORY.md"), ("user", DST / "USER.md"))
+
+
+def _prior_snapshot(path) -> str | None:
+    """What the product home held for this slot BEFORE the refresh.
+
+    An empty string means the file does not exist yet (a fresh home:
+    every landed entry is a first sighting). None means the prior state
+    is UNREADABLE, in which case nothing is recorded rather than
+    inventing a revision — the same rule the console restore follows."""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError):
+        return None
+
+
+def _record_snapshot(previous: dict) -> int:
+    """Record the entries this refresh changed (op="sync").
+
+    Fail-soft by contract: mycore.memorylog never raises and never fails
+    the write that asked for it; a missing kernel, an unwritable log or a
+    contended lock all simply record nothing. Returns how many records
+    landed (0 in every one of those cases)."""
+    ml = memorylog_module()
+    if ml is None:
+        return 0
+    written = 0
+    for label, target in _snapshot_targets():
+        before = previous.get(label)
+        if before is None:
+            continue                 # prior state unknown: record nothing
+        try:
+            after = target.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        written += int(ml.record_slot_write(label, before, after, "sync",
+                                            repo=REPO))
+    return written
+
+
 def sync() -> int:
     if not str(SRC) or not (SRC / "MEMORY.md").is_file():
         print("memory source not configured — create deploy/memory_sources.local "
@@ -358,6 +449,12 @@ def sync() -> int:
     # tombstone ledger before it is written, so a suppressed source cannot
     # come back through a sync. The external source home keeps its original
     # bytes — it is the owner's own copy, and it is never edited here.
+    #
+    # Batch 4-3 gap 1: capture what the curated layer held BEFORE the
+    # refresh, so the timeline can record exactly what changed (fail-soft:
+    # an unreadable prior state simply records nothing).
+    previous = {label: _prior_snapshot(target)
+                for label, target in _snapshot_targets()}
     dropped = 0
     dropped += copy_store(SRC / "MEMORY.md", DST / "ARCHIVE" / "MEMORY_full.md",
                           tombstones)
@@ -381,6 +478,11 @@ def sync() -> int:
         f"- Refresh: python3 {REPO}/deploy/aidog_memory.py sync\n"
         f"- Synced (UTC): {datetime.now(timezone.utc).isoformat(timespec='seconds')}\n"
     )
+    # Batch 4-3 gap 1: the refresh is now on the record. Fail-soft — this
+    # line (and the exit code) never depends on the timeline.
+    recorded = _record_snapshot(previous)
+    if recorded:
+        print(f"timeline: {recorded} entr(ies) recorded (op=sync)")
     print(f"curated slots: {slot_source}")
     print(f"suppression: {dropped} entr(ies) suppressed by the tombstone "
           "ledger (nothing deleted)")

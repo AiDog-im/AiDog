@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>404 — page not found · I'm AiDog</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #fcfcfa; color: #001633;
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
+    }
+    .card { max-width: 34rem; text-align: center; }
+    .drop { width: 44px; height: 44px; margin: 0 auto 20px; display: block; }
+    .code {
+      font-size: 3.5rem; font-weight: 700; letter-spacing: -0.03em;
+      color: #2892ff; line-height: 1; margin: 0 0 8px;
+    }
+    h1 { font-size: 1.35rem; margin: 0 0 10px; font-weight: 650; }
+    p { margin: 0 0 6px; color: #4a5a6b; font-size: 0.97rem; }
+    .links { margin-top: 26px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+    .links a {
+      color: #fff; background: #2892ff; text-decoration: none;
+      padding: 9px 17px; border-radius: 999px; font-size: 0.92rem; font-weight: 550;
+    }
+    .links a.ghost { background: transparent; color: #2892ff; border: 1px solid #a5b7ca; }
+    .links a:hover { background: #001633; }
+    .links a.ghost:hover { background: #eef5ff; color: #001633; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; color: #001633; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <svg class="drop" viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M16 3C16 3 6 14.2 6 20.2A10 10 0 0 0 26 20.2C26 14.2 16 3 16 3Z" fill="#2892ff"/>
+      <path d="M12.4 20.4a3.6 3.6 0 0 0 3.6 3.6" stroke="#70e4fd" stroke-width="2" stroke-linecap="round" fill="none"/>
+    </svg>
+    <p class="code">404</p>
+    <h1>That page does not exist</h1>
+    <p>This is a real 404, not a copy of the homepage — an unknown path stays unknown.</p>
+    <p>Nothing was found at the address you requested.</p>
+    <div class="links">
+      <a href="/">Back to the homepage</a>
+      <a class="ghost" href="/docs">Docs</a>
+      <a class="ghost" href="/llms.txt">llms.txt</a>
+    </div>
+    <p style="margin-top:22px;font-size:.86rem">Looking for the machine-readable surface?
+      <code>/robots.txt</code> · <code>/sitemap.xml</code> · <code>/openapi.json</code></p>
+  </main>
+</body>
+</html>

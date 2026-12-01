@@ -63,7 +63,12 @@ MEMORY = {
              {"title": "Facts", "excerpt": "the owner prefers local tools",
               "truncated": False, "chars": 29,
               "channel": "curated:memory",
-              "source_id": "src_aaaabbbbccccdddd1111222233334444"},
+              "source_id": "src_aaaabbbbccccdddd1111222233334444",
+              # batch 4-3 gap 2: a version the product never recorded (a
+              # direct file edit) — the UI must render its own block.
+              "external": [{"ts": 1795794244.0, "op": "external",
+                            "id": "src_dddeeeeffff000011112222333344",
+                            "digest": "0123456789abcdef0123456789abcdef"}]},
              {"title": "Notes", "excerpt": "second entry about the console",
               "truncated": False, "chars": 30,
               "channel": "curated:memory",
@@ -167,7 +172,8 @@ class Api:
                 "revision": "a" * 64,
                 "entries": 1,
                 "affects": {"injection": True,
-                            "memory_view": slot in ("memory", "user"),
+                            "memory_view": slot in ("memory", "user",
+                                                    "learned"),
                             "profile_coverage": slot in ("memory", "user")},
                 "limits": LIMITS}
 
@@ -251,10 +257,14 @@ def open_browse(page):
 
 
 def first_forget(page, title: str):
-    """The FORGET button of one entry (the entry is expanded first)."""
+    """The FORGET button of one entry (the entry is expanded first).
+
+    The summary selector is scoped to the DIRECT child: an entry that
+    carries a history or out-of-band block nests another details/summary
+    pair inside its body."""
     entry = page.locator(".mem-entry").filter(has_text=title).first
     if entry.get_attribute("open") is None:
-        entry.locator("summary").click()
+        entry.locator(":scope > summary").click()
     return entry.locator(".mem-forget-btn")
 
 
@@ -291,6 +301,18 @@ def main() -> int:
               .locator(".mem-entry-prov").inner_text(),
               page.locator(".mem-entry").nth(2)
               .locator(".mem-entry-prov").inner_text())
+
+        # batch 4-3 gap 2: the out-of-band marker has its own block
+        entries.first.locator(":scope > summary").click()
+        ext = page.locator(".mem-entry-ext")
+        if ext.count():
+            ext.first.locator(":scope > summary").click()
+        ext_text = ext.first.inner_text() if ext.count() else ""
+        check("A6b an out-of-band edit renders its own block",
+              ext.count() == 1
+              and packs["en"]["memory.history.external"] in ext_text
+              and "0123456789ab" in ext_text, ext_text)
+        entries.first.locator(":scope > summary").click()
 
         button = first_forget(page, "Facts")
         button.click()
@@ -469,8 +491,8 @@ def main() -> int:
         expect(page.locator("#memForgetPreview")).to_contain_text(
             packs["en"]["memory.forget.entriesOne"])
         check("I2 the learned slot's preview says which surfaces it touches",
-              page.locator(".mem-pv-flag.is-on").count() == 1
-              and page.locator(".mem-pv-flag.is-off").count() == 2,
+              page.locator(".mem-pv-flag.is-on").count() == 2
+              and page.locator(".mem-pv-flag.is-off").count() == 1,
               str(page.locator(".mem-pv-item").count()))
         page.click("#memForgetCancel")
         check("I3 no page error (learned)", not errors, str(errors[:2]))

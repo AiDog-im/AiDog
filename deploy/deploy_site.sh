@@ -410,6 +410,101 @@ else
   fail=1
 fi
 
+# --- the narrative numbers must equal the measured ones in EVERY copy and
+# every locale. The2026-12-01 teardown found "57" in the fact strip and
+# "40 modules, ~24k LOC" in the architecture band of the SAME page: the probe
+# above only reads the first fact-strip match, so a second copy of a number
+# could drift without any gate noticing. Scan every copy explicitly, and fail
+# on a missing copy too — a deleted number is a failed claim, not a pass. ---
+_measured_modules="$(find mycore -maxdepth 1 -name '*.py' ! -name '__init__.py' | wc -l)"
+_measured_docs="$(find docs/features -maxdepth 1 -name '*.md' | wc -l)"
+narrative_bad=0
+narrative_check() { # $1=file $2=regex $3=expected $4=label
+  _vals="$(grep -oE "$2" "$1" 2>/dev/null | grep -oE '[0-9][0-9.]*' || true)"
+  if [ -z "$_vals" ]; then
+    echo "DEPLOY_SITE: VERIFY FAIL narrative '$4' absent from $1" >&2
+    narrative_bad=1
+    return
+  fi
+  for _v in $_vals; do
+    if [ "$_v" != "$3" ]; then
+      echo "DEPLOY_SITE: VERIFY FAIL $1 $4 is '$_v' but the tree measures '$3'" >&2
+      narrative_bad=1
+    fi
+  done
+}
+narrative_check site/index.html   '[0-9]+ modules'     "$_measured_modules" 'arch modules'
+narrative_check site/i18n/en.json '[0-9]+ modules'     "$_measured_modules" 'arch modules'
+narrative_check site/index.html   'docs, [0-9]+ of them' "$_measured_docs"   'capability docs'
+narrative_check site/i18n/en.json 'docs, [0-9]+ of them' "$_measured_docs"   'capability docs'
+narrative_check site/index.html   '~[0-9.]+k LOC'      "$_measured_loc"     'arch LOC'
+narrative_check site/i18n/en.json '~[0-9.]+k LOC'      "$_measured_loc"     'arch LOC'
+# The zh pack is keyed, not label-matched: a shell regex would have to spell
+# the Chinese label inside this script, and this tree keeps CJK out of source.
+# Read the value by JSON key and take its leading number instead — that also
+# survives a rewording of the sentence as long as the claim stays first.
+if python3 - "$_measured_modules" "$_measured_docs" <<'PY'
+import json
+import re
+import sys
+
+mods, docs = sys.argv[1], sys.argv[2]
+bad = []
+
+
+def leading_number(text):
+    m = re.search(r"[0-9][0-9.]*", text or "")
+    return m.group(0) if m else None
+
+
+try:
+    pack = json.load(open("site/i18n/zh.json", encoding="utf-8"))
+except Exception as exc:  # an unreadable pack must not read as a pass
+    print("DEPLOY_SITE: VERIFY FAIL site/i18n/zh.json unreadable: %s" % exc,
+          file=sys.stderr)
+    sys.exit(1)
+
+for key, want, label in (("arch.kB", mods, "arch modules"),
+                         ("caps.sub", docs, "capability docs")):
+    got = leading_number(pack.get(key, ""))
+    if got is None:
+        print("DEPLOY_SITE: VERIFY FAIL site/i18n/zh.json %s: "
+              "no number in %s" % (label, key), file=sys.stderr)
+        bad.append(key)
+    elif got.rstrip(".") != want:
+        print("DEPLOY_SITE: VERIFY FAIL site/i18n/zh.json %s is '%s' "
+              "but the tree measures '%s'" % (label, got, want),
+              file=sys.stderr)
+        bad.append(key)
+
+sys.exit(1 if bad else 0)
+PY
+then
+  echo "DEPLOY_SITE: VERIFY OK zh narrative numbers match the tree (modules=$_measured_modules docs=$_measured_docs)"
+else
+  fail=1
+fi
+if [ "$narrative_bad" -eq 0 ]; then
+  echo "DEPLOY_SITE: VERIFY OK narrative numbers match the tree in en+zh (modules=$_measured_modules docs=$_measured_docs loc≈${_measured_loc}k)"
+else
+  fail=1
+fi
+
+# --- the locale-key fact is a count, not prose: it changes every time a
+# string is added, and it drifted 1981 -> 1987 with no gate watching it.
+# It counts the CONSOLE packs (overlay/locales), which is what the strip's
+# "en + zh each" has always meant; site/i18n is the website's own, smaller
+# pack and is gated separately by the parity probe above. ---
+site_keys_fact="$(grep -o '<b>[0-9][0-9]*</b> <span data-i18n="facts.i18n"' \
+  site/index.html | grep -o '[0-9][0-9]*' | head -n1)"
+measured_keys="$(python3 -c "import json;print(len(json.load(open('overlay/locales/en.json', encoding='utf-8'))))")"
+if [ -n "$site_keys_fact" ] && [ "$site_keys_fact" = "$measured_keys" ]; then
+  echo "DEPLOY_SITE: VERIFY OK site locale-key fact matches the pack (${measured_keys})"
+else
+  echo "DEPLOY_SITE: VERIFY FAIL site locale-key fact is '$site_keys_fact' but the pack holds '$measured_keys'" >&2
+  fail=1
+fi
+
 # --- AI-readable surface: llms.txt / robots.txt / sitemap / manifest / icons
 llms_code=$(pget https://aidog.im/llms.txt "$verify_dir/llms.txt")
 if [ "$llms_code" = "200" ] && head -n 1 "$verify_dir/llms.txt" | grep -qx "# I'm AiDog"; then
@@ -434,7 +529,7 @@ if grep -q "## Product" "$verify_dir/llms.txt" \
    && grep -q "nine venues" "$verify_dir/llms.txt" \
    && grep -q "prepare → human console approval → execute" "$verify_dir/llms.txt" \
    && grep -q "ACTIVATION card" "$verify_dir/llms.txt" \
-   && grep -q "3184/3184" "$verify_dir/llms.txt" \
+   && grep -q "3243/3243" "$verify_dir/llms.txt" \
    && grep -q "aidog.im/#capabilities" "$verify_dir/llms.txt"; then
   echo "DEPLOY_SITE: VERIFY OK /llms.txt facts (capabilities, web3 gate, activation, gates)"
 else
@@ -510,6 +605,18 @@ if [ "$code" = "200" ] && python3 -c 'import json,sys; sys.exit(json.load(open(s
   echo "DEPLOY_SITE: VERIFY OK /api/health (ledger and visits readable)"
 else
   echo "DEPLOY_SITE: VERIFY FAIL /api/health (http $code or unavailable)" >&2
+  fail=1
+fi
+
+# A top-level 404.html is what switches OFF Cloudflare Pages' SPA fallback:
+# without one, Pages assumes an SPA and every unknown path answers 200 + the
+# homepage — the soft-404 a 2026-12-01 teardown called out. The file's
+# existence proves nothing about routing, so assert the LIVE status code.
+nf_code=$(pget https://aidog.im/no-such-page-aidog-probe "$verify_dir/nf.html")
+if [ "$nf_code" = "404" ]; then
+  echo "DEPLOY_SITE: VERIFY OK unknown path answers 404 (SPA fallback off, custom 404.html live)"
+else
+  echo "DEPLOY_SITE: VERIFY FAIL unknown path answered '$nf_code' (want 404) — 404.html is not taking effect" >&2
   fail=1
 fi
 

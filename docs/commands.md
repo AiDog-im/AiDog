@@ -12,6 +12,15 @@ bot itself.
 
 ## Telegram commands
 
+### `/start`
+
+- **Purpose:** the beginner welcome — one line saying what the companion is
+  (a personal AI running on your own machine), the reminder that plain
+  messages are enough (no commands to memorize), three try-me examples and
+  a pointer to `/help`. Telegram's **Start** button sends exactly this
+  command, so it must never answer "unknown command".
+- **Example:** `/start`
+
 ### `/help`
 
 - **Purpose:** list every command with one-line descriptions.

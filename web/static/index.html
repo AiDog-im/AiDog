@@ -88,7 +88,7 @@
     <nav class="nav" aria-label="Console views">
 
       <div class="nav-group" data-i18n="nav.group.work">Work</div>
-      <button class="nav-item is-active" type="button" data-view="overview" aria-current="page">
+      <button class="nav-item is-active" type="button" data-view="overview" title="Services, usage and channel at a glance" data-i18n-t="view.overview.sub" aria-current="page">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.2"/>
@@ -98,7 +98,7 @@
         <span class="nav-label" data-i18n="view.overview.title">Overview</span>
         <span class="nav-drop" aria-hidden="true"></span>
       </button>
-      <button class="nav-item" type="button" data-view="chat">
+      <button class="nav-item" type="button" data-view="chat" title="One streamed turn over the console session" data-i18n-t="view.chat.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <path d="M13.5 9.4a2 2 0 0 1-2 2H7.3L3.6 14V4.4a2 2 0 0 1 2-2h5.9a2 2 0 0 1 2 2z"/>
@@ -106,7 +106,7 @@
         <span class="nav-label" data-i18n="view.chat.title">Chat</span>
         <span class="nav-drop" aria-hidden="true"></span>
       </button>
-      <button class="nav-item" type="button" data-view="skills">
+      <button class="nav-item" type="button" data-view="skills" title="Official catalog above, mounted skills below — install, switch, route" data-i18n-t="view.skills.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <path d="M8 1.9 9.7 6.3 14.1 8 9.7 9.7 8 14.1 6.3 9.7 1.9 8 6.3 6.3z"/></svg></span>
@@ -118,7 +118,7 @@
            six-stage acquisition surface. It reads only our own /api/pipeline
            and every send is the owner's own click — the model holds no tool
            for this pipeline at all. -->
-      <button class="nav-item" type="button" data-view="pipeline">
+      <button class="nav-item" type="button" data-view="pipeline" title="Source, qualify, draft, approve, send, track — every send waits for your click" data-i18n-t="view.pipeline.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="3.4" cy="8" r="1.7"/>
@@ -129,14 +129,14 @@
       </button>
 
       <div class="nav-group" data-i18n="nav.group.browse">Browse</div>
-      <button class="nav-item" type="button" data-view="stream">
+      <button class="nav-item" type="button" data-view="stream" title="Live event log from every service" data-i18n-t="view.stream.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2 4.4h9M2 8h12M2 11.6h7"/></svg></span>
         <span class="nav-label" data-i18n="view.stream.title">Stream</span>
         <span class="nav-drop" aria-hidden="true"></span>
       </button>
-      <button class="nav-item" type="button" data-view="sniff">
+      <button class="nav-item" type="button" data-view="sniff" title="Smell out signals from health, home, vehicle and the web" data-i18n-t="view.sniff.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="4.6" cy="11.4" r="2"/>
@@ -145,7 +145,7 @@
         <span class="nav-label" data-i18n="view.sniff.title">Sniff</span>
         <span class="nav-drop" aria-hidden="true"></span>
       </button>
-      <button class="nav-item" type="button" data-view="exchange">
+      <button class="nav-item" type="button" data-view="exchange" title="Finance, home and vehicle: keyless quotes, approval gates and probes" data-i18n-t="view.exchange.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4.6 1.9v12.2M11.4 1.9v12.2"/>
@@ -157,7 +157,7 @@
       <!-- community panel (delta4): reads the product repo's GitHub Discussions
            through GET /api/discussions — anonymous, cached, honest when the
            repo is still private. -->
-      <button class="nav-item" type="button" data-view="community">
+      <button class="nav-item" type="button" data-view="community" title="Product discussions on GitHub" data-i18n-t="view.community.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="6.1" cy="5.5" r="2.2"/>
@@ -169,7 +169,7 @@
       </button>
 
       <div class="nav-group" data-i18n="nav.group.system">System</div>
-      <button class="nav-item" type="button" data-view="evolution">
+      <button class="nav-item" type="button" data-view="evolution" title="Learn, reflect, review the loop" data-i18n-t="view.evolution.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <path d="M13.3 6.7A5.5 5.5 0 0 0 3.6 6.1"/>
@@ -181,7 +181,7 @@
       <!-- discoverability car: the Help view — commands, CLI and docs in one
            honest place (owner report 2026-11-09: the console had no help
            face). Static content, no fetch. -->
-      <button class="nav-item" type="button" data-view="help">
+      <button class="nav-item" type="button" data-view="help" title="Commands, CLI and documentation" data-i18n-t="view.help.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="8" cy="8" r="5.9"/>
@@ -190,7 +190,7 @@
         <span class="nav-label" data-i18n="view.help.title">Help</span>
         <span class="nav-drop" aria-hidden="true"></span>
       </button>
-      <button class="nav-item" type="button" data-view="settings">
+      <button class="nav-item" type="button" data-view="settings" title="Console, usage, model and access" data-i18n-t="view.settings.sub">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2.6 4.6h10.8M2.6 11.4h10.8"/>
@@ -216,11 +216,33 @@
          stays visible above every view — settings, memory and the chat
          session all land in the ACTIVE profile, and the owner must see it
          before a write, not after. Text is filled from /api/status
-         (statusData.profile) and re-painted on every status refresh. -->
-    <div class="write-banner" id="writeBanner" role="status">
-      <span class="wb-tag" data-i18n="wb.tag">WRITE TARGET</span>
-      <span class="wb-text" id="wbText"
-            data-i18n="wb.body">profile default — settings, memory, chat session and approvals are written here</span>
+         (statusData.profile) and re-painted on every status refresh.
+         Follow-up (2026-12-01): a newcomer could read "profile default" and
+         have nowhere to go with it, so the strip is now a disclosure — the
+         tag line is a button, the panel explains a profile in one sentence,
+         lists what GET /api/profiles reports, and the single action jumps to
+         the profile card that already lives in Settings. role=status moved
+         onto #wbText: an interactive control must not sit inside a live
+         region that re-announces on every status tick. -->
+    <div class="write-banner" id="writeBanner">
+      <button class="wb-toggle" id="wbToggle" type="button"
+              aria-expanded="false" aria-controls="wbPanel"
+              data-i18n-t="wb.hint"
+              title="What is a profile? Open the write-target details">
+        <span class="wb-tag" data-i18n="wb.tag">WRITE TARGET</span>
+        <span class="wb-text" id="wbText" role="status"
+              data-i18n="wb.body">profile default — settings, memory, chat session and approvals are written here</span>
+        <span class="wb-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="wb-panel" id="wbPanel" hidden>
+        <p class="wb-lead" id="wbLead"></p>
+        <div class="wb-list" id="wbList"></div>
+        <div class="wb-actions">
+          <button class="btn primary" id="wbManage" type="button"
+                  data-i18n="wb.manage">Manage profiles</button>
+          <span class="wb-note" data-i18n="wb.note">Profiles are separate folders on this machine — nothing is shared between them.</span>
+        </div>
+      </div>
     </div>
     <!-- OVERVIEW: service cards + usage + memory + channel + advisory -->
     <section class="view is-active" id="view-overview" data-view="overview">
@@ -258,6 +280,28 @@
           <span class="save-state" id="ctlMsg" role="status"></span>
           <button class="btn" id="ovTechBtn" type="button" aria-expanded="false"
                   data-i18n="ov.techShow">TECHNICAL DETAILS</button>
+        </div>
+      </div>
+      <!-- Novice pass 2 (owner directive 2026-12-01): the FIRST thing a
+           newcomer sees must answer WHAT this is and offer ONE next step.
+           Measured before this car: a fresh Overview opened on raw state
+           ("usage source unavailable", "VOICE LOCKED", "0/5 online") while
+           the journey card sat at top=1693px — no sentence said what the
+           product was. Dismissed per browser via localStorage
+           (`aidog_nb_seen`); the CTA marks the visit too, so nobody is
+           welcomed twice. Local state only — never telemetry — and the
+           buttons stay OUT of any role=status live region. -->
+      <div class="nb-welcome" id="nbWelcome" hidden>
+        <div class="nb-body">
+          <p class="nb-title" data-i18n="nb.title">Welcome</p>
+          <p class="nb-lead" data-i18n="nb.lead">This is I'm AiDog — your own AI companion. It runs on this machine and answers to you alone.</p>
+          <p class="nb-hint stat-note" data-i18n="nb.hint">No commands to memorise: just type like you would to a friend. Help is always one click away in the sidebar.</p>
+        </div>
+        <div class="nb-actions">
+          <button class="btn" type="button" id="nbGo" data-nb-go
+                  data-i18n="nb.go">START CHATTING</button>
+          <button class="btn nb-x" type="button" id="nbDismiss"
+                  data-i18n="nb.dismiss">dismiss this welcome</button>
         </div>
       </div>
       <!-- Round C (P4): ONE technical home. The sentence above is the human
@@ -1469,6 +1513,27 @@
           <p class="view-sub" data-i18n="view.help.sub">Commands, CLI and documentation</p>
         </div>
       </div>
+      <!-- Novice pass 2 item 3 (2026-12-01): Help is where a LOST user
+           lands, so it must answer "how do I start" before it lists
+           mechanisms. Measured before this car: Help opened straight onto
+           "Telegram commands". The next step below REUSES the journey's own
+           JRN_NEXT text (refreshHelpStart reads the same jrnData) — one
+           data source, so Overview and Help can never drift apart — and the
+           sections underneath stay exactly where they were, now framed as
+           reference. The next-step span holds ONLY the sentence, so its
+           text can be compared verbatim with #jrnNext. -->
+      <section class="card" id="helpStart">
+        <h2 data-i18n="help.start.title">Start here</h2>
+        <div class="stat-note" id="helpStartLead" data-i18n="help.start.lead">New here? This is the shortest path.</div>
+        <div class="ctl-row" style="align-items:flex-start;margin-top:8px;">
+          <span class="stat-note" id="helpStartNext" style="flex:1;min-width:0;margin:0;"></span>
+          <button class="btn" type="button" id="helpStartGo" hidden>GO</button>
+        </div>
+        <div class="ctl-row" style="margin-top:8px;">
+          <button class="btn" type="button" id="helpStartChat" data-i18n="help.start.chat">OPEN CHAT</button>
+        </div>
+        <div class="stat-note" id="helpStartRef" style="margin-top:8px;" data-i18n="help.start.ref">Reference below — commands, CLI and documents, for when you actually need them.</div>
+      </section>
       <section class="card">
         <h2 data-i18n="help.tg.title">Telegram commands</h2>
         <div class="stat-note" data-i18n="help.tg.hint">Send any of these to the bot. The same list is published as the bot's command menu (Settings → Telegram menu).</div>
@@ -1547,15 +1612,17 @@
               <span class="set-chip-n"></span>
             </button>
           </div>
-          <!-- Round C (P3): two-tier settings. Advanced = today's view
-               (DEFAULT, byte-for-byte — owner ruling) and Guided shows the six
-               cards most people touch, hiding the group chips (they would
-               filter a six-card set into nonsense). Choice persists per
-               browser; Access and Backup stay visible in both tiers. -->
+          <!-- Round C (P3): two-tier settings. GUIDED is the shipped
+               DEFAULT (novice-usability directive, 2026-12-01): a first-time
+               visitor sees the six cards most people touch, never the
+               25-card wall; the group chips fold away in Guided (they would
+               filter a six-card set into nonsense). The choice persists per
+               browser, so anyone who picks ADVANCED keeps it, and Access and
+               Backup stay visible in both tiers. -->
           <div class="set-tier" role="group" aria-label="settings tier">
-            <button class="set-tier-btn" type="button" data-tier="guided"
+            <button class="set-tier-btn is-active" type="button" data-tier="guided"
                     data-i18n="set.tierGuided">GUIDED</button>
-            <button class="set-tier-btn is-active" type="button" data-tier="advanced"
+            <button class="set-tier-btn" type="button" data-tier="advanced"
                     data-i18n="set.tierAdvanced">ADVANCED</button>
           </div>
           <input type="search" id="setSearch" class="set-search" autocomplete="off"
@@ -2060,6 +2127,7 @@
 
           <div class="card" data-setgroup="model">
             <h2 data-i18n="sec.media">Media</h2>
+            <div class="stat-note" data-i18n="media.hint">voice and picture settings — how the dog hears you, answers out loud, and draws. The defaults work; change nothing here until you actually need to.</div>
             <div class="ctl-row">
               <label data-i18n="ctl.sttModel">Speech-to-text model</label>
               <select id="sttModel">
