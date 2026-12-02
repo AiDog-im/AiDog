@@ -81,6 +81,10 @@ Rules (no silent fallback, ever):
 - No sub-agent → user direct delivery (results always route through the
   parent's reply).
 - No persistent sub-agent sessions; every `delegate` call starts fresh.
+  A run cut off by a service restart is instead RECORDED and resolved to an
+  honest `interrupted` state at the next start, with its brief reference
+  recoverable for an explicit re-delegate — see
+  [durable_subagents.md](durable_subagents.md).
 
 ## Fleet observability (Need-B P0, implemented in the development tree)
 

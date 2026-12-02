@@ -8,6 +8,10 @@
 <link rel="icon" type="image/png" href="assets/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<!-- iOS Add-to-Home-Screen standalone flag: aligns the home-screen launch
+     with the manifest's "display": "standalone" (iOS < 16.4 reads the Apple
+     meta instead of the manifest). -->
+<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#2892ff">
 <link rel="canonical" href="https://aidog.im/">
 <meta property="og:type" content="website">
@@ -66,7 +70,7 @@
     <p class="hero-sub reveal" data-i18n="hero.sub">Not a platform. Not an assistant farm. One companion grown for one person — a constitution for a personality, curated memory for a life, a self-developed core that answers to you alone.</p>
     <div class="hero-badges reveal">
       <span class="badge badge-free"><span class="pulse-dot" aria-hidden="true"></span><span data-i18n="hero.badgeFree">PERMANENTLY FREE — forever, no exceptions</span></span>
-      <span class="badge badge-core" data-i18n="hero.badgeCore">Self-developed core · 57 modules · 3243/3243 tests</span>
+      <span class="badge badge-core" data-i18n="hero.badgeCore">Self-developed core · 58 modules · 3299/3299 tests</span>
       <span class="badge badge-local" data-i18n="hero.badgeLocal">Runs on your machine · loopback by default</span>
     </div>
     <div class="hero-cta reveal">
@@ -92,9 +96,9 @@
   </div>
   <div class="fact-strip" aria-label="verified facts">
     <div class="fact-strip-track" id="factTrack">
-      <span class="fact"><b>3243/3243</b> <span data-i18n="facts.core">core tests</span></span>
-      <span class="fact"><b>57</b> <span data-i18n="facts.modules">self-developed modules</span></span>
-      <span class="fact"><b>631/631</b> <span data-i18n="facts.smoke">console smoke</span></span>
+      <span class="fact"><b>3299/3299</b> <span data-i18n="facts.core">core tests</span></span>
+      <span class="fact"><b>58</b> <span data-i18n="facts.modules">self-developed modules</span></span>
+      <span class="fact"><b>632/632</b> <span data-i18n="facts.smoke">console smoke</span></span>
       <span class="fact"><b>37/37</b> <span data-i18n="facts.router">skill router</span></span>
       <span class="fact"><b>58/58</b> <span data-i18n="facts.memory">memory suite</span></span>
       <span class="fact"><b>0F/0W</b> <span data-i18n="facts.doctor">doctor check</span></span>
@@ -102,10 +106,10 @@
       <span class="fact"><b>130/130</b> <span data-i18n="facts.setup">setup wizard</span></span>
       <span class="fact"><b>63/63</b> <span data-i18n="facts.profiles">profile isolation</span></span>
       <span class="fact"><b>23/23</b> <span data-i18n="facts.desktop">desktop shell</span></span>
-      <span class="fact"><b>30</b> <span data-i18n="facts.tools">registered tools</span></span>
-      <span class="fact"><a href="docs.html"><b>47</b> <span data-i18n="facts.docs">capability docs</span></a></span>
-      <span class="fact"><b>≈36.4k</b> <span data-i18n="facts.loc">lines of core code</span></span>
-      <span class="fact"><b>2000</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
+      <span class="fact"><b>31</b> <span data-i18n="facts.tools">registered tools</span></span>
+      <span class="fact"><a href="docs.html"><b>50</b> <span data-i18n="facts.docs">capability docs</span></a></span>
+      <span class="fact"><b>≈37.2k</b> <span data-i18n="facts.loc">lines of core code</span></span>
+      <span class="fact"><b>2004</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
     </div>
   </div>
 </section>
@@ -337,7 +341,7 @@
   <div class="section-head reveal in">
     <span class="section-index">04</span>
     <h2 data-i18n="caps.title">Capabilities</h2>
-    <p class="section-sub" data-i18n="caps.sub">What the product actually does, card by card — every line comes from the release gates and the capability docs, 47 of them in the repository today, nothing invented.</p>
+    <p class="section-sub" data-i18n="caps.sub">What the product actually does, card by card — every line comes from the release gates and the capability docs, 50 of them in the repository today, nothing invented.</p>
   </div>
 
   <div class="feature-grid reveal in">
@@ -766,7 +770,7 @@
   <div class="arch-flow reveal">
     <div class="arch-band">
       <div class="arch-tag"><span class="arch-drop" aria-hidden="true"></span><h4 data-i18n="arch.kT">Kernel</h4></div>
-      <p data-i18n="arch.kB">The self-developed core runs today — 57 modules, ~36.4k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.</p>
+      <p data-i18n="arch.kB">The self-developed core runs today — 58 modules, ~37.2k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.</p>
     </div>
     <div class="arch-arrow" aria-hidden="true">▾</div>
     <div class="arch-band">

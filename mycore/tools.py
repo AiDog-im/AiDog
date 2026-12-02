@@ -80,7 +80,10 @@ RESULT_CAPS: dict[str, int] = {
     "browser_screenshot": 4000, "browser_close": 4000,
     # car C: the settings tool answers short lists/confirmations (the plan
     # store is bounded); a full `get` rides the default cap + compression
-    "settings": 6000}
+    "settings": 6000,
+    # G5: the research report is one dense Markdown document (self-bounded
+    # to 9500 chars in mycore/research.py; this cap is the backstop)
+    "deep_research": 10000}
 # Same-session dedupe: a result at least this long must be byte-identical to be
 # suppressed (content-addressed, so an edited file / a changed quote never
 # collides). The store keeps only (seq, chars, tool) per hash — bounded memory.
@@ -124,6 +127,12 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset({
     # car C (agent foundation): propose console settings on the owner's
     # behalf — writes stay impossible from the tool (owner-approved plans)
     "settings",
+    # G5/P4 car: bounded multi-round research behind the SAME search switch.
+    # Always registered; the gate (`mycore.search.enabled`, ships OFF)
+    # resolves at CALL time and answers an honest ERROR line — backup_run's
+    # "no registration gate" contract, so the tools_off catalog stays
+    # declarative and an off switch is never a silently absent capability.
+    "deep_research",
     # file transfer car (0.5.90): stage a file for delivery on the current
     # chat turn. Registered ONLY where a delivery surface exists
     # (build_registry deliver_files=True — the service): capability-honest
@@ -1313,6 +1322,20 @@ def _settings_get(keys: list | None) -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
+def _deep_research(question, rounds=3, queries=None, seeds=None) -> str:
+    """The `deep_research` tool body (G5/P4): bounded multi-round research
+    behind the ONE search switch. Local import keeps tools import-light; a
+    disabled switch or a bad settings block surfaces as an honest ERROR
+    line from research.ResearchError — no network call happens either way
+    before the gate (research module contracts + test_research)."""
+    from . import research  # local import: tools stays import-light
+    try:
+        return research.run_tool(question, rounds=rounds, queries=queries,
+                                 seeds=seeds)
+    except research.ResearchError as e:
+        raise ToolError(str(e)) from None
+
+
 def _settings_tool(action: str, keys=None, patch=None, id=None) -> str:
     """The `settings` tool handler (car C, agent foundation).
 
@@ -1818,6 +1841,38 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                 "required": ["action"]},
                lambda action, keys=None, patch=None, id=None:
                    _settings_tool(action, keys, patch, id))
+    # G5/P4 (gap G5): bounded multi-round research. ALWAYS registered —
+    # the gate (settings mycore.search.enabled, ships OFF) resolves at CALL
+    # time as an honest ERROR line, never a silently absent capability
+    # (backup_run contract). The report is verbatim excerpts + citations;
+    # research.py owns every bound and the zero-network-when-off promise.
+    r.register("deep_research",
+               "Bounded multi-round web research: keyless RSS search + GET "
+               "page reads under hard budgets (rounds/pages/bytes/"
+               "wall-clock, zero model tokens), returning a Markdown report "
+               "where every finding is a VERBATIM excerpt with its source "
+               "URL and access date and everything unfetched or failed is "
+               "listed as not-checked. Requires settings "
+               "mycore.search.enabled (ships OFF) — refuses honestly with "
+               "NO network call otherwise. GET-only, no credentials, no "
+               "paid API, no JS rendering. Optional: rounds (1..4), "
+               "queries (follow-ups), seeds (direct URLs to fetch).",
+               {"type": "object", "properties": {
+                   "question": {"type": "string",
+                                "description": "The research question "
+                                               "(1..500 chars)."},
+                   "rounds": {"type": "integer", "minimum": 1,
+                              "maximum": 4},
+                   "queries": {"type": "array", "items": _STR,
+                               "maxItems": 3,
+                               "description": "Follow-up queries for later "
+                                              "rounds (<=120 chars each)."},
+                   "seeds": {"type": "array", "items": _STR, "maxItems": 4,
+                             "description": "Direct http(s) URLs to fetch "
+                                            "without searching."}},
+                "required": ["question"]},
+               lambda question, rounds=3, queries=None, seeds=None:
+                   _deep_research(question, rounds, queries, seeds))
     # --- car 4b: browser automation (capability-honest, like MCP fail-soft) ---
     # The six browser_* tools register ONLY when a browser binary is
     # discoverable (fast probe — discovery never launches anything). No

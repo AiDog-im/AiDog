@@ -207,6 +207,7 @@ PROFILING_CHECK_SEC = 300.0            # owner-profiling leg cadence (local only
 PROSEARCH_CHECK_SEC = 1800.0           # outer-web search leg cadence (the one egress)
 MISSION_TICK_SEC = 5.0                 # mission leg cadence (design 3.2: ~5s)
 MISSION_CATCHUP_SEC = 600.0            # leg absence worth one honest CATCHUP line
+AUTO_UPDATE_CHECK_SEC = 600.0          # G2 auto-apply leg throttle (seconds)
 TYPING_INTERVAL_SEC = 4.0               # TG typing heartbeat (5s Telegram TTL)
 TYPING_FAIL_MAX = 5                     # consecutive failed beats before the beat gives up (owner 2026-11-13)
 CHANNEL_POLL_SEC = 30                   # channel inbound leg cadence (seconds)
@@ -722,6 +723,7 @@ class ChatService:
         self._prosearch_check = 0.0     # last outer-web search leg evaluation
         self._pipe_check = 0.0          # last acquisition-pipeline pass (clock)
         self._ledger_check = 0.0        # last daily usage-report evaluation (D2)
+        self._auto_update_check = 0.0    # last auto-apply leg evaluation (G2)
         self._hold_state: dict[str, str] = {}   # car 7: gate log dedupe (leg -> code)
         self._tw: _Typewriter | None = None      # backlog: THIS turn's TG preview
         # (single poll loop — one turn at a time; every deliver path consumes
@@ -956,6 +958,7 @@ class ChatService:
                 self._maybe_pipeline()         # acquisition pipeline leg (no-op when off)
                 self._maybe_ledger()           # D2 ledger leg (no-op when off/already sent)
                 self._maybe_release_check(once=once)  # car G: daily release notice (skipped in --once tooling)
+                self._maybe_auto_update(once=once)  # G2: daily auto-apply (off by default, skipped in --once)
                 self._maybe_poll_channels()    # channel leg (throttled, fail-soft)
                 if once and not updates:
                     break                          # nothing pending: exit 0
@@ -2154,6 +2157,45 @@ class ChatService:
                            installed=installed_now)
         except Exception:  # noqa: BLE001 — a notice must never break a reply
             return ""
+
+    def _maybe_auto_update(self, *, once: bool = False) -> None:
+        """G2 scheduled auto-apply: at most ONE `aidog_update.py apply` per
+        UTC day, and only when mycore.update.auto_apply is explicitly true
+        (fail-closed: absent/garbage/off = never — the shipped default is
+        OFF). Throttled like the ledger leg, holds with the car-7 pause
+        switch, marks the day BEFORE running (a crash mid-apply waits for
+        tomorrow, never retries in a loop), and every outcome is one log
+        line — a failure never raises into the turn."""
+        if once:
+            return
+        nowt = self._now()
+        if nowt - self._auto_update_check < AUTO_UPDATE_CHECK_SEC:
+            return
+        self._auto_update_check = nowt
+        try:
+            mc = self._settings_doc().get("mycore")
+            upd = mc.get("update") if isinstance(mc, dict) else None
+            if not (isinstance(upd, dict) and upd.get("auto_apply") is True):
+                return                      # default OFF: fail-closed no-op
+            ok, code, ctx = self._gate(turns=False)
+            self._leash_hold("autoupdate", "" if ok else code, ctx)
+            if not ok:
+                return
+            path = self.state / "auto_update.json"
+            try:
+                st = json.loads(path.read_text(encoding="utf-8")) or {}
+            except (OSError, ValueError):
+                st = {}
+            day = time.strftime("%Y-%m-%d", time.gmtime(nowt))
+            if st.get("day") == day:
+                return
+            st["day"] = day
+            path.write_text(json.dumps(st), encoding="utf-8")   # mark first
+            mod = _load_update_mod(self.repo)
+            rc = mod.apply()
+            self.log.write("AUTOUPDATE", f"rc={rc}")
+        except Exception as e:  # noqa: BLE001 — an apply failure never kills the loop
+            self.log.write("AUTOUPDATE_ERR", f"err={type(e).__name__}")
 
     def _cron_command(self, chat_id: int | str, arg: str) -> str:
         """`/cron` (list) · `/cron add [kind] <spec> :: <text>` ·
@@ -3819,6 +3861,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mycore.service: pidfile already held by {who} — refusing to "
               "start (single instance only)", file=sys.stderr)
         return 2
+
+    # G3 (durable subagents): honest restart behaviour. Every run that was
+    # still in flight when the previous process ended is resolved to a
+    # truthful `interrupted` record — never left claiming to be running,
+    # never reported as completed, never silently dropped — and the service
+    # log surfaces what was cut off so the owner can re-delegate it
+    # deliberately (`mycore.fleet.interrupted_runs`). AFTER the pidfile
+    # gate on purpose: only the single instance may reconcile, so a live
+    # sibling process's runs are never mis-resolved. Reconciliation never
+    # blocks startup (fail-soft, one honest log line).
+    try:
+        cut_off = fleet_mod.resolve_interrupted()
+    except Exception as e:  # noqa: BLE001 — startup must not die on a ledger
+        cut_off = []
+        ServiceLog(state / LOG_NAME).write("FLEET_INTERRUPT_ERR",
+                                          f"err={type(e).__name__}")
+    if cut_off:
+        ServiceLog(state / LOG_NAME).write(
+            "FLEET_INTERRUPTED", f"n={len(cut_off)}",
+            "runs=" + ",".join(
+                f"{r.get('fleet')}.{r.get('clone')}:{r.get('task_digest')}"
+                for r in cut_off[:8]))
 
     svc: ChatService | None = None
     try:

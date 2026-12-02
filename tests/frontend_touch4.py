@@ -25,7 +25,14 @@ What this proves, with the cached Chromium and NO product process:
   5. keyboard reachability (the trigger is Tab-reachable, Enter opens it),
      the shared confirm dialog is a spring bottom sheet below 760px with a
      drag-to-dismiss grip, the bilingual packs carry every new key, and the
-     whole run finishes with zero page errors.
+     whole run finishes with zero page errors;
+  6. the mobile first paint (car G1, 2026-12-02): the installability head
+     (viewport meta, manifest link + its standalone/icons shape, theme
+     colour, apple-touch-icon, apple-mobile-web-app-capable) is present,
+     and a FRESH Overview — the first-visit welcome banner still up — does
+     not scroll sideways at 390px or 320px in either pack. Measured before
+     this leg existed: the en banner overflowed to 430px at a 390px
+     viewport; the zh copy happened to fit.
 
 The API calls are STUBBED here: nothing in the repository, the sessions or
 the production state dir is read or written.
@@ -68,6 +75,26 @@ STATUS_DEFAULT = dict(STATUS_STUDIO, profile="")
 SETTINGS = {"refresh_sec": 30, "sound": False, "voice_volume": 80,
             "alert_preview": "off", "language": "en",
             "mycore": {"models": ["local-alpha", "local-beta"]}}
+
+# G4 (prompt-cache lifecycle): the self-metered panel's cache accounting in
+# the two honest states /api/usage/self can answer. UNREPORTED is what a
+# gateway that sends no cache counts produces (null fields, never 0); the
+# REPORTED face carries the provider's own numbers. The UI must render both
+# verbatim and invent neither.
+USAGE_UNREPORTED = {
+    "available": True, "days": ["2026-12-01"], "files": 1,
+    "truncated": False, "requests": 3, "ok": 3, "fail": 0,
+    "in_tokens": 900, "out_tokens": 120,
+    "cached_tokens": None, "cached_ratio": None, "no_usage": 0,
+    "by_endpoint": [], "by_model": [],
+    "by_day": {"2026-12-01": {"requests": 3, "ok": 3, "fail": 0,
+                              "in_tokens": 900, "out_tokens": 120,
+                              "no_usage": 0}},
+    "range": None,
+    "pricing": {"configured": False, "total_cny": None, "unpriced": []},
+    "display": {"currency": "CNY"},
+}
+USAGE_REPORTED = dict(USAGE_UNREPORTED, cached_tokens=450, cached_ratio=0.5)
 
 # A transcript whose FIRST run is a folded pair, so the fold button is the
 # first content child of #chatLog — the case the older-page prepend ref must
@@ -192,6 +219,7 @@ class Api:
         self.paged_history = paged_history
         self.history_page = 0
         self.posts: list[dict] = []
+        self.usage_self: dict | None = None   # None -> the honest empty face
 
     def route(self, route):
         url = urlsplit(route.request.url)
@@ -238,6 +266,9 @@ class Api:
             })
         if method != "GET":
             return route.fulfill(status=404, json={})
+        if path == "/api/usage/self":
+            # G4: the self-metered face (cache accounting rides along here)
+            return route.fulfill(json=dict(self.usage_self or {}))
         if path.startswith("/api/"):
             return route.fulfill(json={})
         return route.abort()
@@ -1283,6 +1314,151 @@ def test_a11y_and_sheet(browser, api: Api) -> list[str]:
     return errors + sheet_errors
 
 
+# ------------------------------------- 8. mobile first paint (car G1) ----
+def test_mobile_first_paint(browser, api: Api) -> list[str]:
+    """The phone's FIRST screen: installability head + no sideways scroll.
+
+    Measured before this leg existed (cached Chromium, offline, en pack):
+    a fresh Overview with the first-visit welcome still up reported
+    documentElement.scrollWidth 430 against clientWidth 390 — the welcome
+    action row is flex:none and the START CHATTING + "dismiss this welcome"
+    pair measured 383px, so the very first screen a phone user lands on
+    scrolled sideways (also at 360/320; zh happened to fit, en did not).
+    This leg pins the fix and the installability head — nothing here reads
+    a screenshot; every value is measured in-page or parsed from the files
+    the console actually ships.
+    """
+    page, errors = open_console(browser, api, view="overview")
+    page.wait_for_selector("#cmdkBtn")
+
+    head = page.evaluate("""() => ({
+      vp: (document.querySelector('meta[name=viewport]') || {}).content || '',
+      manifest: (document.querySelector('link[rel=manifest]') || {}).href || '',
+      theme: (document.querySelector('meta[name=theme-color]') || {}).content || '',
+      apple: (document.querySelector('link[rel=apple-touch-icon]') || {}).href || '',
+      capable: (document.querySelector(
+        'meta[name=apple-mobile-web-app-capable]') || {}).content || ''
+    })""")
+    check("M1 the viewport meta is the device-width one",
+          head["vp"] == "width=device-width, initial-scale=1", str(head))
+    check("M2 the console links a manifest, theme colour and touch icon",
+          head["manifest"].endswith("/static/manifest.webmanifest")
+          and head["theme"] == "#2892ff"
+          and head["apple"].endswith("/static/icon-192.png"), str(head))
+    check("M3 iOS home screen is told standalone, like the manifest",
+          head["capable"] == "yes", str(head))
+
+    manifest = json.loads(
+        (ROOT / "web/static/manifest.webmanifest").read_text(encoding="utf-8"))
+    sizes = {icon.get("sizes") for icon in manifest.get("icons", [])}
+    purposes = {icon.get("purpose") for icon in manifest.get("icons", [])}
+    check("M4 the manifest declares standalone display and both icon sizes",
+          manifest.get("display") == "standalone"
+          and manifest.get("start_url") == "/"
+          and {"192x192", "512x512"} <= sizes
+          and "maskable" in purposes, str(manifest))
+    page.close()
+
+    # --- the FRESH first paint must not scroll sideways ----------------
+    for width in (390, 320):
+        for lang in ("en", "zh"):
+            fresh, fresh_errors = open_console(browser, api, width=width,
+                                               view="overview", lang=lang)
+            fresh.wait_for_selector("#cmdkBtn")
+            fresh.wait_for_timeout(400)
+            state = fresh.evaluate("""() => {
+              const b = document.getElementById('nbWelcome');
+              const cta = (b.querySelector('[data-nb-go]') ||
+                           b.querySelector('#nbDismiss') || {});
+              const r = cta.getBoundingClientRect ? cta.getBoundingClientRect()
+                                                  : { right: 0 };
+              return { bannerUp: !b.hidden,
+                       sw: document.documentElement.scrollWidth,
+                       cw: document.documentElement.clientWidth,
+                       ctaRight: Math.round(r.right) };
+            }""")
+            check(f"M5@{width}/{lang} the fresh welcome is really on screen",
+                  state["bannerUp"], str(state))
+            check(f"M6@{width}/{lang} the first paint does not scroll sideways",
+                  state["sw"] <= state["cw"] + 1, str(state))
+            check(f"M7@{width}/{lang} the welcome CTA stays inside the viewport",
+                  state["ctaRight"] <= state["cw"] + 1, str(state))
+            check(f"M8@{width}/{lang} zero page errors", not fresh_errors,
+                  str(fresh_errors[:3]))
+            fresh.close()
+    return errors
+
+
+def _self_tiles(page) -> dict:
+    """The rendered self-meter tiles + note, read off the page."""
+    return page.evaluate("""() => {
+      const tiles = {};
+      document.querySelectorAll('#selfStats > div').forEach(d => {
+        const k = d.querySelector('.k'), v = d.querySelector('.v');
+        if (k && v) tiles[k.textContent.trim()] = v.textContent.trim();
+      });
+      const note = document.getElementById('selfNote');
+      const grid = document.getElementById('selfStats');
+      return { tiles, note: note ? note.textContent : '',
+               shown: Boolean(grid && !grid.hidden) };
+    }""")
+
+
+def test_usage_cache(browser) -> list[str]:
+    """G4 (prompt-cache lifecycle): the self-metered panel surfaces the
+    provider's OWN prompt-cache accounting — measured numbers when it reports
+    them, an em dash plus a note when it does not, and never a fabricated
+    0 tokens / 0% hit rate. The tile labels come from the active locale pack,
+    so the same run proves the new keys are wired into the UI in both
+    languages (source_lang_check owns pack parity itself)."""
+    errors: list[str] = []
+    api = Api()
+    api.usage_self = dict(USAGE_UNREPORTED)
+    page, page_errors = open_console(browser, api, view="overview")
+    errors += page_errors
+    page.wait_for_selector("#selfStats:not([hidden])", timeout=6000)
+    page.wait_for_timeout(200)
+    unreported = _self_tiles(page)
+    check("G4U1 the self meter renders CACHE READ and CACHE HIT tiles",
+          "CACHE READ" in unreported["tiles"]
+          and "CACHE HIT" in unreported["tiles"], str(unreported["tiles"]))
+    check("G4U2 no provider cache counts -> dashes plus the honest note",
+          unreported["shown"]
+          and unreported["tiles"].get("CACHE READ") == "\u2014"
+          and unreported["tiles"].get("CACHE HIT") == "\u2014"
+          and "no prompt-cache counts" in unreported["note"], str(unreported))
+    page.close()
+
+    api.usage_self = dict(USAGE_REPORTED)
+    page, page_errors = open_console(browser, api, view="overview")
+    errors += page_errors
+    page.wait_for_selector("#selfStats:not([hidden])", timeout=6000)
+    page.wait_for_timeout(200)
+    reported = _self_tiles(page)
+    check("G4U3 reported cache counts render the measured numbers",
+          reported["tiles"].get("CACHE READ") == "450"
+          and reported["tiles"].get("CACHE HIT") == "50.0%"
+          and "no prompt-cache counts" not in reported["note"],
+          str(reported))
+    page.close()
+
+    zh_pack = json.loads((ROOT / "overlay/locales/zh.json").read_text(
+        encoding="utf-8"))
+    page, page_errors = open_console(browser, api, view="overview", lang="zh")
+    errors += page_errors
+    page.wait_for_selector("#selfStats:not([hidden])", timeout=6000)
+    page.wait_for_timeout(200)
+    zh_tiles = _self_tiles(page)
+    check("G4U4 the zh pack labels the cache tiles (UI parity)",
+          zh_pack.get("usage.selfCache") in zh_tiles["tiles"]
+          and zh_pack.get("usage.selfCacheHit") in zh_tiles["tiles"],
+          str(zh_tiles["tiles"]))
+    page.close()
+    check("G4U5 zero page errors across the cache run",
+          not errors, str(errors[:3]))
+    return errors
+
+
 def main() -> int:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -1300,7 +1476,9 @@ def main() -> int:
             errors += test_help_start_here(browser, Api())
             errors += test_help_is_plain_language(browser, Api())
             errors += test_plain_language_explanations(browser, Api())
+            errors += test_usage_cache(browser)
             errors += test_a11y_and_sheet(browser, Api())
+            errors += test_mobile_first_paint(browser, Api())
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"

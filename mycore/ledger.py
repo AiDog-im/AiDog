@@ -62,7 +62,7 @@ SCENARIOS = ("chat", "coding", "research", "voice", "publishing")
 # browser faces). Anything else with a dispatch is coding by contract.
 RESEARCH_TOOLS = frozenset({
     "http_fetch", "browser_open", "browser_snapshot", "browser_click",
-    "browser_type", "browser_screenshot"})
+    "browser_type", "browser_screenshot", "deep_research"})
 
 _lock = threading.Lock()
 _dir: Path | None = None           # None = inactive (the default)

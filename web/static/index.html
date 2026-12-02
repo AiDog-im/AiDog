@@ -12,6 +12,10 @@
 <link rel="manifest" href="/static/manifest.webmanifest">
 <meta name="theme-color" content="#2892ff">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
+<!-- iOS Add-to-Home-Screen standalone flag: same intent as the manifest's
+     "display": "standalone" (iOS < 16.4 reads the Apple meta, not the
+     manifest). Still no service worker — see the car G note above. -->
+<meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>

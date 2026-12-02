@@ -4,3 +4,4 @@ User-agent: *
 See: https://aidog.im/llms.txt
 See: https://aidog.im/agents.md
 See: https://aidog.im/openapi.json
+See: https://aidog.im/.well-known/security.txt

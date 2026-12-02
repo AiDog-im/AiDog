@@ -82,6 +82,12 @@ material can enter a row** (the source data never reaches the module).
 * `meter.read(7)` aggregates requests/ok/fail/tokens per endpoint, model and
   day; rows that reported no usage are counted in `no_usage` — **never
   guessed as zero**.
+* Prompt-cache accounting (G4, observe-only): a row carries the provider's
+  own `cached` count when the response reported one; `meter.read()` sums
+  those into `cached` and derives `cached_ratio = cached / in_tokens`. Both
+  stay **null** while no row reported a cache count — a gateway that says
+  nothing never becomes a measured 0% hit rate (a reported 0 is a fact and
+  stays 0). We still send no cache directive of our own.
 * `meter.estimate_cost(usage, pricing)` prices CNY per 1M tokens from
   `usage.model_pricing` (`{model_id | "default": {in, out}}`, exact match
   then default). A model with no price reports `cost: null` and is listed
@@ -90,7 +96,7 @@ material can enter a row** (the source data never reaches the module).
 
 | Route | Gate | Contract |
 |---|---|---|
-| `GET /api/usage/self[?from=YYYY-MM-DD&to=YYYY-MM-DD]` | none (loopback) | `{available, window_days, requests, ok, fail, in/out/cached_tokens, no_usage, by_endpoint[], by_model[], by_day{}, range:{from,to,clamped}|null, pricing{configured,total_cny,per_model,unpriced}, display}`; both params travel together or neither — a malformed / impossible / inverted range → HTTP 400 `{ok:false, error}`; a span past the 90-day retention clamps the ask and reports `clamped:true`; no params → the historical 7-day face with `range:null`; inactive meter → `{available:false, reason}` |
+| `GET /api/usage/self[?from=YYYY-MM-DD&to=YYYY-MM-DD]` | none (loopback) | `{available, window_days, requests, ok, fail, in/out/cached_tokens\|null, cached_ratio\|null, no_usage, by_endpoint[], by_model[], by_day{}, range:{from,to,clamped}\|null, pricing{configured,total_cny,per_model,unpriced}, display}`; `cached_tokens` and `cached_ratio` are the provider's own prompt-cache numbers and stay null when it reported none; both params travel together or neither — a malformed / impossible / inverted range → HTTP 400 `{ok:false, error}`; a span past the 90-day retention clamps the ask and reports `clamped:true`; no params → the historical 7-day face with `range:null`; inactive meter → `{available:false, reason}` |
 
 The legacy `/api/usage` (external metrics + external pricing JSON) is
 untouched — two sources, each honest about its own availability.
@@ -134,8 +140,12 @@ untouched — two sources, each honest about its own availability.
 * The old one-line field survives as a collapsed **Advanced** disclosure
   (same `#mycUpstreams` id — probes and old docs keep working).
 * **Overview** gains a `SELF-METERED (7 DAYS)` block: requests / ok / fail /
-  in / out / cost chips + honest notes (unpriced models, no-usage count,
-  truncation). Inactive meter = the whole block hidden, never fake zeros.
+  in / out / **cache read + cache hit** / cost chips + honest notes
+  (unpriced models, no-usage count, truncation). Inactive meter = the whole
+  block hidden, never fake zeros. The two cache chips (G4) show exactly what
+  the provider reported: measured tokens and hit rate when it reports them,
+  an em dash plus "provider reports no prompt-cache counts" when it does not
+  — silence is never painted as a 0.
 * **C2 B-1 (0.5.86) window controls** on that block: two UTC day inputs
   (apply on change) + `7 DAYS` / `30 DAYS` / `MONTH TO DATE` quick windows
   + `EXPORT JSON` (a local Blob of exactly the window on screen — no

@@ -702,7 +702,11 @@ DEFAULT_SETTINGS: dict = {
                # Car C (agent foundation): sub-agent bounds — absent ==
                # these defaults == today's shipped behavior (3 parallel, 12
                # iters). Live: mycore.subagent reads them per delegate call.
-               "subagent": {"max_parallel": 3, "max_iters": 12}},
+               "subagent": {"max_parallel": 3, "max_iters": 12},
+               # G2 scheduled auto-apply: shipped OFF (fail-closed) — the
+               # daily service leg only ever applies when this is an
+               # explicit true. Absent key == today's behavior byte-for-byte.
+               "update": {"auto_apply": False}},
     "usage": {"metrics_url": "http://127.0.0.1:3456/metrics",
               "pricing_config": "", "log_dir": "", "model_pricing": {}},
     # Inbound/outbound channel adapters (car C): non-secret config only —
@@ -821,7 +825,7 @@ MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp", "shell",
                "reasoning_effort", "endpoints", "rotation", "max_rpm",
                "max_tpm", "sniff", "decision", "subagent", "timeout",
                "max_tokens", "run_deadline", "allowed_roots", "profiling",
-               "search", "fleet")
+               "search", "fleet", "update")
 # Pipeline car: the six writable fields of the acquisition-pipeline controls
 # card (mycore.pipeline.py owns the bounds; this tuple owns the field set).
 PIPELINE_KEYS = ("enabled", "auto_source", "interval_min", "daily_cap",
@@ -2422,6 +2426,27 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                         continue
                     clean_mc[key] = block
                     continue
+                if key == "update":
+                    # G2 scheduled auto-apply: one boolean, default OFF
+                    # (fail-closed — the daily leg reads only an explicit
+                    # true as enabled; absence keeps today's behavior).
+                    if not isinstance(val, dict):
+                        errors.append("mycore.update must be an object")
+                        continue
+                    unknown = [k for k in val if k not in ("auto_apply",)]
+                    if unknown:
+                        errors.append("unknown mycore.update key: "
+                                      f"{str(unknown[0])[:40]}")
+                        continue
+                    block = {}
+                    if "auto_apply" in val:
+                        if not isinstance(val["auto_apply"], bool):
+                            errors.append(
+                                "mycore.update.auto_apply must be a boolean")
+                            continue
+                        block["auto_apply"] = val["auto_apply"]
+                    clean_mc[key] = block
+                    continue
                 if key == "endpoints":
                     # v0.5.55 structured chain: grammar lives in
                     # mycore.modeltier.parse_endpoints (the validator reports
@@ -3560,10 +3585,13 @@ def collect_usage_self(from_day: str | None = None,
         "fail": usage.get("fail", 0),
         "in_tokens": usage.get("in_tokens", 0),
         "out_tokens": usage.get("out_tokens", 0),
-        "cached_tokens": usage.get("cached", 0),
+        # G4 (prompt-cache lifecycle): the provider-reported cache reads only.
+        # null while no row carried a count — silence is never a fabricated 0.
+        "cached_tokens": usage.get("cached"),
         # car 5-D7 item 3: the measured prompt-cache hit rate (provider-reported
-        # tokens only; null when nothing reported an input count). Observation,
-        # not a goal — this gateway still sends no cache directive of its own.
+        # tokens only; null when nothing reported an input count OR a cache
+        # count). Observation, not a goal — this gateway still sends no cache
+        # directive of its own.
         "cached_ratio": usage.get("cached_ratio"),
         "no_usage": usage.get("no_usage", 0),
         "by_endpoint": usage.get("by_endpoint") or [],

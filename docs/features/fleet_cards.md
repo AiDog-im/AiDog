@@ -74,9 +74,12 @@ band · **task digest** (12 hex characters) · tokens in / out.
 
 The board says what it can see:
 
-- *Recent recorded clone results only. Turns interrupted before saving and
-  results outside the read window may be missing.* — the ledger records
-  **completed turns**; a turn that crashed before its reply leaves no row.
+- *Recent recorded clone results only. A run that never dispatched, or a
+  row outside the read window, may be missing.* — the ledger records
+  **terminal** rows: a run cut off by a restart is resolved to `interrupted`
+  at the next service start (car G3, see
+  [durable_subagents.md](durable_subagents.md)), while a fleet that never
+  dispatched leaves no row.
 - The ledger's daily row cap (**2000 rows per day**, enforced across
   processes under a shared POSIX lock since the same release) bounds how much
   of a busy day the read window can cover.
@@ -108,10 +111,10 @@ The board says what it can see:
     (each card fits its container), the zh pack repaints both sections, the
     REVIEW deep link focuses the existing sign-off card, and the empty and
     failing states render their honest lines.
-- **Standing gates**: `python3 -m mycore.tests.run` → **3243/3243** (the
+- **Standing gates**: `python3 -m mycore.tests.run` → **3299/3299** (the
   fleet ledger's cross-process daily cap is covered by the core
   `test_fleet_daily_cap` leg) · `python3 tests/web_console_p3.py` →
-  **631/631** · locale packs **2000** keys per pack.
+  **632/632** · locale packs **2004** keys per pack.
 
 ## Honest limits
 

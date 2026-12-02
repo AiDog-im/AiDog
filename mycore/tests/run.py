@@ -89,7 +89,8 @@ def expected_tool_names(deliver_files: bool = False) -> frozenset[str]:
     out = set(CORE_TOOLS) | {"generate_image", "exchange_markets",
                              "chain_read",
                              "community_post", "backup_run",
-                             "settings"}   # car C: propose-only settings tool
+                             "settings",
+                             "deep_research"}  # G5: gate at call time
     if deliver_files:
         out.add("send_file")               # file car: service-only registrant
     try:
@@ -5111,6 +5112,46 @@ def test_stable_prefix() -> None:
                   and doc2.get("in_tokens") == 0, str(doc2.get("cached_ratio")))
         finally:
             mtr.deactivate()
+
+    # G4 (prompt-cache lifecycle): SILENCE STAYS SILENCE. Input tokens with no
+    # cache count anywhere are "the gateway reported no cache accounting" —
+    # never a 0-token cache row and never a measured 0% hit rate. The
+    # converse is locked too: a provider that DID answer 0 renders 0.
+    with tempfile.TemporaryDirectory() as td3:
+        mtr.activate(td3)
+        try:
+            mtr.record("http://a/v1", "m", ok=True, in_tok=100, out_tok=10)
+            doc3 = mtr.read(days=1)
+            check("prefix: no cache count reported -> cached stays null",
+                  doc3.get("cached") is None, str(doc3.get("cached")))
+            check("prefix: no cache count reported -> hit rate stays null",
+                  doc3.get("cached_ratio") is None, str(doc3.get("cached_ratio")))
+        finally:
+            mtr.deactivate()
+    with tempfile.TemporaryDirectory() as td4:
+        mtr.activate(td4)
+        try:
+            mtr.record("http://a/v1", "m", ok=True, in_tok=100, cached=0)
+            doc4 = mtr.read(days=1)
+            check("prefix: a REPORTED zero is a fact, not absence",
+                  doc4.get("cached") == 0 and doc4.get("cached_ratio") == 0.0,
+                  str((doc4.get("cached"), doc4.get("cached_ratio"))))
+        finally:
+            mtr.deactivate()
+
+    # G4: nothing in the SYSTEM STACK may vary per turn. A wall clock, a
+    # random id or a changing counter anywhere in the prefix would invalidate
+    # the provider-side prompt cache from that slot onward on EVERY turn —
+    # source-level guard over the two builders that write the stack.
+    import inspect as _inspect
+    from mycore import cli as _cli_mod
+    asm_src = (REPO / "mycore" / "assembly.py").read_text(encoding="utf-8")
+    facts_src = _inspect.getsource(_cli_mod.resolve_runtime_facts)
+    banned = ("datetime.now", "time.time", "time.monotonic", "random.",
+              "uuid", "urandom", "strftime", "fromtimestamp", "today(")
+    hits = sorted(tok for tok in banned if tok in asm_src or tok in facts_src)
+    check("prefix: no wall-clock/random value enters the system stack",
+          not hits, str(hits))
 
 
 def test_execute_code() -> None:
@@ -10744,6 +10785,7 @@ def test_tools_toggle() -> None:
         # + connector_search + 6 browser + 3 exchange_* (W1) + 3 exchange_*
         # (W2) + settings (car C, propose-only) + chain_read (Phase 1)
         # + send_file (file transfer car — deliver_files registrant)
+        # + deep_research (G5, gate at call time)
         check("tools_off: KNOWN_TOOL_NAMES covers core + conditional",
               {"read_file", "run_bash", "cron", "delegate", "execute_code",
                "backup_run",
@@ -10752,8 +10794,9 @@ def test_tools_toggle() -> None:
                "exchange_orders", "exchange_prepare_order",
                "exchange_execute_order", "exchange_plans",
                "chain_read",
-               "settings", "send_file"} <= KNOWN_TOOL_NAMES
-              and len(KNOWN_TOOL_NAMES) == 30,
+               "settings", "send_file",
+               "deep_research"} <= KNOWN_TOOL_NAMES
+              and len(KNOWN_TOOL_NAMES) == 31,
               str(sorted(KNOWN_TOOL_NAMES)))
 
         # 1) settings dict path disables a core tool
@@ -21149,6 +21192,139 @@ def test_fleetplan() -> None:
             os.environ["AIDOG_MC_STATE"] = _SUITE_STATE
 
 
+def test_fleet_inflight() -> None:
+    """Car G3 (durable subagents): the in-flight record written BEFORE the
+    fan-out, the honest restart resolution (interrupted, never completed,
+    never left running), the recoverable brief reference for an explicit
+    re-delegate, and run identity (two runs never collide)."""
+    import time as _time
+    from mycore import fleet
+
+    fleet.deactivate()
+    with tempfile.TemporaryDirectory() as td:
+        fleet.activate(Path(td) / "fleet")
+        reg = build_registry(allowed_roots=[td])
+        orig_rt = subagent.run_turn
+        mid_run: list = []
+
+        def stub(messages, chat, registry, **kw):
+            # The in-flight record must be on disk BEFORE the clone runs:
+            # this read happens inside the fan-out, not after it.
+            mid_run.extend(r for r in fleet.read_rows()
+                           if r.get("state") == "running")
+            chat(messages=messages, tools=None)
+            return TurnResult(text="stub", iterations=1, tool_calls=0,
+                              stop="final")
+
+        def counted(messages=None, tools=None, **kw):
+            return {"choices": [{"message": {"role": "assistant",
+                                              "content": "ok"},
+                                 "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 3,
+                              "completion_tokens": 2}}
+
+        brief = "inventory the docs folder for this run"
+        subagent.run_turn = stub
+        try:
+            fleet.begin_turn()
+            subagent.run_tasks([brief], reg, None, counted, 100)
+            check("g3: the in-flight run is recorded before the fan-out",
+                  len(mid_run) == 1
+                  and mid_run[0].get("state") == "running"
+                  and mid_run[0].get("task_digest") == fleet.digest(brief),
+                  str([{k: r.get(k) for k in ("fleet", "state", "ts")}
+                       for r in mid_run]))
+            fleets = fleet.take_fleets("test")
+            done_id = fleets[0]["id"] if fleets else ""
+            check("g3: a finished run's terminal row supersedes its "
+                  "running record (never marked interrupted)",
+                  bool(done_id) and fleet.resolve_interrupted() == [],
+                  str(fleet.interrupted_runs()))
+            board = fleet.summary()
+            done = next((f for f in board["fleets"] if f["id"] == done_id),
+                        None)
+            check("g3: a completed run still reads Completed on the board",
+                  done is not None and len(done["clones"]) == 1
+                  and done["clones"][0]["stop"] == "final"
+                  and board["interrupted"] == 0,
+                  str({"interrupted": board["interrupted"], "done": done}))
+
+            # --- simulated restart: dispatched, then the process dies ----
+            crashed = "review the pending docs edits"
+            fleet.record_inflight([{
+                "fleet": "fcrash", "clone": "c1",
+                "task_digest": fleet.digest(crashed),
+                "task_excerpt": crashed, "lint": "", "model": "parent",
+                "role": "", "tools": ["read_file"], "ts": _time.time()}])
+            cut = fleet.resolve_interrupted()
+            check("g3: a restart resolves the in-flight run to a truthful "
+                  "interrupted record",
+                  len(cut) == 1 and cut[0]["state"] == "interrupted"
+                  and cut[0]["stop"] == "interrupted"
+                  and cut[0]["usage_complete"] is False
+                  and "restart" in str(cut[0].get("reason")), str(cut))
+            check("g3: resolution is idempotent (one record per run, ever)",
+                  fleet.resolve_interrupted() == []
+                  and len(fleet.interrupted_runs()) == 1,
+                  str(fleet.interrupted_runs()))
+            board = fleet.summary()
+            crash = next((f for f in board["fleets"]
+                          if f["id"] == "fcrash"), None)
+            check("g3: nothing claims a completion that did not happen",
+                  crash is not None and len(crash["clones"]) == 1
+                  and crash["clones"][0]["stop"] == "interrupted"
+                  and crash["clones"][0]["failed"] is True
+                  and crash["clones"][0].get("in_tok") is None
+                  and board["interrupted"] == 1
+                  and not any(c["stop"] == "final"
+                              for c in crash["clones"]), str(crash))
+
+            # --- the explicit resume path (recoverable brief reference) ---
+            resume = fleet.interrupted_runs()
+            check("g3: the interrupted run's brief reference is recoverable",
+                  len(resume) == 1 and resume[0]["fleet"] == "fcrash"
+                  and resume[0]["task_digest"] == fleet.digest(crashed)
+                  and resume[0]["task_excerpt"] == crashed
+                  and "restart" in str(resume[0].get("reason")),
+                  str(resume))
+            fleet.begin_turn()
+            subagent.run_tasks([crashed], reg, None, counted, 100)
+            re_fleets = fleet.take_fleets("test")
+            re_id = re_fleets[0]["id"] if re_fleets else ""
+            check("g3: resume is an explicit re-delegate with a new run id "
+                  "(no automatic re-run, no re-interruption)",
+                  bool(re_id) and re_id != "fcrash" and re_id != done_id
+                  and fleet.resolve_interrupted() == [],
+                  f"re_id={re_id} done_id={done_id}")
+
+            # --- two runs never collide ----------------------------------
+            fleet.begin_turn()
+            subagent.run_tasks(["first parallel brief"], reg, None,
+                               counted, 100)
+            a_id = fleet.take_fleets("test")[0]["id"]
+            fleet.begin_turn()
+            subagent.run_tasks(["second parallel brief"], reg, None,
+                               counted, 100)
+            b_id = fleet.take_fleets("test")[0]["id"]
+            rows = fleet.read_rows()
+            terminal = [r for r in rows if r.get("state") != "running"]
+            tkeys = [(r.get("fleet"), r.get("clone")) for r in terminal]
+            check("g3: two runs never collide (distinct ids, one terminal "
+                  "record per clone)",
+                  a_id and b_id and a_id != b_id
+                  and len({done_id, re_id, a_id, b_id}) == 4
+                  and len(tkeys) == len(set(tkeys)),
+                  f"{a_id} {b_id} {len(tkeys)} {len(set(tkeys))}")
+            check("g3: the ledger stays the single durable store (rows are "
+                  "bounded and linted, no second store)",
+                  all(len(json.dumps(r)) <= fleet.MAX_ROW_CHARS for r in rows)
+                  and all("/mnt/" not in (r.get("task_excerpt") or "")
+                          for r in rows), str(len(rows)))
+        finally:
+            subagent.run_turn = orig_rt
+            fleet.deactivate()
+
+
 def test_c3_security() -> None:
     """C3 security hardening: L1 (output-side secret masking) and L2 (a
     narrow hard block on high-risk shell shapes). #11 scope is ruled in
@@ -23592,6 +23768,274 @@ def test_memory_forget_api() -> None:
             os.environ.pop(k, None)
             if saved[k] is not None:
                 os.environ[k] = saved[k]
+
+
+def test_research() -> None:
+    """G5/P4 — mycore.research: the bounded multi-round deep-research runner
+    behind the ONE search switch. The gate (disabled -> ZERO network, bad
+    block -> honest config refusal), chat-safe validation (field names and
+    limits only, never a value), the verbatim+cited report contract, every
+    hard bound (rounds/pages/bytes/wall-clock/findings/report chars), the
+    shared day ledger (cap + blocked honored, `searched`/`last_run` never
+    touched), the derived follow-up query, the tool wiring (registry,
+    RESULT_CAPS, ledger scenario, ACP kind) and the source-honesty claims
+    (no urllib/requests/model import — zero tokens by construction). Every
+    network call goes through an injected seam: the suite never touches the
+    network or the real settings/state files."""
+    import re as _re
+    from mycore import acp as acp_mod
+    from mycore import ledger as lg_mod
+    from mycore import research as rs
+    from mycore.tools import (KNOWN_TOOL_NAMES, RESULT_CAPS, ToolError,
+                              build_registry)
+
+    # ---------------- A. the gate: disabled = zero network ------------------
+    calls = {"search": 0, "fetch": 0}
+
+    def boom_search(q, timeout=0):
+        calls["search"] += 1
+        return {"status": "reachable", "query": q, "results": []}
+
+    def boom_fetch(url, max_bytes=0, timeout=0):
+        calls["fetch"] += 1
+        return ("", "ok")
+
+    out = rs.run("a question", block={"enabled": False}, state={},
+                 searcher=boom_search, fetcher=boom_fetch)
+    check("research: disabled switch -> status disabled, ZERO network",
+          out["status"] == "disabled" and out["report"] == ""
+          and calls == {"search": 0, "fetch": 0}, str(out))
+    out = rs.run("a question", block={"engine": "google"}, state={},
+                 searcher=boom_search, fetcher=boom_fetch)
+    check("research: bad settings block -> honest config refusal",
+          out["status"] == "config" and out["report"] == ""
+          and calls["search"] == 0 and calls["fetch"] == 0, str(out))
+    try:
+        rs.run_tool("a question")   # real settings: enabled=false
+        check("research: run_tool refuses when disabled (no network)",
+              False, "no error")
+    except rs.ResearchError as e:
+        check("research: run_tool refuses when disabled (no network)",
+              "no network call" in str(e), str(e))
+
+    # ---------------- B. chat-safe validation (never echo a value) ---------
+    for kwargs, needle in (({"question": ""}, "question"),
+                           ({"question": "x" * 501}, "500"),
+                           ({"question": "q", "rounds": 0}, "1.."),
+                           ({"question": "q", "rounds": 9}, "1.."),
+                           ({"question": "q", "rounds": True}, "1.."),
+                           ({"question": "q", "queries": ["ok"] * 4},
+                            "at most 3"),
+                           ({"question": "q", "queries": [7]}, "queries[0]"),
+                           ({"question": "q", "seeds": ["ok"] * 5},
+                            "at most 4"),
+                           ({"question": "q",
+                             "seeds": ["javascript:alert(1)"]}, "seeds[0]")):
+        try:
+            rs.run(**kwargs, block={"enabled": False})
+            check(f"research: refuses {sorted(kwargs) or ['empty']}",
+                  False, "no error")
+        except rs.ResearchError as e:
+            check(f"research: refuses {sorted(kwargs) or ['empty']}",
+                  needle in str(e), str(e))
+    try:
+        rs.run("SECRET-QUESTION-VALUE" * 40, block={"enabled": False})
+        check("research: validation never echoes the question", False,
+              "no error")
+    except rs.ResearchError as e:
+        check("research: validation never echoes the question",
+              "SECRET-QUESTION-VALUE" not in str(e), str(e))
+
+    # ---------------- C. the hermetic run: cited, verbatim report ----------
+    day = "2027-01-15"            # ps._today(1_800_000_000.0) in +08:00
+    pages = {
+        "https://a.example/one": (
+            "<html><title>Alpha Page</title><body><p>Alpha sentence about "
+            "topic here.</p></body></html>"),
+        "https://b.example/two": (
+            "<html><title>Beta Page</title><body><p>Beta sentence about "
+            "topic here.</p></body></html>"),
+        "https://c.example/three": (
+            "<html><title>Gamma Page</title><body><p>Gamma sentence about "
+            "topic here.</p></body></html>"),
+    }
+    searched = []
+    fetched = []
+
+    def fake_search(q, timeout=0):
+        searched.append(q)
+        return {"status": "reachable", "query": q, "results": [
+            {"url": u, "title": "T", "snippet": "s"}
+            for u in list(pages)[:2]]}
+
+    def fake_fetch(url, max_bytes=0, timeout=0):
+        fetched.append(url)
+        return (pages.get(url, "<html><body></body></html>"), "ok")
+
+    st = {}
+    out = rs.run("topic question", rounds=2, block={"enabled": True},
+                 state=st, now=1_800_000_000.0,
+                 searcher=fake_search, fetcher=fake_fetch)
+    rep = out["report"]
+    check("research: a run answers ok with a Markdown report",
+          out["status"] == "ok" and rep.startswith("# Deep Research: "),
+          rep[:80])
+    check("research: the report states its counters and zero model tokens",
+          "rounds 2/2" in rep and "model tokens 0" in rep, rep[:300])
+    check("research: every finding line carries URL + access date",
+          all(_re.search(r"^\d+\. \".*\" — https?://\S+ "
+                         + r"\(accessed " + day + r"\)$", ln)
+              for ln in rep.splitlines() if _re.match(r"^\d+\. ", ln))
+          and sum(1 for ln in rep.splitlines()
+                  if _re.match(r"^\d+\. ", ln)) >= 1, rep[:400])
+    check("research: excerpts are verbatim slices of the fetched pages",
+          "Alpha sentence about topic here." in rep
+          and "Beta sentence about topic here." in rep, rep[:400])
+    check("research: the report says plainly what it could not check",
+          "Not verified / could not be checked" in rep
+          and "must not be cited from this report" in rep, rep[-400:])
+    check("research: the report shows the queries that actually ran",
+          "Queries run:" in rep and "topic question" in rep, rep[:500])
+    check("research: the shared ledger recorded the searches (injected dict)",
+          st.get("day") == day and st.get("day_count") == out["searches"],
+          str(st))
+    check("research: the profiling keyword/interval fields stay untouched",
+          "searched" not in st and "last_run" not in st, str(st))
+    check("research: no duplicate page fetches", len(fetched) == len(set(fetched)),
+          str(fetched))
+    check("research: report respects its own character bound",
+          len(rep) <= rs.MAX_REPORT_CHARS, len(rep))
+
+    # ---------------- D. the hard bounds -----------------------------------
+    fetched.clear()
+
+    def big_fetch(url, max_bytes=0, timeout=0):
+        fetched.append(url)
+        # honor the per-read cap exactly, like prosearch.http_get does
+        return ("x" * min(max_bytes, rs.MAX_PAGE_BYTES), "ok")
+
+    out = rs.run("topic question", rounds=rs.MAX_ROUNDS,
+                 queries=["q2", "q3", "q4"], block={"enabled": True},
+                 state={}, now=1_800_000_000.0,
+                 searcher=fake_search, fetcher=big_fetch)
+    check("research: pages never exceed MAX_FETCHES",
+          out["fetched"] <= rs.MAX_FETCHES, out["fetched"])
+    check("research: bytes never exceed MAX_TOTAL_BYTES (wire cap = remainder)",
+          out["bytes"] <= rs.MAX_TOTAL_BYTES, out["bytes"])
+    check("research: rounds never exceed MAX_ROUNDS",
+          out["rounds"] <= rs.MAX_ROUNDS and out["searches"] <= rs.MAX_ROUNDS,
+          f"{out['rounds']}/{out['searches']}")
+    check("research: every finding within the excerpt bound",
+          all(len(ln) <= rs.MAX_EXCERPT + 200 for ln in rep.splitlines()
+              if _re.match(r"^\d+\. ", ln)), "excerpt line too long")
+
+    # wall-clock: a clock that jumps past the budget stops the run
+    hops = {"n": 0}
+
+    def jump_clock():
+        hops["n"] += 1
+        return 10_000.0 if hops["n"] > 2 else 0.0
+
+    searched.clear()
+    out = rs.run("topic question", rounds=3, block={"enabled": True},
+                 state={}, now=1_800_000_000.0, clock=jump_clock,
+                 searcher=fake_search, fetcher=fake_fetch)
+    check("research: the wall-clock budget stops the run between operations",
+          out["searches"] <= 1
+          and "wall-clock budget reached" in out["report"],
+          out["report"][-300:])
+
+    # ---------------- E. shared ledger: blocked + daily cap ----------------
+    searched.clear()
+    out = rs.run("topic question", block={"enabled": True},
+                 state={"day": day, "day_count": 999},
+                 now=1_800_000_000.0, searcher=fake_search,
+                 fetcher=fake_fetch)
+    check("research: an exhausted daily cap skips search with zero calls",
+          out["searches"] == 0 and searched == []
+          and "daily cap reached" in out["report"], out["report"][-300:])
+    out = rs.run("topic question", block={"enabled": True},
+                 state={"day": day, "day_count": 0,
+                        "blocked_until_day": day},
+                 now=1_800_000_000.0, searcher=fake_search,
+                 fetcher=fake_fetch)
+    check("research: a blocked engine day skips search with zero calls",
+          out["searches"] == 0 and searched == []
+          and "blocked today" in out["report"], out["report"][-300:])
+
+    def blocked_search(q, timeout=0):
+        searched.append(q)
+        return {"status": "blocked", "query": q, "results": []}
+
+    st = {}
+    out = rs.run("topic question", block={"enabled": True}, state=st,
+                 now=1_800_000_000.0, searcher=blocked_search,
+                 fetcher=fake_fetch)
+    check("research: an anti-bot answer marks the day blocked and stops",
+          st.get("blocked_until_day") == day
+          and "engine blocked" in out["report"]
+          and out["searches"] == 1, str(st) + out["report"][-200:])
+
+    # ---------------- F. derived follow-up query ---------------------------
+    def rich_search(q, timeout=0):
+        searched.append(q)
+        return {"status": "reachable", "query": q, "results": [
+            {"url": "https://a.example/one", "title": "T", "snippet": "s"}]}
+
+    searched.clear()
+    out = rs.run("topic question", rounds=3, block={"enabled": True},
+                 state={}, now=1_800_000_000.0, searcher=rich_search,
+                 fetcher=fake_fetch)
+    check("research: a later round derives a new query from read pages",
+          len(searched) >= 2 and searched[1] != searched[0]
+          and "alpha" in " ".join(searched).lower(), str(searched))
+    check("research: derive_query is deterministic and stopword-safe",
+          rs.derive_query("topic question", ["the alpha alpha topic"],
+                          {"topic question"}) == "topic question alpha"
+          and rs.derive_query("q", ["the and for"], set()) is None,
+          str(rs.derive_query("topic question",
+                              ["the alpha alpha topic"], {"topic question"})))
+
+    # ---------------- G. tool wiring ---------------------------------------
+    check("research: the tool is in the known catalog",
+          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 31,
+          len(KNOWN_TOOL_NAMES))
+    check("research: the tool registers in the live registry",
+          "deep_research" in build_registry().names())
+    check("research: the result cap exists and sits under the ceiling",
+          0 < RESULT_CAPS.get("deep_research", 0) < 24000,
+          RESULT_CAPS.get("deep_research"))
+    check("research: ledger classifies the turn as research",
+          lg_mod.scenario_of([{"name": "deep_research"}]) == "research")
+    check("research: ACP maps the tool kind",
+          acp_mod.TOOL_KINDS.get("deep_research") == "search")
+    # dispatch-level gate: registry refuses honestly, still zero network
+    saved_sb = rs.settings_block
+    rs.settings_block = lambda: {"enabled": False}
+    try:
+        reg = build_registry()
+        res = reg.dispatch("deep_research", {"question": "q"})
+        check("research: dispatch with search off -> honest ERROR line",
+              res.startswith("ERROR: deep research disabled")
+              and "no network call" in res, res[:120])
+        res = reg.dispatch("deep_research", {"question": "q", "rounds": 99})
+        check("research: dispatch validates before anything else",
+              res.startswith("ERROR:"), res[:120])
+    finally:
+        rs.settings_block = saved_sb
+
+    # ---------------- H. source honesty (zero tokens by construction) ------
+    import pathlib as _pathlib
+    src = (_pathlib.Path(rs.__file__)).read_text(encoding="utf-8")
+    check("research: the module opens no socket and calls no model",
+          "import urllib" not in src and "from urllib" not in src
+          and "import requests" not in src and "from .model" not in src
+          and "import socket" not in src,
+          "network/model import found")
+    check("research: the module carries no credential grammar",
+          "api_key" not in src and "API_KEY" not in src
+          and "password" not in src.lower() and "secret" not in src.lower(),
+          "credential-shaped token found")
 
 
 def test_profiling_forget() -> None:
@@ -26292,6 +26736,7 @@ def main() -> int:
         test_sniff,
         test_profiling,
         test_prosearch,
+        test_research,
         test_skill_dirs_chain,
         test_outbound_proxy,
         test_loop_budget,
@@ -26355,6 +26800,7 @@ def main() -> int:
         test_fleetgate,
         test_memoryview,
         test_fleetplan,
+        test_fleet_inflight,
         test_c3_security,
         test_activity_baseline,
         test_exchange_scope,

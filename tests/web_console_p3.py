@@ -1615,6 +1615,13 @@ def mutating_suite(*, report=True) -> int:
               # (value is null when nothing reported an input count)
               and "cached_ratio" in mine
               and "display" in mine, str(mine)[:300])
+        # G4 prompt-cache lifecycle: the fixture model reports no cache counts,
+        # so both cache fields must read null — an absent field stays absent,
+        # never a fabricated 0 tokens / 0% hit rate.
+        check("GET /api/usage/self: unreported cache counts stay null",
+              mine.get("cached_tokens") is None
+              and mine.get("cached_ratio") is None,
+              str({k: mine.get(k) for k in ("cached_tokens", "cached_ratio")}))
         # car B (cost transparency 5.3): the month-to-date block rides the
         # same local meter — same honest-null rule for an unpriced table
         mblk = mine.get("month") if isinstance(mine, dict) else None
@@ -3713,9 +3720,9 @@ def mutating_suite(*, report=True) -> int:
     _kt = (caps2.get("mycore") or {}).get("known_tools") \
         if isinstance(caps2, dict) else None
     from mycore.tools import KNOWN_TOOL_NAMES as _KTN
-    check("GET capabilities mycore.known_tools == 30 sorted names",
-          isinstance(_kt, list) and len(_kt) == 30
-          and _kt == sorted(_KTN) and len(set(_kt)) == 30,
+    check("GET capabilities mycore.known_tools == 31 sorted names",
+          isinstance(_kt, list) and len(_kt) == 31
+          and _kt == sorted(_KTN) and len(set(_kt)) == 31,
           f"n={len(_kt) if isinstance(_kt, list) else _kt}")
 
     # --- 1.4 GET /api/cron: read-only sanitized job list ---

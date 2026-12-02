@@ -171,10 +171,14 @@ def read(days: int = READ_DAYS) -> dict:
     in_tokens, out_tokens, cached, cached_ratio, by_endpoint:[...], by_model:[...],
     by_day:{day: {...}}} — token totals count ONLY rows that reported them
     (`no_usage` rows are counted separately, never guessed as 0).
+    `cached` (G4, prompt-cache lifecycle) is the sum of the provider-reported
+    cache reads and stays **null** while NO row carried a count — a window in
+    which the gateway reported no cache accounting is absence, never a 0.
     `cached_ratio` (car 5-D7 item 3) is the provider-reported prompt-cache hit
-    rate = cached / in_tokens over the window, rounded to 4 decimals, or None
-    when nothing reported an input count — a measured fact, never a target and
-    never a promise; we still send no cache directive of our own.
+    rate = cached / in_tokens over the window, rounded to 4 decimals, and is
+    null unless BOTH sides were reported (no input count, or no cache count at
+    all) — a measured fact, never a target and never a promise; we still send
+    no cache directive of our own.
     An arbitrary UTC range (C2 B-1) is `read_range()` — this relative-days
     face keeps its historical behaviour exactly."""
     with _lock:
@@ -249,7 +253,10 @@ def _aggregate(d: Path, wanted: list[str]) -> dict:
         "fail": 0,
         "in_tokens": 0,
         "out_tokens": 0,
-        "cached": 0,
+        # G4: null until a row actually reported a cache count. A 0 here is a
+        # FACT (the provider said zero reads), null is silence — the panel
+        # must not turn silence into a measured 0% hit rate.
+        "cached": None,
         "cached_ratio": None,
         "no_usage": 0,
         "by_endpoint": [],
@@ -259,6 +266,7 @@ def _aggregate(d: Path, wanted: list[str]) -> dict:
     eps: dict[str, dict] = {}
     models: dict[str, dict] = {}
     daymap: dict[str, dict] = {}
+    cached_reported = 0          # rows that carried a provider cache count
 
     def blank() -> dict:
         return {"requests": 0, "ok": 0, "fail": 0, "in_tokens": 0,
@@ -282,7 +290,8 @@ def _aggregate(d: Path, wanted: list[str]) -> dict:
         if not isinstance(it, int) and not isinstance(ot, int):
             agg["no_usage"] += 1
         if isinstance(cached, int):
-            agg["cached"] += cached
+            agg["cached"] = (agg["cached"] or 0) + cached
+            cached_reported += 1
         for bucket in (eps.setdefault(ep, blank()),
                        models.setdefault(model, blank()),
                        daymap.setdefault(day, blank())):
@@ -300,7 +309,9 @@ def _aggregate(d: Path, wanted: list[str]) -> dict:
     agg["by_endpoint"] = [{"ep": k, **v} for k, v in sorted(eps.items())]
     agg["by_model"] = [{"model": k, **v} for k, v in sorted(models.items())]
     agg["by_day"] = dict(sorted(daymap.items()))
-    if agg["in_tokens"] > 0:
+    # A hit rate needs BOTH numbers from the provider: an input count with no
+    # cache count anywhere is "not reported", not a measured zero.
+    if cached_reported and agg["in_tokens"] > 0:
         agg["cached_ratio"] = round(agg["cached"] / agg["in_tokens"], 4)
     return agg
 

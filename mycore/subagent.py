@@ -411,6 +411,26 @@ def run_tasks(tasks: list, registry: ToolRegistry, extra_tools: list | None,
                 'for you (review it in the console, then retry with approval="<plan id>")')
         if not fleetplan.consume(approval, preview):
             raise ToolError("the approval for this fleet is not valid or could not be claimed")
+    # G3 (durable subagents): record the run as IN FLIGHT before the first
+    # clone starts, so a crash or a service restart can recognise it and
+    # resolve it honestly (`mycore.fleet.resolve_interrupted` at startup).
+    # The existing fleet ledger is the durable store — no second store, no
+    # daemon. Clones known NOT to start (an unavailable model) are never
+    # recorded as running; every dispatched clone gets a `running` row that
+    # its terminal row (written by `take_fleets`) later supersedes.
+    inflight = []
+    for i, text, model, why in plan:
+        if why:
+            continue
+        task_digest, excerpt, lint = fleet.task_excerpt(text)
+        inflight.append({"fleet": fleet_id, "clone": f"c{i}",
+                         "task_digest": task_digest,
+                         "task_excerpt": excerpt, "lint": lint,
+                         "model": model or "parent",
+                         "role": clean[i - 1][2] or "",
+                         "tools": list(registries[i - 1].names()),
+                         "ts": time.time()})
+    fleet.record_inflight(inflight)
     if total == 1:
         parts = [_run(plan[0])]
     else:

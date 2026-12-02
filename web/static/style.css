@@ -2938,3 +2938,17 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   62% { transform: translateY(-3.5%); }
   100% { transform: translateY(0); }
 }
+
+/* --------------------- mobile: welcome banner first paint (<=760px) --- *
+   Measured before this block (car G1 mobile assessment, 2026-12-02, cached
+   Chromium, offline): a fresh English Overview at a 390px viewport reported
+   documentElement.scrollWidth 430 vs clientWidth 390 — .nb-actions is
+   flex:none and the START CHATTING + "dismiss this welcome" pair measures
+   383px, wider than a phone screen, so the FIRST screen a phone user lands
+   on scrolled sideways (also at 360 and 320; the zh copy happened to fit,
+   the en did not). Stack the banner and let its action row wrap so the
+   first paint never scrolls sideways. Desktop (>760px) is untouched. */
+@media (max-width: 760px) {
+  .nb-welcome { flex-direction: column; align-items: stretch; gap: 10px; }
+  .nb-actions { flex-wrap: wrap; }
+}

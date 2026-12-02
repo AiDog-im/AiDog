@@ -23,6 +23,8 @@ self-developed core that answers to you alone. Permanently free, local-first.
 ## Machine-readable surfaces
 
 - `/.well-known/mcp` — MCP endpoint declaration.
+- `/.well-known/security.txt` — RFC 9116 security contact, expiry and policy;
+  the disclosure channel for this site.
 - `/robots.txt` — explicit allow for known AI crawlers (search, hybrid and
   training families) plus the sitemap reference.
 - `/sitemap.xml` — page inventory with lastmod dates.

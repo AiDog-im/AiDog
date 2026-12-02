@@ -3081,6 +3081,15 @@ function renderSelf(doc) {
   const chip = (k, label, v, sp) => `<div><div class="k">${escapeHtml(t(k, label))}</div>` +
     `<div class="v">${escapeHtml(v)}</div>` + (sp || "") + `</div>`;
   const num = n => Number(n || 0).toLocaleString("en-US");
+  /* G4 (prompt-cache lifecycle): the provider's OWN cache accounting, shown
+     exactly as it was reported. null = the gateway said nothing about cache
+     reads, so both tiles render an em dash and the note says why — silence is
+     never painted over with a measured 0 (the API keeps it null for the same
+     reason). A reported 0 IS a fact and renders as 0. */
+  const cacheSeen = doc.cached_tokens !== null && doc.cached_tokens !== undefined;
+  const hitSeen = doc.cached_ratio !== null && doc.cached_ratio !== undefined;
+  const cacheTxt = cacheSeen ? num(doc.cached_tokens) : "—";
+  const hitTxt = hitSeen ? (Number(doc.cached_ratio) * 100).toFixed(1) + "%" : "—";
   const fmtCost = (cnyVal) => {
     if (cnyVal == null) return "—";
     const cny = Number(cnyVal);
@@ -3109,6 +3118,8 @@ function renderSelf(doc) {
     chip("usage.selfFail", "FAIL", num(doc.fail), spark("fail")) +
     chip("usage.selfIn", "IN TOKENS", num(doc.in_tokens), spark("in_tokens")) +
     chip("usage.selfOut", "OUT TOKENS", num(doc.out_tokens), spark("out_tokens")) +
+    chip("usage.selfCache", "CACHE READ", cacheTxt) +
+    chip("usage.selfCacheHit", "CACHE HIT", hitTxt) +
     chip(costK, ranged ? "COST" : "COST 7D", costTxt) +
     (m ? chip("usage.selfMonthReq", "REQUESTS THIS MONTH", num(m.requests)) : "") +
     (m ? chip("usage.selfMonthCost", "COST THIS MONTH",
@@ -3127,6 +3138,12 @@ function renderSelf(doc) {
     bits.push(t("usage.selfNoUsage",
       "{n} calls reported no token usage (provider silence — not counted as 0)"
       ).replace("{n}", String(doc.no_usage)));
+  }
+  // G4: calls happened but no cache count came back — say so instead of
+  // leaving an unexplained dash (an empty window explains itself above).
+  if (!cacheSeen && Number(doc.requests) > 0) {
+    bits.push(t("usage.selfCacheNone",
+      "provider reports no prompt-cache counts — cache read unknown"));
   }
   if (doc.truncated) bits.push(t("usage.selfTrunc", "older rows truncated"));
   // C2 B-1: say the window was trimmed (never pretend the ask was honoured),
@@ -10745,6 +10762,7 @@ function fleetCloneCard(c) {
     error: t("fleet.stopError", "Error"),
     model_error: t("fleet.stopModelError", "Model error"),
     max_iters: t("fleet.stopMaxIters", "Iteration limit reached"),
+    interrupted: t("fleet.stopInterrupted", "Interrupted by restart"),
   };
   const status = stop === "final" ? t("fleet.done", "Completed")
     : typeof stop === "string" && stop && c.failed === true ? t("fleet.failed", "Failed")

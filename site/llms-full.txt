@@ -22,8 +22,8 @@ I'm AiDog is a single companion you run yourself — not a platform, not an assi
   lint-and-review gated skills repository; `GET http://127.0.0.1:19167/api/skills/remote`
   (the local console, not this site) serves the same catalog fail-soft
   (remote -> bundled copy -> honest `unavailable`, never a 5xx).
-- Evidence (the same numbers shown in the site's fact strip): core tests 3243/3243 · console smoke 631/631 · skill router 37/37 · memory 58/58 · setup wizard 130/130 · profile isolation 63/63 · desktop shell 23/23 · doctor 0 FAIL · 0 WARN · 28 real-machine E2E suites · 2000 locale keys per pack · 30 registered tools · 47 capability documents · 57 self-developed modules ≈ 36.4k LOC.
-- Current release: 0.5.114.
+- Evidence (the same numbers shown in the site's fact strip): core tests 3299/3299 · console smoke 632/632 · skill router 37/37 · memory 58/58 · setup wizard 130/130 · profile isolation 63/63 · desktop shell 23/23 · doctor 0 FAIL · 0 WARN · 28 real-machine E2E suites · 2004 locale keys per pack · 31 registered tools · 50 capability documents · 58 self-developed modules ≈ 37.2k LOC.
+- Current release: 0.5.115.
 
 ## Interfaces
 
@@ -52,4 +52,4 @@ I'm AiDog is a single companion you run yourself — not a platform, not an assi
 - [Architecture](https://aidog.im/#architecture): kernel / body / business layer separation.
 - [Documentation](https://aidog.im/docs): the documentation center — Telegram command reference, every capability document and the guides.
 - [GitHub](https://github.com/AiDog-im/AiDog): source repository.
-- [robots.txt](https://aidog.im/robots.txt) · [Sitemap](https://aidog.im/sitemap.xml) · [manifest](https://aidog.im/manifest.webmanifest)
+- [robots.txt](https://aidog.im/robots.txt) · [Sitemap](https://aidog.im/sitemap.xml) · [manifest](https://aidog.im/manifest.webmanifest) · [security.txt](https://aidog.im/.well-known/security.txt) (RFC 9116 contact and policy)

@@ -7,9 +7,11 @@
                                # idempotent installer (provision + boot + verify)
   ./aidog doctor               # health gate (forwards to deploy/aidog_doctor.py;
                                # exit code propagated — 0 = 0 FAIL)
-  ./aidog update [check|apply] [--json]  # version channel (forwards to
-                               # deploy/aidog_update.py): check = read-only,
-                               # apply = dirty-tree guard -> fetch -> ff -> restart
+  ./aidog update [check|apply|snapshot|rollback] [--json]  # version channel
+                               # (forwards to deploy/aidog_update.py): check =
+                               # read-only, apply = dirty-tree guard -> fetch ->
+                               # ff -> restart, snapshot/rollback = G2
+                               # pre-update rollback point
   ./aidog profile list         # car F §13.1: default + per-profile runtime dirs
   ./aidog profile create <name>  # scaffold profiles/<name> (seeded, own slots)
   ./aidog profile rm <name> [--force]  # delete a non-default profile dir
@@ -954,9 +956,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_update(args: argparse.Namespace) -> int:
-    """`aidog update [check|apply] [--json]` — delegate to
+    """`aidog update [check|apply|snapshot|rollback] [--json]` — delegate to
     deploy/aidog_update.py (check = read-only version channel by default;
-    apply = dirty-tree guard -> fetch -> fast-forward -> service restart).
+    apply = dirty-tree guard -> fetch -> fast-forward -> service restart;
+    snapshot/rollback = the G2 pre-update rollback point).
     The dispatcher never re-implements the target's grammar or validation:
     verbs and flags travel verbatim in argv, the exit code is propagated."""
     import subprocess
@@ -1017,11 +1020,12 @@ def build_parser() -> argparse.ArgumentParser:
     u = sub.add_parser(
         "update",
         help="version channel: check (default) | apply = dirty-tree guard "
-             "-> fetch -> fast-forward -> service restart",
+             "-> fetch -> fast-forward -> service restart | snapshot / "
+             "rollback = G2 pre-update rollback point",
         description="Forward to deploy/aidog_update.py — its exit code is "
                     "propagated.")
     u.add_argument("update_cmd", nargs="?", default=None,
-                   help="check (default) | apply")
+                   help="check (default) | apply | snapshot | rollback")
     u.add_argument("--json", action="store_true",
                    help="machine-readable output (forwarded)")
     u.add_argument("rest", nargs=argparse.REMAINDER,

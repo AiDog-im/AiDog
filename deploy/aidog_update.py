@@ -22,10 +22,17 @@ Commands:
   python3 deploy/aidog_update.py check     # installed vs latest (exit 0 = current,
                                             # 10 = update available, 1 = error)
   python3 deploy/aidog_update.py apply     # ff-only pull + restart runtime sessions
+  python3 deploy/aidog_update.py snapshot  # record a rollback point (dirty tree refused)
+  python3 deploy/aidog_update.py rollback  # restore the last recorded rollback point
   python3 deploy/aidog_update.py check --json
 
 Semantics: `apply` refuses to run on a dirty worktree (uncommitted local changes
 would be preserved by ff-only anyway, but the operator should decide first).
+`apply` also records a rollback point (same code path as `snapshot`) immediately
+before the merge that moves HEAD — but only when a real fast-forward update is
+pending: a diverged or up-to-date apply changes nothing, so it records nothing.
+`rollback` moves the local branch back to the recorded commit (an ancestor, so a
+local reset is safe — no force, no remote write) and restarts the runtime.
 English comments per repo i18n policy.
 """
 from __future__ import annotations
@@ -50,6 +57,26 @@ MANIFEST_PATH = "release.json"
 # origin — never on a rate limit, never on egress trouble, never for a
 # clone whose origin already IS this repository.
 FALLBACK_REPO = ("aidog-im", "aidog")
+# Rollback point (gap G2 / car P1): one JSON record under the product state
+# root — never in the worktree, never a credential, only git facts.
+ROLLBACK_FILE = "update_rollback.json"
+
+
+def state_dir() -> Path:
+    """Product state root via the SAME seam the rest of the product uses
+    (lib/profile_paths.py): env AIDOG_MC_STATE > profile state >
+    <repo>/data/mycore_service. Only a MISSING seam (a copied deploy/ tree
+    with no lib/) falls back to the env/default root; a profile-seam error
+    (e.g. an invalid AIDOG_PROFILE) PROPAGATES — a rollback point must
+    never silently land in another profile's state."""
+    try:
+        if str(REPO) not in sys.path:
+            sys.path.insert(0, str(REPO))
+        from lib import profile_paths  # noqa: PLC0415 — REPO on sys.path
+    except ImportError:
+        raw = os.environ.get("AIDOG_MC_STATE", "").strip()
+        return Path(raw) if raw else REPO / "data" / "mycore_service"
+    return Path(profile_paths.state_dir(REPO))
 
 
 def installed_version() -> str:
@@ -190,6 +217,100 @@ def _git(args: list[str], env: dict | None = None) -> subprocess.CompletedProces
                           text=True, timeout=120, env=env)
 
 
+def _worktree_dirty() -> str:
+    """Porcelain status ("" = clean) — the ONE dirty-worktree guard shared
+    by apply, snapshot and rollback."""
+    return _git(["status", "--porcelain"]).stdout.strip()
+
+
+def snapshot() -> int:
+    """Record a rollback point BEFORE an update: HEAD sha + describe +
+    version + UTC timestamp into <state_dir>/update_rollback.json.
+
+    Refuses a dirty worktree (uncommitted changes are not a known-good
+    point) and a HEAD that cannot be read. Prints the path and the record —
+    the record holds git facts only, never a credential."""
+    dirty = _worktree_dirty()
+    if dirty:
+        print("refusing: worktree has uncommitted changes "
+              f"({len(dirty.splitlines())} entries) — not a known-good rollback point")
+        return 1
+    sha = _git(["rev-parse", "HEAD"]).stdout.strip()
+    if not sha:
+        print("snapshot failed: cannot read HEAD")
+        return 1
+    describe = _git(["describe", "--tags", "--always"]).stdout.strip() or sha
+    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+    record = {"sha": sha, "describe": describe, "branch": branch,
+              "version": installed_version(),
+              "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    path = state_dir() / ROLLBACK_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    except OSError as e:  # noqa: BLE001 — type name only
+        print(f"snapshot failed: cannot write {path} ({type(e).__name__})")
+        return 1
+    print(f"rollback point recorded: {path}")
+    print(json.dumps(record, indent=2))
+    return 0
+
+
+def rollback() -> int:
+    """Restore the recorded rollback point.
+
+    Refuses unless (a) a point exists, (b) the worktree is clean, (c) the
+    recorded commit still exists locally and (d) it is an ancestor of HEAD
+    (a reset across unrelated history would discard commits — fail-closed).
+    Restores with a LOCAL `reset --keep` to the ancestor (clean tree makes
+    keep equivalent to hard; never a force, never a remote write), restarts
+    the runtime the same way apply does, and prints exactly what changed
+    (old -> new). Nothing to do is reported honestly with a non-zero exit."""
+    path = state_dir() / ROLLBACK_FILE
+    if not path.is_file():
+        print(f"no rollback point recorded ({path}) — run `snapshot` first")
+        return 1
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        sha = str(record.get("sha") or "")
+    except (OSError, ValueError) as e:  # noqa: BLE001 — type name only
+        print(f"rollback point unreadable ({type(e).__name__}) — refusing")
+        return 1
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha):
+        print("rollback point has no valid commit sha — refusing")
+        return 1
+    dirty = _worktree_dirty()
+    if dirty:
+        print("refusing: worktree has uncommitted changes "
+              f"({len(dirty.splitlines())} entries) — commit or stash first")
+        return 1
+    if _git(["cat-file", "-e", f"{sha}^{{commit}}"]).returncode != 0:
+        print(f"refusing: recorded commit {sha} does not exist locally")
+        return 1
+    head = _git(["rev-parse", "HEAD"]).stdout.strip()
+    if head == sha:
+        print(f"nothing to do: HEAD is already at the rollback point {sha}")
+        return 1
+    if _git(["merge-base", "--is-ancestor", sha, "HEAD"]).returncode != 0:
+        print("refusing: recorded point is not an ancestor of HEAD "
+              "(history rewritten?) — a rollback must never discard commits")
+        return 1
+    before = _git(["describe", "--tags", "--always"]).stdout.strip()
+    res = _git(["reset", "--keep", sha])
+    if res.returncode != 0:
+        print(f"rollback failed: {(res.stderr or res.stdout).strip()[:200]}")
+        return 1
+    after = _git(["describe", "--tags", "--always"]).stdout.strip()
+    new_head = _git(["rev-parse", "HEAD"]).stdout.strip()
+    print(f"rollback: {head} -> {new_head} (describe: {before} -> {after})")
+    rc = subprocess.run(["bash", str(REPO / "deploy/boot_services.sh")]).returncode
+    if rc == 0:
+        print("runtime sessions restarted: all green")
+    else:
+        print("rolled back but restart reported failures — run boot_services.sh status")
+    return 0
+
+
 def apply() -> int:
     # Credential discipline: token lives ONLY in the child env; the inline
     # helper body references $AIDOG_GH_PAT (no value in argv, no helper bypass
@@ -209,8 +330,7 @@ def apply() -> int:
                     'echo "password=$AIDOG_GH_PAT"; }')
     git_env = ["git", "-C", str(REPO), helper[0], helper[1]]
 
-    dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain"],
-                           capture_output=True, text=True).stdout.strip()
+    dirty = _worktree_dirty()
     if dirty:
         print("refusing: worktree has uncommitted changes "
               f"({len(dirty.splitlines())} entries) — commit or stash first")
@@ -220,6 +340,18 @@ def apply() -> int:
                            capture_output=True, text=True, env=env, timeout=180)
     if fetch.returncode != 0:
         print(f"fetch failed: {(fetch.stderr or fetch.stdout).strip()[:200]}")
+        return 1
+    # G2: record the rollback point before the ONLY step that moves HEAD.
+    # Conditional on a real fast-forward being pending: a diverged or
+    # up-to-date apply changes nothing, so it records nothing — every
+    # update that does happen is recorded first and stays reversible.
+    head = _git(["rev-parse", "HEAD"]).stdout.strip()
+    target = _git(["rev-parse", f"origin/{branch}"]).stdout.strip()
+    pending = (bool(head and target) and head != target
+               and _git(["merge-base", "--is-ancestor", head, target]).returncode == 0)
+    if pending and snapshot() != 0:
+        print("refusing: no rollback point could be recorded — update aborted "
+              "(nothing was changed)")
         return 1
     ff = subprocess.run([*git_env, "merge", "--ff-only", f"origin/{branch}"],
                         capture_output=True, text=True, env=env, timeout=120)
@@ -245,7 +377,11 @@ def main() -> int:
         return check(doc=as_json)
     if cmd == "apply":
         return apply()
-    print("usage: aidog_update.py [check|apply] [--json]")
+    if cmd == "snapshot":
+        return snapshot()
+    if cmd == "rollback":
+        return rollback()
+    print("usage: aidog_update.py [check|apply|snapshot|rollback] [--json]")
     return 2
 
 

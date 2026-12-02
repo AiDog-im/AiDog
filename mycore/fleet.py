@@ -212,6 +212,125 @@ def record_clone(row: dict) -> bool:
         return False
 
 
+def record_inflight(rows: list[dict]) -> int:
+    """Persist ONE `running` row per clone BEFORE the fan-out starts (car
+    G3, durable subagents). This row is the only evidence that survives a
+    crash mid-run: fleet id, clone id, linted task reference, model/role/
+    tool set and the start time, so the next service start can recognise
+    the run and resolve it honestly (`resolve_interrupted`).
+    Fail-soft like `record_clone`: a disabled, full or contended ledger
+    writes nothing and the dispatch still proceeds — "no record" is
+    honest, a failed turn is not."""
+    written = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        doc = dict(row)
+        doc["state"] = "running"
+        if record_clone(doc):
+            written += 1
+    return written
+
+
+def _ledger_pairs() -> tuple[list[dict], set[tuple[str, str]]]:
+    """(in-flight rows, resolved (fleet, clone) keys) over the whole
+    retention window, newest file first. A key counts as resolved as soon
+    as ANY non-running row exists for it — the terminal row written by
+    `take_fleets`, or an earlier interruption record (idempotence)."""
+    with _lock:
+        d = _dir
+    if d is None:
+        return [], set()
+    try:
+        paths = sorted(d.glob("*.jsonl"), reverse=True)
+    except OSError:
+        return [], set()
+    running: list[dict] = []
+    resolved: set[tuple[str, str]] = set()
+    for path in paths:
+        for row in _read_tail(path):
+            key = (str(row.get("fleet") or ""),
+                   str(row.get("clone") or ""))
+            if not key[0] or not key[1]:
+                continue
+            if str(row.get("state") or "") == "running":
+                running.append(row)
+            else:
+                resolved.add(key)
+    return running, resolved
+
+
+def resolve_interrupted(now: float | None = None) -> list[dict]:
+    """Honest restart behaviour (car G3): append an `interrupted` record
+    for every recorded run that was in flight with no terminal record.
+    Called ONCE at service startup AFTER the single-instance pidfile is
+    held, so no second service can own the same run. A resolved run is
+    never left claiming to be running, never reported as completed and
+    never dropped: the record states that the service restarted while the
+    run was in flight and that its outcome is unknown. Idempotent (a second
+    call appends nothing); a later terminal row still wins on the board.
+    Returns the records it appended; empty when the ledger is inactive or
+    nothing was in flight."""
+    running, resolved = _ledger_pairs()
+    stamp = time.time() if now is None else float(now)
+    out: list[dict] = []
+    for row in running:
+        key = (str(row.get("fleet") or ""), str(row.get("clone") or ""))
+        if key in resolved:
+            continue
+        resolved.add(key)          # one interruption record per run, ever
+        rec = {"fleet": key[0], "clone": key[1], "state": "interrupted",
+               "stop": "interrupted",
+               "task_digest": row.get("task_digest"),
+               "task_excerpt": row.get("task_excerpt"),
+               "lint": row.get("lint"), "model": row.get("model"),
+               "role": row.get("role"), "tools": row.get("tools"),
+               "ts": row.get("ts"), "ended": stamp,
+               "usage_complete": False, "tool_calls": 0,
+               "reason": "service restart while this run was in flight "
+                         "(no terminal record before the next start)"}
+        if record_clone(rec):
+            out.append(rec)
+    return out
+
+
+def interrupted_runs(limit: int = 20) -> list[dict]:
+    """The explicit resume seam (car G3): the brief REFERENCES of runs a
+    restart cut off — fleet id, clone id, linted digest/excerpt, model,
+    role, start/end time and the interruption reason — so the parent can
+    RE-DELEGATE deliberately.
+
+    This is deliberately NOT a resume engine: nothing re-runs
+    automatically, and neither the full brief nor the clone transcript is
+    stored (the ledger's credential-lint and row-size contracts still
+    apply). Continuing means an explicit `delegate` call with the same
+    brief from the parent's own context; "continue the same conversation"
+    would need the persistent-squad design that D7 ruled unscheduled.
+    Only resolved `interrupted` runs are listed — a live `running` row is
+    never offered as a resume candidate (re-delegating a run that is still
+    going would collide with it)."""
+    try:
+        limit = max(1, min(int(limit), READ_MAX_ROWS))
+    except (TypeError, ValueError):
+        limit = 20
+    out: list[dict] = []
+    for row in read_rows(limit=READ_MAX_ROWS):
+        if str(row.get("state") or "") != "interrupted":
+            continue
+        out.append({"fleet": row.get("fleet"),
+                    "clone": row.get("clone"),
+                    "task_digest": row.get("task_digest"),
+                    "task_excerpt": row.get("task_excerpt"),
+                    "lint": row.get("lint"),
+                    "model": row.get("model"),
+                    "role": row.get("role"),
+                    "ts": row.get("ts"), "ended": row.get("ended"),
+                    "reason": row.get("reason")})
+        if len(out) >= limit:
+            break
+    return out
+
+
 def begin_turn() -> None:
     """Clear stale thread-local receipts at a top-level turn entry. Do not
     call from nested clone turns (a one-clone dispatch runs in the parent's
@@ -513,12 +632,24 @@ def public_clone(row: dict) -> dict:
 def summary(limit: int = MAX_FLEETS) -> dict:
     """The fleet board payload: recent fleets with their clones, an
     aggregate and the honest coverage note. Fail-soft: an inactive or
-    unreadable ledger answers the honest empty structure, never an error."""
+    unreadable ledger answers the honest empty structure, never an error.
+    Car G3: the board is TERMINAL history. An in-flight (`running`) row is
+    restart-reconciliation evidence, not a result — it never renders as a
+    clone card — and a run resolved to `interrupted` renders as one. One
+    row per (fleet, clone): the newest row wins, so a late terminal row
+    still supersedes an earlier interruption record."""
     rows = read_rows(limit=READ_MAX_ROWS)
+    visible = [r for r in rows
+               if str(r.get("state") or "") != "running"]
     fleets: list[dict] = []
     index: dict[str, dict] = {}
-    for row in rows:
+    seen: set[tuple[str, str]] = set()
+    for row in visible:
         ident = str(row.get("fleet") or "")
+        key = (ident, str(row.get("clone") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
         entry = index.get(ident)
         if entry is None:
             entry = {"id": ident, "origin": row.get("origin"),
@@ -529,7 +660,7 @@ def summary(limit: int = MAX_FLEETS) -> dict:
         entry["clones"].append(public_clone(row))
     fleets = fleets[:max(1, min(int(limit), MAX_FLEETS))]
     for item in fleets:
-        expected = max((int(c.get("clone_total") or 0) for c in rows
+        expected = max((int(c.get("clone_total") or 0) for c in visible
                         if str(c.get("fleet") or "") == item["id"]), default=0)
         item["incomplete"] = bool(expected and len(item["clones"]) < expected)
         item["expected_clones"] = expected or len(item["clones"])
@@ -546,17 +677,21 @@ def summary(limit: int = MAX_FLEETS) -> dict:
                     tokens += c[key]
                     known = True
     failed = sum(1 for f in fleets for c in f["clones"] if c["failed"])
+    interrupted = sum(1 for f in fleets for c in f["clones"]
+                      if str(c.get("stop") or "") == "interrupted")
     return {
         "fleets": fleets,
         "count": len(fleets),
         "clones": clones,
         "failed": failed,
+        "interrupted": interrupted,
         "clone_tokens": tokens if known and complete else None,
         "incomplete": any(f.get("incomplete") for f in fleets),
         "local_only": True,
         "coverage": ("some fleet rows are outside the bounded read window; "
                      "visible clone lists may be incomplete" if any(
                          f.get("incomplete") for f in fleets) else
-                     "the ledger records completed turns only — a turn that "
-                     "crashed before its reply leaves no row"),
+                     "terminal records only: a run cut off by a restart is "
+                     "recorded as interrupted at the next service start; a "
+                     "fleet that never dispatched leaves no row"),
     }
