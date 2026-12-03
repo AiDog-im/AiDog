@@ -10853,6 +10853,13 @@ if (fleetGoApprovals) fleetGoApprovals.addEventListener("click", () => {
   setView("settings", true);
   const card = document.getElementById("fleetPlanCard");
   if (card) {
+    // The jump must land on a card the owner can SEE: the shipped Guided
+    // default (2026-12-01) keeps this card out of the six-card set, so the
+    // filter marks it is-filtered (display:none) and a deep link would flash
+    // a highlight on an invisible element. Reveal the target for this visit
+    // the way openBackupCard does for the Backup card — the next explicit
+    // filter action re-applies the tier rule.
+    card.classList.remove("is-filtered");
     card.scrollIntoView({ behavior: "smooth", block: "center" });
     card.classList.add("is-focus");
     setTimeout(() => card.classList.remove("is-focus"), 2400);

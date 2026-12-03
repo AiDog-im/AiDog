@@ -85,6 +85,6 @@ report can be checked against this machine's own activity:
 - `mycore/ledger.py`: `deep_research` classifies a turn as `research`.
 - `mycore/acp.py`: `TOOL_KINDS["deep_research"] = "search"`.
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **3404/3404** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **3508/3508** ·
   `python3 tests/web_console_p3.py` → **632/632** · locale packs **2004**
   keys per pack.

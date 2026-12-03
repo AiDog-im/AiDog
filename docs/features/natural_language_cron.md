@@ -193,3 +193,28 @@ the development checkout, never part of a user install.*
   without a bearer) and `tmp/e2e_activation_ui.js` `U5` (confirm → row
   disappears → server count 0) — see [frontend_coverage.md](frontend_coverage.md)
   §4.
+
+## 7. Skill-driven polling (Web3/finance Phase 2, D4)
+
+`overlay/skills/wallet-alert-rules/` is the first shipped consumer of this
+scheduler as an **evaluation loop** (design doc §4.3, ruling D4 = option A:
+skill + `cron`, zero code — no evaluator module, no new tool, no settings
+key). What that skill commits to, and what the core suite pins in
+`mycore/tests/run.py::test_web3_skills_phase2`:
+
+- **Default OFF.** No alert job ships with the product; the job is created
+  only after an explicit owner opt-in, one job at a time (`cron action=list`
+  first), and `pause`/`delete` stops the feature.
+- **Bounded.** Interval floor `every 30m` ⇒ at most 48 evaluations per day;
+  `catchup=off` so a missed window is skipped rather than fired late; one
+  failed read is reported once — no manual-run loops, no second job to
+  "try harder".
+- **Read-only evaluation.** Each pass reads `chain_read` (keyless) and the
+  local rules file; it places, changes and removes nothing, and an alert
+  only surfaces — the reply is delivered through §5's normal delivery path
+  to the chat that created the job.
+- **Fail-closed and honest.** A malformed `data/watchlists/rules.json`
+  evaluates zero rules and replies with a parse error; a source that does
+  not answer reports `not evaluated (<reason>)`, never "ok" and never a
+  fabricated number; the reply carries rule index + values and **never the
+  address** or the file contents.

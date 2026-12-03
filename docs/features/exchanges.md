@@ -262,6 +262,47 @@ chain_read              {chain, method, address?, tx_hash?, contract?, data?}  #
   SPL token accounts); unit legs run through injected transports (zero
   network) in `mycore/tests/run.py::test_exchanges`.
 
+### 4.2 CEX composition skills (Web3/finance skills Phase 2, D6)
+
+The six `exchange_*` tools already are the single nine-venue quote/order
+contract. The Phase-2 D6 car adds **no venue logic** — four bundled skills
+compose the slot-gated account reads across the three CEX:
+
+| Skill | Composes | Honesty rules carried in the body |
+|---|---|---|
+| `cex-balance-read` | `exchange_portfolio` × okx/kraken/binance | one labeled section per venue; a missing slot omits the section with the registry's `exchange_note`; **sections, never a summed total**; venue-reported USD equivalents quoted as printed |
+| `cex-orders-read` | `exchange_orders` × okx/kraken/binance | **open spot orders only** — recent fills are not exposed by this path and are reported unavailable, never reconstructed; the body never mentions cancel or modify (design §4.4) |
+| `cex-read-key-sop` | — (cross-venue index) | routes per-venue key creation to `okx-`/`kraken-`/`binance-read-only`; the read-only permission bit, the failure classes; slot names only, zero value echo |
+| `trade-journal` | `exchange_plans action=list` | local `data/trade-journal/<period>.json`, append-only, unknown plan id → `not found`; a **local data write**, not a venue write path |
+
+All four are level-R skill assets with **zero new code**: no module, no
+new tool, no settings key, no credential, byte-identical across
+`overlay/skills/` → `aidog-skills/` → `site/skills/catalog.json`, catalog
+19 → 24 entries. `mycore/tests/run.py::test_web3_skills_phase2` pins the
+catalog contract, the `requires` vocabulary (⊆ `KNOWN_TOOL_NAMES` ∪
+`SECRET_GROUPS`) and the absence of any order-path workflow or literal
+address in their bodies; the module's three hard contracts above are
+untouched by this car.
+
+### 4.3 Observation & reporting skills (Phase 2, the §4.3 remainder)
+
+Three bundled level-R skills complete the Phase-2 wallet-observation group,
+again **zero new code**: no module, no tool, no settings key, no credential,
+byte-identical across `overlay/skills/` → `aidog-skills/` →
+`site/skills/catalog.json` (catalog 24 → 27 entries).
+
+| Skill | Composes | Honesty rules carried in the body |
+|---|---|---|
+| `wallet-watchlist` | `data/watchlists/<name>.json` (design §6, ≤100 entries) + `chain_read` | malformed file → parse error with repair instructions and **zero entries read**; unknown label → `not found`; snapshot = one bounded ≤40-row pass; **local data, never uploaded**; no price valuation |
+| `smart-money-read` | `chain_read` only — scope = exactly the §4.1 reads ruling D3 verified | research input with **every claim cited** to the read that produced it; the EVM address-scoped half answers the D3 refusal sentence; **no endpoint is named because none is sourced**, so no labeled-wallet directory is invented |
+| `portfolio-report` | `exchange_portfolio` ×3 + `exchange_plans action=list` + `chain_read` | one labeled section per source; a missing slot omits the section quoting the registry's `exchange_note`; a failed probe marks the section `failed`; **sections, never a summed total** |
+
+`mycore/tests/run.py::test_web3_skills_phase2` extends the same wall to the
+three bodies (catalog contract, `requires` vocabulary ⊆ `KNOWN_TOOL_NAMES`
+∪ `SECRET_GROUPS`, no order-path workflow, no literal address, plus the
+§4.3 disciplines above); none of the three bodies carries the words a
+venue-write capability would need.
+
 ## 5. Console surface
 
 - **`GET /api/capabilities` → `exchange` block**:

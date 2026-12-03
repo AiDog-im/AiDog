@@ -12031,6 +12031,202 @@ def test_exchanges_w2() -> None:
         ex._bj_day = saved_day
 
 
+def test_web3_skills_phase2() -> None:
+    """Web3/finance skills Phase 2 — D4 (alert evaluation) + D6 (CEX
+    unification) + the §4.3 remainder (wallet watchlist, smart-money read,
+    portfolio report), design doc §4.3/§4.4 with the §13 rulings D4=A
+    (skill + cron polling, zero code), D6 = the Phase-2 CEX group and
+    D5 = category `trading-readonly` for all of §4.1–§4.4.
+
+    All eight deliverables are instruction assets, so what is assertable
+    offline is source-level: the assets ship with the catalog
+    contract, their `requires` vocabulary stays inside KNOWN_TOOL_NAMES /
+    SECRET_GROUPS (design §7), no body carries an order-path workflow or a
+    literal address, and the disciplines the design demands (fail-closed
+    parse, `not evaluated`, opt-in default, bounded schedule, no address
+    echo; §4.3 fail-closed local files, cited reads, section-not-total
+    reporting and the D3 scope refusal) are actually written where the
+    model will read them. The exchange module's own no-send / no-approval
+    / no-withdraw walls stay in test_exchanges and test_exchanges_w2,
+    untouched by this car.
+    """
+    from mycore.tools import KNOWN_TOOL_NAMES
+
+    skills_root = REPO / "overlay" / "skills"
+    slugs = ("cex-balance-read", "cex-orders-read", "cex-read-key-sop",
+             "trade-journal", "wallet-alert-rules", "wallet-watchlist",
+             "smart-money-read", "portfolio-report")
+
+    # Slot vocabulary without importing web.server (its import resolves
+    # SETTINGS_FILE/SECRETS; later legs own that seam). The SECRET_GROUPS
+    # literal carries no nested braces, so the first `}` closes it.
+    ws_src = (REPO / "web" / "server.py").read_text(encoding="utf-8")
+    g0 = ws_src.index("SECRET_GROUPS")
+    slots = set(re.findall(r"\b([A-Z][A-Z0-9_]{2,})\b",
+                           ws_src[g0:ws_src.index("}", g0)]))
+    allowed = set(KNOWN_TOOL_NAMES) | slots
+
+    catalog = json.loads((REPO / "site" / "skills" /
+                          "catalog.json").read_text(encoding="utf-8"))
+    entries = {e.get("slug"): e for e in catalog.get("skills", [])
+               if isinstance(e, dict)}
+    texts: dict[str, str] = {}
+    for slug in slugs:
+        path = skills_root / slug / "SKILL.md"
+        check(f"p2: {slug} ships in overlay/skills", path.is_file())
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        texts[slug] = text
+        fm_end = text.find("\n---\n", 3)
+        fm = text[4:fm_end] if text.startswith("---\n") and fm_end > 0 else ""
+        name = next((ln[5:].strip() for ln in fm.splitlines()
+                     if ln.startswith("name: ")), "")
+        desc = next((ln[len("description: "):]
+                     for ln in fm.splitlines()
+                     if ln.startswith("description: ")), "")
+        check(f"p2: {slug} frontmatter name == directory",
+              name == slug, repr(name))
+        check(f"p2: {slug} description 1..1024 chars",
+              0 < len(desc) <= 1024, str(len(desc)))
+        entry = entries.get(slug)
+        check(f"p2: {slug} is a bundled catalog entry",
+              isinstance(entry, dict)
+              and entry.get("install_status") == "bundled"
+              and entry.get("category") == "trading-readonly",
+              str(entry and (entry.get("install_status"),
+                             entry.get("category"))))
+        if isinstance(entry, dict):
+            check(f"p2: {slug} catalog description == frontmatter",
+                  entry.get("description") == desc)
+            req = entry.get("requires")
+            check(f"p2: {slug} requires inside KNOWN_TOOL_NAMES/SECRET_GROUPS",
+                  isinstance(req, list)
+                  and set(req) <= allowed,
+                  str(sorted(set(req or []) - allowed)))
+        check(f"p2: {slug} carries no order-path workflow",
+              "exchange_prepare_order" not in text
+              and "exchange_execute_order" not in text)
+        check(f"p2: {slug} carries no literal EVM address",
+              re.search(r"0x[0-9a-fA-F]{40}", text) is None)
+
+    # ---- D4 (ruling: skill + cron polling, no code) --------------------
+    alert = texts.get("wallet-alert-rules", "")
+    low = alert.lower()
+    check("p2/D4: rules file is the design §6 path",
+          "data/watchlists/rules.json" in alert)
+    check("p2/D4: rules file bound is the design §6 cap (50 rules)",
+          "at most 50 rules" in low)
+    check("p2/D4: unavailable source reports 'not evaluated', never ok",
+          "not evaluated" in low and 'never "ok"' in low)
+    check("p2/D4: alerts surface, they never act (design §4.3)",
+          "never act" in low)
+    check("p2/D4: default OFF — no alert job ships, opt-in only",
+          "no alert job" in low and "opt-in" in low)
+    check("p2/D4: bounded schedule (30m floor, 48/day, catchup off)",
+          "every 30m" in low and "48 evaluations per day" in low
+          and "catchup=off" in low)
+    check("p2/D4: no address or file contents echoed into the reply",
+          "never echo the address" in low)
+    check("p2/D4: reads go through chain_read, not a private fetch seam",
+          "http_fetch" not in alert and "chain_read" in alert)
+    alert_req = (entries.get("wallet-alert-rules") or {}).get("requires")
+    check("p2/D4: requires exactly chain_read + cron + local file tools",
+          set(alert_req or []) == {"chain_read", "cron", "read_file",
+                                   "write_file"}, str(alert_req))
+
+    # ---- D6 (Phase-2 CEX group: composition, not duplication) ----------
+    bal = texts.get("cex-balance-read", "")
+    orders = texts.get("cex-orders-read", "")
+    sop = texts.get("cex-read-key-sop", "")
+    journal = texts.get("trade-journal", "")
+    check("p2/D6: balance composition names all three CEX venues",
+          "exchange_portfolio" in bal
+          and all(v in bal for v in ("okx", "kraken", "binance")))
+    check("p2/D6: balance composition reports sections, not a total",
+          "sections, not a total" in bal.lower())
+    check("p2/D6: orders composition names all three CEX venues",
+          "exchange_orders" in orders
+          and all(v in orders for v in ("okx", "kraken", "binance")))
+    check("p2/D6: cex-orders-read never mentions cancel or modify",
+          "cancel" not in orders.lower() and "modif" not in orders.lower())
+    check("p2/D6: fills honestly unavailable, never reconstructed",
+          "not exposed" in orders.lower()
+          and "never reconstruct" in orders.lower())
+    check("p2/D6: key SOP routes per-venue key creation to the venue skills",
+          "load okx-/kraken-/binance-read-only instead" in sop.lower())
+    check("p2/D6: journal lists plans only and rejects unknown ids",
+          "exchange_plans action=list" in journal
+          and "not found" in journal and "no phantom entry" in journal)
+    check("p2/D6: journal write is local data, not a venue write path",
+          "local data write" in journal.lower()
+          and "exchange_prepare_order" not in journal)
+
+    # ---- the §4.3 remainder (Phase 2, later car) -----------------------
+    watch = texts.get("wallet-watchlist", "")
+    wlow = watch.lower()
+    check("p2/4.3: watchlist file is the design §6 path",
+          "data/watchlists/" in watch)
+    check("p2/4.3: watchlist bound is the design §6 cap (100 entries)",
+          "at most 100 entries" in wlow)
+    check("p2/4.3: malformed file fails closed with repair instructions",
+          "repair instructions" in wlow and "zero entries read" in wlow)
+    check("p2/4.3: an unknown label answers not found", "not found" in wlow)
+    check("p2/4.3: local watchlist data is never uploaded",
+          "never uploaded" in wlow)
+    check("p2/4.3: no price valuation on the watchlist path",
+          "no prices, no valuation" in wlow)
+    watch_req = (entries.get("wallet-watchlist") or {}).get("requires")
+    check("p2/4.3: watchlist requires chain_read + local file tools",
+          set(watch_req or []) == {"chain_read", "read_file", "write_file"},
+          str(watch_req))
+
+    money = texts.get("smart-money-read", "")
+    mlow = money.lower()
+    check("p2/4.3: smart-money is research input with every claim cited",
+          "research input" in mlow and "cited" in mlow)
+    check("p2/4.3: EVM address history refused with the design wording",
+          "not available with keyless sources on this chain" in money)
+    check("p2/4.3: no labeled-wallet directory is invented",
+          "no verified labeled-wallet directory" in mlow)
+    check("p2/4.3: no unverified endpoint, no fetch route-around",
+          "http://" not in mlow and "https://" not in mlow
+          and re.search(r"route\s+around the rule", mlow) is not None)
+    check("p2/4.3: the brief reports sections, never a total",
+          "sections, not a total" in mlow)
+
+    report = texts.get("portfolio-report", "")
+    rlow = report.lower()
+    check("p2/4.3: report composes both exchange reads plus chain_read",
+          "exchange_portfolio" in report and "exchange_plans" in report
+          and "chain_read" in report)
+    check("p2/4.3: missing slot quotes the registry's honest note",
+          "exchange_note" in report)
+    check("p2/4.3: a failed probe marks that section failed",
+          "marks the section" in rlow and "failed" in rlow)
+    check("p2/4.3: sections, not a total, and no fabricated total",
+          "sections, not a total" in rlow
+          and "no fabricated total" in rlow)
+    report_req = (entries.get("portfolio-report") or {}).get("requires")
+    check("p2/4.3: report requires the 7 CEX slots + the three reads",
+          set(report_req or []) == {
+              "OKX_API_KEY", "OKX_API_SECRET", "OKX_API_PASSPHRASE",
+              "KRAKEN_API_KEY", "KRAKEN_API_SECRET", "BINANCE_API_KEY",
+              "BINANCE_API_SECRET", "exchange_portfolio", "exchange_plans",
+              "chain_read"}, str(report_req))
+
+    # Shared red line: none of the three may carry a venue-write word as a
+    # capability, and none may name an endpoint that was never verified
+    # (design §12: no [U] dependency ships, no aspirational endpoint).
+    for slug in ("wallet-watchlist", "smart-money-read", "portfolio-report"):
+        low = texts.get(slug, "").lower()
+        check(f"p2/4.3: {slug} carries no cancel/modify/transfer capability",
+              "cancel" not in low and "modif" not in low
+              and "transfer" not in low)
+        check(f"p2/4.3: {slug} names no endpoint (no aspirational URL)",
+              "http://" not in low and "https://" not in low)
+
+
 def test_mission() -> None:
     """0.5.44 mission car (Lane E): state machine + registry (atomic write,
     caps) + budget guards sealing with evidence + reporter tiers/throttle/
@@ -27491,6 +27687,7 @@ def main() -> int:
         test_media_tools,
         test_exchanges,
         test_exchanges_w2,
+        test_web3_skills_phase2,
         test_tg_media,
         test_service_media,
         test_profiles,

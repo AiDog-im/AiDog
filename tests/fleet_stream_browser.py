@@ -194,6 +194,10 @@ def main():
         assert sorted(calls) == ["/api/fleet", "/api/fleet/plans"], calls
         page.locator("#fleetGoApprovals").click()
         expect(page.locator("#fleetPlanCard")).to_have_class("card is-focus")
+        # The deep link has to land on a card the owner can SEE: the shipped
+        # Guided default keeps this card behind the tier filter, so checking
+        # the highlight class alone would pass while the panel stays hidden.
+        expect(page.locator("#fleetPlanCard")).to_be_visible()
         expect(page.locator("#view-settings")).to_be_visible()
         assert not writes, writes
         assert not errors, errors

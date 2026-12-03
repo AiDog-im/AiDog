@@ -135,6 +135,51 @@
       "install_status": "bundled"
     },
     {
+      "slug": "cex-balance-read",
+      "name": "cex-balance-read",
+      "category": "trading-readonly",
+      "description": "Use when you need one combined balance view across the configured OKX, Kraken and Binance accounts — one labeled section per venue, composed from the slot-gated read. Not for a single venue's key or auth diagnostics (load okx-/kraken-/binance-read-only), not for on-chain balances (chain-balances-read), not for any order action.",
+      "version": "1.0.0",
+      "requires": [
+        "OKX_API_KEY",
+        "OKX_API_SECRET",
+        "OKX_API_PASSPHRASE",
+        "KRAKEN_API_KEY",
+        "KRAKEN_API_SECRET",
+        "BINANCE_API_KEY",
+        "BINANCE_API_SECRET",
+        "exchange_portfolio"
+      ],
+      "install_status": "bundled"
+    },
+    {
+      "slug": "cex-orders-read",
+      "name": "cex-orders-read",
+      "category": "trading-readonly",
+      "description": "Use when you need open spot orders listed across the configured OKX, Kraken and Binance accounts in one pass — one labeled section per venue. Not for balances (cex-balance-read), not for recent fills, which this path does not expose, not for per-venue auth diagnostics (load okx-/kraken-/binance-read-only), not for any order action.",
+      "version": "1.0.0",
+      "requires": [
+        "OKX_API_KEY",
+        "OKX_API_SECRET",
+        "OKX_API_PASSPHRASE",
+        "KRAKEN_API_KEY",
+        "KRAKEN_API_SECRET",
+        "BINANCE_API_KEY",
+        "BINANCE_API_SECRET",
+        "exchange_orders"
+      ],
+      "install_status": "bundled"
+    },
+    {
+      "slug": "cex-read-key-sop",
+      "name": "cex-read-key-sop",
+      "category": "trading-readonly",
+      "description": "Use when choosing or diagnosing a read-only, IP-bound exchange API key across venues — the read-only permission bit, the common failure classes, and which per-venue skill to load. Per-venue key creation → load okx-/kraken-/binance-read-only instead; never for trading, never for anything beyond reading.",
+      "version": "1.0.0",
+      "requires": [],
+      "install_status": "bundled"
+    },
+    {
       "slug": "chain-balances-read",
       "name": "chain-balances-read",
       "category": "trading-readonly",
@@ -197,6 +242,26 @@
       "install_status": "bundled"
     },
     {
+      "slug": "trade-journal",
+      "name": "trade-journal",
+      "category": "trading-readonly",
+      "description": "Use when annotating executed plans into a local trade journal or summarizing a period — every entry is checked against exchange_plans, and an unknown plan id is reported as not found. Not for placing or changing anything, not for valuation or prices, not for on-chain records.",
+      "version": "1.0.0",
+      "requires": [
+        "OKX_API_KEY",
+        "OKX_API_SECRET",
+        "OKX_API_PASSPHRASE",
+        "KRAKEN_API_KEY",
+        "KRAKEN_API_SECRET",
+        "BINANCE_API_KEY",
+        "BINANCE_API_SECRET",
+        "exchange_plans",
+        "read_file",
+        "write_file"
+      ],
+      "install_status": "bundled"
+    },
+    {
       "slug": "tx-history-read",
       "name": "tx-history-read",
       "category": "trading-readonly",
@@ -204,6 +269,20 @@
       "version": "1.0.0",
       "requires": [
         "chain_read"
+      ],
+      "install_status": "bundled"
+    },
+    {
+      "slug": "wallet-alert-rules",
+      "name": "wallet-alert-rules",
+      "category": "trading-readonly",
+      "description": "Use when you want a local, read-only alert rule that polls a wallet's on-chain balance or the chain head on a schedule and surfaces a message when a threshold is crossed. Not for placing orders or moving funds, not for prices or valuation, not for any unattended action — alerts surface, they never act.",
+      "version": "1.0.0",
+      "requires": [
+        "chain_read",
+        "cron",
+        "read_file",
+        "write_file"
       ],
       "install_status": "bundled"
     },
@@ -224,6 +303,51 @@
       "version": "0.1.0",
       "requires": [],
       "install_status": "catalog"
+    },
+    {
+      "slug": "wallet-watchlist",
+      "name": "wallet-watchlist",
+      "category": "trading-readonly",
+      "description": "Use when you keep a named list of wallet addresses and want a bounded read-only snapshot of their on-chain balances or the chain head on request — one labeled line per entry. Not for prices or valuation, not for scheduled alerts (wallet-alert-rules), not for transaction history (tx-history-read), not for any action on a wallet.",
+      "version": "1.0.0",
+      "requires": [
+        "chain_read",
+        "read_file",
+        "write_file"
+      ],
+      "install_status": "bundled"
+    },
+    {
+      "slug": "smart-money-read",
+      "name": "smart-money-read",
+      "category": "trading-readonly",
+      "description": "Use when you want a research-input brief on a wallet the owner names — recent activity and balances, every claim cited to the read that produced it. Not for advice or a recommendation, not for prices or valuation, not for EVM address-scoped history, which honestly has no keyless source here.",
+      "version": "1.0.0",
+      "requires": [
+        "chain_read",
+        "read_file"
+      ],
+      "install_status": "bundled"
+    },
+    {
+      "slug": "portfolio-report",
+      "name": "portfolio-report",
+      "category": "trading-readonly",
+      "description": "Use when you want one report across the configured OKX, Kraken and Binance accounts and one chain address — one labeled section per source, each marked with the read it came from. Not for prices or valuation or a summed total, not for per-venue key diagnostics (load cex-read-key-sop), not for any action on an account.",
+      "version": "1.0.0",
+      "requires": [
+        "OKX_API_KEY",
+        "OKX_API_SECRET",
+        "OKX_API_PASSPHRASE",
+        "KRAKEN_API_KEY",
+        "KRAKEN_API_SECRET",
+        "BINANCE_API_KEY",
+        "BINANCE_API_SECRET",
+        "exchange_portfolio",
+        "exchange_plans",
+        "chain_read"
+      ],
+      "install_status": "bundled"
     }
   ]
 }
