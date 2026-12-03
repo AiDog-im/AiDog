@@ -25,7 +25,7 @@ WRITE_TOOLS = frozenset({
     "browser_open", "browser_close", "browser_snapshot", "browser_screenshot",
     "execute_code", "send_file", "generate_image", "exchange_prepare_order",
     "exchange_execute_order", "cron", "backup_run", "settings",
-    "connector_search", "community_post", "chain_read",
+    "connector_search", "community_post", "chain_read", "x402_quote",
 })
 
 

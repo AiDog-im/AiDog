@@ -76,6 +76,8 @@ RESULT_CAPS: dict[str, int] = {
     "exchange_portfolio": 4000, "exchange_orders": 4000,
     "exchange_prepare_order": 4000, "exchange_execute_order": 4000,
     "exchange_plans": 4000, "chain_read": 4000,
+    # W3 x402 dry run: a structured quote (few accepts, compact lines)
+    "x402_quote": 4000,
     "browser_open": 4000, "browser_click": 4000, "browser_type": 4000,
     "browser_screenshot": 4000, "browser_close": 4000,
     # car C: the settings tool answers short lists/confirmations (the plan
@@ -119,6 +121,12 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset({
     # (prepare/execute/plans ride the SAME slot gate as the account reads)
     "exchange_markets", "exchange_portfolio", "exchange_orders",
     "exchange_prepare_order", "exchange_execute_order", "exchange_plans",
+    # W3 x402 read-only dry run (owner decree: dry run first): parses an
+    # HTTP 402 payment challenge from an owner-allow-listed endpoint and
+    # records what WOULD be paid — always registered, gate at call time
+    # (x402.enabled ships OFF + endpoint allow-list); no signing/send path
+    # exists in mycore/x402.py, asserted by the core suite
+    "x402_quote",
     # Web3/finance skills Phase 1 (design doc §3, D1=B): READ-ONLY JSON-RPC
     # on the public CHAINS endpoints — keyless, reads only; the method
     # whitelist admits no send/sign method and the core suite pins that
@@ -899,6 +907,24 @@ def outbound_reason(exc: BaseException) -> str:
     return "unreachable"
 
 
+def outbound_refusal(url: str) -> str:
+    """The ONE pre-flight egress guard, shared by every HTTP caller (the
+    x402/prosearch precedent: two policies drift, one is the point):
+    ``""`` = go ahead; ``"bad_url"`` = the ENABLED policy is unusable
+    (refuse — never fall back to a silent direct request); ``"auth"`` =
+    https plus a configured proxy-auth slot (stdlib would deliver the
+    credential to the ORIGIN inside the CONNECT tunnel). Words only — no
+    URL, no slot value, ever. ``mycore.mcp``'s HTTP transport calls this
+    before its first socket so no MCP POST can bypass the seam."""
+    cfg = outbound_config()
+    if cfg["state"] == "bad_url":
+        return "bad_url"
+    if (cfg["state"] == "ready" and url.startswith("https://")
+            and _proxy_auth_header()):
+        return "auth"
+    return ""
+
+
 def outbound_probe(target: str, timeout: float = 8.0) -> dict:
     """Live diagnostic (car H §3.4): ONE fetch of `target` THROUGH the
     configured proxy — the fail-closed path, no direct fallback, 8s ceiling.
@@ -1336,6 +1362,27 @@ def _deep_research(question, rounds=3, queries=None, seeds=None) -> str:
         raise ToolError(str(e)) from None
 
 
+def _x402_quote(action: str, url: str | None = None) -> str:
+    """The `x402_quote` tool body (W3 x402 read-only dry run).
+
+    Local import keeps tools import-light. The gate (settings x402.enabled
+    + the owner's endpoint allow-list) and the single GET live in
+    mycore.x402; an off switch or an unknown endpoint surfaces as an honest
+    X402Error line — and by contract NO request happens before the gate
+    (x402 module contracts + test_x402). This handler can only ever parse
+    and record a DRY RUN; the module has no send path to reach."""
+    from . import x402  # local import: tools stays import-light
+    act = str(action or "").strip().lower()
+    try:
+        if act == "quote":
+            return x402.quote(str(url or ""))
+        if act == "list":
+            return x402.quotes_list()
+    except x402.X402Error as e:
+        raise ToolError(str(e)) from None
+    raise ToolError("action must be one of: quote | list")
+
+
 def _settings_tool(action: str, keys=None, patch=None, id=None) -> str:
     """The `settings` tool handler (car C, agent foundation).
 
@@ -1630,6 +1677,7 @@ def _settings_extra_roots() -> tuple[str, ...]:
 def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                    state_dir: str | Path | None = None,
                    mcp_raw: str | None = None,
+                   mcp_official_raw: str | None = None,
                    disabled: frozenset[str] | set[str] | None = None,
                    deliver_files: bool = False) -> ToolRegistry:
     """The 11 core tools (design §14.3 + cron/Phase B2 + car 2 delegate/
@@ -1651,7 +1699,13 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
     the DEFAULT path additionally merges settings mycore.allowed_roots
     (extra roots beyond the repo + system-temp pair; absent = byte-identical).
     MCP is fail-soft: a bad config or an unreachable server becomes an honest
-    note on registry.mcp_notes — the 11 core tools always register."""
+    note on registry.mcp_notes — the 11 core tools always register.
+    `mcp_official_raw` is the CLOSED official-mount list (comma-separated
+    OFFICIAL_PRESETS ids; None = resolve env MYCORE_MCP_OFFICIAL > settings
+    mycore.mcp_official > off). Off means zero behavior change: no parse, no
+    spawn, no socket — and an unknown id is a fail-soft note, never a crash
+    (mycore/mcp.py module docstring: community MCP is banned by owner
+    ruling; this lane mounts the curated first-party set only)."""
     if allowed_roots:
         roots = tuple(allowed_roots)
     else:
@@ -1873,6 +1927,36 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                 "required": ["question"]},
                lambda question, rounds=3, queries=None, seeds=None:
                    _deep_research(question, rounds, queries, seeds))
+    # W3 x402 dry run: ALWAYS registered — the gate (settings x402.enabled
+    # ships OFF + the owner's endpoint allow-list) resolves at CALL time as
+    # an honest ERROR line, never a silently absent capability (the same
+    # backup_run/deep_research contract, so tools_off stays declarative).
+    # The tool parses one HTTP 402 payment challenge and records a DRY RUN
+    # quote: mycore.x402 has no signing code, no payment header and no
+    # second request, so nothing can be paid from here — by construction,
+    # asserted by test_x402 against the source and a spy transport.
+    r.register("x402_quote",
+               "W3 x402 DRY RUN: request ONE endpoint from the owner's "
+               "x402.endpoints allow-list (settings), parse its HTTP 402 "
+               "payment challenge (PAYMENT-REQUIRED header: amount in "
+               "atomic units, asset, payTo, network, expiry window) and "
+               "record what WOULD be paid. Nothing is signed or sent — "
+               "this tool has no payment path at all (no signature, no "
+               "payment payload, no retry). Requires settings "
+               "x402.enabled=true (ships OFF) AND the exact URL listed in "
+               "x402.endpoints; otherwise it refuses with NO request. "
+               "action=quote needs url; action=list shows the recorded "
+               "dry-run audit trail (nothing was ever paid).",
+               {"type": "object",
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["quote", "list"]},
+                    "url": {"type": "string",
+                            "description": "Required for action=quote: the "
+                                           "exact allow-listed endpoint "
+                                           "URL."}},
+                "required": ["action"]},
+               lambda action, url=None: _x402_quote(action, url))
     # --- car 4b: browser automation (capability-honest, like MCP fail-soft) ---
     # The six browser_* tools register ONLY when a browser binary is
     # discoverable (fast probe — discovery never launches anything). No
@@ -2195,6 +2279,20 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
             attach(r, raw)
     except ValueError as e:                   # config problem: honest note
         r.mcp_notes = [f"mcp config invalid: {e}"]
+    # Phase-2 opt-in official mounts (closed registry — see mcp.py). Off by
+    # default: raw_official_config() reads env/settings, and an empty list
+    # never reaches connect(). Notes APPEND so the free-form lane keeps its
+    # own lines; a ValueError (unknown id = the community-MCP ban) becomes
+    # its own honest note instead of a crash.
+    try:
+        from . import mcp as mcp_mod
+        raw_off = (mcp_mod.raw_official_config()
+                   if mcp_official_raw is None else mcp_official_raw)
+        if raw_off and raw_off.strip():
+            from .mcp import attach_official
+            attach_official(r, raw_off)
+    except ValueError as e:
+        r.mcp_notes = list(r.mcp_notes) + [f"mcp_official config invalid: {e}"]
     # Per-tool kill switch: drop disabled names LAST so the decision covers
     # every registrant (core, browser, connectors, MCP) in exactly one place.
     # Registration side effects (probes, MCP sessions) are unchanged — only

@@ -16,7 +16,8 @@
     "model": "mimo-v2.6-flash",
     "context_dirs": "",
     "upstreams": "",
-    "mcp": ""
+    "mcp": "",
+    "mcp_official": ""
   },
   "evolution": {
     "enabled": false,

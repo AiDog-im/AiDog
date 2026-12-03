@@ -198,11 +198,31 @@ def scan_site(g: dict[str, str], m: dict[str, str]) -> None:
             check(rel, "Current release", cr.group(1), version)
 
 
+def scan_deploy_pins(g: dict[str, str]) -> None:
+    """deploy_site.sh asserts the live llms facts with its own grep pin.
+
+    That pin is the one place the deploy gate reads a gate number directly,
+    and it drifted once (a car moved core without moving it, so the deploy
+    verification failed on the live site). Read it and hold it to the same
+    truth as every other surface.
+    """
+    path = REPO / "deploy" / "deploy_site.sh"
+    text = path.read_text(encoding="utf-8")
+    pins = re.findall(r'grep -q "(\d{2,5}/\d{2,5})" "\$verify_dir/llms\.txt"', text)
+    if not pins:
+        fail("deploy/deploy_site.sh", "no llms core pin found (did the guard move?)")
+    for pin in pins:
+        if pin != g["core"]:
+            fail("deploy/deploy_site.sh",
+                 f"llms core pin {pin} != HANDOVER section 3 {g['core']}")
+
+
 def main() -> int:
     g, m = truth()
     scan_standing_gates(g, m)
     scan_readme(g, m)
     scan_site(g, m)
+    scan_deploy_pins(g)
     if FAILURES:
         print(f"docs numbers: {len(FAILURES)} mismatch(es)")
         for item in FAILURES:

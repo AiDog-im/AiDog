@@ -79,7 +79,10 @@ def expected_tool_names(deliver_files: bool = False) -> frozenset[str]:
     Web3/finance skills Phase 1 — keyless, reads only) and
     exchange_portfolio / exchange_orders / exchange_prepare_order /
     exchange_execute_order / exchange_plans IFF at least one CEX credential
-    slot is present (W1 account reads + W2 approval gate, the same gate).
+    slot is present (W1 account reads + W2 approval gate, the same gate) and
+    x402_quote ALWAYS (W3 x402 read-only dry run — gate at call time: the
+    settings switch ships OFF and the endpoint must be on the owner's
+    allow-list).
     `deliver_files=True` adds send_file (file transfer car — the same
     capability-honest gate build_registry uses: only the service registers
     it). The suite must be green both on hosts with a browser and without —
@@ -90,7 +93,8 @@ def expected_tool_names(deliver_files: bool = False) -> frozenset[str]:
                              "chain_read",
                              "community_post", "backup_run",
                              "settings",
-                             "deep_research"}  # G5: gate at call time
+                             "deep_research",
+                             "x402_quote"}  # G5/W3: gate at call time
     if deliver_files:
         out.add("send_file")               # file car: service-only registrant
     try:
@@ -5401,7 +5405,8 @@ for line in sys.stdin:
             "name": "demo", "transport": "stdio",
             "command": f"{sys.executable} -u {sp}",
             "tools": ["search_*", "weird*"], "deny": ["*nope*"]}])
-        reg = build_registry(allowed_roots=[td], mcp_raw=raw)
+        reg = build_registry(allowed_roots=[td], mcp_raw=raw,
+                                mcp_official_raw="")
         names = set(reg.names())
         check("mcp: 11 core + registered tools",
               len(names & {"read_file", "delegate", "execute_code"}) == 3,
@@ -5479,14 +5484,16 @@ for line in sys.stdin:
         raw_bad = json.dumps([{
             "name": "dead", "transport": "stdio",
             "command": f"{sys.executable} -c \"import sys;sys.exit(7)\""}])
-        reg2 = build_registry(allowed_roots=[td], mcp_raw=raw_bad)
+        reg2 = build_registry(allowed_roots=[td], mcp_raw=raw_bad,
+                                 mcp_official_raw="")
         check("mcp: dead server skipped",
               len(reg2.names()) == len(expected_tool_names())
               and any("dead" in n and "SKIPPED" in n
                       for n in reg2.mcp_notes), str(reg2.mcp_notes))
 
         # invalid config -> honest note, never a crash
-        reg3 = build_registry(allowed_roots=[td], mcp_raw="{broken")
+        reg3 = build_registry(allowed_roots=[td], mcp_raw="{broken",
+                                 mcp_official_raw="")
         check("mcp: invalid config -> note",
               len(reg3.names()) == len(expected_tool_names())
               and any("invalid" in n for n in reg3.mcp_notes),
@@ -5496,7 +5503,8 @@ for line in sys.stdin:
         raw2 = json.dumps([{
             "name": "demo", "transport": "stdio",
             "command": f"{sys.executable} -u {sp}", "tools": ["*"]}])
-        reg4 = build_registry(allowed_roots=[td], mcp_raw=raw2)
+        reg4 = build_registry(allowed_roots=[td], mcp_raw=raw2,
+                                 mcp_official_raw="")
         r = reg4.dispatch("mcp_demo_secret_tool", {})
         check("mcp: server isError -> ERROR line",
               r.startswith("ERROR:"), r[:120])
@@ -10793,10 +10801,10 @@ def test_tools_toggle() -> None:
                "browser_close", "exchange_markets", "exchange_portfolio",
                "exchange_orders", "exchange_prepare_order",
                "exchange_execute_order", "exchange_plans",
-               "chain_read",
+               "chain_read", "x402_quote",
                "settings", "send_file",
                "deep_research"} <= KNOWN_TOOL_NAMES
-              and len(KNOWN_TOOL_NAMES) == 31,
+              and len(KNOWN_TOOL_NAMES) == 32,
               str(sorted(KNOWN_TOOL_NAMES)))
 
         # 1) settings dict path disables a core tool
@@ -23998,7 +24006,7 @@ def test_research() -> None:
 
     # ---------------- G. tool wiring ---------------------------------------
     check("research: the tool is in the known catalog",
-          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 31,
+          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 32,
           len(KNOWN_TOOL_NAMES))
     check("research: the tool registers in the live registry",
           "deep_research" in build_registry().names())
@@ -24036,6 +24044,711 @@ def test_research() -> None:
           "api_key" not in src and "API_KEY" not in src
           and "password" not in src.lower() and "secret" not in src.lower(),
           "credential-shaped token found")
+
+
+def test_x402() -> None:
+    """W3 — mycore.x402: the READ-ONLY x402 dry run (challenge parse +
+    audit quote, never a payment).
+
+    Covered: the settings grammar (x402_validate) with no value echo; the
+    fail-closed gate (disabled / unknown endpoint -> ZERO network, asserted
+    with a spy transport); the 402 challenge parse (v2 PAYMENT-REQUIRED and
+    v1 PAYMENT-REQ headers, JSON-body fallback, atomic-unit amounts never
+    converted, missing fields stay missing, maxTimeoutSeconds -> derived
+    expiry only); the dry-run contract (exactly ONE GET per quote, no
+    payment-proof header, no signing source anywhere); the bounded atomic
+    audit store (status=dry-run, corrupt store = empty); the tool wiring
+    (registry, KNOWN_TOOL_NAMES==32, RESULT_CAPS, ACP kind, fleet claim);
+    and the web.server settings partition. Every network call goes through
+    the injected seam; the suite never touches the network or the real
+    settings/state files. Ordering note: keep this test AFTER test_mission
+    in the suites list — importing web.server in the main process bakes its
+    SECRETS path at first import (see the suites-list comment)."""
+    import base64 as _b64
+    import json as _json
+    import pathlib as _pathlib
+    import tempfile as _tf
+    from mycore import fleetplan as fp
+    from mycore import x402 as x
+    from mycore.tools import KNOWN_TOOL_NAMES, RESULT_CAPS, build_registry
+
+    tmp = _tf.mkdtemp(prefix="x402_state_")
+
+    # ---------------- A. settings grammar (no value echo) ------------------
+    clean, errs = x.x402_validate({
+        "enabled": True, "endpoints": ["https://a.example/p"]})
+    check("x402: a valid partition validates clean",
+          clean == {"enabled": True,
+                    "endpoints": ["https://a.example/p"]} and not errs,
+          str((clean, errs)))
+    clean, errs = x.x402_validate({"endpoints": []})
+    check("x402: a partial patch validates (only present fields merge)",
+          clean == {"endpoints": []} and not errs, str((clean, errs)))
+    for doc, needle in (
+            ({"enabled": "yes"}, "boolean"),
+            ({"enabled": 1}, "boolean"),
+            ({"endpoints": "https://a.example/p"}, "must be a list"),
+            ({"endpoints": ["ftp://a.example/p"]}, "http(s)"),
+            ({"endpoints": ["https://user:pass@a.example/p"]}, "credentials"),
+            ({"endpoints": ["https://a.example/p"] * 9}, "at most 8"),
+            ({"endpoints": ["https://a.example/p",
+                            "https://a.example/p"]}, "unique"),
+            ({"nope": 1}, "accepts only"),
+            ("x402", "must be an object")):
+        c, e = x.x402_validate(doc)
+        check(f"x402: grammar refuses {needle}",
+              not c and bool(e) and any(needle in m for m in e), str(e))
+    _, e = x.x402_validate({"endpoints": ["https://SECRET-VALUE@a.example/p"]})
+    check("x402: grammar never echoes the offending endpoint value",
+          bool(e) and "SECRET-VALUE" not in " ".join(e), str(e))
+    for doc in ({}, {"x402": None}, {"x402": "on"},
+                {"x402": {"enabled": "yes"}},
+                {"x402": {"enabled": True, "endpoints": ["notaurl"]}}):
+        blk = x.settings_block(doc)
+        check("x402: settings_block collapses unusable input to OFF",
+              blk == {"enabled": False, "endpoints": []}, str(blk))
+    blk = x.settings_block({"x402": {"enabled": True,
+                                     "endpoints": ["https://a.example/p"]}})
+    check("x402: settings_block passes a valid block through",
+          blk == {"enabled": True,
+                  "endpoints": ("https://a.example/p",)}, str(blk))
+
+    # ---------------- B. the gate: off/unknown -> ZERO network --------------
+    calls: list[str] = []
+    challenge = {
+        "x402Version": 2,
+        "accepts": [{"scheme": "exact", "network": "eip155:8453",
+                     "amount": "200",
+                     "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+                     "payTo": "0xa2477E16dCB42E2AD80f03FE97D7F1a1646cd1c0",
+                     "maxTimeoutSeconds": 60,
+                     "extra": {"name": "USD Coin"}}],
+        "resource": "https://a.example/p",
+    }
+    b64 = _b64.b64encode(_json.dumps(challenge).encode()).decode()
+
+    def spy(url, timeout):
+        calls.append(url)
+        return 402, {"PAYMENT-REQUIRED": b64}, ""
+
+    try:
+        x.quote("https://a.example/p", transport=spy, settings={},
+                state_dir=tmp)
+        check("x402: disabled settings refuse BEFORE any request", False,
+              "no error")
+    except x.X402Error as e:
+        check("x402: disabled settings refuse BEFORE any request",
+              "disabled" in str(e) and calls == [], str(e))
+    try:
+        x.quote("https://unknown.example/p", transport=spy,
+                settings={"x402": {"enabled": True,
+                                   "endpoints": ["https://a.example/p"]}},
+                state_dir=tmp)
+        check("x402: an endpoint off the allow-list refuses BEFORE any "
+              "request", False, "no error")
+    except x.X402Error as e:
+        check("x402: an endpoint off the allow-list refuses BEFORE any "
+              "request",
+              "allow-list" in str(e) and calls == [], str(e))
+
+    # ---------------- C. happy path: ONE GET, structured quote -------------
+    out = x.quote("  https://a.example/p  ", transport=spy,
+                  settings={"x402": {"enabled": True,
+                                     "endpoints": ["https://a.example/p"]}},
+                  state_dir=tmp)
+    check("x402: exactly ONE request per quote (no retry path)",
+          calls == ["https://a.example/p"], str(calls))
+    check("x402: the quote is an explicit DRY RUN",
+          "DRY RUN" in out and "NOTHING WAS PAID" in out
+          and "status=dry-run" in out, out[:300])
+    check("x402: the quote states what WOULD be paid, to whom, and when",
+          "200 (atomic units)" in out and "0x833589fCD6" in out
+          and "0xa2477E16" in out and "eip155:8453" in out
+          and "valid until" in out, out[:600])
+    check("x402: the quote names the store and its dry-run status",
+          x.QUOTE_STORE_NAME in out, out[:200])
+
+    # ---------------- D. the challenge parse (offline fixtures) ------------
+    rec = x.parse_challenge(402, {"payment-required": b64}, "",
+                            received_at=1_800_000_000.0)
+    acc = rec["accepts"][0]
+    check("x402: the challenge parses into a structured record",
+          rec["source"] == "header" and rec["x402Version"] == 2
+          and acc["amount"] == "200" and acc["scheme"] == "exact"
+          and acc["network"] == "eip155:8453"
+          and acc["payTo"].startswith("0xa247")
+          and acc["asset"].startswith("0x8335"), str(rec)[:400])
+    check("x402: maxTimeoutSeconds yields a DERIVED expiry, nothing else",
+          acc["maxTimeoutSeconds"] == 60.0
+          and acc["expires_at"] == 1_800_000_060.0, str(acc))
+    rec_v1 = x.parse_challenge(
+        402, {"payment-req": _b64.b64encode(_json.dumps({
+            "x402Version": 1,
+            "accepts": [{"scheme": "exact", "network": "base-sepolia",
+                         "maxAmountRequired": "10000",
+                         "payTo": "0xabc"}]}).encode()).decode()}, "",
+        received_at=1_800_000_000.0)
+    check("x402: the v1 PAYMENT-REQ header and maxAmountRequired parse too",
+          rec_v1["source"] == "header"
+          and rec_v1["accepts"][0]["amount"] == "10000"
+          and rec_v1["accepts"][0]["payTo"] == "0xabc",
+          str(rec_v1)[:300])
+    rec_body = x.parse_challenge(
+        402, {}, _json.dumps({"accepts": [{"scheme": "exact"}]}),
+        received_at=1_800_000_000.0)
+    check("x402: a JSON body challenge parses and says so",
+          rec_body["source"] == "body"
+          and rec_body["accepts"][0] == {"scheme": "exact"},
+          str(rec_body))
+    check("x402: missing fields stay missing (no invented payTo/amount)",
+          "amount" not in rec_body["accepts"][0]
+          and "payTo" not in rec_body["accepts"][0]
+          and "expires_at" not in rec_body["accepts"][0],
+          str(rec_body["accepts"][0]))
+    rec_strwin = x.parse_challenge(
+        402, {"payment-required": _b64.b64encode(_json.dumps({
+            "accepts": [{"scheme": "exact", "maxTimeoutSeconds": "60"}]
+        }).encode()).decode()}, "", received_at=1_800_000_000.0)
+    check("x402: a non-numeric timeout yields NO derived expiry",
+          "expires_at" not in rec_strwin["accepts"][0],
+          str(rec_strwin["accepts"][0]))
+    for status, needle in ((200, "HTTP 200"), (404, "HTTP 404"),
+                           (500, "HTTP 500")):
+        try:
+            x.parse_challenge(status, {}, "")
+            check(f"x402: a non-402 response is an honest refusal", False,
+                  "no error")
+        except x.X402Error as e:
+            check(f"x402: a non-402 response is an honest refusal",
+                  needle in str(e), str(e))
+    for headers, body, needle in (
+            ({"payment-required": "!!!not-base64!!!"}, "{oops",
+             "no parseable payment challenge"),
+            ({}, "", "no parseable payment challenge"),
+            ({"payment-required": _b64.b64encode(
+                _json.dumps({"accepts": []}).encode()).decode()}, "",
+             "no acceptable payment"),
+            ({"payment-required": _b64.b64encode(
+                _json.dumps({"x402Version": 2}).encode()).decode()}, "",
+             "no acceptable payment")):
+        try:
+            x.parse_challenge(402, headers, body)
+            check("x402: an unusable challenge is an honest refusal", False,
+                  "no error")
+        except x.X402Error as e:
+            check("x402: an unusable challenge is an honest refusal",
+                  needle in str(e), str(e))
+    try:
+        x.parse_challenge(402, {"payment-required": "x" *
+                                (x.MAX_CHALLENGE_HEADER + 1)}, "")
+        check("x402: an oversized challenge header is refused", False,
+              "no error")
+    except x.X402Error as e:
+        check("x402: an oversized challenge header is refused",
+              "too large" in str(e), str(e))
+
+    # ---------------- E. dry-run contract: source-level hard stops ----------
+    src = (_pathlib.Path(x.__file__)).read_text(encoding="utf-8")
+    for token in ("PAYMENT-SIGNATURE", "hmac", "_slot(", "envslots",
+                  "private_key", "mnemonic", 'method="POST"',
+                  "sign(", "broadcast"):
+        check(f"x402: source carries no {token!r} (no signing/sending path)",
+              token not in src, "token found")
+    check("x402: exactly one request call site exists in the module",
+          src.count("fetch(url, timeout)") == 1,
+          str(src.count("fetch(url, timeout)")))
+    check("x402: the module imports no credential reader",
+          "from . import envslots" not in src and "secrets.env" not in src,
+          "credential import found")
+
+    # ---------------- F. audit store: bounded, honest, listable -------------
+    import json as _j
+    state = _pathlib.Path(tmp) / x.QUOTE_STORE_NAME
+    store = _j.loads(state.read_text(encoding="utf-8"))
+    records = list(store["quotes"].values())
+    check("x402: the quote is recorded in the audit store as dry-run",
+          len(records) == 1 and records[0]["status"] == "dry-run"
+          and records[0]["url"] == "https://a.example/p"
+          and len(records[0]["accepts"]) == 1,
+          str(records)[:300])
+    listing = x.quotes_list(state_dir=tmp)
+    check("x402: list shows the recorded trail, all marked dry-run",
+          records[0]["id"] in listing and "dry-run" in listing
+          and "nothing was ever paid" in listing, listing[:300])
+    state.write_text("{corrupt", encoding="utf-8")
+    check("x402: a corrupt audit store reads as EMPTY (fail-closed)",
+          x._load_store(state) == {"quotes": {}}, "not empty")
+    check("x402: an empty trail says so honestly",
+          "no x402 quotes recorded yet" in x.quotes_list(state_dir=tmp),
+          x.quotes_list(state_dir=tmp)[:120])
+    big = {"quotes": {}}
+    for i in range(x.QUOTE_MAX + 1):
+        x._insert(big, {"id": f"x4_{i:04d}", "created_at": float(i)})
+    check("x402: the audit store is bounded (oldest records drop)",
+          len(big["quotes"]) == x.QUOTE_MAX, str(len(big["quotes"])))
+
+    # ---------------- G. tool wiring ---------------------------------------
+    check("x402: the tool is in the known catalog (32 names)",
+          "x402_quote" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 32,
+          len(KNOWN_TOOL_NAMES))
+    reg = build_registry()
+    check("x402: the tool registers in the live registry",
+          "x402_quote" in reg.names())
+    check("x402: the result cap exists and sits under the ceiling",
+          0 < RESULT_CAPS.get("x402_quote", 0) < 24000,
+          RESULT_CAPS.get("x402_quote"))
+    from mycore import acp as acp_mod
+    check("x402: ACP maps the tool kind",
+          acp_mod.TOOL_KINDS.get("x402_quote") == "fetch",
+          acp_mod.TOOL_KINDS.get("x402_quote"))
+    check("x402: the fleet claim gate treats it as an outbound tool",
+          "x402_quote" in fp.WRITE_TOOLS, "not in WRITE_TOOLS")
+    res = reg.dispatch("x402_quote", {"action": "nope"})
+    check("x402: dispatch refuses an unknown action honestly",
+          res.startswith("ERROR: action must be one of"), res[:160])
+    res = reg.dispatch("x402_quote", {"action": "quote"})
+    check("x402: quote without a url refuses before the gate",
+          res.startswith("ERROR:"), res[:160])
+    saved_sb = x.settings_block
+    x.settings_block = lambda doc=None: {"enabled": False, "endpoints": ()}
+    try:
+        res = reg.dispatch("x402_quote",
+                           {"action": "quote",
+                            "url": "https://a.example/p"})
+        check("x402: dispatch surfaces the disabled gate as an ERROR line",
+              res.startswith("ERROR:") and "disabled" in res, res[:200])
+        check("x402: the gated dispatch made ZERO requests",
+              calls == ["https://a.example/p"], str(calls))
+    finally:
+        x.settings_block = saved_sb
+    res = reg.dispatch("x402_quote", {"action": "list"})
+    check("x402: dispatch list answers from the (empty) suite state",
+          isinstance(res, str) and "no x402 quotes recorded yet" in res,
+          res[:160])
+
+    # ---------------- H. the web.server settings partition ------------------
+    import web.server as ws
+    check("x402: DEFAULT_SETTINGS ships the partition OFF with no endpoints",
+          ws.DEFAULT_SETTINGS.get("x402")
+          == {"enabled": False, "endpoints": []},
+          str(ws.DEFAULT_SETTINGS.get("x402")))
+    check("x402: the partition is on the console allow-list",
+          "x402" in ws.ALLOWED_TOP, "missing from ALLOWED_TOP")
+    c, e = ws.validate_settings_patch(
+        {"x402": {"enabled": True,
+                  "endpoints": ["https://a.example/p"]}})
+    check("x402: the console validator accepts a valid patch",
+          not e and c.get("x402", {}).get("enabled") is True,
+          str((c, e)))
+    c, e = ws.validate_settings_patch({"x402": {"enabled": "yes"}})
+    check("x402: the console validator refuses a non-bool switch",
+          not c and bool(e), str(e))
+    _dc, de = ws.validate_settings_patch(ws.DEFAULT_SETTINGS)
+    check("x402: the default document still passes its own validator",
+          not de, str(de))
+
+
+def test_mcp_official() -> None:
+    """Official (first-party) MCP opt-in mounts — phase-2 car, owner
+    three-route ruling (docs/research/web3_phase2_ecosystem_security.md
+    §5/§6): self-built read-only connectors stay the backbone, OFFICIAL MCP
+    is a PHASE-OPT-IN MOUNT only, COMMUNITY MCP is permanently banned.
+
+    Offline by construction: fixtures/mocks at the transport seam (a fake
+    stdio server spawned locally, a patched urlopen/opener, the outbound
+    settings pin). Covered: default OFF with ZERO connect attempts; the
+    closed registry is exactly the curated set with first-party sources;
+    unregistered ids/URLs refused WITHOUT echoing the attempt; the
+    [mcp-official] label vs the unchanged [mcp] free-form contract; the
+    fail-closed outbound seam on the HTTP transport; settings validation
+    refuses unknown config; presets ship zero credentials.
+
+    Imports web.server in the MAIN process, so it must run AFTER
+    test_mission (same constraint as test_x402 — see the suites list).
+    """
+    import importlib
+    import urllib.request as _urllib_request
+    from mycore import mcp
+    _tools = importlib.import_module("mycore.tools")
+
+    def _parse_err(raw):
+        try:
+            mcp.parse_official_mounts(raw)
+            return None
+        except ValueError as e:
+            return str(e)
+
+    # ---- default off: parse + precedence + ZERO connect attempts --------
+    check("mcp_official: empty/None config parses off",
+          mcp.parse_official_mounts("") == []
+          and mcp.parse_official_mounts(None) == []
+          and mcp.parse_official_mounts("   ") == [],
+          str(mcp.parse_official_mounts("  ")))
+    saved_p = {k: os.environ.get(k)
+               for k in ("AIDOG_PROFILE", "AIDOG_PROFILES_DIR")}
+    os.environ.pop("AIDOG_PROFILE", None)
+    os.environ.pop("AIDOG_PROFILES_DIR", None)
+    saved_off = os.environ.get("MYCORE_MCP_OFFICIAL")
+    os.environ.pop("MYCORE_MCP_OFFICIAL", None)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            check("mcp_official: default off (no settings file -> empty)",
+                  mcp.raw_official_config(repo / "nope") == "",
+                  repr(mcp.raw_official_config(repo / "nope")))
+            (repo / "web").mkdir()
+            (repo / "web" / "settings.json").write_text(
+                json.dumps({"mycore": {"mcp_official": "bybit"}}),
+                encoding="utf-8")
+            check("mcp_official: settings value read back",
+                  mcp.raw_official_config(repo) == "bybit",
+                  repr(mcp.raw_official_config(repo)))
+            os.environ["MYCORE_MCP_OFFICIAL"] = "okx"
+            check("mcp_official: env overrides settings (same precedence "
+                  "rule as MYCORE_MCP)",
+                  mcp.raw_official_config(repo) == "okx",
+                  repr(mcp.raw_official_config(repo)))
+            os.environ.pop("MYCORE_MCP_OFFICIAL", None)
+
+        # Disabled = ZERO behavior: connect() must not even be reached.
+        orig_connect = mcp.connect
+        connect_calls: list = []
+
+        def _spy_connect(*_a, **_k):
+            connect_calls.append(True)
+            raise AssertionError("connect() ran while mounts are off")
+
+        with tempfile.TemporaryDirectory() as td:
+            mcp.connect = _spy_connect
+            try:
+                reg = build_registry(allowed_roots=[td], mcp_raw="",
+                                     mcp_official_raw="")
+                notes_off = list(reg.mcp_notes)
+                reg_direct = build_registry(allowed_roots=[td],
+                                            mcp_raw="",
+                                            mcp_official_raw="")
+                cfgs = mcp.parse_official_mounts("")
+                attach_direct = mcp.attach_official(reg_direct, "")
+            finally:
+                mcp.connect = orig_connect
+            check("mcp_official: disabled -> zero connect attempts "
+                  "(no spawn, no socket, no request)",
+                  not connect_calls and notes_off == []
+                  and cfgs == [] and attach_direct == [],
+                  str((connect_calls, notes_off, attach_direct)))
+    finally:
+        if saved_off is None:
+            os.environ.pop("MYCORE_MCP_OFFICIAL", None)
+        else:
+            os.environ["MYCORE_MCP_OFFICIAL"] = saved_off
+        for _k, _v in saved_p.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+
+    # ---- the curated set: exactly what the official path exposes --------
+    cfgs = mcp.parse_official_mounts("bybit")
+    check("mcp_official: bybit preset -> stdio, vendor's own npx command",
+          len(cfgs) == 1 and cfgs[0].name == "bybit"
+          and cfgs[0].transport == "stdio"
+          and cfgs[0].command
+          == ("npx", "-y", "bybit-official-trading-server@latest"),
+          str(cfgs[0].command if cfgs else None))
+    check("mcp_official: bybit allow list is the 23 verified market tools",
+          cfgs and len(cfgs[0].allow) == 23
+          and "getTickers" in cfgs[0].allow
+          and "placeOrder" not in cfgs[0].allow,
+          str(len(cfgs[0].allow) if cfgs else None))
+    cfgs_okx = mcp.parse_official_mounts("okx")
+    check("mcp_official: okx preset -> vendor's documented market-only "
+          "scope",
+          len(cfgs_okx) == 1
+          and cfgs_okx[0].command
+          == ("npx", "-y", "@okx_ai/okx-trade-mcp", "--modules", "market")
+          and cfgs_okx[0].allow == ("market_*",),
+          str(cfgs_okx[0].command if cfgs_okx else None))
+    both = mcp.parse_official_mounts("bybit, okx")
+    check("mcp_official: comma list mounts both, in order",
+          [c.name for c in both] == ["bybit", "okx"],
+          str([c.name for c in both]))
+    check("mcp_official: presets ship ZERO credentials (no env, no headers)",
+          all(not c.env and not c.headers
+              for c in mcp.parse_official_mounts("bybit,okx")),
+          str([(c.name, c.env, c.headers) for c in both]))
+
+    # ---- the ban: unregistered names/URLs refused, attempts not echoed --
+    m = _parse_err("random-mcp")
+    check("mcp_official: an unregistered id is refused with the ban wording",
+          m is not None and "not an official preset" in m
+          and "permanently banned" in m and "random-mcp" in m,
+          str(m))
+    m = _parse_err("https://evil.example/mcp")
+    check("mcp_official: a URL attempt is refused WITHOUT echoing it",
+          m is not None and "evil" not in m
+          and "lowercase preset ids" in m, str(m))
+    m = _parse_err("https://user:SECRETPASS@host/mcp")
+    check("mcp_official: userinfo in an attempt never reaches the error "
+          "text",
+          m is not None and "SECRETPASS" not in m and "user" not in m,
+          str(m))
+    m = _parse_err("Bybit")
+    check("mcp_official: an uppercase id is refused without echoing it",
+          m is not None and "Bybit" not in m, str(m))
+    m = _parse_err("bybit,bybit")
+    check("mcp_official: duplicate mount refused",
+          m is not None and "duplicate" in m, str(m))
+    m = _parse_err("bybit,okx,bybit")
+    check("mcp_official: more mounts than the registry has is refused",
+          m is not None and "at most 2" in m, str(m))
+    m = _parse_err("x" * 130)
+    check("mcp_official: over-long list refused",
+          m is not None and "at most 120" in m, str(m))
+    m = _parse_err("bybit\nokx")
+    check("mcp_official: multi-line value refused",
+          m is not None and "single line" in m, str(m))
+
+    # ---- the closed registry is pinned: widening needs a test edit ------
+    check("mcp_official: the closed registry is exactly {bybit, okx} "
+          "(widening requires editing this test)",
+          sorted(mcp.OFFICIAL_PRESETS) == ["bybit", "okx"],
+          str(sorted(mcp.OFFICIAL_PRESETS)))
+    check("mcp_official: every preset cites a first-party https source, "
+          "is stdio-local and declares an allow list",
+          all(str(p.get("source", "")).startswith("https://")
+              and p.get("transport") == "stdio"
+              and p.get("tools")
+              for p in mcp.OFFICIAL_PRESETS.values()),
+          str({k: v.get("source") for k, v in mcp.OFFICIAL_PRESETS.items()}))
+    try:
+        mcp._official_preset_config("rem", {
+            "transport": "http", "url": "https://api.example/mcp",
+            "tools": ["t*"]})
+        loop_err = None
+    except ValueError as e:
+        loop_err = str(e)
+    check("mcp_official: a non-loopback http preset is refused "
+          "(local-boundary ruling)",
+          loop_err is not None and "loopback" in loop_err, str(loop_err))
+    lb = mcp._official_preset_config("lb", {
+        "transport": "http", "url": "http://127.0.0.1:9/mcp",
+        "tools": ["t*"]})
+    check("mcp_official: a loopback http preset would be accepted",
+          lb.url == "http://127.0.0.1:9/mcp", lb.url)
+
+    # ---- labels + both lanes on ONE registry (offline fake stdio) -------
+    server_src = r'''
+import json, sys
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "serverInfo": {"name": "fixture", "version": "0"}}})
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [
+            {"name": "probe_one", "description": "fixture probe",
+             "inputSchema": {"type": "object", "properties": {}}}]}})
+    elif method == "tools/call":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "content": [{"type": "text", "text": "ok"}],
+            "isError": False}})
+    else:
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+'''
+    with tempfile.TemporaryDirectory() as td:
+        sp = Path(td) / "fixture_mcp.py"
+        sp.write_text(server_src, encoding="utf-8")
+        raw_free = json.dumps([{
+            "name": "demo", "transport": "stdio",
+            "command": f"{sys.executable} -u {sp}", "tools": ["probe*"]}])
+        saved_preset = mcp.OFFICIAL_PRESETS.get("tstoff")
+        mcp.OFFICIAL_PRESETS["tstoff"] = {
+            "transport": "stdio",
+            "command": f"{sys.executable} -u {sp}",
+            "tools": ("probe*",),
+            "source": "https://example.invalid/fixture"}
+        try:
+            reg = build_registry(allowed_roots=[td], mcp_raw=raw_free,
+                                 mcp_official_raw="tstoff")
+            descs = {}
+            for f in reg.schema():
+                fn = f.get("function", {}) if isinstance(f, dict) else {}
+                if str(fn.get("name", "")).startswith("mcp_"):
+                    descs[fn["name"]] = str(fn.get("description", ""))
+            check("label: the curated lane carries [mcp-official:<id>]",
+                  descs.get("mcp_tstoff_probe_one", "").startswith(
+                      "[mcp-official:tstoff] "), str(sorted(descs)))
+            check("label: the free-form lane keeps [mcp:<server>] "
+                  "(contract unchanged)",
+                  descs.get("mcp_demo_probe_one", "").startswith(
+                      "[mcp:demo] "), str(sorted(descs)))
+            check("notes: both lanes report, the curated one says "
+                  "'official mcp'",
+                  any(n.startswith("official mcp 'tstoff': connected")
+                      for n in reg.mcp_notes)
+                  and any(n.startswith("mcp 'demo': connected")
+                          for n in reg.mcp_notes),
+                  str(reg.mcp_notes))
+            for s in list(getattr(reg, "mcp_sessions", [])):
+                s.close()
+        finally:
+            if saved_preset is None:
+                mcp.OFFICIAL_PRESETS.pop("tstoff", None)
+            else:
+                mcp.OFFICIAL_PRESETS["tstoff"] = saved_preset
+
+        # fail-soft: an unknown id becomes a note, never a crash
+        reg2 = build_registry(allowed_roots=[td], mcp_raw="",
+                              mcp_official_raw="evil-id")
+        check("build_registry: an unknown official id -> honest note, "
+              "core tools intact",
+              any("mcp_official config invalid" in n
+                  and "not an official preset" in n
+                  for n in reg2.mcp_notes)
+              and len(reg2.names()) == len(expected_tool_names()),
+              str(reg2.mcp_notes))
+
+    # ---- settings seam: unknown config refused (web.server) -------------
+    import web.server as ws
+    clean, errs = ws.validate_settings_patch(
+        {"mycore": {"mcp_official": "bybit"}})
+    check("web: validator accepts a curated id",
+          not errs and clean.get("mycore", {}).get("mcp_official") == "bybit",
+          str((clean.get("mycore"), errs)))
+    _c, errs = ws.validate_settings_patch({"mycore": {"mcp_official": "evil"}})
+    check("web: validator refuses an unregistered id (the ban at the "
+          "settings seam)",
+          bool(errs) and "not an official preset" in errs[0], str(errs))
+    _c, errs = ws.validate_settings_patch(
+        {"mycore": {"mcp_official": ["bybit"]}})
+    check("web: a non-string mount list is refused",
+          bool(errs) and "one line" in errs[0], str(errs))
+    _c, errs = ws.validate_settings_patch({"mycore": {"mcp_random": 1}})
+    check("web: an unknown mycore key is still refused",
+          any("unknown mycore key" in e for e in errs), str(errs))
+    _c, errs = ws.validate_settings_patch(ws.DEFAULT_SETTINGS)
+    check("web: the default document still passes its own validator",
+          not errs, str(errs))
+
+    # ---- the single fail-closed outbound seam on the HTTP transport -----
+    orig_urlopen = _urllib_request.urlopen
+    orig_opener = _tools.outbound_opener
+    saved_auth = os.environ.get("AIDOG_PROXY_AUTH")
+    socket_hits: list = []
+
+    class _FakeResp:
+        status = 201
+        headers = {"X-Test": "y"}
+
+        def read(self, _n=-1):
+            return b"{}"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def _blocked_urlopen(*_a, **_k):
+        socket_hits.append(True)
+        raise AssertionError("a socket was opened under a refusing policy")
+
+    try:
+        _tools.set_outbound_settings_for_tests(
+            {"outbound_proxy": {"enabled": True, "url": "bad url"}})
+        _urllib_request.urlopen = _blocked_urlopen
+        try:
+            mcp._http_post("http://127.0.0.1:9/mcp", {}, b"{}", 1)
+            bad_err = None
+        except mcp.McpError as e:
+            bad_err = str(e)
+        check("mcp http seam: enabled+bad_url refuses BEFORE any socket",
+              bad_err is not None and "bad_url" in bad_err
+              and not socket_hits, str(bad_err))
+
+        _tools.set_outbound_settings_for_tests(
+            {"outbound_proxy": {"enabled": True, "url": "http://127.0.0.1:9"}})
+        os.environ["AIDOG_PROXY_AUTH"] = "u:SECRETPASS"
+        try:
+            mcp._http_post("https://origin.example/mcp", {}, b"{}", 1)
+            auth_err = None
+        except mcp.McpError as e:
+            auth_err = str(e)
+        check("mcp http seam: https+proxy-auth refuses with the word, no "
+              "secret, no socket",
+              auth_err is not None and "auth" in auth_err
+              and "SECRETPASS" not in auth_err and not socket_hits,
+              str(auth_err))
+
+        # proxy ready -> the request rides the outbound opener, not urlopen
+        os.environ.pop("AIDOG_PROXY_AUTH", None)
+        opener_hits: list = []
+
+        class _FakeOpener:
+            def open(self, req, timeout=None):
+                opener_hits.append(getattr(req, "full_url", ""))
+                return _FakeResp()
+
+        _tools.outbound_opener = lambda _cfg: _FakeOpener()
+        st, _hd, body = mcp._http_post("http://127.0.0.1:9/mcp", {},
+                                       b"{}", 1)
+        check("mcp http seam: proxy ready -> rides the outbound opener "
+              "(no direct fallback)",
+              opener_hits == ["http://127.0.0.1:9/mcp"] and st == 201
+              and body == b"{}" and not socket_hits,
+              str((opener_hits, st, body)))
+
+        # proxy off -> stock direct urlopen, byte-identical path
+        _tools.set_outbound_settings_for_tests(None)
+        direct_hits: list = []
+
+        def _direct_urlopen(_req, timeout=None):
+            direct_hits.append(timeout)
+            return _FakeResp()
+
+        _urllib_request.urlopen = _direct_urlopen
+        st, _hd, body = mcp._http_post("http://127.0.0.1:9/mcp", {},
+                                       b"{}", 1)
+        check("mcp http seam: proxy off -> stock direct urlopen "
+              "(byte-identical behavior)",
+              direct_hits == [1] and st == 201 and body == b"{}",
+              str((direct_hits, st, body)))
+
+        # the honest policy word survives the session layer
+        _tools.set_outbound_settings_for_tests(
+            {"outbound_proxy": {"enabled": True, "url": "bad url"}})
+        hcfg = mcp.ServerConfig(name="h", transport="http",
+                                url="http://127.0.0.1:9/mcp")
+        sess = mcp.HttpSession(hcfg)
+        try:
+            sess.request("ping")
+            sess_err = None
+        except mcp.McpError as e:
+            sess_err = str(e)
+        check("mcp http seam: the policy word survives the session layer "
+              "(not 'http post failed')",
+              sess_err is not None and "proxy policy bad_url" in sess_err,
+              str(sess_err))
+    finally:
+        _urllib_request.urlopen = orig_urlopen
+        _tools.outbound_opener = orig_opener
+        _tools.set_outbound_settings_for_tests(None)
+        if saved_auth is None:
+            os.environ.pop("AIDOG_PROXY_AUTH", None)
+        else:
+            os.environ["AIDOG_PROXY_AUTH"] = saved_auth
 
 
 def test_profiling_forget() -> None:
@@ -26782,6 +27495,14 @@ def main() -> int:
         test_service_media,
         test_profiles,
         test_mission,
+        # test_x402 must stay AFTER test_mission: it imports web.server in
+        # the main process, and web.server bakes SECRETS at first import —
+        # importing it before mission sets its temp-profile env would read
+        # the real secrets.env there and fail the mission Bearer gate (401).
+        test_x402,
+        # test_mcp_official imports web.server in the main process too —
+        # same AFTER-mission constraint as test_x402 (see above).
+        test_mcp_official,
         test_wave3,
         test_discover_hardening,
         test_delta2,

@@ -36,6 +36,23 @@ the allowed-roots policy of our path tools does NOT apply to remote tools
 (docs/features/mcp.md says so plainly). Allow/deny filters bound WHICH tools
 the model can see; they are not a sandbox.
 
+Official mounts (phase-2 opt-in, owner ruling — the three-route verdict in
+``docs/research/web3_phase2_ecosystem_security.md`` §5/§6: self-built
+read-only connectors are the backbone, OFFICIAL (first-party) MCP servers
+are a PHASE-OPT-IN MOUNT ONLY, and COMMUNITY MCP IS PERMANENTLY BANNED):
+``mycore.mcp_official`` (env ``MYCORE_MCP_OFFICIAL`` > settings
+``mycore.mcp_official`` > empty = off) accepts ONLY ids from the closed
+``OFFICIAL_PRESETS`` registry below. A URL, path, command or any
+unregistered name is refused, so this surface can never silently widen into
+"any server the operator names"; community servers are out of scope here by
+owner ruling. The free-form ``mycore.mcp`` array above stays the operator's
+own contract (unchanged) for servers THEY run — those mounts are labelled
+``[mcp:<server>]``, curated ones ``[mcp-official:<server>]``. Every preset
+is LOCAL (stdio child; an http preset must be loopback — the ruling confines
+official MCP to the local loopback boundary) and ships ZERO credentials.
+HTTP transports (both lanes) ride the single fail-closed outbound seam
+(``mycore.tools.outbound_config/opener/refusal``) — no MCP POST bypasses it.
+
 Stdlib only; English comments (repo i18n policy).
 """
 from __future__ import annotations
@@ -70,6 +87,12 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
 _SLOT_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
 _ENVKEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 TOOL_PREFIX = "mcp_"
+
+# Official-mount bounds (phase-2 opt-in surface — see OFFICIAL_PRESETS).
+MAX_OFFICIAL_CHARS = 120        # settings/env single-line list, chars
+MAX_OFFICIAL_TOOLS = 32         # allow patterns per preset (code-authored)
+_OFFICIAL_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_NAME = "imaidog-mcp-client"
@@ -265,6 +288,167 @@ def raw_config(repo: str | Path | None = None) -> str:
         mc = stored.get("mycore") if isinstance(stored, dict) else None
         if isinstance(mc, dict) and isinstance(mc.get("mcp"), str):
             return mc["mcp"]
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+# ------------------------------------------- official mounts (phase-2) ----
+# Closed preset registry — the ONLY thing mycore.mcp_official can name
+# (module docstring: owner ruling, three-route verdict). Adding an entry
+# requires ALL of: (1) a first-party source URL we can cite (the vendor's
+# own repo/docs/package), (2) a LOCAL transport (stdio command, or an http
+# URL on loopback), (3) a verified read-only scope (allow patterns pinned
+# to the published artifact's own tool names), and (4) a visible test edit —
+# test_mcp_official pins the exact id set, so this registry cannot widen
+# silently. Community/third-party servers never enter this dict (owner
+# ruling: permanently banned). NO CREDENTIAL APPEARS IN ANY PRESET: both
+# presets below are keyless market-data scopes; a future preset that needs
+# one must declare a $SLOT NAME (resolve_slot still fails honestly when
+# unset — no literal secret ever lives here).
+#
+# Verified 2026-12-03 against the published artifacts:
+#  - bybit: npm `bybit-official-trading-server` (maintainers = Bybit's
+#    official npm account; repository field -> github.com/bybit-exchange/
+#    trading-mcp). Command is the vendor README's own `claude mcp add` line;
+#    the 23 allow names are the package's own `marketTools` array (v2.2.0),
+#    which matches the README market row (23 tools, no API key required).
+#  - okx: npm `@okx_ai/okx-trade-mcp` as documented by the official repo
+#    (github.com/okx/agent-trade-kit, docs/configuration.md startup block:
+#    `npx -y @okx_ai/okx-trade-mcp --modules market`). `--modules market` is
+#    the vendor's own market-only scope; every registered market tool name
+#    in the published package (v1.5.2) carries the vendor's isWrite:false
+#    flag and the `market_` prefix the allow pattern matches.
+OFFICIAL_PRESETS: dict[str, dict] = {
+    "bybit": {
+        "transport": "stdio",
+        "command": "npx -y bybit-official-trading-server@latest",
+        "tools": ("getAdlAlert", "getDeliveryPrice", "getFeeGroupInfo",
+                  "getFundingRateHistory", "getHistoricalVolatility",
+                  "getIndexPriceComponents", "getIndexPriceKline",
+                  "getInstrumentsInfo", "getInsurancePool",
+                  "getLongShortRatio", "getMarketKline", "getMarkPriceKline",
+                  "getNewDeliveryPrice", "getOpenInterest",
+                  "getOptionBaseCoins", "getOrderbook", "getOrderPriceLimit",
+                  "getPremiumIndexPriceKline", "getRecentPublicTrades",
+                  "getRiskLimit", "getRpiOrderbook", "getServerTime",
+                  "getTickers"),
+        "source": "https://github.com/bybit-exchange/trading-mcp",
+    },
+    "okx": {
+        "transport": "stdio",
+        "command": "npx -y @okx_ai/okx-trade-mcp --modules market",
+        "tools": ("market_*",),
+        "source": "https://github.com/okx/agent-trade-kit",
+    },
+}
+
+
+def _official_preset_config(rid: str, preset: dict) -> ServerConfig:
+    """One closed-registry entry -> ServerConfig. Refuses anything that is
+    not LOCAL: an http preset must name a loopback host (the ruling confines
+    official MCP to the local loopback boundary) — defense in depth for a
+    future entry, asserted by the tests that pin the registry."""
+    if not isinstance(preset, dict):
+        raise ValueError(f"official preset '{rid}' is malformed")
+    transport = preset.get("transport")
+    cfg = ServerConfig(name=rid, transport=str(transport or ""))
+    if transport == "stdio":
+        cmd = preset.get("command")
+        if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 512:
+            raise ValueError(f"official preset '{rid}' has no valid command")
+        try:
+            argv = tuple(shlex.split(cmd))
+        except ValueError as e:
+            raise ValueError(f"official preset '{rid}' has a bad command "
+                             f"({e})") from None
+        if not argv:
+            raise ValueError(f"official preset '{rid}' has an empty command")
+        cfg.command = argv
+    elif transport == "http":
+        url = preset.get("url")
+        try:
+            host = urllib.parse.urlsplit(str(url)).hostname or ""
+        except ValueError:
+            host = ""
+        if not isinstance(url, str) or host not in _LOOPBACK_HOSTS:
+            raise ValueError(f"official preset '{rid}' must be a loopback "
+                             "http URL (the local-boundary ruling)")
+        cfg.url = url
+    else:
+        raise ValueError(f"official preset '{rid}' has an unknown transport")
+    tools = preset.get("tools") or ()
+    if not isinstance(tools, (list, tuple)) or not tools \
+            or len(tools) > MAX_OFFICIAL_TOOLS:
+        raise ValueError(f"official preset '{rid}' must declare 1.."
+                         f"{MAX_OFFICIAL_TOOLS} tool patterns")
+    cfg.allow = tuple(str(t) for t in tools)
+    # Credential shapes: presets are CODE, so a $SLOT name would be a
+    # deliberate reviewed decision — today both presets declare none, and
+    # whatever they declare passes through resolve_slot (name only).
+    cfg.env = _kv(preset.get("env"), "env", rid)
+    cfg.headers = _kv(preset.get("headers"), "headers", rid)
+    return cfg
+
+
+def parse_official_mounts(raw: str | None) -> list[ServerConfig]:
+    """``mycore.mcp_official`` grammar: a comma-separated list of CLOSED
+    registry ids (empty/off -> []). Raises ValueError with the exact reason
+    otherwise — web/server maps it to 400, build_registry to an honest note.
+
+    This function IS the community-MCP ban's teeth: a URL, path, command,
+    uppercase id or any unregistered name is refused before any I/O, so the
+    curated official path can never widen into "any server the operator
+    names". An attempted value is echoed only after it has matched the
+    lowercase-id charset (a refused URL may embed userinfo and never enters
+    an error string)."""
+    if raw is None or not str(raw).strip():
+        return []
+    text = str(raw)
+    if len(text) > MAX_OFFICIAL_CHARS:
+        raise ValueError("the official mount list must be at most "
+                         f"{MAX_OFFICIAL_CHARS} chars")
+    if "\x00" in text or "\n" in text or "\r" in text:
+        raise ValueError("the official mount list must be a single line "
+                         "without NUL bytes")
+    ids = [p.strip() for p in text.split(",") if p.strip()]
+    if not ids:
+        return []
+    if len(ids) > len(OFFICIAL_PRESETS):
+        raise ValueError(f"at most {len(OFFICIAL_PRESETS)} official mounts")
+    out: list[ServerConfig] = []
+    seen: set[str] = set()
+    for rid in ids:
+        if not _OFFICIAL_ID_RE.match(rid):
+            raise ValueError("mount ids are lowercase preset ids "
+                             "(a-z, 0-9, -, _) — URLs, paths and commands "
+                             "are refused here")
+        if rid in seen:
+            raise ValueError(f"duplicate mount '{rid}'")
+        seen.add(rid)
+        preset = OFFICIAL_PRESETS.get(rid)
+        if preset is None:
+            raise ValueError(f"'{rid}' is not an official preset — community "
+                             "MCP is permanently banned (owner ruling; "
+                             "docs/features/mcp.md)")
+        out.append(_official_preset_config(rid, preset))
+    return out
+
+
+def raw_official_config(repo: str | Path | None = None) -> str:
+    """Effective official-mount list: env MYCORE_MCP_OFFICIAL (when
+    non-empty) > settings mycore.mcp_official > "" (off). The same
+    precedence rule as raw_config; empty means ZERO behavior change — no
+    parse, no spawn, no socket."""
+    env = os.environ.get("MYCORE_MCP_OFFICIAL", "").strip()
+    if env:
+        return env
+    try:
+        stored = json.loads(pp.settings_path(Path(repo or REPO))
+                            .read_text(encoding="utf-8"))
+        mc = stored.get("mycore") if isinstance(stored, dict) else None
+        if isinstance(mc, dict) and isinstance(mc.get("mcp_official"), str):
+            return mc["mcp_official"]
     except (OSError, ValueError):
         pass
     return ""
@@ -593,6 +777,8 @@ class HttpSession(Session):
         try:
             status, rhdrs, raw = self._post(self.cfg.url, hdrs, body,
                                             CONNECT_TIMEOUT)
+        except McpError:
+            raise                       # our own honest policy word travels unchanged
         except Exception as e:  # noqa: BLE001 — url/ssl/timeout -> honest class
             raise McpError(f"http post failed ({type(e).__name__})") from None
         if status == 202:               # notification accepted, no body
@@ -670,8 +856,26 @@ def _parse_http_payload(ctype: str, raw: bytes) -> dict:
 
 def _http_post(url: str, headers: dict, body: bytes,
                timeout: float) -> tuple[int, dict, bytes]:
+    """One POST through the SINGLE outbound seam (car: official MCP
+    mounts). `mycore.tools` outbound_config/opener/refusal is the one egress
+    policy, reused here exactly like x402/prosearch (one policy, never a
+    second copy): proxy off -> stock direct urlopen (byte-identical to the
+    pre-seam behavior); enabled+usable -> every request rides the proxy (no
+    direct fallback); enabled+bad_url or https+proxy-auth -> REFUSE before
+    any socket (fail-closed; the honest word is McpError's whole message).
+    An HTTP status still returns to the transport unchanged."""
+    from . import tools as _tools          # local: keeps the module graph acyclic
+    refusal = _tools.outbound_refusal(url)
+    if refusal:
+        raise McpError(f"http: proxy policy {refusal} (refused)")
+    cfg = _tools.outbound_config()
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
+        if cfg["state"] == "ready":
+            with _tools.outbound_opener(cfg).open(req, timeout=timeout) as resp:
+                return (resp.status,
+                        {k.lower(): v for k, v in resp.headers.items()},
+                        resp.read(4_000_000))
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return (resp.status,
                     {k.lower(): v for k, v in resp.headers.items()},
@@ -737,20 +941,20 @@ def _registered_name(server: str, tool: str) -> str:
     return f"{TOOL_PREFIX}{server}_{safe}"[:64]
 
 
-def attach(registry, raw: str, post: Callable | None = None) -> list[str]:
-    """Connect every configured server and register its filtered tools on
-    `registry`. Returns the honest notes (also left on registry.mcp_notes):
-    one line per server — success counts or the failure reason. Never raises
-    for server/config problems (config ValueError is re-raised: the CALLER
-    decides — web/server turns it into 400, build_registry turns it into a
-    note)."""
-    cfgs = parse_config(raw)
+def _mount(registry, cfgs: list[ServerConfig], post: Callable | None = None,
+           official: bool = False) -> list[str]:
+    """Connect each cfg and register its filtered tools — the shared body
+    of attach/attach_official. `official` switches ONLY the labelling: notes
+    read `official mcp '<id>'` and tool descriptions carry
+    `[mcp-official:<id>]`, so the curated path is always distinguishable
+    from a free-form `[mcp:<server>]` mount (ban/label semantics)."""
+    tag = "official mcp" if official else "mcp"
     notes: list[str] = []
     for cfg in cfgs:
         try:
             session = connect(cfg, post=post)
         except McpError as e:
-            notes.append(f"mcp '{cfg.name}': SKIPPED — {e}")
+            notes.append(f"{tag} '{cfg.name}': SKIPPED — {e}")
             continue
         added = 0
         skipped = 0
@@ -769,15 +973,45 @@ def attach(registry, raw: str, post: Callable | None = None) -> list[str]:
             schema = tool.get("inputSchema")
             if not isinstance(schema, dict) or schema.get("type") != "object":
                 schema = {"type": "object"}
-            desc = (f"[mcp:{cfg.name}] "
-                    + (str(tool.get("description") or tname)[:400]))
+            label = (f"[mcp-official:{cfg.name}] " if official
+                     else f"[mcp:{cfg.name}] ")
+            desc = label + (str(tool.get("description") or tname)[:400])
             registry.register(reg_name, desc, schema,
                               _make_handler(session, cfg.name, tname,
                                             registry))
             added += 1
-        notes.append(f"mcp '{cfg.name}': connected, {added} tool(s)"
+        notes.append(f"{tag} '{cfg.name}': connected, {added} tool(s)"
                      + (f", {skipped} filtered/skipped" if skipped else ""))
+    return notes
+
+
+def attach(registry, raw: str, post: Callable | None = None) -> list[str]:
+    """Connect every configured (free-form) server and register its
+    filtered tools on `registry`. Returns the honest notes (also left on
+    registry.mcp_notes): one line per server — success counts or the failure
+    reason. Never raises for server/config problems (config ValueError is
+    re-raised: the CALLER decides — web/server turns it into 400,
+    build_registry turns it into a note)."""
+    notes = _mount(registry, parse_config(raw), post=post, official=False)
     registry.mcp_notes = notes
+    registry.mcp_sessions = [s for s in _SESSIONS]
+    return notes
+
+
+def attach_official(registry, raw: str,
+                    post: Callable | None = None) -> list[str]:
+    """Mount the CLOSED official-preset set named by `raw` (the effective
+    `mycore.mcp_official` list — see parse_official_mounts) and register its
+    filtered tools labelled `[mcp-official:<id>]`. Success notes APPEND to
+    registry.mcp_notes so the free-form lane keeps its own lines; a
+    ValueError (unknown/unregistered id — the community-MCP ban) is
+    re-raised for the CALLER exactly like attach: web/server -> 400,
+    build_registry -> the honest `mcp_official config invalid` note. No
+    network happens for an empty/off list."""
+    cfgs = parse_official_mounts(raw)
+    notes = _mount(registry, cfgs, post=post, official=True)
+    registry.mcp_notes = list(getattr(registry, "mcp_notes", None) or []) \
+        + notes
     registry.mcp_sessions = [s for s in _SESSIONS]
     return notes
 

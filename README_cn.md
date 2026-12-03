@@ -14,7 +14,7 @@
 <p align="center">
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="最新版本"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
-  <img src="https://img.shields.io/badge/core_tests-3299%2F3299-brightgreen?style=flat-square" alt="核心测试 3299/3299">
+  <img src="https://img.shields.io/badge/core_tests-3404%2F3404-brightgreen?style=flat-square" alt="核心测试 3404/3404">
   <img src="https://img.shields.io/badge/console_smoke-632%2F632-brightgreen?style=flat-square" alt="控制台冒烟 632/632">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="永久免费">
 </p>
@@ -50,7 +50,7 @@ I'm AiDog 是一个**跑在你自己机器上的个人具身 AI 伙伴**。（**
   归档分层）+ 数字记忆体协议：唯一真值、跨内核可恢复、每次 reflect 回写。
   没有你读不了、审不动的向量库。
 - **自研核心**：运行时内核 `mycore` 从零自研——诚实的函数调用循环（停止
-  原因明示）、**58 模块 ≈37.2k 代码行、3299 项测试**，换芯后零上游依赖。
+  原因明示）、**59 模块 ≈38.0k 代码行、3404 项测试**，换芯后零上游依赖。
   换的是内核，永远不换「我」。
 
 它通过 **Telegram**、**回环 Web 控制台**、**桌面 HUD 壳**和**语音**与你
@@ -91,7 +91,7 @@ iOS/Android
 
 |  | 能力 | 提供什么 |
 |---|---|---|
-| 🧬 | **自研核心** | `mycore`：诚实停止原因的 FC 循环、fail-closed（默认拒绝）服务、看门狗、doctor 体检——58 模块、3299 测试、零上游 |
+| 🧬 | **自研核心** | `mycore`：诚实停止原因的 FC 循环、fail-closed（默认拒绝）服务、看门狗、doctor 体检——59 模块、3404 测试、零上游 |
 | 🎭 | **宪法人格** | `SOUL.md` 在系统栈最顶端；红线与语气每轮生效，而非抽样自人设提示词 |
 | 🧠 | **策展记忆** | 有界 Markdown 预算 + 归档分层 + 数字记忆体协议；`memory` 套件 58/58 |
 | 🧩 | **技能 + 确定性路由** | `SKILL.md` frontmatter（业界标准字段），路由预筛先选 TOP3 **再**加载正文——37/37 |
@@ -221,7 +221,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 
 | 套件 | 结果 |
 |---|---|
-| `mycore` 核心套件 | **3299/3299** |
+| `mycore` 核心套件 | **3404/3404** |
 | 控制台冒烟（真实 HTTP） | **632/632**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
 | 技能路由 | **37/37** |
 | 记忆持久化 | **58/58** |
@@ -232,7 +232,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 | 发布闸（deny-by-default 清单） | **READY** |
 | 真机 E2E | profiles **18/18** · channels **12/12** · 国内渠道 **46/46** · 管线 **39/39** · web3 只读 **33/33** · web3 审批 **61/61** · 前端覆盖 **62/62** · 前端 UI **45/45** · 激活 **81/81** · 激活 UI **50/50** · 设置矩阵 **63/63** + UI **20/20** · 守夜任务 **54/54** · 编排看板 **63/63** · 审批挂起 **73/73** · 技能目录 **187/187** · 远端目录 **58/58** · 技能安装 API **65/65** · 技能 UI **23/23** · 技能一致 **68/68** · 网关 UI **26/26** · CKX 往返 **28/28** · 控制台 UI 探针 **21/21** + **22/22** · 区域 API **28/28** · 区域 UI **20/20** |
 
-目录规模：**31 个注册工具** · **9 家交易所场所** · **28 套真机
+目录规模：**32 个注册工具** · **9 家交易所场所** · **28 套真机
 E2E**——全部全绿。
 
 语言包：`en`（默认）+ `zh` 各 **2004 键**，parity lint 把关；官网另有
@@ -241,14 +241,14 @@ E2E**——全部全绿。
 ## 文档
 
 - [`docs/installation.md`](docs/installation.md) — 安装、槽位、向导
-- [`docs/features/`](docs/features/) — **50 份能力文档**，一项能力一档
+- [`docs/features/`](docs/features/) — **51 份能力文档**，一项能力一档
   （渠道、记忆、定时、子代理、MCP、语音、桌面、profile、工具开关……），
   每份都写明诚实边界
 - [`docs/manual_verification.md`](docs/manual_verification.md) — 人工验收清单
 - [`docs/security_checklist.md`](docs/security_checklist.md) — 安全审查清单
 - **[aidog.im](https://aidog.im)** — 产品官网（双语、PWA、AI 可读 `llms.txt`）
 
-**50 份一览**（分八组，每组一行）：
+**51 份一览**（分八组，每组一行）：
 
 - **代理循环与工具** — [`acp`](docs/features/acp.md)（ACP v1 stdio 服务器）· [`openai_api_server`](docs/features/openai_api_server.md)（OpenAI 兼容 `/v1` 网关）· [`terminal_backends`](docs/features/terminal_backends.md)（7 后端 `run_bash` 矩阵）· [`execute_code`](docs/features/execute_code.md) · [`subagents`](docs/features/subagents.md) · [`mcp`](docs/features/mcp.md) · [`tool_toggles`](docs/features/tool_toggles.md) · [`browser_automation`](docs/features/browser_automation.md) · [`model_failover`](docs/features/model_failover.md) · [`model_gateway`](docs/features/model_gateway.md)（结构化端点、轮询、限流、自计量）· [`missions`](docs/features/missions.md)（永不睡觉的任务守夜循环）· [`community_posting`](docs/features/community_posting.md)（站内讨论发帖 + 槽位检验） · [`durable_subagents`](docs/features/durable_subagents.md) · [`fleet_cards`](docs/features/fleet_cards.md) · [`fleet_daily_cap`](docs/features/fleet_daily_cap.md) · [`deep_research`](docs/features/deep_research.md)（有界多轮带引用研究，搜索开关 opt-in）
 - **知识与记忆** — [`memory_and_routing`](docs/features/memory_and_routing.md) · [`checkpoints`](docs/features/checkpoints.md) · [`context_files`](docs/features/context_files.md)（项目指令文件）· [`evolution_loop`](docs/features/evolution_loop.md) · [`connectors`](docs/features/connectors.md)（只读 Linear/Notion 搜索） · [`memory_suppression`](docs/features/memory_suppression.md)
@@ -256,7 +256,7 @@ E2E**——全部全绿。
 - **获客增长** — [`pipeline`](docs/features/pipeline.md)（获客流水线：自有论坛信号 → 可联系度评分 → 可编辑草稿 → **你点一下才发**，开关 + 日上限 + 实体地址 + 永久退订）
 - **渠道与媒体** — [`channels`](docs/features/channels.md) · [`channels_domestic`](docs/features/channels_domestic.md) · [`console_chat`](docs/features/console_chat.md) · [`voice_session`](docs/features/voice_session.md) · [`voice_announcements`](docs/features/voice_announcements.md) · [`tts_engines`](docs/features/tts_engines.md) · [`image_generation`](docs/features/image_generation.md) · [`tts_request_lifecycle`](docs/features/tts_request_lifecycle.md)
 - **运维与控制台** — [`setup_wizard`](docs/features/setup_wizard.md) · [`regional_visibility`](docs/features/regional_visibility.md)（显式区域分层：交易所面隐藏、通道灰显、激活必填变化） · [`frontend_coverage`](docs/features/frontend_coverage.md) · [`capabilities`](docs/features/capabilities.md) · [`desktop_client`](docs/features/desktop_client.md) · [`profiles`](docs/features/profiles.md) · [`site_visibility`](docs/features/site_visibility.md) · [`zero_key_onboarding`](docs/features/zero_key_onboarding.md) · [`natural_language_cron`](docs/features/natural_language_cron.md) · [`event_hooks`](docs/features/event_hooks.md) · [`display_currency`](docs/features/display_currency.md) · [`update_rollback`](docs/features/update_rollback.md) · [`security_hardening`](docs/features/security_hardening.md)
-- **Web3** — [`exchanges`](docs/features/exchanges.md)（9 家场所，下单过人工审批闸） · [`endpoint_cooldown`](docs/features/endpoint_cooldown.md) · [`key_scope`](docs/features/key_scope.md)
+- **Web3** — [`exchanges`](docs/features/exchanges.md)（9 家场所，下单过人工审批闸） · [`x402`](docs/features/x402.md)（HTTP 402 只读付费调用干跑——解析挑战 + 审计报价，无发送路径） · [`endpoint_cooldown`](docs/features/endpoint_cooldown.md) · [`key_scope`](docs/features/key_scope.md)
 - **技能生态** — [`skills_ecosystem`](docs/features/skills_ecosystem.md)（官方目录页、公开技能仓、双闸审核、远端目录 API）
 
 本仓交付产品运行与验证所需的一切：源码、文档、部署与测试。
@@ -267,7 +267,8 @@ E2E**——全部全绿。
   目录、`prepare` → 所有者审批 → `execute`）；同时持续做一致性
   加固与打磨——每个能力都带测试与诚实边界。
 - **下一步**——Web3 剩余阶段（身份与支付：ERC-8004 链上 agent 身份、
-  x402 只读付费调用、官方 MCP opt-in 挂载），已调研预置——排期后发布。
+  官方 MCP opt-in 挂载），已调研预置——排期后发布。**x402 只读干跑已交付**
+  （开关后解析挑战 + 审计报价；支付发送半故意不建）。
 
 ## 版本与升级
 

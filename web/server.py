@@ -512,6 +512,7 @@ from mycore import recall as session_recall  # noqa: E402 (batch 4 item 1)
 from mycore.tools import (KNOWN_TOOL_NAMES, build_registry,  # noqa: E402
                           resolve_disabled_tools, outbound_probe,
                           outbound_validate)
+from mycore.x402 import x402_validate  # noqa: E402 (W3: grammar by the read)
 def _resolve_web_port() -> tuple[int, str]:
     """Car A2 (port standard, owner decree 2026-11-01): the console port is a
     machine-local setting with one product default (19167). Resolution order:
@@ -757,6 +758,12 @@ DEFAULT_SETTINGS: dict = {
     # (outbound_validate) next to the runtime read; shipped OFF = stock
     # direct behavior byte-identical.
     "outbound_proxy": {"enabled": False, "url": ""},
+    # W3 x402 read-only dry run (owner decree: dry run first): the ONE
+    # switch plus the owner's endpoint allow-list. Grammar lives in
+    # mycore.x402 (x402_validate) next to the runtime read; shipped OFF
+    # with an empty list = zero x402 requests, fail-closed (a malformed
+    # block collapses to off at read time too).
+    "x402": {"enabled": False, "endpoints": []},
     # Bridge partition (car 6, line 5 / D9): a copy of mycore.bridge.
     # DEFAULT_SETTINGS — the constant is the source of truth and the block is
     # always present so the console renders the card without an absence check.
@@ -815,12 +822,13 @@ ALLOWED_TOP = ("language", "refresh_sec", "sound", "voice_volume",
                "evolution", "channels", "hooks", "media", "web3", "mission",
                "bridge", "guardrails", "obedience", "ledger", "extensions",
                "skills", "outbound_proxy", "region", "botmenu",
-               "pipeline")
+               "pipeline", "x402")
 # Car I: the only legal region.code values (explicit owner choice, never a
 # detected value — see the DEFAULT_SETTINGS note).
 REGION_CODES = ("global", "cn")
 USAGE_KEYS = ("metrics_url", "pricing_config", "log_dir", "model_pricing")
-MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp", "shell",
+MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp",
+               "mcp_official", "shell",
                "tools_off", "models", "budget", "session_prune_days",
                "reasoning_effort", "endpoints", "rotation", "max_rpm",
                "max_tpm", "sniff", "decision", "subagent", "timeout",
@@ -2086,6 +2094,27 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                             continue
                     clean_mc[key] = val
                     continue
+                if key == "mcp_official":
+                    # Official (first-party) MCP mounts, phase-2 opt-in:
+                    # comma-separated ids from the CLOSED mycore.OFFICIAL_
+                    # PRESETS registry; empty = off (default). The grammar
+                    # lives in mycore.mcp — the validator reports its exact
+                    # reason, and an unregistered name (the community-MCP
+                    # ban) is refused here before any runtime I/O.
+                    if not isinstance(val, str) or len(val) > mcp.MAX_OFFICIAL_CHARS \
+                            or "\x00" in val or "\n" in val or "\r" in val:
+                        errors.append("mycore.mcp_official must be one line of "
+                                      f"at most {mcp.MAX_OFFICIAL_CHARS} chars "
+                                      "(empty = off)")
+                        continue
+                    if val.strip():
+                        try:
+                            mcp.parse_official_mounts(val)
+                        except ValueError as e:
+                            errors.append(f"mycore.mcp_official: {e}")
+                            continue
+                    clean_mc[key] = val
+                    continue
                 if key == "shell":
                     # terminal backend (car 4b-B): one line, grammar lives in
                     # mycore.terminal — the validator reports its exact reason.
@@ -2857,6 +2886,14 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
         errors.extend(op_errors)
         if clean_op:
             clean["outbound_proxy"] = clean_op
+    if "x402" in patch:
+        # W3 x402 dry run: grammar lives in mycore.x402 next to the runtime
+        # read (outbound_validate precedent). Endpoint values are never
+        # echoed — owner config stays out of error text.
+        clean_x, x_errors = x402_validate(patch["x402"])
+        errors.extend(x_errors)
+        if clean_x:
+            clean["x402"] = clean_x
     if "extensions" in patch:
         # Car D (novice onboarding #10): the user-curated Extensions
         # categories. Grammar: {categories: [{id: a-z0-9- slug, name: one
@@ -5963,6 +6000,16 @@ def collect_capabilities() -> dict:
         mcp_block["count"] = 0
         mcp_block["names"] = []
         mcp_block["note"] = "mcp config invalid"  # honest, reason-free
+    # Official (curated) mounts are a SEPARATE closed registry — ids only,
+    # never the raw list, never a url or command (phase-2 opt-in; community
+    # MCP banned by owner ruling). The frontend reads `names` only; this
+    # key keeps the capabilities record honest about the curated lane.
+    try:
+        official = mcp.parse_official_mounts(mcp.raw_official_config(REPO))
+        mcp_block["official"] = [s.name for s in official]
+    except ValueError:
+        mcp_block["official"] = []
+        mcp_block["official_note"] = "mcp_official config invalid"
     # Tools: names + descriptions from the live registry schema.
     reg = None
     try:

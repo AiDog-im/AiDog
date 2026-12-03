@@ -71,7 +71,7 @@ TOOL_KINDS = {"read_file": "read", "write_file": "edit", "edit_file": "edit",
               "grep": "search", "glob": "search", "skill_route": "search",
               "run_bash": "execute", "execute_code": "execute",
               "delegate": "execute", "http_fetch": "fetch", "cron": "other",
-              "deep_research": "search"}
+              "deep_research": "search", "x402_quote": "fetch"}
 
 USAGE = ("usage: python3 -m mycore.acp\n"
          "  ACP v1 stdio server (NDJSON JSON-RPC on stdin/stdout).\n"

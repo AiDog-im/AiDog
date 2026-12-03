@@ -36,6 +36,74 @@ Precedence: env `MYCORE_MCP` (raw JSON) > settings `web/settings.json`
 - Settings validation: `mycore.mcp` is a single-line string (≤4000 chars);
   `web/server.py` reports `mycore.mcp: <exact parser reason>` on a bad value.
 
+## Official MCP mounts (phase-2 opt-in, closed set)
+
+Owner three-route ruling (`docs/research/web3_phase2_ecosystem_security.md`
+§5 line 155 / §6 line 161): **self-built read-only connectors are the
+backbone, official (first-party) MCP is a phase-2 opt-in mount only, and
+community MCP is permanently banned.** This section is that mount — and the
+ban is enforced by code, not just prose:
+
+- `mycore.mcp_official` (env `MYCORE_MCP_OFFICIAL` > settings
+  `mycore.mcp_official` > empty = **off**, shipped empty) accepts ONLY
+  comma-separated ids from the closed `mycore.mcp.OFFICIAL_PRESETS`
+  registry. A URL, path, command, uppercase id or any unregistered name is
+  refused **before any I/O** — surfaced as the exact reason on the settings
+  400 and as the fail-soft `mcp_official config invalid:` note at registry
+  build — and a refused value is never echoed into an error string (an
+  attempted URL may embed userinfo).
+- The registry is code-reviewed, not user-writable: every entry must carry
+  a first-party source URL, a LOCAL transport (stdio child; an http preset
+  must be loopback — the ruling confines official MCP to the local loopback
+  boundary) and a verified read-only allow list. `mycore/tests/run.py
+  ::test_mcp_official` pins the exact id set, so the set cannot widen
+  without a visible test edit.
+- Curated tools are labelled `[mcp-official:<id>]` in their description and
+  their notes read `official mcp '<id>': ...` — always distinguishable from
+  a free-form `[mcp:<server>]` mount. The free-form `mycore.mcp` contract
+  above is UNCHANGED: it is for servers the operator themselves runs, is
+  not part of the curated path (their responsibility; same trust model),
+  and is where a community server would have to be named — never here.
+- Presets ship **zero credentials** (keyless market-data scopes: no `env`,
+  no `headers`). HTTP transports ride the single fail-closed outbound seam
+  (`mycore.tools.outbound_config/opener/refusal`): proxy off = stock direct
+  byte-identical; enabled+`bad_url` or https+proxy-auth = refusal before
+  the first socket, never a silent direct fallback. No network, spawn or
+  socket happens until an operator names a preset.
+
+### The curated set (verified 2026-12-03 against the published artifacts)
+
+| id | command (the vendor's own documented form) | scope | first-party source |
+|---|---|---|---|
+| `bybit` | `npx -y bybit-official-trading-server@latest` | 23 market-data tools — the allow list is the published package's own `marketTools` array (v2.2.0), matching the README's market row; no API key required | [bybit-exchange/trading-mcp](https://github.com/bybit-exchange/trading-mcp) (npm maintainers = Bybit's official account) |
+| `okx` | `npx -y @okx_ai/okx-trade-mcp --modules market` | the vendor's own `--modules market` scope; every market tool in the published package (v1.5.2) carries the vendor's `isWrite: false` | [okx/agent-trade-kit](https://github.com/okx/agent-trade-kit) |
+
+Honest boundaries:
+
+- **First spawn reaches out**: `npx` downloads the package from the npm
+  registry, and the Bybit server performs its own integrity/version check
+  against `api.bybit.com` at startup and refuses to start on a mismatch
+  (observed in the published package v2.2.0) — the vendor's own channel,
+  not ours. None of it runs until the mount is enabled.
+- **Drift fails safe**: a renamed or removed vendor tool is HIDDEN by the
+  allow list (the filter can only lose tools, never gain a write) and the
+  connect note reports the filtered count.
+- **Not mounted here, on purpose**: hosted first-party endpoints (e.g.
+  1inch's `https://api.1inch.com/mcp/protocol`, cited as [I1] in the
+  research doc; Coinbase's remote MCP) — the owner ruling confines official
+  MCP to the local loopback boundary, so they are deliberately absent from
+  the preset registry. An operator who accepts a hosted endpoint can still
+  name it in the free-form `mycore.mcp` array themselves.
+- **Community/third-party MCP servers are permanently out of scope** of
+  this surface (owner ruling) — `parse_official_mounts()` refuses them by
+  name before any I/O.
+
+Evidence: `mycore/tests/run.py ::test_mcp_official` (36 assertions, offline
+— a local fake stdio fixture, a patched `urlopen`/opener, the outbound
+settings pin: default off, zero connect attempts when disabled, the pinned
+registry, ban wording without value echo, both lane labels, settings-seam
+refusals, and the fail-closed HTTP seam).
+
 ## Transports
 
 - **stdio**: child process, newline-delimited JSON-RPC 2.0; a daemon reader

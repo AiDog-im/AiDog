@@ -1,6 +1,6 @@
 # C3 — Security hardening: output-side masking and a narrow shell hard block
 
-Status: implemented in the development tree (not yet released).
+Status: shipped in v0.5.96 (2026-11-20). (Previously read "implemented in the development tree (not yet released)".)
 
 The gap this closes (audit items #16 / B-3 and #17 / B-4, from the
 2026-11-09 audit plan in the private citation vault): the slot discipline
