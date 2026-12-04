@@ -26,8 +26,27 @@ Contracts enforced here (and asserted by mycore/tests/run.py):
   page is stored locally, never sent anywhere.
 * HONEST STATUS. `reachable` / `blocked` (the engine answered with an
   anti-bot page) / `error` (transport) / `disabled` / `daily-cap` /
-  `interval`. A blocked engine is REPORTED and the leg stops for the day —
+  `interval` / `private` / `unusable` (audit P2 + P1-⑤: the target is not a
+  public address, or its addresses could not be resolved and classified —
+  refused before any socket, see `address_refusal` / `_resolve_pinned`).
+  A blocked engine is REPORTED and the leg stops for the day —
   it never retries in a loop.
+* PINNED CONNECTIONS. The direct path resolves the target ONCE, checks
+  EVERY address it publishes, and dials the checked address with the
+  original Host header / TLS server name — the hostname is never handed to
+  the socket, so a DNS rebinding cannot swap the address between the check
+  and the connect (audit P1-⑤).
+* HONEST TRUST BOUNDARY ON THE PROXIED PATH (E-car P1-3). When the
+  owner's outbound proxy policy is active, OUR pin cannot apply: the proxy
+  resolves the name and dials it, so the addresses it connects to are
+  outside this process's reach. There the guard is a fail-closed pre-flight
+  (local resolution + classification, same rule as the direct path), a
+  per-hop re-check of every redirect, and a re-check of the final URL
+  before its body is read — but the address actually connected to is the
+  proxy's own DNS/ACL decision. That is a PRODUCT-LEVEL PREMISE: the
+  outbound proxy is owner-configured infrastructure and is trusted the way
+  any owner-configured egress is trusted. Only the DIRECT path is
+  end-to-end pinned. See `http_get` and `docs/features/deep_research.md`.
 * BOUNDED. Per-run search and fetch caps, a Beijing-day cap, a bounded
   knowledge log, a bounded excerpt, a bounded page read.
 * ZERO MODEL TOKENS. The extraction and the filing are rules (a regex over
@@ -40,9 +59,12 @@ where a Chinese term is needed.
 from __future__ import annotations
 
 import html
+import http.client
+import ipaddress
 import json
 import os
 import re
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -101,6 +123,17 @@ ST_BLOCKED = "blocked"
 ST_ERROR = "error"
 ST_CAPPED = "daily-cap"
 ST_NOTHING = "nothing-to-search"
+# Audit P2: a fetch whose target is NOT a public address never leaves this
+# module — a search result (or a deep-research seed) can name an internal
+# host, and the fetch layer is where that must be refused. `private` = loop-
+# back / RFC1918 / link-local / multicast / unspecified / reserved address;
+# `unusable` = not an http(s) URL with a host, or a host whose addresses we
+# could not resolve and classify (audit P1-⑤: DNS failure = refusal, never
+# a pass-through to the socket's own lookup). Neither is `blocked`: that
+# word means the ENGINE answered with an anti-bot page and stops the day —
+# a private target must never burn the day budget.
+ST_PRIVATE = "private"
+ST_UNUSABLE = "unusable"
 
 _BJ = timezone(timedelta(hours=8))       # owner timezone (cron/quiet parity)
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
@@ -205,45 +238,321 @@ def settings_block(repo: Path | None = None) -> dict:
     return block if isinstance(block, dict) else {}
 
 
+# ------------------------------------------------------- address guard (P2) ---
+class PrivateAddressRefused(Exception):
+    """A redirect hop would leave the public internet. The class NAME is the
+    whole message (the caller reports the honest `private` status, never the
+    URL a search result or a seed happened to carry)."""
+
+
+def _default_resolver(host: str) -> list[str]:
+    """Host -> every address the OS publishes for it (the seams tests
+    inject). A DNS failure RAISES — `_resolve_pinned` then answers
+    `unusable`: fail-closed (audit P1-⑤), never the old pass-through that
+    let the request path fall into the socket's own SECOND lookup."""
+    out: list[str] = []
+    for info in socket.getaddrinfo(host, None):
+        try:
+            out.append(str(info[4][0]))
+        except (IndexError, TypeError):
+            continue
+    return out
+
+
+def _public(ip) -> bool:
+    """True only for an address the public internet may legitimately be.
+    E-car P1-4: `is_global` is the DEFAULT gate. A shared address space
+    (CGNAT 100.64/10, the benchmarking range 198.18.0.0/15, …) is not
+    `is_private` on this Python, so the old "absent from the deny list"
+    test admitted it; requiring `is_global` closes that hole on every
+    class at once. The explicit deny list stays too: every non-global
+    class is refused with its own name — loopback, RFC1918/ULA private,
+    link-local (incl. cloud metadata 169.254.169.254), multicast,
+    unspecified and reserved/documentation ranges — and `is_global` alone
+    is True for a multicast address on some Python versions, so neither
+    test is redundant. """
+    if ip.version == 6 and "%" in str(ip):          # scope id, not an addr
+        return False
+    if not ip.is_global:
+        return False
+    return not (ip.is_loopback or ip.is_private or ip.is_link_local
+                or ip.is_multicast or ip.is_unspecified or ip.is_reserved)
+
+
+def _resolve_pinned(url: object, *, resolver=None, classifier=None
+                    ) -> tuple[str | None, str | None]:
+    """(refusal, address) for ONE url. A refusal of `None` means `address`
+    is the SINGLE address every check passed — the caller CONNECTS TO IT
+    and never resolves the name again (audit P1-⑤: the old guard checked a
+    resolution and then handed the HOSTNAME to the socket, which resolved
+    it once more — a rebinding in between handed the socket an address the
+    check had never seen).
+
+    Fail-closed on every unreadable input (audit P1-⑤): an unparseable URL,
+    a DNS failure, a resolver that answers with nothing, an address we
+    cannot classify — all refuse (`unusable`), never a pass-through to the
+    socket. EVERY address the resolver publishes is classified: one public
+    record does not license a private sibling.
+
+    Seams: `resolver(host) -> [ip str]` (the OS resolver by default) and
+    `classifier(ip) -> bool` (`_public` by default). The tests inject a
+    classifier that calls 127.0.0.1 "public" so the pinned dial can be
+    exercised against a loopback server without changing the real rule."""
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        host = parts.hostname
+        _ = parts.port                     # raises on a malformed port
+    except (ValueError, TypeError, AttributeError):
+        return ST_UNUSABLE, None
+    if parts.scheme not in ("http", "https") or not host:
+        return ST_UNUSABLE, None
+    classify = classifier if callable(classifier) else _public
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if classify(literal):
+            return None, str(literal)
+        return ST_PRIVATE, None
+    res = resolver or _default_resolver
+    try:
+        found = res(host)
+    except OSError:
+        # P1-⑤: unresolvable = REFUSED (the old code let the request path
+        # go on and report whatever the socket's own second lookup said).
+        return ST_UNUSABLE, None
+    except Exception:  # noqa: BLE001 — a broken seam never opens a socket
+        return ST_UNUSABLE, None
+    if not isinstance(found, (list, tuple)) or not found:
+        return ST_UNUSABLE, None          # no address = nothing to fetch
+    for raw in found:
+        try:
+            ip = ipaddress.ip_address(str(raw).split("%", 1)[0])
+        except ValueError:
+            return ST_UNUSABLE, None      # an address we cannot classify
+        if not classify(ip):
+            return ST_PRIVATE, None
+    return None, str(found[0]).split("%", 1)[0]
+
+
+def address_refusal(url: object, *, resolver=None,
+                    classifier=None) -> str | None:
+    """Pre-flight SSRF guard: `None` = this URL may be fetched; `ST_PRIVATE`
+    = its host resolves (or IS) a non-public address; `ST_UNUSABLE` = not
+    an http(s) URL with a host, or a host whose addresses we could not
+    resolve and classify — a URL we cannot reason about is a URL we do not
+    fetch (fail-closed, audit P1-⑤).
+
+    The host is checked BEFORE the socket (an IP literal needs no DNS),
+    every answer the resolver gives is checked, and `http_get` connects to
+    the very address this check approved. `resolver(host) -> [ip str]` and
+    `classifier(ip) -> bool` are the test seams; the defaults are the OS
+    resolver and the public-address rule."""
+    refusal, _address = _resolve_pinned(url, resolver=resolver,
+                                        classifier=classifier)
+    return refusal
+
+
+class _PublicOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Every redirect hop is re-checked BEFORE it is opened: the first URL
+    passed the guard, so a 302 to an internal host is refused here instead
+    of being fetched (the anti-SSRF rule must survive the redirect, not just
+    the first request). The resolver/classifier the caller injected travel
+    with the handler so a test's seams apply to hops too."""
+
+    def __init__(self, resolver=None, classifier=None) -> None:
+        self._resolver = resolver
+        self._classifier = classifier
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
+        if address_refusal(newurl, resolver=self._resolver,
+                           classifier=self._classifier):
+            raise PrivateAddressRefused()
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# Direct-path opener: the stock handler stack with the hop guard in place
+# (built once — OpenerDirector is safe to share, like urllib's own).
+_DIRECT_OPENER = urllib.request.build_opener(_PublicOnlyRedirect())
+
+
 # ----------------------------------------------------------------- egress ---
-def _opener():
+def _opener(resolver=None, classifier=None):
     """The owner's proxy policy — REUSED from mycore.tools, never
-    re-implemented here (two policies drift; one is the point)."""
+    re-implemented here (two policies drift; one is the point). Both the
+    proxied and the direct leg carry the same per-hop address guard.
+
+    E-car P1-3 (trust boundary): with the proxy READY the transport dials
+    the PROXY, which resolves the target itself — so our pinned dial cannot
+    apply there and the addresses the proxy connects to are governed by
+    the proxy's own DNS/ACL, which is owner-configured infrastructure we
+    trust (product-level premise). What this module still guarantees on
+    that path is the pre-flight classification of every hop, the per-hop
+    redirect re-check and the final-URL re-check before the body is read.
+    The DIRECT leg is the end-to-end pinned one."""
     from . import tools  # local import: keeps this module's import surface flat
     cfg = tools.outbound_config()
     if cfg["state"] == "ready":
-        return tools.outbound_opener(cfg), cfg
-    return None, cfg
+        return tools.outbound_opener(
+            cfg, redirect_handler=_PublicOnlyRedirect(resolver, classifier)), cfg
+    return _DIRECT_OPENER, cfg
+
+
+# ------------------------------------------------------- pinned transport ---
+# A connection that DIALS the address the guard approved while speaking the
+# ORIGINAL host: Host header, TLS server_hostname and SNI all stay the
+# configured hostname, and the name is never resolved a second time (audit
+# P1-⑤ — the rebinding window between "check" and "connect" is closed by
+# not connecting by name at all).
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port, pinned: str, timeout: float = 30.0) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._pinned = pinned
+
+    def connect(self) -> None:  # noqa: N802 — stdlib method name
+        self.sock = socket.create_connection((self._pinned, self.port),
+                                             self.timeout,
+                                             self.source_address)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port, pinned: str, timeout: float = 30.0) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._pinned = pinned
+
+    def connect(self) -> None:  # noqa: N802 — stdlib method name
+        raw = socket.create_connection((self._pinned, self.port),
+                                       self.timeout, self.source_address)
+        # server_hostname = the ORIGINAL host: the certificate is still
+        # validated against the name the operator configured.
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
+_MAX_REDIRECTS = 10                 # urllib's own hop ceiling
+
+
+def _pinned_request(url: str, addr: str, *, timeout: float,
+                    max_bytes: int) -> tuple[int, dict, bytes]:
+    """One GET delivered to `addr` under the original host's name ->
+    (status, lower-cased headers, body). The caller has already approved
+    `addr` for THIS url."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    host = parts.hostname or ""
+    port = parts.port or (443 if scheme == "https" else 80)
+    target = parts.path or "/"
+    if parts.query:
+        target = f"{target}?{parts.query}"
+    cls = _PinnedHTTPSConnection if scheme == "https" else _PinnedHTTPConnection
+    conn = cls(host, port, addr, timeout=timeout)
+    try:
+        conn.request("GET", target, headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/rss+xml,application/xml,*/*"})
+        resp = conn.getresponse()
+        body = resp.read(max_bytes)
+        headers = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, headers, body
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def _pinned_get(url: str, *, timeout: float, max_bytes: int,
+                resolver=None, classifier=None) -> tuple[str, str]:
+    """Direct-path GET: every hop is resolved ONCE, checked, and pinned —
+    the socket dials the checked address, so no second lookup can swap it.
+    The final URL of a redirect chain is checked at the top of its own hop,
+    BEFORE that hop's request (and therefore before its body) is read."""
+    current = str(url)
+    for _hop in range(_MAX_REDIRECTS + 1):
+        refusal, addr = _resolve_pinned(current, resolver=resolver,
+                                        classifier=classifier)
+        if refusal:
+            return "", refusal
+        try:
+            status, headers, body = _pinned_request(
+                current, addr, timeout=timeout, max_bytes=max_bytes)
+        except (OSError, http.client.HTTPException):
+            return "", ST_ERROR
+        if 300 <= status < 400:
+            location = headers.get("location")
+            if not location:
+                return "", ST_ERROR
+            current = urllib.parse.urljoin(current, location)
+            continue                    # re-checked at the top of the loop
+        if not 200 <= status < 300:
+            return "", ST_ERROR
+        text = body.decode("utf-8", "replace")
+        low = text[:4000].casefold()
+        if any(marker in low for marker in _CHALLENGE_MARKERS):
+            return text, ST_BLOCKED
+        return text, "ok"
+    return "", ST_ERROR                # too many hops: honest transport error
 
 
 def http_get(url: str, *, timeout: float = HTTP_TIMEOUT_S,
-             max_bytes: int = MAX_FETCH_BYTES) -> tuple[str, str]:
-    """One GET -> (body, status). status is `ok` | `blocked` | `error`.
+             max_bytes: int = MAX_FETCH_BYTES,
+             resolver=None, classifier=None) -> tuple[str, str]:
+    """One GET -> (body, status). status is `ok` | `blocked` | `error` |
+    `private` | `unusable` (audit P2).
 
     A blocked answer (an anti-bot page) is a REAL outcome, not an error: the
-    caller reports it and stops the leg for the day."""
-    opener, proxy_cfg = _opener()
+    caller reports it and stops the leg for the day. `private`/`unusable`
+    are refused BEFORE any socket — a search result or a deep-research seed
+    that names an internal host is never fetched, and the refusal never
+    echoes the URL.
+
+    The DIRECT path pins the connection to the address the guard approved
+    (audit P1-⑤); the OWNER-PROXIED path keeps the proxy policy — there the
+    proxy resolves the name, so our own pin cannot apply, and the guard runs
+    as a fail-closed pre-flight plus a per-hop re-check instead.
+
+    E-car P1-3, the honest boundary: on the PROXIED path the address safety
+    of the CONNECT itself rests on the owner-configured proxy's own
+    DNS/ACL (a product-level premise — the proxy is owner infrastructure,
+    trusted like any other owner-configured egress), NOT on an end-to-end
+    pin. What is enforced here regardless of path: every hop (first URL,
+    every redirect, the final URL `geturl()` reports) is resolved locally
+    and classified before its body is read, and an unresolvable or
+    non-public answer refuses the fetch. Only the direct path dials the
+    checked address itself."""
+    opener, proxy_cfg = _opener(resolver=resolver, classifier=classifier)
     if proxy_cfg.get("state") == "bad_url":
-        return "", "error"              # fail-closed: never fall back direct
-    req = urllib.request.Request(url, method="GET", headers={
-        "User-Agent": USER_AGENT,
-        "Accept": "text/html,application/rss+xml,application/xml,*/*"})
-    try:
-        if opener is not None:
+        return "", ST_ERROR             # fail-closed: never fall back direct
+    if proxy_cfg.get("state") == "ready":
+        refusal = address_refusal(url, resolver=resolver, classifier=classifier)
+        if refusal:
+            return "", refusal
+        req = urllib.request.Request(url, method="GET", headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/rss+xml,application/xml,*/*"})
+        try:
             with opener.open(req, timeout=timeout) as resp:
+                final = resp.geturl()    # belt: what we ACTUALLY landed on
+                # P1-⑤: the final URL is re-checked BEFORE its body is read
+                # (the transport reports it; a rebind could have swapped the
+                # answer between the pre-flight and this landing).
+                if address_refusal(final, resolver=resolver,
+                                   classifier=classifier):
+                    return "", ST_PRIVATE
                 body = resp.read(max_bytes)
-        else:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read(max_bytes)
-    except urllib.error.HTTPError as e:
-        return "", "error"
-    except (urllib.error.URLError, TimeoutError, OSError):
-        return "", "error"
-    text = body.decode("utf-8", "replace")
-    low = text[:4000].casefold()
-    if any(marker in low for marker in _CHALLENGE_MARKERS):
-        return text, "blocked"
-    return text, "ok"
+        except PrivateAddressRefused:
+            return "", ST_PRIVATE
+        except urllib.error.HTTPError:
+            return "", ST_ERROR
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return "", ST_ERROR
+        text = body.decode("utf-8", "replace")
+        low = text[:4000].casefold()
+        if any(marker in low for marker in _CHALLENGE_MARKERS):
+            return text, ST_BLOCKED
+        return text, "ok"
+    return _pinned_get(url, timeout=timeout, max_bytes=max_bytes,
+                       resolver=resolver, classifier=classifier)
 
 
 def _clean(text: str) -> str:

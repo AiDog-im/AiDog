@@ -72,11 +72,19 @@ MAX_SPEC_CHARS = 1024
 MAX_KEY_SLOTS = 8              # credential-pool slots per endpoint (v2)
 
 # Structured chain (v0.5.55 gateway car): settings `mycore.endpoints` entries.
-# Unlike the one-line spec (operator-level trust, any env-var name), the
+# Unlike the one-line spec (operator-level trust, any env-var name except
+# the inbound gate token — see parse_upstreams), the
 # console-managed form only references the CONSOLE model-key slots — a
 # defense-in-depth boundary so a settings write can never aim a sensitive
 # non-model slot (channel/bot/GH tokens) at an operator-chosen URL.
-KEY_SLOT_ALLOW_RE = re.compile(r"^(?:MODEL_API_KEY|OPENAI_API_TOKEN|MODEL_UP_K[1-8])$")
+# P1-4: OPENAI_API_TOKEN is excluded on purpose — it is the INBOUND /v1
+# gate token, never an outbound provider key.
+KEY_SLOT_ALLOW_RE = re.compile(r"^(?:MODEL_API_KEY|MODEL_UP_K[1-8])$")
+# P1-4: the console's INBOUND /v1 gate token. It is a legitimate credential
+# for this server's own /v1 route and NEVER an outbound provider key — the
+# one-line/env chain grammar refuses it too, so no resolution point can
+# ship it to an operator-chosen host.
+INBOUND_GATE_SLOT = "OPENAI_API_TOKEN"
 # Global rate knobs (0 = off), sliding window per (endpoint, key slot).
 MAX_RPM = 1000                 # requests per minute cap ceiling
 MAX_TPM = 10_000_000           # tokens per minute cap ceiling
@@ -165,8 +173,17 @@ def parse_upstreams(spec: str) -> tuple[Upstream, ...]:
                 if not _KEY_ENV_RE.match(slot):
                     raise ValueError(f"entry {i}: key_env must be env var names "
                                      "(letters, digits, underscore)")
+                if slot == INBOUND_GATE_SLOT:
+                    # P1-4: refusing the RULE by name, never a value — this
+                    # slot is the inbound gate token, not a provider key.
+                    raise ValueError(
+                        f"entry {i}: {INBOUND_GATE_SLOT} is the console's "
+                        "inbound /v1 gate token and cannot be an outbound "
+                        "key slot")
         model = parts[2] if len(parts) > 2 else ""
-        if model and not _MODEL_RE.match(model):
+        # fullmatch, not match: `$` also matches BEFORE a trailing newline,
+        # so a `.match` here accepted "demo\n" as a model id (audit P2-⑪).
+        if model and not _MODEL_RE.fullmatch(model):
             raise ValueError(f"entry {i}: bad model id")
         out.append(Upstream(base_url=url.rstrip("/"), key_env=key_env,
                             model=model))
@@ -215,7 +232,8 @@ def parse_endpoints(raw: object) -> tuple[Upstream, ...]:
         model = entry.get("model", "")
         if model is None:
             model = ""
-        if model and (not isinstance(model, str) or not _MODEL_RE.match(model)):
+        if model and (not isinstance(model, str)
+                      or not _MODEL_RE.fullmatch(model)):
             raise ValueError(f"entry {i}: bad model id")
         keys = entry.get("keys", [])
         if keys is None:

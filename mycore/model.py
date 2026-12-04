@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import meter
+from . import netguard  # P1-②: credential-bearing POSTs never leave their origin
 from .modeltier import (HealthRegistry, SHARED_HEALTH, Upstream,  # noqa: F401
                         RateRegistry, SHARED_RATE, RotationState,
                         SHARED_ROTATION, health_note, is_auth_class,
@@ -170,6 +171,54 @@ def _error_class(message: str) -> str:
     return (head or "error")[:80]
 
 
+# The ONLY class words a client may ever see besides ``HTTP <status>``.
+# Every entry is a prefix our own raise sites produce (model.py); anything
+# else — upstream reason phrases, provider messages, invented text — maps
+# to the ``model call failed`` fallback above.
+_PUBLIC_ERROR_CLASSES = frozenset({
+    "transport failure",
+    "model call failed",
+    "response is not JSON",
+    "response missing 'choices'",
+    "no upstream to attempt",
+})
+
+def public_error_class(message: str) -> str:
+    """The CLIENT-facing projection of a model failure (audit P2): a fixed
+    category carrying at most a numeric status — never the upstream reason
+    phrase, never an endpoint URL, never arbitrary upstream text.
+
+    The internal ModelError text keeps everything the operator needs (the
+    reason phrase the upstream answered with, and on a crossed-endpoint
+    failure the endpoints that were tried) — that stays in the process
+    (meter, server log, the console's own chat face). What a `/v1` API
+    consumer may see is exactly:
+
+      * ``HTTP <status>`` when the failure named a status (the reason text
+        after it is dropped — a reason can echo request contents),
+      * one word from ``_PUBLIC_ERROR_CLASSES`` — the closed set of
+        category words our OWN ModelError texts can start with,
+      * ``model call failed`` as the honest fallback for everything else.
+
+    The old fallback passed through any short "letters + spaces" head, so a
+    fabricated diagnostic (``Rate limit exceeded, retry in 5s``) travelled
+    to the client verbatim. Classification is now a membership test against
+    a fixed enum: an unknown head is never forwarded, whatever it looks
+    like.
+    """
+    import re as _re
+    text = str(message or "")
+    m = _re.search(r"HTTP (\d{3})", text)
+    if m:
+        return f"HTTP {m.group(1)}"
+    head = text.split(":", 1)[0].strip()
+    if head in _PUBLIC_ERROR_CLASSES:
+        return head
+    return "model call failed"
+
+
+
+
 def _slot_key(name: str) -> str:
     """Own-line secrets.env slot fallback for the API key (activation car
     §1.8): the console writes `secrets.env` while this client used to read the
@@ -200,7 +249,7 @@ def _urllib_transport(url: str, headers: dict, payload: bytes, timeout: float) -
     for k, v in headers.items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with netguard.urlopen(req, timeout=timeout) as resp:
             return resp.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         # Body may echo request contents; keep only status + reason (no body dump).
@@ -223,7 +272,7 @@ def _urllib_stream_transport(url: str, headers: dict, payload: bytes, timeout: f
         req.add_header(k, v)
     buf: list[str] = []
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with netguard.urlopen(req, timeout=timeout) as resp:
             for raw in resp:                      # yields per line as it lands
                 line = raw.decode("utf-8", "replace")
                 buf.append(line)

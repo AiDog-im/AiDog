@@ -1,0 +1,9 @@
+# EVOLUTION — institutional self-evolution log
+<!-- append-only; format: ## <iso8601+08:00> | <kind> | <summary> -->
+
+## 1970-01-01T08:18:40+08:00 | reflect.daily | overlay/evolution/reflect/1970-01-01.daily.md
+## 1970-01-01T08:18:40+08:00 | reflect.weekly | overlay/evolution/reflect/1970-01-01.weekly.md
+## 1970-01-01T08:18:40+08:00 | reflect.monthly | overlay/evolution/reflect/1970-01-01.monthly.md
+## 2026-12-05T01:03:52+08:00 | reflect.weekly | overlay/evolution/reflect/2026-12-05.weekly.md
+## 2026-12-05T01:03:52+08:00 | reflect.monthly | overlay/evolution/reflect/2026-12-05.monthly.md
+## 2026-12-05T03:24:59+08:00 | reflect.daily | overlay/evolution/reflect/2026-12-05.daily.md

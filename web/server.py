@@ -15,7 +15,11 @@ Routes:
   GET  /api/health              -> liveness + version
   GET  /api/status              -> aggregated status panels + advisory level
   GET  /api/config              -> sanitized config view (no credential values)
-  GET  /api/settings            -> console settings document (no secrets)
+  GET  /api/settings            -> console settings document (no secrets;
+                                   P1-1: a literal MCP header value and the
+                                   mycore.base_url query are projected as
+                                   `<redacted>` — the placeholder is also the
+                                   write-back sentinel "keep the stored value")
   POST /api/settings            -> Bearer WEB_TOKEN; validated merge; idempotent
   GET  /api/backup/export       -> Bearer WEB_TOKEN (REQUIRED — there is no
                                    anonymous read here); ?include=
@@ -81,6 +85,10 @@ Routes:
                                    channels, hooks, cron, browser, terminal,
                                    local models; no auth, no secrets) + the
                                    `exchange` block (W1: venue rows + tools)
+                                   P1-5: the tool list is served from the
+                                   in-process registry SNAPSHOT (60s TTL); only
+                                   a valid WEB_TOKEN Bearer makes this rebuild
+                                   the live registry (the MCP attach handshake)
   GET  /api/setup               -> activation checklist (required slots + model
                                    endpoint + service; presence/booleans only,
                                    loopback read, no auth)
@@ -161,6 +169,8 @@ Routes:
                                    owner's own key, what that key is granted ->
                                    {venue, observed{state, grants, detail},
                                    requested{uses, order_path}, flags[]}.
+                                   Bearer WEB_TOKEN REQUIRED (P1-3: every
+                                   probe is signed with an owner credential)
                                    READ-ONLY by construction (three
                                    account-permission queries; no order, no
                                    transfer, no key echo); whitelisted fields
@@ -235,7 +245,10 @@ Routes:
   POST /api/say                 -> synthesize speech -> audio/mpeg (cached,
                                    rate-limited, sanitized, JSON-only origin-guarded;
                                    optional {engine: edge|byok}, default = the
-                                   settings media.tts_engine choice)
+                                   settings media.tts_engine choice;
+                                   the byok leg spends the OWNER's TTS
+                                   credential -> WEB_TOKEN Bearer required,
+                                   the keyless edge leg stays open (P1-3))
   POST /api/stt                 -> local speech-to-text: audio/* body on the
                                    independent STT_MAX_BODY budget, same loopback
                                    origin guard + own sliding rate window ->
@@ -489,6 +502,7 @@ from mycore import (bridge, checkpoint, cli, decision, evolution, hooks, leash, 
                     ledger, mission, mcp, modeltier, pipeline, profiling, propush,
                     prosearch, security, sniff, terminal)  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check)
 from mycore import meter as model_meter  # noqa: E402  (v0.5.55 self-metering)
+from mycore import netguard  # noqa: E402  (P1-2: credential redirects stay on-origin)
 from mycore import memforget  # noqa: E402  (memory suppression ledger, D5/D6)
 from mycore import memorylog  # noqa: E402  (batch 4-3: the memory revision timeline)
 from mycore import secrets_store  # noqa: E402  (E2: secrets.env at-rest state)
@@ -499,7 +513,7 @@ from mycore.assembly import (build_system_stack,  # noqa: E402
 from mycore.compact import measure  # noqa: E402  (X14 context usage: the loop's own payload metric)
 from mycore.loop import run_turn  # noqa: E402
 from mycore.steer import SteerQueue, SteerError  # noqa: E402 (batch 4-2: queueing steering)
-from mycore.model import ChatClient  # noqa: E402
+from mycore.model import ChatClient, public_error_class  # noqa: E402
 from mycore.service import (state_dir as mycore_state_dir,  # noqa: E402
                             BOT_COMMANDS)
 from mycore.session import (Session, export_session, list_sessions,  # noqa: E402
@@ -521,13 +535,25 @@ def _resolve_web_port() -> tuple[int, str]:
                                      settings card behind the Bearer gate
       3. 19167                     — the product default
     Returns (port, source) so /api/console can tell the UI the truth about
-    where the running port came from."""
+    where the running port came from.
+
+    Audit P2: the env override obeys the SAME range rule as the file
+    (1024..65535) and the same fall-through — a corrupt or out-of-range
+    value (``0``, ``65536``, ``-1``) is not a port, so it resolves to the
+    next source instead of binding a broken socket later: ``0`` used to
+    build a ``:0`` URL the UI would hand out, ``65536`` used to parse and
+    then fail at bind time. One honest log line per refusal, no value echo
+    needed (the operator set it)."""
     env = os.environ.get("AIDOG_WEB_PORT", "").strip()
     if env:
         try:
-            return int(env), "env"
+            port = int(env)
         except ValueError:
-            pass  # a corrupt override must not brick the console; fall through
+            port = -1   # a corrupt override must not brick the console
+        if 1024 <= port <= 65535:
+            return port, "env"
+        sys.stderr.write("web port: AIDOG_WEB_PORT must be an integer in "
+                         "1024..65535; override ignored\n")
     try:
         pinned = int((WEB_DIR / "port.local").read_text(encoding="utf-8").strip())
         if 1024 <= pinned <= 65535:
@@ -537,8 +563,9 @@ def _resolve_web_port() -> tuple[int, str]:
     return 19167, "default"
 
 
-HOST, PORT = "127.0.0.1", _resolve_web_port()[0]
-PORT_SOURCE = _resolve_web_port()[1]
+_WEB_PORT = _resolve_web_port()     # resolved ONCE: one log line, one truth
+HOST, PORT = "127.0.0.1", _WEB_PORT[0]
+PORT_SOURCE = _WEB_PORT[1]
 try:
     VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()  # single source of truth
 except OSError:
@@ -851,13 +878,27 @@ INTENT_TEXT_MAX = 2000
 # v0.5.55: structured endpoint slots the console form may reference — the
 # SAME allowlist mycore.modeltier enforces at parse time (single source of
 # truth is the regex; this tuple only documents it for the route layer).
-MODEL_KEY_SLOTS = ("MODEL_API_KEY", "OPENAI_API_TOKEN",
+# P1-4: OPENAI_API_TOKEN is deliberately NOT in this list. It is the
+# INBOUND /v1 gate token (this server's own Bearer), while every name here
+# is OUTBOUND surface: the value is resolved and sent to an
+# operator-chosen external host (discover, the per-key probe, the failover
+# chain). Sending the inbound gate token to a third party is exactly the
+# confusion this removes; the /v1 gate itself is untouched.
+MODEL_KEY_SLOTS = ("MODEL_API_KEY",
                    "MODEL_UP_K1", "MODEL_UP_K2", "MODEL_UP_K3", "MODEL_UP_K4",
                    "MODEL_UP_K5", "MODEL_UP_K6", "MODEL_UP_K7", "MODEL_UP_K8")
-MODEL_KEY_SLOT_RE = re.compile(r"^(?:MODEL_API_KEY|OPENAI_API_TOKEN|MODEL_UP_K[1-8])$")
+MODEL_KEY_SLOT_RE = re.compile(r"^(?:MODEL_API_KEY|MODEL_UP_K[1-8])$")
 # Car D (novice onboarding #10): the user-curated Extensions board bound.
 EXT_CATEGORIES_MAX = 8
 MYCORE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
+# Audit P2: `.match()` + a trailing `$` still accepted a string whose ONLY
+# trailing character is a newline (`$` matches before a final `\n`), so
+# `"demo\n"` passed the settings gate and reached the store. `fullmatch`
+# closes exactly that hole and changes nothing else: every model id the
+# class already allowed (letters, digits, `.`, `_`, `:`, `/`, `-`) still
+# matches — `re.fullmatch(r'…$', s) is re.match(r'…\Z', s)`.
+# Verified before the switch: fullmatch("demo\n") -> None,
+# fullmatch("openrouter/gpt-x") -> match.
 # mycore.models / mycore.budget join the schema (activation car §1.6): the
 # raw-file consumers (service._allowed_models / service._budget /
 # subagent._allowed_models / acp) read the SAME document the console writes,
@@ -1027,6 +1068,11 @@ SETUP_ITEMS: tuple = (
 # is legal for every slot; the value itself is never echoed in the refusal.
 SLOT_WRITE_PATTERNS: dict = {
     "AIDOG_TG_ALLOWED_USERS": SLOT_PATTERNS["AIDOG_TG_ALLOWED_USERS"],
+    # P1-4: OPENAI_API_TOKEN left the outbound MODEL_KEY_SLOT_RE, so its
+    # one-line shape rule is stated here explicitly — byte-identical to the
+    # model-key rule it used to inherit (a write refuses a value with
+    # whitespace; the value itself is never echoed).
+    "OPENAI_API_TOKEN": r"^\S+$",
 }
 # Env-var NAMES the operator may export into the console process; only the
 # names ever serialize into /api/capabilities (the value may be a URL with
@@ -1051,10 +1097,17 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
     """TCP connect probe. `host` defaults to loopback (the historical
     behaviour) — endpoint_reachable passes the REAL endpoint host, because
     a remote gateway's open port is never visible on 127.0.0.1 (user report
-    #20: the port fallback always said False for a remote base)."""
-    with socket.socket() as s:
-        s.settimeout(1.5)
-        return s.connect_ex((host, port)) == 0
+    #20: the port fallback always said False for a remote base).
+
+    Never raises: endpoint_reachable's contract is "an unparsable URL is
+    simply unreachable", so a sandbox/audit hook that refuses the socket
+    must read as CLOSED, not crash the read route that asked."""
+    try:
+        with socket.socket() as s:
+            s.settimeout(1.5)
+            return s.connect_ex((host, port)) == 0
+    except OSError:
+        return False
 
 
 def http_status(url: str, timeout: float = 2.5) -> int | None:
@@ -1257,6 +1310,11 @@ def _slot_format_reason(name: str) -> str:
     if MODEL_KEY_SLOT_RE.match(name):
         return ("one line without spaces — any provider's key works; "
                 "leave the slot empty when the endpoint needs none")
+    if name == "OPENAI_API_TOKEN":
+        # Same words as the model-key rule it used to inherit (P1-4): the
+        # inbound gate token keeps its exact write contract.
+        return ("one line without spaces — any provider's key works; "
+                "leave the slot empty when the endpoint needs none")
     if name == "AIDOG_TG_ALLOWED_USERS":
         return "digits and commas only (e.g. 123456789, or 111,222)"
     return "does not match the slot format"
@@ -1321,7 +1379,16 @@ def backup_apply_secrets(doc: dict) -> dict:
 def backup_apply_settings(doc: dict) -> dict:
     """Apply one settings section through the EXISTING all-or-nothing
     validator (no second settings grammar exists), merged onto the RAW stored
-    document exactly like POST /api/settings."""
+    document exactly like POST /api/settings.
+
+    Audit P2-⑦: a restore runs the SAME two write guards a hand-typed save
+    runs — the literal MCP credential refusal and the sentinel resolve
+    (destination-bound) — so a backup can never smuggle a literal secret
+    past the console's own rule, nor clobber a stored credential with the
+    projection's placeholder."""
+    detail = _reject_literal_mcp_headers(doc)
+    if detail:
+        return {"applied": False, "changed": [], "errors": [detail]}
     clean, errors = validate_settings_patch(doc)
     if errors:
         return {"applied": False, "changed": [], "errors": errors}
@@ -1331,6 +1398,9 @@ def backup_apply_settings(doc: dict) -> dict:
         stored = {}
     if not isinstance(stored, dict):
         stored = {}
+    clean, redact_err = _unredact_settings_patch(clean, stored)
+    if redact_err:
+        return {"applied": False, "changed": [], "errors": [redact_err]}
     merged = deep_merge(stored, clean)
     persisted = merged != stored
     if persisted:
@@ -2379,7 +2449,7 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                         elif field == "url" and value and _url_has_userinfo(value):
                             bad = ("url must not embed credentials "
                                    "(use a secrets slot)")
-                        elif field != "url" and value and not MYCORE_MODEL_RE.match(value):
+                        elif field != "url" and value and not MYCORE_MODEL_RE.fullmatch(value):
                             bad = f"{field} must be a model id"
                         else:
                             block[field] = value
@@ -2534,7 +2604,7 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                         errors.append("mycore.base_url must not embed credentials "
                                       "(use the MODEL_API_KEY slot)")
                         continue
-                if key == "model" and not MYCORE_MODEL_RE.match(val):
+                if key == "model" and not MYCORE_MODEL_RE.fullmatch(val):
                     errors.append("mycore.model must match [A-Za-z0-9._:/-] (1..100 chars)")
                     continue
                 clean_mc[key] = val
@@ -2955,6 +3025,1134 @@ def load_settings() -> dict:
         stored = {}
     clean, _ = validate_settings_patch(stored)
     return deep_merge(DEFAULT_SETTINGS, clean)
+
+
+# ------------------------------------- P1-1 read-side credential projection --
+# The GET-class settings surfaces (/api/settings, /api/config, /api/status's
+# `config`) are loopback reads WITHOUT a token, so a same-host process can
+# open them. Three things in the stored document must never ride along:
+#   * a LITERAL credential in an MCP HTTP header — a `$SLOT` reference is a
+#     NAME (never redacted, never refused: the console keeps editing it);
+#   * a LITERAL value in a stdio MCP `env` block (G-car P1-① — blanket,
+#     only a `$SLOT` NAME stays visible);
+#   * the QUERY STRING of mycore.base_url, where a signed URL keeps its
+#     signature.
+# The placeholder doubles as a WRITE-BACK sentinel: a save that ships
+# `<redacted>` back means "keep the stored value" (_unredact_settings_patch),
+# so a projection can never clobber a real credential with its own display
+# form. `mcp_headers_redacted` / `base_url_query_redacted` are the honest
+# markers: present (true) only when this response actually redacted one.
+# G-car P1-① adds `mcp_env_redacted` for the stdio `env` half — its OWN
+# name, never the headers name: a different stored family, a different
+# restore key, an honest marker per half.
+# D-1 (car D) adds the four remaining URL families — channels.webhook.url
+# (query AND the credential-in-path webhook shapes), media.*_base_url,
+# ledger.endpoint, usage.metrics_url — with per-family `*_redacted` markers.
+# E-car closes the two gaps those left: a webhook's WHOLE path is opaque on
+# every host (P1-1, no vendor guessing), and an MCP entry's own `url` query
+# is projected too (P1-2).
+REDACTED = "<redacted>"
+REDACTED_MARKER = "mcp_headers_redacted"
+
+# Header names whose VALUE is a credential by construction (lower-cased).
+SENSITIVE_MCP_HEADERS = frozenset({
+    "authorization", "proxy-authorization", "x-api-key", "api-key", "apikey",
+    "x-goog-api-key", "x-auth-token", "x-access-token", "x-session-token",
+    "mcp-session-id", "cookie",
+})
+_SLOT_REF_RE = re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*$")
+# A media type (`application/json`, `text/event-stream`) is a protocol
+# literal, never a credential — it must not trip the value-shape rule. The
+# parameter suffix belongs to the SAME shape only when it is actually
+# parameter-shaped: `; name=value` segments (optionally quoted values),
+# nothing else. Ship-gate-2: the old `;.*` tail accepted ANY text after the
+# first semicolon, so `vendor/v1; Bearer <token>` rode through as "media
+# type" on both faces. fullmatch (not match) so a trailing newline cannot
+# hide outside the `$` anchor.
+_MEDIA_TYPE_RE = re.compile(
+    r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+"
+    r"(?:\s*;\s*[A-Za-z0-9!#$&^_.+-]+\s*=\s*"
+    r"(?:\"[^\"]*\"|[^\s;]+))*$")
+
+
+def _mcp_header_is_secret(name: str, value: str) -> bool:
+    """True when an MCP header value is a CREDENTIAL sitting in the stored
+    document. Judged two ways: a sensitive header name always is; any other
+    header is when its value LOOKS like a literal credential — >=8 chars, not
+    a `$SLOT` name (a NAME is never a secret), not a media type. The
+    projection's own placeholder is never a secret either.
+
+    G-car P1-②: the old rule also excluded ANY value containing whitespace,
+    which let `Bearer <token>` — the canonical credential SPELLING — through
+    as "not a secret" on both faces (read: echoed in the clear; write:
+    accepted). Whitespace is no longer an exemption; only a media-type shape
+    (`type/subtype`, with its optional parameter suffix) and a short value
+    (<8 chars, e.g. `gzip`, `br`) are.
+
+    THIS ONE PREDICATE drives both faces: the read projection
+    (`_redact_mcp_config`) and the Car-A write refusal
+    (`_reject_literal_mcp_headers`). Same verdict, two faces — a value it
+    calls a secret is hidden on GET and refused on POST."""
+    if not isinstance(value, str) or not value:
+        return False
+    if value == REDACTED or _SLOT_REF_RE.match(value):
+        return False
+    if str(name).lower() in SENSITIVE_MCP_HEADERS:
+        return True
+    if len(value) < 8 or _MEDIA_TYPE_RE.fullmatch(value):
+        return False
+    return True
+
+
+def _redact_mcp_config(raw) -> tuple[str, bool, bool, bool]:
+    """(projected JSON text, headers_redacted, urls_redacted, env_redacted)
+    for a `mycore.mcp` document. Every entry carries its credential in the
+    headers AND possibly in its `url` query (E-car P1-2: a signed MCP
+    endpoint is a credential in the query, and a tokenless settings read
+    must not echo it), so both halves are projected here and reported
+    separately — the honest marker names the half actually redacted.
+    Unparseable input and a parsed non-list document are projected as a
+    whole (the writer refuses both shapes; a tokenless read never echoes
+    text the product could not have written).
+
+    G-car P1-① (env): a stdio entry's `env` block is the CONFIG CARRIER we
+    hand to the child process (`mycore.mcp` resolves `$SLOT` names there at
+    spawn time), so EVERY value that is not a `$SLOT` NAME is projected —
+    blanket, with no shape guessing: a 4-char env value can be a secret and
+    the block carries no header to key a name rule off. Reported as its own
+    4th bit so `project_settings` can set the honest `mcp_env_redacted`
+    marker instead of borrowing the headers name.
+
+    THE ASYMMETRY IS DELIBERATE: the write face accepts a literal env value
+    (`_reject_literal_mcp_headers` covers headers only) while this read face
+    never echoes one. `env` legitimately carries non-secret configuration
+    (flags, paths, locale) that the operator must be able to type in, and
+    refusing literals there would buy no read-side safety — the projection
+    above already guarantees the value never rides a tokenless response.
+    A save that echoes the projection back restores the stored value in
+    `_unredact_mcp`, so a stored literal can never be clobbered by its own
+    display form.
+
+    F-car P1-2 (read): a document with a REPEATED member is checked
+    against the object `json.loads` actually keeps (last spelling wins) and
+    then RE-SERIALIZED — never echoed as raw text. The old "nothing
+    changed, return the raw string" shortcut was the leak: the first
+    `url` member's signature was gone from the parsed object but still
+    sitting in the text we handed back."""
+    if not isinstance(raw, str) or not raw.strip():
+        return raw, False, False, False
+    dup = {"n": 0}
+
+    def _count_dups(pairs):
+        keys = [k for k, _v in pairs]
+        if len(keys) != len(set(keys)):
+            dup["n"] += 1
+        return dict(pairs)
+
+    try:
+        doc = json.loads(raw, object_pairs_hook=_count_dups)
+    except ValueError:
+        # Unparseable legacy/hand-edited text can contain ANYTHING,
+        # including a credential, and the writer refuses this shape — so a
+        # tokenless read must not echo it either. Project the whole field:
+        # the write path fails closed on it and never persists the
+        # placeholder as configuration.
+        return REDACTED, True, False, False
+    if not isinstance(doc, list):
+        # Same rule for a parsed non-list document: not a configuration
+        # this product can have written, therefore not safe to serve.
+        return REDACTED, True, False, False
+    headers_changed = False
+    urls_changed = False
+    env_changed = False
+    for entry in doc:
+        if not isinstance(entry, dict):
+            continue
+        url = entry.get("url")
+        if isinstance(url, str):
+            new_url, redacted = _redact_url_query(url)
+            if redacted:
+                entry["url"] = new_url
+                urls_changed = True
+        headers = entry.get("headers")
+        if isinstance(headers, dict):
+            for key, value in list(headers.items()):
+                if isinstance(value, str) and _mcp_header_is_secret(key,
+                                                                   value):
+                    headers[key] = REDACTED
+                    headers_changed = True
+        # G-car P1-①: the stdio `env` half. Blanket, as documented above —
+        # only a `$SLOT` NAME (and a placeholder already sitting there) is
+        # kept; every other value, whatever its shape or length, is hidden.
+        env = entry.get("env")
+        if isinstance(env, dict):
+            for key, value in list(env.items()):
+                if isinstance(value, str) and (
+                        value == REDACTED or _SLOT_REF_RE.match(value)):
+                    continue              # a slot NAME is not a credential
+                env[key] = REDACTED
+                env_changed = True
+    if not (headers_changed or urls_changed or env_changed or dup["n"]):
+        return raw, False, False, False
+    return (json.dumps(doc, ensure_ascii=False), headers_changed,
+            urls_changed, env_changed)
+
+
+def _redact_url_query(url) -> tuple[str, bool]:
+    """`http://h/p?sig=x` -> `http://h/p?<redacted>`: the query string is
+    the part of a URL a signature rides in. No query = unchanged.
+
+    F-car P1-1 (read): a URL the parser REFUSES (an unclosed IPv6 literal,
+    for instance) is NEVER echoed — the query we could not split off may
+    well be a signature, so the whole value falls back to the conservative
+    placeholder and the raw text stays out of the response."""
+    if not isinstance(url, str) or not url:
+        return url, False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return REDACTED, True
+    if not parts.query or parts.query == REDACTED:
+        return url, False
+    return (urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                     REDACTED, parts.fragment)), True)
+
+
+def _marker_in(text) -> bool:
+    """True when the projection's sentinel sits in `text` — raw OR
+    percent-decoded. `abc%3Credacted%3E` spells the same placeholder and
+    must never be persisted as data (audit P2-③), so the decoded form
+    counts too."""
+    if not isinstance(text, str) or not text:
+        return False
+    if REDACTED in text:
+        return True
+    return REDACTED in urllib.parse.unquote(text)
+
+
+def _placeholder_shape_error(url, *, field: str,
+                             allow_path: bool = False) -> str | None:
+    """Refuse a sentinel sitting anywhere the projection never puts one
+    (audit P2-③ + F-car P2-2). Allowed positions are the WHOLE query
+    string and — only for a field whose projection actually hides a path
+    (`allow_path`, i.e. channels.webhook.url) — the WHOLE path. A query
+    that merely CONTAINS the marker, a path spelling that is not the whole
+    path, a marker in the netloc or in the fragment is a non-canonical
+    spelling, refused with the RULE (never a URL). Returns None when every
+    sentinel is where it belongs."""
+    if not isinstance(url, str) or not _marker_in(url):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except (ValueError, AttributeError):
+        return (f"{field} carries the redacted placeholder in an "
+                "unsupported position — re-enter the value")
+    if _marker_in(parts.query) and parts.query != REDACTED:
+        return (f"{field}: the redacted placeholder is only allowed as "
+                "the whole query string")
+    if _marker_in(parts.path):
+        path = parts.path
+        if not allow_path:
+            # F-car P2-2: only the webhook projection ever hides a path —
+            # media/ledger/metrics/upstreams/base_url/mcp must never accept
+            # a path-shaped marker (it would be silently swallowed).
+            return (f"{field}: the redacted placeholder is only allowed "
+                    "as the whole query string")
+        if path != REDACTED and path != "/" + REDACTED:
+            return (f"{field}: the redacted placeholder is only allowed "
+                    "as the whole path")
+    if _marker_in(parts.scheme) or _marker_in(parts.netloc) \
+            or _marker_in(parts.fragment):
+        return (f"{field}: the redacted placeholder is only allowed as "
+                + ("the whole query string"
+                   if not allow_path else
+                   "the whole path or the whole query string"))
+    return None
+
+
+def _redact_webhook_path(url) -> tuple[str, bool]:
+    """E-car P1-1: the WHOLE path of `channels.webhook.url` is an opaque
+    value. The old rule guessed at two named vendors (Slack/Discord) and
+    left every other provider's path credential in the clear — Feishu,
+    DingTalk and self-hosted webhook tails are path-shaped secrets too,
+    and a tokenless settings read cannot tell a credential from
+    `/metrics`. So the projection no longer guesses: for any http(s) URL
+    it answers `origin + /<redacted>` (origin = scheme+host+port), which
+    keeps the destination comparable on write-back restore while hiding
+    the whole tail. An already-projected path is returned unchanged; a
+    non-http URL is left alone (the settings validator owns that error).
+
+    F-car P1-1/P1-3 (read): a URL the parser REFUSES is never echoed (the
+    whole value falls back to the placeholder — we cannot know which part
+    of it is the credential), and a FRAGMENT never rides a projection: the
+    path and the query are already placeholderized, the `#tail` was the one
+    part still going out in the clear."""
+    if not isinstance(url, str) or not url:
+        return url, False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return REDACTED, True
+    if (parts.scheme or "").lower() not in ("http", "https") \
+            or not parts.hostname:
+        return url, False
+    path = parts.path if parts.path in ("/" + REDACTED, REDACTED) \
+        else "/" + REDACTED
+    # F-car P1-3: no fragment on the way out. The sender reads the STORED
+    # document, so dropping it here costs delivery nothing (a fragment is
+    # never transmitted over HTTP anyway) and the write-back restore puts
+    # the stored one back.
+    out = urllib.parse.urlunsplit((parts.scheme, parts.netloc, path,
+                                   parts.query, ""))
+    return out, out != url
+
+
+def _project_webhook_url(url) -> tuple[str, bool, bool]:
+    """(projected, query_redacted, path_redacted) for the one webhook URL
+    the settings shape stores. Both halves compose on the same value: the
+    query is a signature wherever it appears, and the path is an opaque
+    credential on EVERY host (not only the two vendors car D knew)."""
+    out, q_red = _redact_url_query(url)
+    out, p_red = _redact_webhook_path(out)
+    return out, q_red, p_red
+
+
+# The one-line chain (`mycore.upstreams`) splits entries on a comma that is
+# followed by an http(s) scheme — the SAME rule mycore.modeltier parses with
+# (a comma inside a URL's query is entry data, never a separator).
+_UPSTREAM_ENTRY_SPLIT_RE = re.compile(r",\s*(?=(?:https?)://)", re.IGNORECASE)
+
+
+def _url_destination(url) -> tuple[str, str, int] | None:
+    """(scheme, host, effective port) of an http(s) URL — WHERE a request
+    carrying this URL would be delivered. None = there is no destination we
+    can reason about (a non-http scheme, no host, a malformed port); the
+    restore paths treat None as CHANGED, so a `<redacted>` placeholder is
+    never resolved onto an unknown target (audit P1-④)."""
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except (ValueError, AttributeError):
+        return None
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+    host = (parts.hostname or "").lower()
+    if not host:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, host, port
+
+
+def _redact_upstreams(spec) -> tuple[str, bool]:
+    """`mycore.upstreams` (the one-line chain) with EVERY entry's query
+    projected — the settings shape carries endpoint URLs on this track too
+    (audit P1-①), and `/api/mycore/endpoints` already projected the rows
+    this line resolves to. No query anywhere = unchanged. F-car P1-1: an
+    entry the URL parser refuses is replaced by the whole placeholder
+    rather than echoed."""
+    if not isinstance(spec, str) or not spec:
+        return spec, False
+    changed = False
+    out: list[str] = []
+    for entry in _UPSTREAM_ENTRY_SPLIT_RE.split(spec):
+        parts = entry.split("|")
+        url, redacted = _redact_url_query(parts[0])
+        if redacted:
+            parts[0] = url
+            changed = True
+        out.append("|".join(parts))
+    return (",".join(out), True) if changed else (spec, False)
+
+
+def project_settings(doc) -> dict:
+    """Read-side projection for GET-class settings responses (copy in,
+    never mutates the caller's document — internal readers keep the real
+    values they need to run).
+
+    Every URL the settings shape can carry has its QUERY STRING replaced by
+    the `<redacted>` sentinel (audit P1-①: base_url, the structured
+    `endpoints[]` rows, the one-line `upstreams` track, the decision
+    endpoint URL, and the literal MCP headers handled by
+    `_redact_mcp_config`). D-1 (car D) extends the same rule to the four
+    remaining URL families — channels.webhook.url (query AND the
+    credential-in-PATH webhook shapes), media.image_base_url /
+    media.tts_base_url, ledger.endpoint, usage.metrics_url. The sentinel
+    doubles as the write-back "keep the stored value" marker resolved by
+    `_unredact_settings_patch`."""
+    if not isinstance(doc, dict):
+        return doc
+    out = json.loads(json.dumps(doc))       # deep copy, JSON-safe
+    mc = out.get("mycore")
+    if isinstance(mc, dict):
+        if "mcp" in mc:
+            raw_mcp = mc.get("mcp")
+            text, h_red, u_red, e_red = _redact_mcp_config(raw_mcp)
+            if h_red:
+                out[REDACTED_MARKER] = True
+            if u_red:
+                out["mcp_urls_query_redacted"] = True
+            if e_red:
+                # G-car P1-①: the env half gets its OWN marker — reusing
+                # `mcp_headers_redacted` here would name the wrong stored
+                # family to every reader of the response.
+                out["mcp_env_redacted"] = True
+            # F-car P1-2: replace whenever the projection produced a
+            # DIFFERENT document — not only when a marker was set (a
+            # repeated member forces a re-serialization with nothing else
+            # redacted, and echoing the raw text there would be the leak).
+            if text != raw_mcp:
+                mc["mcp"] = text
+        url, changed = _redact_url_query(mc.get("base_url"))
+        if changed:
+            mc["base_url"] = url
+            out["base_url_query_redacted"] = True
+        # P1-①: the BACKUP endpoint rows carry their own signed query — the
+        # primary URL is not the only one a tokenless read must project.
+        eps = mc.get("endpoints")
+        if isinstance(eps, list):
+            ep_changed = False
+            for entry in eps:
+                if not isinstance(entry, dict):
+                    continue
+                u, redacted = _redact_url_query(entry.get("url"))
+                if redacted:
+                    entry["url"] = u
+                    ep_changed = True
+            if ep_changed:
+                out["endpoints_query_redacted"] = True
+        ups, redacted = _redact_upstreams(mc.get("upstreams"))
+        if redacted:
+            mc["upstreams"] = ups
+            out["upstreams_query_redacted"] = True
+        dec = mc.get("decision")
+        if isinstance(dec, dict):
+            u, redacted = _redact_url_query(dec.get("url"))
+            if redacted:
+                dec["url"] = u
+                out["decision_url_query_redacted"] = True
+    # D-1 (car D): the four remaining URL families on this shape. Runtime
+    # readers (the channel sender, the media engines, ledger, the metrics
+    # fetch) keep reading the STORED document — only this response is
+    # projected.
+    ch = out.get("channels")
+    wh = ch.get("webhook") if isinstance(ch, dict) else None
+    if isinstance(wh, dict):
+        u, q_red, p_red = _project_webhook_url(wh.get("url"))
+        if q_red or p_red:
+            wh["url"] = u
+        if q_red:
+            out["channels_webhook_query_redacted"] = True
+        if p_red:
+            out["channels_webhook_path_redacted"] = True
+    med = out.get("media")
+    if isinstance(med, dict):
+        med_red = False
+        for key in ("image_base_url", "tts_base_url"):
+            u, redacted = _redact_url_query(med.get(key))
+            if redacted:
+                med[key] = u
+                med_red = True
+        if med_red:
+            out["media_urls_query_redacted"] = True
+    led = out.get("ledger")
+    if isinstance(led, dict):
+        u, redacted = _redact_url_query(led.get("endpoint"))
+        if redacted:
+            led["endpoint"] = u
+            out["ledger_endpoint_query_redacted"] = True
+    usg = out.get("usage")
+    if isinstance(usg, dict):
+        u, redacted = _redact_url_query(usg.get("metrics_url"))
+        if redacted:
+            usg["metrics_url"] = u
+            out["usage_metrics_query_redacted"] = True
+    return out
+
+
+def project_usage_urls(payload) -> dict:
+    """Same projection for the one URL the usage panel echoes back
+    (`sources.metrics` = usage.metrics_url): applied at the RESPONSE
+    boundary only — the metrics fetch above already ran against the real
+    value, and the shared cache dict is copied, never mutated."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    src = out.get("sources")
+    if isinstance(src, dict):
+        src = dict(src)
+        out["sources"] = src
+        u, redacted = _redact_url_query(src.get("metrics"))
+        if redacted:
+            src["metrics"] = u
+    return out
+
+
+def project_config_bits(bits) -> dict:
+    """Same projection for the one URL a config/status view carries
+    (`model_base_url`) — applied at the RESPONSE boundary only: the status
+    panel builds its probe URL from the unredacted value."""
+    if not isinstance(bits, dict):
+        return bits
+    out = dict(bits)
+    url, changed = _redact_url_query(out.get("model_base_url"))
+    if changed:
+        out["model_base_url"] = url
+    return out
+
+
+def _reject_literal_mcp_headers(patch) -> str | None:
+    """P1-1 write hardening: a LITERAL credential in an MCP HTTP header is
+    refused before anything is persisted. The reason names the RULE and the
+    header — never the value. `<redacted>` (the projection's sentinel) is
+    not a credential and passes; the sentinel is resolved to the stored
+    value later, in _apply_clean_settings.
+
+    G-car P1-②: the verdict comes from `_mcp_header_is_secret`, the SAME
+    predicate the read projection runs — so a value a tokenless GET hides is
+    exactly the value this refusal rejects (`Bearer <token>` in a custom
+    header name is now refused, as `Authorization` always was).
+
+    SCOPE IS HEADERS ONLY, by the G-car P1-① asymmetry: a literal `env`
+    value is still ACCEPTED on write (env carries plainly non-secret
+    configuration too) and is merely never echoed on read."""
+    if not isinstance(patch, dict):
+        return None
+    mc = patch.get("mycore")
+    if not isinstance(mc, dict):
+        return None
+    raw = mc.get("mcp")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return None                      # the validator reports the JSON error
+    if not isinstance(doc, list):
+        return None
+    for i, entry in enumerate(doc, 1):
+        if not isinstance(entry, dict):
+            continue
+        headers = entry.get("headers")
+        if not isinstance(headers, dict):
+            continue
+        for key, value in headers.items():
+            if isinstance(value, str) and _mcp_header_is_secret(key, value):
+                return (f"mycore.mcp: server #{i} header '{key}' must be a "
+                        "$SLOT reference (a literal credential is never "
+                        "accepted)")
+    return None
+
+
+def _unredact_mcp(new_text: str, stored_text) -> tuple[str, str | None]:
+    """Replace `<redacted>` values in an incoming `mycore.mcp` with the
+    value the STORED document holds for the same server: a header value
+    (identity = name + url), since E-car P1-2 the entry's own `url`
+    QUERY (identity = name + ORIGIN — the query is precisely the part the
+    projection removed, so the destination is what has to match), and since
+    G-car P1-① an `env` value (identity = name + url, the header rule
+    verbatim). A placeholder with no stored counterpart is an error:
+    persisting it would silently break the configured credential.
+
+    The env restore is the write half of the G-car P1-① asymmetry: the read
+    face hides every non-`$SLOT` env value, so a console save that echoes
+    the projection back MUST resolve each placeholder from storage or the
+    final sweep would refuse every save a user with an `env` block makes
+    (a 400 for a document that was never wrong). A literal env value typed
+    in on write is kept as typed — it just never rides a read."""
+    try:
+        new_doc = json.loads(new_text)
+    except ValueError:
+        return new_text, None            # the validator reports the JSON error
+    stored_doc = None
+    if isinstance(stored_text, str) and stored_text.strip():
+        try:
+            parsed = json.loads(stored_text)
+            stored_doc = parsed if isinstance(parsed, list) else None
+        except ValueError:
+            stored_doc = None
+    stored_by_name = {str(e.get("name")): e for e in (stored_doc or [])
+                      if isinstance(e, dict) and e.get("name") is not None}
+    changed = False
+    # --- E-car P1-2: the URL query half resolves FIRST, so the header
+    # identity check below sees the restored url (same origin = same
+    # server; a moved origin refuses with the rule, never the value). ---
+    for i, entry in enumerate(new_doc if isinstance(new_doc, list) else [], 1):
+        if not isinstance(entry, dict):
+            continue
+        url = entry.get("url")
+        if not isinstance(url, str) or not _marker_in(url):
+            continue
+        field = f"mycore.mcp: server #{i} url"
+        shape = _placeholder_shape_error(url, field=field)
+        if shape:
+            return new_text, shape
+        old_entry = stored_by_name.get(str(entry.get("name")))
+        old_url = old_entry.get("url") if isinstance(old_entry, dict) \
+            else None
+        if not isinstance(old_url, str) or not old_url:
+            return new_text, (f"{field} carries the redacted placeholder "
+                              "but the stored document has no URL for it")
+        new_dest = _url_destination(url)
+        old_dest = _url_destination(old_url)
+        if new_dest is None or old_dest is None:
+            return new_text, (f"{field} carries the redacted placeholder "
+                              "but its destination cannot be resolved — "
+                              "re-enter the url")
+        if new_dest != old_dest:
+            return new_text, (f"{field} carries the redacted placeholder "
+                              "but the destination changed — re-enter the "
+                              "url")
+        try:
+            old_query = urllib.parse.urlsplit(old_url).query
+        except ValueError:
+            old_query = ""
+        if not old_query or old_query == REDACTED:
+            return new_text, (f"{field} carries the redacted placeholder "
+                              "but the stored document has no query string "
+                              "for it")
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            return new_text, "mycore.mcp: url must be an http(s) URL with a host"
+        entry["url"] = urllib.parse.urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, old_query,
+             parts.fragment))
+        changed = True
+    for i, entry in enumerate(new_doc if isinstance(new_doc, list) else [], 1):
+        if not isinstance(entry, dict):
+            continue
+        headers = entry.get("headers")
+        if not isinstance(headers, dict):
+            continue
+        old_entry = stored_by_name.get(str(entry.get("name")))
+        old_headers = (old_entry.get("headers")
+                       if isinstance(old_entry, dict) else None)
+        old_headers = old_headers if isinstance(old_headers, dict) else {}
+        for key, value in list(headers.items()):
+            if not isinstance(value, str) or not _marker_in(value):
+                continue
+            if value != REDACTED:
+                # P2-③: a sentinel that is not the whole value is a
+                # non-canonical spelling — never persisted, never guessed.
+                return new_text, (f"mycore.mcp: server #{i} header '{key}' "
+                                  "carries the redacted placeholder in an "
+                                  "unsupported position — re-enter the "
+                                  "value")
+            kept = old_headers.get(key)
+            if not isinstance(kept, str) or kept == REDACTED \
+                    or not kept:
+                return new_text, (f"mycore.mcp: server #{i} header '{key}' "
+                                  "carries the redacted placeholder but the "
+                                  "stored document has no value for it")
+            # P1-④: the stored credential belongs to the SERVER the stored
+            # url names (service name + url = this entry's identity). A save
+            # that moved the server must re-enter the value — restoring here
+            # would deliver the old header to a new host on the FIRST hop,
+            # where no redirect guard can see it. The reason names the rule,
+            # never either url.
+            if (str(entry.get("name")), entry.get("url")) != \
+                    (str(old_entry.get("name")), old_entry.get("url")):
+                return new_text, (f"mycore.mcp: server #{i} header '{key}' "
+                                  "carries the redacted placeholder but the "
+                                  "server url changed — re-enter the value")
+            headers[key] = kept
+            changed = True
+    # G-car P1-① (write): the stdio `env` half restores the SAME way — by
+    # the stored document, keyed on the entry's identity (service name +
+    # url), never guessed. Stored-availability first, then the identity
+    # check, exactly like the header loop above: a placeholder whose
+    # server moved is refused with the RULE and the FIELD, never a value.
+    for i, entry in enumerate(new_doc if isinstance(new_doc, list) else [], 1):
+        if not isinstance(entry, dict):
+            continue
+        env = entry.get("env")
+        if not isinstance(env, dict):
+            continue
+        old_entry = stored_by_name.get(str(entry.get("name")))
+        old_env = (old_entry.get("env") if isinstance(old_entry, dict)
+                   else None)
+        old_env = old_env if isinstance(old_env, dict) else {}
+        for key, value in list(env.items()):
+            if not isinstance(value, str) or not _marker_in(value):
+                continue
+            if value != REDACTED:
+                # P2-③: a sentinel that is not the whole value is a
+                # non-canonical spelling — never persisted, never guessed.
+                return new_text, (f"mycore.mcp: server #{i} env '{key}' "
+                                  "carries the redacted placeholder in an "
+                                  "unsupported position — re-enter the "
+                                  "value")
+            kept = old_env.get(key)
+            if kept is None or (isinstance(kept, str) and _marker_in(kept)):
+                return new_text, (f"mycore.mcp: server #{i} env '{key}' "
+                                  "carries the redacted placeholder but the "
+                                  "stored document has no value for it")
+            # P1-④ identity, same as headers: the stored credential belongs
+            # to the SERVER the stored name+url names.
+            if (str(entry.get("name")), entry.get("url")) != \
+                    (str(old_entry.get("name")), old_entry.get("url")):
+                return new_text, (f"mycore.mcp: server #{i} env '{key}' "
+                                  "carries the redacted placeholder but the "
+                                  "server url changed — re-enter the value")
+            env[key] = kept
+            changed = True
+    # F-car P2-1: the FINAL sweep runs on the PARSED document, never on the
+    # raw text — a `\u003c` escaped spelling of the placeholder is invisible
+    # to a substring test on the wire form but is the very same value once
+    # mycore parses it (a stdio `cwd` carrying it would be handed to the
+    # runtime as a directory name). Every restore above has run, so a
+    # marker left anywhere is one the restore does NOT support: refuse the
+    # write with the RULE and the FIELD, never a value. This is the parse-
+    # level twin of the raw-text sweep in `_unredact_settings_patch`.
+    left = _sweep_placeholders(new_doc, "mycore.mcp")
+    if left:
+        return new_text, left
+    if not changed:
+        return new_text, None
+    return json.dumps(new_doc, ensure_ascii=False), None
+
+
+def _unredact_url(new_url: str, stored_url,
+                  *, field: str = "mycore.base_url") -> tuple[str, str | None]:
+    """Restore the stored query string when an incoming URL carries the
+    placeholder query ("keep what is there").
+
+    Audit P1-④: the restore is BOUND TO THE DESTINATION. The stored query
+    is a credential for the scheme+host+port it was stored against; a save
+    that moved the URL to another destination must re-enter it, otherwise
+    the old signature would be shipped to a new host on the first hop.
+    A destination that did not change restores exactly as before.
+
+    E-car P2-①: a destination we cannot RESOLVE (a malformed port) is never
+    "equal" to another unresolvable one — `None == None` must not read as
+    "unchanged", or a stored query would ride onto an unknown target. An
+    unresolvable side is refused like a move (rule text, no URL).
+    P2-③: a sentinel anywhere but the whole query is refused first."""
+    shape = _placeholder_shape_error(new_url, field=field)
+    if shape:
+        return new_url, shape
+    try:
+        parts = urllib.parse.urlsplit(new_url)
+    except ValueError:
+        return new_url, f"{field} must be an http(s) URL with a host"
+    if parts.query != REDACTED:
+        if _marker_in(new_url):
+            return new_url, (f"{field}: the redacted placeholder is "
+                             "only allowed as the whole query string")
+        return new_url, None
+    new_dest = _url_destination(new_url)
+    old_dest = _url_destination(stored_url)
+    if new_dest is None or old_dest is None:
+        return new_url, (f"{field} carries the redacted placeholder but "
+                         "its destination cannot be resolved — the stored "
+                         "query cannot be restored, re-enter it")
+    if new_dest != old_dest:
+        return new_url, (f"{field} carries the redacted placeholder but "
+                         "the destination changed — the stored query "
+                         "cannot be restored to a new target, re-enter it")
+    old = ""
+    if isinstance(stored_url, str) and stored_url:
+        try:
+            old = urllib.parse.urlsplit(stored_url).query
+        except ValueError:
+            old = ""
+    if not old or _marker_in(old):
+        return new_url, (f"{field} carries the redacted placeholder "
+                         "but the stored document has no query string")
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                    old, parts.fragment)), None
+
+
+def _unredact_url_path(new_url: str, stored_url,
+                       *, field: str,
+                       allow_path: bool = False) -> tuple[str, str | None]:
+    """Restore the stored PATH when an incoming URL carries the path
+    placeholder (`/<redacted>` — E-car P1-1: the webhook tail is an opaque
+    credential on EVERY host, not only Slack/Discord).
+
+    Destination-bound exactly like the query restore (P1-④): the stored path
+    is a credential for the scheme+host+port it was stored against, so a
+    placeholder only resolves when the destination did not move — a moved
+    URL (or one whose port cannot be resolved, P2-①) re-enters its value.
+    The incoming query is kept as it is: when the projection redacted
+    BOTH, `_unredact_url` runs next and restores the query too.
+    F-car P1-3: the projection no longer ships a FRAGMENT, so a restore
+    puts the STORED fragment back alongside the stored path — dropping it
+    would silently rewrite the stored destination's `#tail` on every echo-
+    back save."""
+    shape = _placeholder_shape_error(new_url, field=field,
+                                     allow_path=allow_path)
+    if shape:
+        return new_url, shape
+    dest = _url_destination(new_url)
+    old_dest = _url_destination(stored_url)
+    if dest is None or old_dest is None:
+        return new_url, (f"{field} carries the redacted placeholder but "
+                         "its destination cannot be resolved — the stored "
+                         "URL cannot be restored, re-enter it")
+    if dest != old_dest:
+        return new_url, (f"{field} carries the redacted placeholder but "
+                         "the destination changed — the stored URL cannot "
+                         "be restored to a new target, re-enter it")
+    if not isinstance(stored_url, str) or not stored_url:
+        return new_url, (f"{field} carries the redacted placeholder but "
+                         "the stored document has no URL for it")
+    try:
+        new_parts = urllib.parse.urlsplit(new_url)
+        old_parts = urllib.parse.urlsplit(stored_url)
+    except ValueError:
+        return new_url, f"{field} must be an http(s) URL with a host"
+    if _marker_in(old_parts.path):
+        return new_url, (f"{field} carries the redacted placeholder but "
+                         "the stored document has no URL for it")
+    return urllib.parse.urlunsplit((new_parts.scheme, new_parts.netloc,
+                                    old_parts.path, new_parts.query,
+                                    old_parts.fragment)), None
+
+
+def _unredact_url_field(new_blk, key: str, stored_blk, *,
+                        field: str,
+                        allow_path: bool = False) -> str | None:
+    """Resolve ONE nested URL field of an incoming settings patch that
+    echoes a projection placeholder back ("keep what is there"). Returns
+    the refusal reason (naming the RULE, never a URL/token) or None.
+
+    Path placeholder first (it restores the stored path and leaves any
+    query placeholder in place), then the query placeholder — both steps
+    are destination-bound, so a moved field re-enters its value instead of
+    shipping an old credential to a new target. P2-③/F-car P2-2: a sentinel
+    that is not in an allowed position for THIS field is refused before
+    anything is restored — only channels.webhook.url ever accepts a path
+    marker, and only as the whole path."""
+    if not isinstance(new_blk, dict):
+        return None
+    val = new_blk.get(key)
+    if not isinstance(val, str) or not _marker_in(val):
+        return None
+    shape = _placeholder_shape_error(val, field=field,
+                                     allow_path=allow_path)
+    if shape:
+        return shape
+    stored_val = stored_blk.get(key) if isinstance(stored_blk, dict) \
+        else None
+    if not isinstance(stored_val, str) or not stored_val:
+        return (f"{field} carries the redacted placeholder but the stored "
+                "document has no URL for it")
+    try:
+        parts = urllib.parse.urlsplit(val)
+    except ValueError:
+        return None                      # the validator reports the URL error
+    if _marker_in(parts.path):
+        fixed, err = _unredact_url_path(val, stored_val, field=field,
+                                        allow_path=allow_path)
+        if err:
+            return err
+        new_blk[key] = fixed
+        val = fixed
+    if _marker_in(val):
+        fixed, err = _unredact_url(val, stored_val, field=field)
+        if err:
+            return err
+        new_blk[key] = fixed
+    return None
+
+
+def _url_origin_path(url) -> tuple | None:
+    """(origin, path) of an http(s) URL — the restore KEY (E-car P2-②).
+    The query is the secret being restored, so it can never be part of the
+    key; the origin (scheme+host+port) says WHERE and the path says WHICH
+    endpoint. None = no destination we can reason about."""
+    dest = _url_destination(url)
+    if dest is None:
+        return None
+    try:
+        path = urllib.parse.urlsplit(str(url)).path
+    except (ValueError, TypeError):
+        return None
+    return dest, path
+
+
+def _restore_query_placeholder(new_url: str, stored_urls: list,
+                               used: set[int], *, field: str
+                               ) -> tuple[str | None, str | None]:
+    """Resolve ONE `<redacted>` query against the stored URL list (audit
+    P1-④ + E-car P2-②). The stored query is a credential for the ENDPOINT
+    it was stored against, so the placeholder is only ever restored onto a
+    stored URL with the same ORIGIN AND PATH — two rows on one host with
+    different tails used to be interchangeable (the pool matched on the
+    origin alone, so either signature could land on either endpoint).
+    Each stored entry is consumed at most once; no counterpart, or TWO
+    candidates for the same origin+path (an ambiguous pair we cannot
+    pair up honestly), is an honest 400 that names the RULE (never a URL,
+    never a query). Returns (restored, None) or (None, reason)."""
+    key = _url_origin_path(new_url)
+    if key is None:
+        return None, (f"{field} carries the redacted placeholder but has "
+                      "no destination to restore it to — re-enter the "
+                      "query string")
+    matches: list[tuple[int, str]] = []
+    for i, candidate in enumerate(stored_urls):
+        if i in used or _url_origin_path(candidate) != key:
+            continue
+        try:
+            query = urllib.parse.urlsplit(str(candidate)).query
+        except ValueError:
+            continue
+        if not query or _marker_in(query):
+            continue                      # nothing real to restore from
+        matches.append((i, query))
+    if not matches:
+        return None, (f"{field} carries the redacted placeholder but no "
+                      "stored entry points at the same destination — "
+                      "re-enter the query string")
+    if len(matches) > 1:
+        return None, (f"{field} carries the redacted placeholder but more "
+                      "than one stored entry points at the same "
+                      "destination — re-enter the query string")
+    pick, old_query = matches[0]
+    used.add(pick)
+    try:
+        parts = urllib.parse.urlsplit(new_url)
+    except ValueError:
+        return None, f"{field} must be an http(s) URL with a host"
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                    old_query, parts.fragment)), None
+
+
+def _stored_url_pool(smc) -> list[str]:
+    """Every URL the STORED mycore block holds for the chain — BOTH tracks.
+
+    A save may MOVE rows from the one-line track into the structured list
+    (the console ships whichever representation it renders, and
+    `upstreams: ""` clears the other side), so a projected placeholder must
+    be resolvable against either source instead of refusing a legitimate
+    track conversion. Structured rows come first; each entry is consumed at
+    most once by the caller."""
+    smc = smc if isinstance(smc, dict) else {}
+    pool: list[str] = []
+    eps = smc.get("endpoints")
+    if isinstance(eps, list):
+        for entry in eps:
+            if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+                pool.append(entry["url"])
+    ups = smc.get("upstreams")
+    if isinstance(ups, str) and ups.strip():
+        for entry in _UPSTREAM_ENTRY_SPLIT_RE.split(ups):
+            head = entry.split("|")[0]
+            if head:
+                pool.append(head)
+    return pool
+
+
+def _unredact_endpoints(new_rows, smc) -> tuple[list, str | None]:
+    """The `mycore.endpoints` half of the same rule: a row whose url carries
+    the placeholder keeps the STORED query of a row at the same
+    destination; a row that moved (or has no counterpart) refuses the
+    write instead of shipping an old signature to a new host."""
+    if not isinstance(new_rows, list):
+        return new_rows, None
+    stored_urls = _stored_url_pool(smc)
+    used: set[int] = set()
+    for i, entry in enumerate(new_rows, 1):
+        if not isinstance(entry, dict) or not isinstance(entry.get("url"),
+                                                          str):
+            continue
+        try:
+            query = urllib.parse.urlsplit(entry["url"]).query
+        except ValueError:
+            continue                       # the validator reports the URL error
+        if query != REDACTED:
+            shape = _placeholder_shape_error(
+                entry["url"], field=f"mycore.endpoints entry {i}")
+            if shape:
+                return new_rows, shape     # P2-③: never persist a marker
+            continue
+        fixed, err = _restore_query_placeholder(
+            entry["url"], stored_urls, used,
+            field=f"mycore.endpoints entry {i}")
+        if err:
+            return new_rows, err
+        entry["url"] = fixed
+    return new_rows, None
+
+
+def _unredact_upstreams(new_spec, smc) -> tuple[str, str | None]:
+    """The one-line chain half of the same rule (audit P1-① + P1-④): every
+    entry whose url carries the placeholder keeps the stored query of an
+    entry at the same destination."""
+    if not isinstance(new_spec, str) or not new_spec.strip():
+        return new_spec, None
+    stored_urls = _stored_url_pool(smc)
+    used: set[int] = set()
+    out: list[str] = []
+    changed = False
+    for i, entry in enumerate(_UPSTREAM_ENTRY_SPLIT_RE.split(new_spec), 1):
+        parts = entry.split("|")
+        try:
+            query = urllib.parse.urlsplit(parts[0]).query
+        except ValueError:
+            out.append(entry)
+            continue
+        if query == REDACTED:
+            fixed, err = _restore_query_placeholder(
+                parts[0], stored_urls, used,
+                field=f"mycore.upstreams entry {i}")
+            if err:
+                return new_spec, err
+            parts[0] = fixed
+            changed = True
+        else:
+            shape = _placeholder_shape_error(
+                parts[0], field=f"mycore.upstreams entry {i}")
+            if shape:
+                return new_spec, shape     # P2-③: never persist a marker
+        out.append("|".join(parts))
+    return (",".join(out), None) if changed else (new_spec, None)
+
+
+def _resolve_settings_placeholders(clean: dict,
+                                   stored: dict) -> tuple[dict, str | None]:
+    """Resolve the projection placeholders an incoming (already validated)
+    settings patch carries back into the stored values. Returns (patch,
+    error); an error refuses the write rather than persisting a placeholder
+    over a real credential.
+
+    Two rules, both audit findings: the inner `mycore.mcp` JSON is detected
+    by PARSING it and comparing values (P2-⑦ — a `\u003c` escaped spelling of
+    the placeholder is the same placeholder), and every restore is BOUND TO
+    ITS DESTINATION (P1-④ — a moved URL/row/service re-enters its value).
+    D-1 (car D) routes the four non-mycore URL families (channels.
+    webhook.url, media.*_base_url, ledger.endpoint, usage.metrics_url)
+    through the same two rules; E-car P1-2 adds the MCP entry `url` query.
+    The public `_unredact_settings_patch` wraps this and sweeps the RESULT
+    for any sentinel left behind (P2-③).
+    """
+    if not isinstance(clean, dict):
+        return clean, None
+    # D-1 (car D): the four non-mycore URL families (channels.webhook.url,
+    # media.image_base_url / media.tts_base_url, ledger.endpoint,
+    # usage.metrics_url) carry the SAME placeholder contract, and each
+    # restore is destination-bound like every other URL in this file. This
+    # runs BEFORE the mycore early-return below: a patch that carries only
+    # one of these blocks must reach the restores too.
+    stored_doc = stored if isinstance(stored, dict) else {}
+
+    def _stored_blk(top: str, sub: str | None = None) -> dict:
+        blk = stored_doc.get(top)
+        blk = blk if isinstance(blk, dict) else {}
+        if sub is None:
+            return blk
+        node = blk.get(sub)
+        return node if isinstance(node, dict) else {}
+
+    for top, sub, key in (("channels", "webhook", "url"),
+                          ("media", None, "image_base_url"),
+                          ("media", None, "tts_base_url"),
+                          ("ledger", None, "endpoint"),
+                          ("usage", None, "metrics_url")):
+        blk = clean.get(top)
+        if not isinstance(blk, dict):
+            continue
+        if sub is None:
+            node, snode, field = blk, _stored_blk(top), f"{top}.{key}"
+        else:
+            node = blk.get(sub)
+            if not isinstance(node, dict):
+                continue
+            snode = _stored_blk(top, sub)
+            field = f"{top}.{sub}.{key}"
+        err = _unredact_url_field(node, key, snode, field=field,
+                                  allow_path=(sub == "webhook"))
+        if err:
+            return clean, err
+    mc = clean.get("mycore")
+    if not isinstance(mc, dict):
+        return clean, None
+    smc = stored.get("mycore") if isinstance(stored, dict) else None
+    smc = smc if isinstance(smc, dict) else {}
+    if isinstance(mc.get("mcp"), str) and mc["mcp"].strip():
+        text, err = _unredact_mcp(mc["mcp"], smc.get("mcp"))
+        if err:
+            return clean, err
+        mc["mcp"] = text
+    if isinstance(mc.get("base_url"), str) and _marker_in(mc["base_url"]):
+        text, err = _unredact_url(mc["base_url"], smc.get("base_url"))
+        if err:
+            return clean, err
+        mc["base_url"] = text
+    if isinstance(mc.get("endpoints"), list):
+        rows, err = _unredact_endpoints(mc["endpoints"], smc)
+        if err:
+            return clean, err
+        mc["endpoints"] = rows
+    if isinstance(mc.get("upstreams"), str):
+        spec, err = _unredact_upstreams(mc["upstreams"], smc)
+        if err:
+            return clean, err
+        mc["upstreams"] = spec
+    dec = mc.get("decision")
+    if isinstance(dec, dict) and isinstance(dec.get("url"), str) \
+            and _marker_in(dec["url"]):
+        sdec = smc.get("decision")
+        sdec = sdec if isinstance(sdec, dict) else {}
+        text, err = _unredact_url(dec["url"], sdec.get("url"),
+                                  field="mycore.decision.url")
+        if err:
+            return clean, err
+        dec["url"] = text
+    return clean, None
+
+
+def _sweep_placeholders(node, path: str = "") -> str | None:
+    """E-car P2-③, the LAST line of defence: after every restore has run,
+    no `<redacted>` may remain ANYWHERE in the patch — raw or
+    percent-encoded, in a URL or in a field the projection never touches.
+    Persisting one would write a display form over a real value (or ship
+    the literal sentinel to an endpoint). Returns the refusal reason
+    (naming the FIELD, never a value) or None when the patch is clean."""
+    if isinstance(node, str):
+        if _marker_in(node):
+            where = (path or "settings")[:80]
+            return (f"{where}: the redacted placeholder must be resolved "
+                    "before it is saved — re-enter the value")
+        return None
+    if isinstance(node, dict):
+        for key, val in node.items():
+            err = _sweep_placeholders(val,
+                                      f"{path}.{key}" if path else str(key))
+            if err:
+                return err
+        return None
+    if isinstance(node, list):
+        for idx, val in enumerate(node):
+            err = _sweep_placeholders(val, f"{path}[{idx}]")
+            if err:
+                return err
+        return None
+    return None
+
+
+def _unredact_settings_patch(clean: dict,
+                             stored: dict) -> tuple[dict, str | None]:
+    """Resolve every projection placeholder an incoming settings patch
+    echoes back, then PROVE none is left (audit P2-③: the final sweep
+    refuses to persist a sentinel in ANY position — a query that merely
+    contains it, a path/fragment spelling, an encoded `abc%3Credacted%3E`
+    — so a non-canonical placeholder can never ride along into the stored
+    document). Returns (patch, reason)."""
+    if not isinstance(clean, dict):
+        return clean, None
+    out, err = _resolve_settings_placeholders(clean, stored)
+    if err:
+        return out, err
+    left = _sweep_placeholders(out)
+    if left:
+        return out, left
+    return out, None
 
 
 def atomic_write_json(path: Path, doc: dict) -> None:
@@ -3919,24 +5117,22 @@ def _skill_rows(doc) -> list[dict]:
     return rows
 
 
-def _availability_sources() -> tuple[set[str], set[str], set[str]]:
+def _availability_sources(*, refresh: bool = False
+                          ) -> tuple[set[str], set[str], set[str]]:
     """Car 5 (0.5.48): the three capability sources a `requires` entry is
     checked against, all name-only:
-      1) tools  — the LIVE registry (tools_off applied), the same source
-                  GET /api/capabilities reports in `tools`;
+      1) tools  — the registry SNAPSHOT (tools_off applied), the same source
+                  GET /api/capabilities reports in `tools` (P1-5: the live
+                  build, i.e. the MCP attach handshake, only on a Bearer
+                  refresh or a cold start);
       2) slots  — credential-slot PRESENCE from secrets.env (the value is
                   read for presence and dropped; nothing serializes);
       3) routes — channel routes that report `configured`.
     A registry failure yields an empty tool set: nothing can then be
     confirmed, so tool requirements honestly land in `missing`."""
-    try:
-        reg = build_registry(disabled=resolve_disabled_tools())
-        tools = {str(f.get("function", {}).get("name", ""))
-                 for f in reg.schema() if isinstance(f, dict)}
-        tools.discard("")
-    except Exception as e:  # noqa: BLE001 — degrade to "unconfirmed"
-        sys.stderr.write(f"skills availability tools failed err={type(e).__name__}\n")
-        tools = set()
+    tools, _note, _state = registry_snapshot(refresh=refresh)
+    names = {str(t.get("name", "")) for t in tools if isinstance(t, dict)}
+    names.discard("")
     slots = set(SECRET_SLOTS) | set(SECRET_PRESENCE_ONLY)
     present = {name for name in slots if read_env_slot(name)}
     routes = set(channel_routes())
@@ -3945,10 +5141,11 @@ def _availability_sources() -> tuple[set[str], set[str], set[str]]:
     configured = {str(r.get("name")) for r in rows
                   if isinstance(r, dict) and r.get("configured")
                   and r.get("name")}
-    return tools, present, configured & routes
+    return names, present, configured & routes
 
 
-def _with_availability(rows: list[dict]) -> list[dict]:
+def _with_availability(rows: list[dict], *, refresh: bool = False
+                       ) -> list[dict]:
     """Project every catalog row with `available: bool` + `missing: [..]`.
 
     Classification of one `requires` entry (three classes, in order):
@@ -3960,7 +5157,7 @@ def _with_availability(rows: list[dict]) -> list[dict]:
     untouched, so the static site copy (seven fields) and this projection
     remain self-consistent: projection = static + these two computed fields.
     The input rows are never mutated (the fail-soft cache owns them)."""
-    tools, present, routes = _availability_sources()
+    tools, present, routes = _availability_sources(refresh=refresh)
     known_slots = set(SECRET_SLOTS) | set(SECRET_PRESENCE_ONLY)
     known_routes = set(channel_routes())
     out: list[dict] = []
@@ -3984,7 +5181,7 @@ def _with_availability(rows: list[dict]) -> list[dict]:
     return out
 
 
-def collect_skills_remote() -> dict:
+def collect_skills_remote(*, refresh: bool = False) -> dict:
     """GET /api/skills/remote — the official skills catalog (car 4, 0.5.47).
 
     Read, loopback, no auth (same contract as GET /api/mission). Priority:
@@ -4004,7 +5201,7 @@ def collect_skills_remote() -> dict:
     if not data.get("skills"):
         return data                       # fail-soft rung: no claim at all
     doc = dict(data)
-    doc["skills"] = _with_availability(data["skills"])
+    doc["skills"] = _with_availability(data["skills"], refresh=refresh)
     return doc
 
 
@@ -4069,7 +5266,7 @@ DISCUSSIONS_URL = "https://api.github.com/repos/AiDog-im/AiDog/discussions?per_p
 DISCUSSIONS_TTL = 600.0         # in-process reuse window (seconds)
 DISCUSSIONS_TIMEOUT = 8.0       # one outbound attempt, hard ceiling
 _discussions_lock = threading.Lock()
-_discussions_cache: dict = {"ts": 0.0, "data": None}
+_discussions_cache: dict = {"ts": 0.0, "data": None, "last_fresh": 0.0}
 
 
 def _discussion_rows(doc: object) -> list[dict]:
@@ -4153,7 +5350,8 @@ def _valid_cat_slug(category: str) -> bool:
     return bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", category))
 
 
-def collect_discussions(fresh: bool = False, category: str = "") -> dict:
+def collect_discussions(fresh: bool = False, category: str = "",
+                        *, privileged: bool = False) -> dict:
     """GET /api/discussions[?category=slug] — the product's GitHub
     Discussions (community panel). Read, loopback, no auth (same contract as
     GET /api/mission). One module fetch per DISCUSSIONS_TTL serves every
@@ -4161,15 +5359,28 @@ def collect_discussions(fresh: bool = False, category: str = "") -> dict:
     `category.slug` (GitHub ignores the upstream `?category=` param —
     verified car F, so local filtering is the only honest behavior). An
     invalid slug is a 400 BEFORE any network call; `?fresh=1` (the panel's
-    refresh button) skips the cache."""
+    refresh button) skips the cache — audit P2: only up to once per
+    FRESH_MIN_INTERVAL for an anonymous caller (a valid Bearer is exempt);
+    inside the window the cached rows come back with `stale: true` instead
+    of another upstream read."""
     category = str(category or "").strip()
     if category and not _valid_cat_slug(category):
         return {"ok": False, "error": "validation failed",
                 "details": ["category must be a slug like task-hall"]}
     now = time.time()
+    stale = False
     with _discussions_lock:
         cached = _discussions_cache
-        if (not fresh and cached["data"] is not None
+        bust = False
+        if fresh:
+            last = float(cached.get("last_fresh") or 0.0)
+            if privileged or cached["data"] is None \
+                    or now - last >= FRESH_MIN_INTERVAL:
+                bust = True
+                cached["last_fresh"] = now
+            else:
+                stale = True
+        if (not bust and cached["data"] is not None
                 and now - cached["ts"] < DISCUSSIONS_TTL):
             data = cached["data"]
         else:
@@ -4180,12 +5391,17 @@ def collect_discussions(fresh: bool = False, category: str = "") -> dict:
                   if isinstance(it, dict)
                   and isinstance(it.get("category"), dict)
                   and it["category"].get("slug") == category]
-        return {"available": True,
-                "discussions": _discussion_rows(wanted),
-                "checked_at": data.get("checked_at", "")}
+        out = {"available": True,
+               "discussions": _discussion_rows(wanted),
+               "checked_at": data.get("checked_at", "")}
+        if stale:
+            out["stale"] = True
+        return out
     # the cached payload keeps its unmapped raw list for local filtering
     # (stripped before it leaves this module — `_raw` never reaches a client)
     out = {k: v for k, v in data.items() if k != "_raw"}
+    if stale:
+        out["stale"] = True
     return out
 
 
@@ -4198,6 +5414,13 @@ def collect_discussions(fresh: bool = False, category: str = "") -> dict:
 REPLIES_TTL = 60.0                # in-process thread-read reuse (seconds)
 _replies_lock = threading.Lock()
 _replies_cache: dict = {}         # number -> {ts, data}
+# P2-⑨: the `?fresh=1` window of the THREAD face — one anonymous upstream
+# hit per FRESH_MIN_INTERVAL per process (the same rule the list face and
+# /api/version already run), guarded by the same lock as the cache.
+# E-car P2-⑤: the window counts UPSTREAM HITS, not per-key cache misses —
+# a cold number used to bypass it, so N fresh threads were N upstream
+# reads. One slot per window, process-wide, whatever the key.
+_replies_fresh: dict = {"last": 0.0}
 
 
 def _community_status(reason: str) -> int:
@@ -4240,11 +5463,30 @@ def _reply_row(item: object) -> dict | None:
     }
 
 
-def collect_replies(number: object, fresh: bool = False) -> dict:
+def collect_replies(number: object, fresh: bool = False, *,
+                    privileged: bool = False) -> dict:
     """GET /api/discussions/replies?number=N — one thread's comments
     (anonymous REST read, 60s in-process cache, `?fresh=1` busts it). A bad
     number answers 400 here; an upstream failure answers the same honest
-    available:false shape as the list face."""
+    available:false shape as the list face.
+
+    Audit P2-⑨: `?fresh=1` is throttled exactly like the list face — an
+    anonymous caller gets at most one upstream hit per FRESH_MIN_INTERVAL
+    (a failure is cached too, so a broken upstream cannot turn the window
+    into a flood), and inside the window the cached rows come back with an
+    honest `stale: true`. A valid Bearer (the console's refresh button) is
+    exempt.
+
+    E-car P2-⑤: that window is now PROCESS-WIDE and counts every anonymous
+    upstream attempt, cold or hot — a `?fresh=1` on a thread this process
+    never fetched used to slip straight through ("cached is None"), and so
+    did a burst of different numbers. Inside the window: the first
+    anonymous miss spends the slot, every later anonymous request (cold
+    number, hot force-refresh, concurrent) is served from the cache with
+    `stale`/`throttled` marked, and with no cache at all it answers an
+    honest empty payload marked the same way. A Bearer is exempt, so the
+    console's own panel is never throttled; an anonymous read that runs
+    outside the window behaves exactly as before."""
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
         n = int(number)   # bool is an int subclass: reject it explicitly
@@ -4257,23 +5499,53 @@ def collect_replies(number: object, fresh: bool = False) -> dict:
         return {"ok": False, "error": "validation failed",
                 "details": ["number must be a positive integer"]}
     now = time.time()
+    throttled = False
     with _replies_lock:
         cached = _replies_cache.get(n)
-        if (not fresh and cached and now - cached["ts"] < REPLIES_TTL):
-            return dict(cached["data"])
+        bust = False
+        # E-car P2-⑤: ANY request that would need the upstream spends the
+        # window's single anonymous slot (a `?fresh=1` bust, a miss or an
+        # expiry — cold numbers included); inside the window every
+        # anonymous caller eats the cache instead.
+        needs_upstream = fresh or cached is None \
+            or now - cached["ts"] >= REPLIES_TTL
+        if needs_upstream:
+            last = float(_replies_fresh.get("last") or 0.0)
+            if privileged or now - last >= FRESH_MIN_INTERVAL:
+                _replies_fresh["last"] = now
+                bust = True
+            else:
+                throttled = True
+        if not bust:
+            if cached is None:
+                # Inside the window with nothing cached: an honest empty,
+                # marked — never a second upstream attempt, never a fake
+                # hit dressed as fresh data.
+                return {"available": False, "number": n, "replies": [],
+                        "reason": "throttled", "stale": True,
+                        "throttled": True, "checked_at": stamp}
+            data = dict(cached["data"])
+            if throttled:
+                data["stale"] = True
+                data["throttled"] = True
+            return data
     from mycore import community as _comm
     try:
         items = _comm.replies(n)
     except _comm.CommunityError as e:
-        return {"available": False, "number": n, "replies": [],
+        data = {"available": False, "number": n, "replies": [],
                 "reason": e.reason, "checked_at": stamp}
     except Exception as e:  # noqa: BLE001 — offline degrades, never 500
         sys.stderr.write(f"replies fetch failed err={type(e).__name__}\n")
-        return {"available": False, "number": n, "replies": [],
+        data = {"available": False, "number": n, "replies": [],
                 "reason": "network", "checked_at": stamp}
-    rows = [r for r in (_reply_row(i) for i in items[:50]) if r]
-    data = {"available": True, "number": n, "replies": rows,
-            "checked_at": stamp}
+    else:
+        rows = [r for r in (_reply_row(i) for i in items[:50]) if r]
+        data = {"available": True, "number": n, "replies": rows,
+                "checked_at": stamp}
+    # Cache the OUTCOME either way (the list face does the same): within the
+    # fresh window a failing upstream is answered from this record instead
+    # of being retried on every anonymous `?fresh=1`.
     with _replies_lock:
         _replies_cache[n] = {"ts": time.time(), "data": dict(data)}
         while len(_replies_cache) > 20:      # bounded: threads are per-number
@@ -4446,9 +5718,15 @@ def _probe_model_key(value: str) -> dict:
     try:
         req = urllib.request.Request(url, headers={
             "User-Agent": "aidog-console", "Authorization": f"Bearer {value}"})
-        with urllib.request.urlopen(req, timeout=VERIFY_TIMEOUT) as resp:
+        # P1-②: a credential-bearing probe rides mycore.netguard, so a 30x
+        # that would leave this origin refuses instead of forwarding the key.
+        with netguard.urlopen(req, timeout=VERIFY_TIMEOUT) as resp:
             status = getattr(resp, "status", 200)
             resp.read(64 * 1024)
+    except netguard.CredentialRedirectRefused:
+        return {"ok": False, "reason": "upstream_error",
+                "detail": "the endpoint tried to redirect this request to "
+                          "another origin — the redirect was refused"}
     except urllib.error.HTTPError as e:
         code = getattr(e, "code", 0)
         if code in (401, 403):
@@ -4479,8 +5757,14 @@ def _probe_cloudflare(value: str) -> dict:
         headers={"User-Agent": "aidog-console",
                  "Authorization": f"Bearer {value}"})
     try:
-        with urllib.request.urlopen(req, timeout=VERIFY_TIMEOUT) as resp:
+        # P1-②: credential-bearing probe on mycore.netguard (no cross-origin
+        # redirect may carry this token; the refusal never echoes a URL).
+        with netguard.urlopen(req, timeout=VERIFY_TIMEOUT) as resp:
             doc = json.loads(resp.read(64 * 1024).decode("utf-8", "replace"))
+    except netguard.CredentialRedirectRefused:
+        return {"ok": False, "reason": "upstream_error",
+                "detail": "the API tried to redirect this request to "
+                          "another origin — the redirect was refused"}
     except urllib.error.HTTPError as e:
         code = getattr(e, "code", 0)
         if code in (401, 403):
@@ -4529,9 +5813,15 @@ def _probe_github_token(value: str) -> dict:
                  "Authorization": f"Bearer {value}"})
     scopes = ""
     try:
-        with urllib.request.urlopen(req, timeout=VERIFY_TIMEOUT) as resp:
+        # P1-②: credential-bearing probe on mycore.netguard (same rule as
+        # the model-key and Cloudflare probes).
+        with netguard.urlopen(req, timeout=VERIFY_TIMEOUT) as resp:
             scopes = (resp.headers.get("X-OAuth-Scopes") or "").strip()
             doc = json.loads(resp.read(64 * 1024).decode("utf-8", "replace"))
+    except netguard.CredentialRedirectRefused:
+        return {"ok": False, "reason": "upstream_error",
+                "detail": "the API tried to redirect this request to "
+                          "another origin — the redirect was refused"}
     except urllib.error.HTTPError as e:
         code = getattr(e, "code", 0)
         if code in (401, 403):
@@ -5065,7 +6355,7 @@ def _synth_say_byok(text: str, settings: dict) -> tuple[bytes, str]:
         if time.monotonic() < _byok_say_retry_at:
             raise RuntimeError("byok tts cooling down after an upstream failure")
         try:
-            with urllib.request.urlopen(req, timeout=SAY_TIMEOUT) as resp:
+            with netguard.urlopen(req, timeout=SAY_TIMEOUT) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 data = resp.read(BYOK_MAX_AUDIO + 1)
         except urllib.error.HTTPError as e:
@@ -5094,8 +6384,15 @@ def _synth_say_byok(text: str, settings: dict) -> tuple[bytes, str]:
 
 _update_mod = None
 _version_lock = threading.Lock()
-_version_cache: dict = {"ts": 0.0, "data": None}
+_version_cache: dict = {"ts": 0.0, "data": None, "last_fresh": 0.0}
 VERSION_TTL = 300.0
+# Audit P2: `?fresh=1` on the anonymous read faces is rate-limited IN
+# PROCESS — a loopback caller (no Bearer) can force at most one upstream
+# hit per FRESH_MIN_INTERVAL per cache; every further fresh request inside
+# the window is served the cached payload with an honest `stale: true`.
+# A caller that presents a valid WEB_TOKEN Bearer is exempt (it is the
+# console's own refresh button / an operator), so no product flow regresses.
+FRESH_MIN_INTERVAL = 60.0
 
 
 def _load_update_mod():
@@ -5109,14 +6406,26 @@ def _load_update_mod():
     return _update_mod
 
 
-def collect_version(fresh: bool = False) -> dict:
+def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
     now = time.time()
     with _version_lock:
         if fresh:
             # `GET /api/version?fresh=1` (activation car §1.3): the update
             # banner/button must not wait out the 300s cache — additive query,
-            # same payload shape as the cached read.
-            _version_cache["ts"] = 0.0
+            # same payload shape as the cached read. Audit P2: the bust is
+            # throttled — an ANONYMOUS fresh only really refreshes once per
+            # FRESH_MIN_INTERVAL (a loopback flood must not turn into a
+            # GitHub fetch flood); inside the window the cached payload comes
+            # back with `stale: true` instead of a new upstream call.
+            last = float(_version_cache.get("last_fresh") or 0.0)
+            if privileged or _version_cache["data"] is None \
+                    or now - last >= FRESH_MIN_INTERVAL:
+                _version_cache["ts"] = 0.0
+                _version_cache["last_fresh"] = now
+            else:
+                stale = dict(_version_cache["data"])
+                stale["stale"] = True
+                return stale
         if _version_cache["data"] is not None and now - _version_cache["ts"] < (
                 30.0 if "error" in _version_cache["data"] else VERSION_TTL):
             return _version_cache["data"]
@@ -5672,19 +6981,20 @@ def fork_chat_session(msg_id: object) -> tuple[int, dict]:
 
 # ------------------------------------------- Wave 6 delta2: X12 auto-prune ---
 # Opt-in session auto-prune (settings mycore.session_prune_days; 0/absent =
-# off — the same opt-in stance as upstream). The console applies it on a
-# settings write that touches the key (force) and lazily on GET /api/sessions
-# at most once per hour, so a read face never becomes a busy deleter. The
-# disk advisory is ONE-SHOWN per console process: the first observation of
-# free space under DISK_LOW_FREE reports it, then stays silent — a nag that
-# never stops is a bug, not a warning.
+# off — the same opt-in stance as upstream). Audit P2: a READ never deletes.
+# GET /api/sessions only REPORTS the prune state (docs/features/
+# console_chat.md already promised "read-only surface: pruning only ever
+# happens through the setting"); the actual deletion runs on the EXPLICIT
+# paths only — a settings write that touches the key (force=True) and one
+# run at process start (main()). The disk advisory is ONE-SHOWN per console
+# process: the first observation of free space under DISK_LOW_FREE reports
+# it, then stays silent — a nag that never stops is a bug, not a warning.
 
 _PRUNE_LOCK = threading.Lock()
 _PRUNE_STATE: dict = {"ran_at": 0.0,
                       "result": {"removed": 0, "kept": 0, "freed": 0,
                                  "errors": 0},
                       "advisory_sent": False}
-PRUNE_INTERVAL = 3600.0            # seconds between lazy (GET-triggered) runs
 
 
 def session_prune_days() -> int:
@@ -5710,15 +7020,19 @@ def disk_low_advisory(free: int | None) -> str | None:
 
 
 def session_prune_view(force: bool = False) -> dict:
-    """X12 read face: current prune state, running the prune when due
-    (force = a settings write just changed the key). Returns {enabled, days,
-    removed, kept, freed, errors, ran_at, advisory} — honest zeros before
-    the first run, advisory one-shown (see module note). Never raises."""
+    """X12 read face: current prune state — never a delete on its own
+    (audit P2: the list read is pure; the advisory probe is a stat, not a
+    write). Returns {enabled, days, removed, kept, freed, errors, ran_at,
+    advisory} — honest zeros before the first explicit run.
+
+    ``force=True`` means "an explicit caller owns this moment": the
+    settings write that changed the key (apply now) and the one boot-time
+    run. Only then does a prune happen — a GET caller can never make this
+    function delete anything, no matter how often it polls. Never raises."""
     days = session_prune_days()
     now = time.time()
     with _PRUNE_LOCK:
-        if days > 0 and (force or not _PRUNE_STATE["ran_at"]
-                         or now - _PRUNE_STATE["ran_at"] >= PRUNE_INTERVAL):
+        if days > 0 and force:
             try:
                 res = prune_old(chat_sessions_dir(), days,
                                 keep=(CHAT_SESSION_NAME,))
@@ -5969,11 +7283,121 @@ def _fold_openai_messages(messages) -> tuple[str, list[dict], str]:
     return "\n\n".join(sys_parts), history, text.strip()
 
 
-def collect_capabilities() -> dict:
+# ------------------------- P1-5 directory reads never run the MCP attach ---
+# Building the live registry is the ONLY place the MCP attach handshake
+# happens (network POST with the owner's configured headers, stdio child
+# processes). GET /api/capabilities and the skills-availability projection
+# are DIRECTORY reads on a no-auth loopback route, so they must not be able
+# to trigger it on demand. One in-process snapshot, TTL-bounded:
+#   * a fresh snapshot (<= _REG_TTL old) is served as-is;
+#   * an EXPIRED snapshot is served too, honestly marked `stale` — an
+#     anonymous read never rebuilds;
+#   * only a request carrying a valid WEB_TOKEN Bearer (`refresh=True`)
+#     rebuilds on demand;
+#   * a process with NO snapshot at all answers `unavailable` to an
+#     anonymous read and builds only for a Bearer (audit P1-⑥: a cold
+#     start is not a build licence — two anonymous readers could stack
+#     builds, and a failing build had no honest negative answer).
+# No lock is held while building, so a refresh never blocks a concurrent
+# read, and a failed build keeps the previous snapshot instead of caching a
+# lie (and never caches a success it did not produce). The console sends
+# its Bearer on both routes, so its page keeps the full, current list.
+# E-car P2-④: the BUILD itself is serialized on `_reg_build_lock`. Two
+# Bearer refreshes used to build concurrently — two attach handshakes and
+# an older build could land on top of a newer one. The lock is taken ONLY
+# on the privileged (Bearer) path, and the waiter re-reads the cache first:
+# it returns the snapshot the winner just wrote instead of building again
+# (one build, both answers `live`). F-car P2-3: the winner PUBLISHES its
+# snapshot before releasing that lock, so the waiter can never re-read an
+# empty cache in the unlock→publish gap and build a second time. An
+# anonymous read never touches the build lock, so a directory read still
+# never blocks behind an in-flight build.
+_REG_TTL = 60.0
+_reg_lock = threading.Lock()
+_reg_build_lock = threading.Lock()      # E-car P2-④: builds are serialized
+_reg_cache: dict = {"snapshot": None}
+
+
+def _build_registry_snapshot() -> dict | None:
+    """One live registry build (THE attach point). None = failed, so the
+    caller keeps whatever snapshot it already has."""
+    try:
+        reg = build_registry(disabled=resolve_disabled_tools())
+        fns = reg.schema()
+    except Exception as e:  # noqa: BLE001 — catalog must not fail the console
+        sys.stderr.write(f"capabilities tools failed err={type(e).__name__}\n")
+        return None
+    return {
+        "tools": [{"name": f.get("function", {}).get("name", ""),
+                   "description": f.get("function", {}).get("description", "")}
+                  for f in fns if isinstance(f, dict)],
+        "exchange_note": getattr(reg, "exchange_note", None),
+        "ts": time.time(),
+    }
+
+
+def registry_snapshot(*, refresh: bool) -> tuple[list[dict], object, str]:
+    """(tools, exchange_note, state) for a directory read of the catalog.
+    `state` is `live` (built/refreshed now or within the TTL), `stale`
+    (expired snapshot served instead of rebuilding) or `unavailable` (no
+    snapshot at all). Never raises, never blocks on another caller's build.
+
+    Audit P1-⑥: an EMPTY snapshot is never filled in by an anonymous read —
+    `unavailable` is the honest answer and the build count stays 0. Only a
+    valid Bearer (`refresh=True`) builds; a failed build caches nothing, so
+    the next Bearer read can retry. The lock covers the CACHE REFERENCE
+    only, never a build: a reader never waits on a build in flight.
+
+    Audit P2-④ (E-car): BUILDS are serialized on `_reg_build_lock`. The
+    second Bearer to arrive WAITS (it is a privileged refresh, not a
+    directory read) and then reuses the snapshot the winner just wrote —
+    the builder is called exactly once and both callers answer `live`.
+    F-car P2-3: the winner's cache write happens BEFORE the lock is
+    released (the unlock→publish window is where a second build used to
+    slip in). Anonymous reads take neither lock, so the read path is never
+    blocked."""
+    now = time.time()
+    with _reg_lock:
+        snap = _reg_cache["snapshot"]
+    if snap is not None and not refresh:
+        fresh = (now - snap["ts"]) < _REG_TTL
+        return (list(snap["tools"]), snap.get("exchange_note"),
+                "live" if fresh else "stale")
+    if snap is None and not refresh:
+        return [], None, "unavailable"   # P1-⑥: never build for an anonymous read
+    with _reg_build_lock:
+        # P2-④: a concurrent Bearer may have built while we waited — its
+        # snapshot is the freshest answer, so reuse it (no second attach).
+        with _reg_lock:
+            snap = _reg_cache["snapshot"]
+        if snap is not None and (time.time() - snap["ts"]) < _REG_TTL:
+            return (list(snap["tools"]), snap.get("exchange_note"), "live")
+        built = _build_registry_snapshot()
+        # F-car P2-3: the PUBLISH happens INSIDE the build lock. The old
+        # order (release, THEN publish) left a window where the waiter
+        # acquired the lock, re-read a still-empty cache and built a SECOND
+        # time — the exact race this lock exists to close. An anonymous
+        # read still takes only `_reg_lock` (a reference copy, never a
+        # build), so nothing deadlocks and no directory read blocks behind
+        # an in-flight build.
+        if built is None:
+            with _reg_lock:
+                old = _reg_cache["snapshot"]
+            if old is None:
+                return [], None, "unavailable"
+            return list(old["tools"]), old.get("exchange_note"), "stale"
+        with _reg_lock:
+            _reg_cache["snapshot"] = built
+    return list(built["tools"]), built.get("exchange_note"), "live"
+
+
+def collect_capabilities(*, refresh: bool = False) -> dict:
     """GET /api/capabilities — read-only capability catalog (same no-auth
     contract as /api/status). Every field is a name/count/boolean derived
     from config presence: no credential value, no token-bearing URL, nothing
-    from secrets.env ever serializes here (the smoke asserts it)."""
+    from secrets.env ever serializes here (the smoke asserts it).
+    `refresh=True` (a valid Bearer) is the ONLY way a caller can make this
+    rebuild the live registry — see registry_snapshot (P1-5)."""
     settings = load_settings()
     cfg = None
     try:
@@ -6010,16 +7434,10 @@ def collect_capabilities() -> dict:
     except ValueError:
         mcp_block["official"] = []
         mcp_block["official_note"] = "mcp_official config invalid"
-    # Tools: names + descriptions from the live registry schema.
-    reg = None
-    try:
-        reg = build_registry(disabled=resolve_disabled_tools())
-        fns = [f.get("function", {}) for f in reg.schema()]
-        tools = [{"name": f.get("name", ""), "description": f.get("description", "")}
-                 for f in fns if isinstance(f, dict)]
-    except Exception as e:  # noqa: BLE001
-        sys.stderr.write(f"capabilities tools failed err={type(e).__name__}\n")
-        tools = []
+    # Tools: names + descriptions from the registry SNAPSHOT (P1-5) — the
+    # live build, and with it the MCP attach handshake, is not something an
+    # anonymous directory read may trigger.
+    tools, exchange_note, tools_state = registry_snapshot(refresh=refresh)
     # Skills: frontmatter records (read, never executed) — same source as
     # the console gallery.
     skills = [{"name": s.get("name", ""), "description": s.get("desc", "")}
@@ -6111,8 +7529,6 @@ def collect_capabilities() -> dict:
                 if str(t.get("name", "")).startswith("exchange_")]
     order_gate = "prepare -> console approval -> execute"
     try:
-        if reg is None:
-            raise RuntimeError("registry unavailable")
         from mycore import exchanges as _exchanges
         exchange_blk = {"read_only": False,
                         "orderable": list(_exchanges.ORDERABLE_VENUES),
@@ -6121,7 +7537,7 @@ def collect_capabilities() -> dict:
                         "onchain_transfers": False,
                         "venues": list(_exchanges.catalog()),
                         "tools": ex_tools,
-                        "note": getattr(reg, "exchange_note", None)}
+                        "note": exchange_note}
     except Exception as e:  # noqa: BLE001 — probe must never break the catalog
         sys.stderr.write(f"capabilities exchange probe failed err={type(e).__name__}\n")
         exchange_blk = {"read_only": False, "orderable": [],
@@ -6173,6 +7589,10 @@ def collect_capabilities() -> dict:
                    "known_tools": known_tools},
         "env_overrides": env_overrides,
         "tools": tools,
+        # P1-5 honesty: `live` = built within the TTL (or just refreshed by
+        # this Bearer request), `stale` = an expired snapshot was served
+        # instead of rebuilding, `unavailable` = no snapshot at all.
+        "tools_state": tools_state,
         "skills": skills,
         "channels": channels,
         "hooks": {"events": events, "count": len(events)},
@@ -7460,7 +8880,7 @@ def probe_endpoint(base_url: str, key: str = "",
         return int((time.monotonic() - started) * 1000)
 
     try:
-        with urllib.request.urlopen(req, timeout=budget) as resp:
+        with netguard.urlopen(req, timeout=budget) as resp:
             status = int(getattr(resp, "status", 200) or 200)
             try:
                 resp.read(2048)       # drain a little; bytes are never returned
@@ -7693,7 +9113,7 @@ def discover_models(base: str, api_key: str = "", slot: str = "") -> dict:
             headers.update(shape)
             try:
                 req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with netguard.urlopen(req, timeout=timeout) as resp:
                     status = int(getattr(resp, "status", 200) or 200)
                     raw = resp.read(DISCOVER_BODY_MAX + 1)
                 verdict = "ok"
@@ -7783,11 +9203,14 @@ def _slot_present(name: str) -> bool:
 
 
 def _decision_row(mc: dict | None = None) -> dict:
-    """Car 4 (D6): the Model panel's decision endpoint row. Presence/flags
-    only — the key VALUE never serializes, and `url`/`model` echo the RAW
-    stored strings (empty = the vendor default) so the form round-trips
-    instead of painting the defaults into the inputs. Fail-soft: an unreadable
-    client still answers a well-formed row with an honest reason WORD."""
+    """Car 4 (D6): The Model panel's decision endpoint row. Presence/flags
+    only — the key VALUE never serializes, and `url`/`model` echo the stored
+    strings (empty = the vendor default) so the form round-trips instead of
+    painting the defaults into the inputs. P1-①: `url` rides the read-side
+    QUERY projection — this row is part of the tokenless endpoint list, and
+    the write-back restores the stored query when the destination did not
+    change. Fail-soft: an unreadable client still answers a well-formed row
+    with an honest reason WORD."""
     try:
         from mycore import decision as _deci      # noqa: PLC0415 — lazy import
     except Exception as e:  # noqa: BLE001 — class name only
@@ -7806,7 +9229,9 @@ def _decision_row(mc: dict | None = None) -> dict:
     except Exception as e:  # noqa: BLE001 — class name only
         reason, active, key_set = type(e).__name__, False, False
     return {"enabled": block.get("enabled") is True,
-            "url": block.get("url") if isinstance(block.get("url"), str) else "",
+            "url": _redact_url_query(
+                block.get("url") if isinstance(block.get("url"), str) else ""
+            )[0],
             "model": block.get("model") if isinstance(block.get("model"), str) else "",
             "router_model": (block.get("router_model")
                              if isinstance(block.get("router_model"), str) else ""),
@@ -7917,17 +9342,30 @@ def collect_endpoints() -> dict:
         else:
             base, key_env, model = item
         slots = [s for s in (key_env or "").split(",") if s] or [""]
+        # P1-①: EVERY row's query is projected, not only the primary's — a
+        # backup endpoint can carry a signed query just like base_url, and
+        # this is a tokenless read. The endpoint editor writes non-primary
+        # row urls back (they ride the settings save), so the `<redacted>`
+        # query doubles as the "keep the stored value" sentinel resolved by
+        # _unredact_endpoints; the primary row is never written back here.
+        url, redacted = _redact_url_query(base)
+        if redacted:
+            if idx == 0:
+                out["base_url_query_redacted"] = True
+            else:
+                out["endpoints_query_redacted"] = True
         rows.append({
-            "url": base,
+            "url": url,
             "model": model,
             "primary": idx == 0,
             "keys": [{"slot": s, "set": _slot_present(s)} if s else
                      {"slot": "", "set": False} for s in slots],
         })
     out["endpoints"] = rows
-    # full model-key catalog presence (10 slots) so the panel can render
+    # full model-key catalog presence so the panel can render
     # pool chips for slots no endpoint references yet — presence booleans
-    # only, values never (zero-echo).
+    # only, values never (zero-echo). P1-4: OPENAI_API_TOKEN is the INBOUND
+    # gate token and is no longer a model-key slot.
     out["key_presence"] = {name: _slot_present(name)
                            for name in MODEL_KEY_SLOTS}
     return out
@@ -8169,8 +9607,12 @@ def collect_setup() -> dict:
                   "state": svc_state, "hint": "act.hint.service",
                   "hint_en": "chat service (Telegram bot) state"})
     ready = all(i["ok"] for i in items if i["required"])
+    # P1-①: `/api/setup` is a loopback read with NO token — the endpoint it
+    # reports must carry the same query projection every other settings
+    # surface applies. The reachability probe above uses the REAL url.
+    endpoint, _redacted = _redact_url_query(base)
     return {"ready": ready, "items": items, "service": svc_state,
-            "model": {"endpoint": base, "reachable": reachable}}
+            "model": {"endpoint": endpoint, "reachable": reachable}}
 
 
 def _tmux_session_exists(name: str) -> bool:
@@ -8470,15 +9912,19 @@ class Handler(BaseHTTPRequestHandler):
                         hashlib.sha256).hexdigest()
             return self._json(payload)
         if path == "/api/status":
-            return self._json(collect_status())
+            payload = collect_status()
+            # P1-1: the config view is a tokenless read — project the base_url
+            # query here (collect_status itself keeps the real value to probe).
+            payload["config"] = project_config_bits(payload.get("config"))
+            return self._json(payload)
         if path == "/api/control":
             # Car 7 (D11): the leash read face — pause state + budget status.
             # No auth (same contract as /api/status: names/numbers, no secrets).
             return self._json(collect_control())
         if path == "/api/config":
-            return self._json(read_config_bits())
+            return self._json(project_config_bits(read_config_bits()))
         if path == "/api/settings":
-            return self._json(load_settings())
+            return self._json(project_settings(load_settings()))
         if path == "/api/console":
             return self._json(collect_console())
         if path == "/api/recovery":
@@ -8505,7 +9951,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/setup":
             return self._json(collect_setup())
         if path == "/api/usage":
-            return self._json(collect_usage(load_settings()))
+            # D-1 (car D): sources.metrics echoes usage.metrics_url — the
+            # same response-boundary projection every settings surface
+            # applies (the fetch above already used the real value).
+            return self._json(project_usage_urls(
+                collect_usage(load_settings())))
         if path == "/api/usage/self":
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) \
                 if "?" in self.path else {}
@@ -8545,38 +9995,63 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(self.path.split("?", 1)[1]) \
                 if "?" in self.path else {}
             raw_limit = (query.get("limit") or [""])[0].strip()
-            if raw_limit and not raw_limit.isdigit():
+            # ascii+isdigit first ("²" is a digit but not int()-able), then
+            # int() itself: 4300+ digit strings refuse inside int() too.
+            # Either way a validation 400 — never an unhandled ValueError
+            # that drops the connection (audit 2026-12-04, P2).
+            if raw_limit and not (raw_limit.isascii()
+                                  and raw_limit.isdigit()):
                 return self._json({"error": "validation failed",
                                    "details": ["limit must be a positive "
                                                "integer"]}, 400)
-            limit = int(raw_limit) if raw_limit else CHAT_HISTORY_LIMIT
+            try:
+                limit = int(raw_limit) if raw_limit else CHAT_HISTORY_LIMIT
+            except ValueError:
+                return self._json({"error": "validation failed",
+                                   "details": ["limit must be a positive "
+                                               "integer"]}, 400)
             if not 1 <= limit <= CHAT_HISTORY_LIMIT_MAX:
                 return self._json({"error": "validation failed",
                                    "details": [f"limit must be 1.."
                                                f"{CHAT_HISTORY_LIMIT_MAX}"]},
                                   400)
             raw_before = (query.get("before") or [""])[0].strip()
-            if raw_before and not raw_before.isdigit():
+            if raw_before and not (raw_before.isascii()
+                                   and raw_before.isdigit()):
                 return self._json({"error": "validation failed",
                                    "details": ["before must be a non-negative "
                                                "integer"]}, 400)
-            before = int(raw_before) if raw_before else None
+            try:
+                before = int(raw_before) if raw_before else None
+            except ValueError:
+                return self._json({"error": "validation failed",
+                                   "details": ["before must be a non-negative "
+                                               "integer"]}, 400)
             return self._json(chat_history(limit=limit, before=before))
         if path == "/api/version":
             query = urllib.parse.parse_qs(self.path.split("?", 1)[1]) \
                 if "?" in self.path else {}
             fresh = query.get("fresh", [""])[0] == "1"
-            return self._json(collect_version(fresh=fresh))
+            # audit P2: an ANONYMOUS fresh is throttled in-process; a valid
+            # Bearer (the console's own refresh) is exempt — no UI flow
+            # changes, a flood stops being an upstream flood.
+            return self._json(collect_version(
+                fresh=fresh, privileged=self._has_valid_token()))
         if path == "/api/skills":
             return self._json(collect_skills())
         if path == "/api/skills/remote":
-            return self._json(collect_skills_remote())
+            # P1-5: only a valid Bearer may make the availability projection
+            # rebuild the live registry (MCP attach). An anonymous read is
+            # served from the snapshot.
+            return self._json(collect_skills_remote(
+                refresh=self._has_valid_token()))
         if path == "/api/discussions":
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) \
                 if "?" in self.path else {}
             payload = collect_discussions(
                 fresh=q.get("fresh", [""])[0] == "1",
-                category=(q.get("category") or [""])[0])
+                category=(q.get("category") or [""])[0],
+                privileged=self._has_valid_token())
             if payload.get("ok") is False:      # local validation, not upstream
                 return self._json(payload, 400)
             return self._json(payload)
@@ -8589,8 +10064,12 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) \
                 if "?" in self.path else {}
             raw = (q.get("number") or [None])[0]
+            # P2-⑨: the fresh window applies to an anonymous caller; a valid
+            # Bearer (the console's refresh button) is exempt — same rule as
+            # the discussions list face.
             payload = collect_replies(
-                raw, fresh=q.get("fresh", [""])[0] == "1")
+                raw, fresh=q.get("fresh", [""])[0] == "1",
+                privileged=self._has_valid_token())
             if payload.get("ok") is False:      # local validation, not upstream
                 return self._json(payload, 400)
             return self._json(payload)
@@ -8601,7 +10080,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/models":
             return self._handle_openai_models()
         if path == "/api/capabilities":
-            return self._json(collect_capabilities())
+            # P1-5: same rule as /api/skills/remote — a directory read serves
+            # the snapshot; only a valid Bearer refreshes the live registry.
+            return self._json(collect_capabilities(
+                refresh=self._has_valid_token()))
         if path == "/api/secrets":
             return self._handle_secrets_get()
         if path == "/api/cron":
@@ -9721,7 +11203,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "validation failed",
                                    "details": ["slot must be a model key "
                                                "slot (MODEL_API_KEY|"
-                                               "OPENAI_API_TOKEN|MODEL_UP_K*)"]},
+                                               "MODEL_UP_K*)"]},
                                   400)
             if url is None:
                 return self._json({"error": "validation failed",
@@ -9844,7 +11326,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "validation failed",
                                    "details": ["slot must be a model key slot "
                                                "(MODEL_API_KEY|"
-                                               "OPENAI_API_TOKEN|MODEL_UP_K*)"]},
+                                               "MODEL_UP_K*)"]},
                                   400)
             if key:
                 return self._json({"error": "validation failed",
@@ -10076,9 +11558,10 @@ class Handler(BaseHTTPRequestHandler):
         is the chat content /api/chat/history already renders — never a
         credential slot value; summaries strip control chars. ?id= answers
         ONE export with an attachment content-type (400 bad id/format, 404
-        unknown id). The list additionally runs the X12 prune view (opt-in,
-        at most hourly) so the console can show prune state + the one-shown
-        disk advisory without a write route."""
+        unknown id). The list additionally carries the X12 prune VIEW (audit
+        P2: a read never deletes — the view only reports state plus the
+        one-shown disk advisory; the prune itself runs on the explicit
+        settings-write path and once at boot)."""
         query = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
                  if "?" in self.path else {})
         sid = (query.get("id") or [""])[0].strip()
@@ -10105,11 +11588,16 @@ class Handler(BaseHTTPRequestHandler):
                                "details": [f"q must be at most "
                                            f"{SESSIONS_Q_MAX} chars"]}, 400)
         raw_limit = (query.get("limit") or [""])[0].strip()
-        if raw_limit and not raw_limit.isdigit():
+        if raw_limit and not (raw_limit.isascii() and raw_limit.isdigit()):
             return self._json({"error": "validation failed",
                                "details": ["limit must be a positive integer"]},
                               400)
-        limit = int(raw_limit) if raw_limit else SESSION_LIST_LIMIT
+        try:
+            limit = int(raw_limit) if raw_limit else SESSION_LIST_LIMIT
+        except ValueError:
+            return self._json({"error": "validation failed",
+                               "details": ["limit must be a positive integer"]},
+                              400)
         if not 1 <= limit <= SESSION_LIST_MAX:
             return self._json({"error": "validation failed",
                                "details": [f"limit must be 1.."
@@ -10494,6 +11982,20 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001 — the send path reports the gap
             return None
 
+    def _has_valid_token(self) -> bool:
+        """Silent sibling of _require_token: does THIS request carry the
+        right Bearer? Writes nothing, reads the slot once — used where the
+        token only GRANTS A PRIVILEGE (a registry refresh, P1-5) instead of
+        gating the route, so an anonymous read still gets its honest
+        answer."""
+        token = read_env_slot("WEB_TOKEN")
+        if not token:
+            return False
+        auth = self.headers.get("Authorization", "")
+        provided = auth[7:] if auth.startswith("Bearer ") else ""
+        return bool(provided) and hmac.compare_digest(provided.encode(),
+                                                       token.encode())
+
     def _require_token(self) -> bool:
         """Bearer WEB_TOKEN gate (same contract as the settings write). The
         token value never appears in any response, log line, or exception."""
@@ -10509,10 +12011,7 @@ class Handler(BaseHTTPRequestHandler):
                 return False
             self._json({"error": "WEB_TOKEN not configured in secrets.env"}, 503)
             return False
-        auth = self.headers.get("Authorization", "")
-        provided = auth[7:] if auth.startswith("Bearer ") else ""
-        if not provided or not hmac.compare_digest(provided.encode(),
-                                                   token.encode()):
+        if not self._has_valid_token():
             self._json({"error": "unauthorized"}, 401)
             return False
         return True
@@ -11321,7 +12820,13 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"v1 turn failed err={type(e).__name__}\n")
             return self._openai_error(502, "internal", "server_error")
         if res.stop == "model_error":
-            return self._openai_error(502, res.text or "model call failed",
+            # audit P2: the client gets a fixed class (numeric status only);
+            # the full vetted ModelError text — reason phrase + the endpoints
+            # a crossed-endpoint failure tried — stays in the server log so
+            # failover diagnosis is untouched.
+            sys.stderr.write(f"v1 model error: {res.text or 'unknown'}\n")
+            return self._openai_error(502,
+                                      public_error_class(res.text or ""),
                                       "server_error")
         created = int(time.time())
         cid = "chatcmpl-" + hashlib.sha1(
@@ -11396,8 +12901,11 @@ class Handler(BaseHTTPRequestHandler):
         if not alive[0]:
             return  # client disconnected; the turn just finishes server-side
         if res.stop == "model_error":
+            # audit P2: same rule as the non-stream leg — fixed class out,
+            # full text to the server log only (frames are public bytes).
+            sys.stderr.write(f"v1 model error: {res.text or 'unknown'}\n")
             self._v1_data(json.dumps({"error": {
-                "message": res.text or "model call failed",
+                "message": public_error_class(res.text or ""),
                 "type": "server_error", "code": None}}))
             self._v1_data("[DONE]")
             return
@@ -11545,10 +13053,12 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True})
 
     def _handle_say(self) -> None:
-        """Speech synthesis. No bearer required (loopback console feature),
-        but JSON-only + same-origin Origin guard the write path; rate limit
-        bounds the online-engine cost. The spoken text never appears in any
-        log line here (only status codes are logged by log_message)."""
+        """Speech synthesis. JSON-only + same-origin Origin guard the write
+        path; rate limit bounds the online-engine cost. The `edge` leg is
+        tokenless (loopback console feature); the `byok` leg spends the
+        OWNER's TTS credential, so it requires the WEB_TOKEN Bearer (P1-3).
+        The spoken text never appears in any log line here (only status codes
+        are logged by log_message)."""
         ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if ctype != "application/json":
             return self._json({"error": "Content-Type must be application/json"}, 415)
@@ -11598,6 +13108,14 @@ class Handler(BaseHTTPRequestHandler):
         if engine not in TTS_ENGINES:
             return self._json({"error": "engine must be one of: "
                                + "|".join(TTS_ENGINES)}, 400)
+        # P1-3: the byok leg spends the OWNER's TTS credential and uploads
+        # arbitrary text to their endpoint, so it sits behind the same
+        # WEB_TOKEN gate every other owner-credential route uses (401 shape
+        # identical to _require_token). The edge leg has no owner credential
+        # in it and stays tokenless — the local voice UX does not regress.
+        # Checked before the rate window: a refused request spends no budget.
+        if engine == "byok" and not self._require_token():
+            return
         text = sanitize_event_text(text)   # redact tokens/bearer/brand + strip
         if not text:
             return self._json({"error": "text empty after sanitization"}, 400)
@@ -11626,12 +13144,22 @@ class Handler(BaseHTTPRequestHandler):
         try:
             audio = _synth_say(text, lang)
         except RuntimeError as e:
-            return self._json({"error": str(e)}, 502)
+            # Audit P2: the engine's stderr can name any path on this
+            # machine — the full text stays in the SERVER log, the client
+            # gets one fixed error class (no stderr line, no path, no argv).
+            sys.stderr.write(f"say failed: {str(e)[:400]}\n")
+            low = str(e).lower()
+            cls = ("timeout" if "timed out" in low
+                   else "unavailable" if "unavailable" in low
+                   else "engine")
+            return self._json({"error": "synthesis failed", "class": cls},
+                              502)
         return self._send(200, audio, "audio/mpeg")
 
     def _handle_stt(self) -> None:
         """POST /api/stt — local speech-to-text (car 4c). Same local
-        contract as /api/say: no bearer (loopback console feature),
+        contract as the tokenless `edge` leg of /api/say: no bearer (the
+        transcriber runs here, no owner credential is spent),
         loopback-only Origin, JSON nowhere in this path — the body IS the
         audio, read on the independent STT_MAX_BODY budget instead of
         MAX_BODY, and covered by its own sliding rate window. The transcriber
@@ -11693,12 +13221,22 @@ class Handler(BaseHTTPRequestHandler):
         try:
             res = _stt.transcribe(data, model=model)
         except Exception as e:  # noqa: BLE001
-            reason = sanitize_event_text(str(e).strip() or type(e).__name__)[:160]
-            # SttError = bad/undecodable audio (422); a missing model or any
-            # other failure is server-side (503). Both carry the real reason.
+            # Audit P2: the transcriber's message can name a model path or
+            # a temp file — full text to the SERVER log only; the client
+            # gets a fixed class word. The status rule is unchanged
+            # (SttError = bad/undecodable audio -> 422; anything else, and
+            # an "unavailable" SttError, is server-side -> 503).
+            reason = str(e).strip() or type(e).__name__
+            sys.stderr.write(f"stt failed {type(e).__name__}: "
+                             f"{reason[:400]}\n")
+            unavail = "unavailable" in reason.lower()
             code = 503 if (type(e).__name__ != "SttError"
-                           or "unavailable" in reason.lower()) else 422
-            return self._json({"error": reason}, code)
+                           or unavail) else 422
+            if code == 503:
+                return self._json({"error": "transcription unavailable",
+                                   "class": "unavailable"}, 503)
+            return self._json({"error": "audio could not be transcribed",
+                               "class": "bad-audio"}, 422)
         try:
             text = str(res.get("text") or "")
             lang = str(res.get("language") or "")
@@ -11809,6 +13347,12 @@ class Handler(BaseHTTPRequestHandler):
         flags}; an unknown venue -> 400; a venue without a key -> 200 with
         state 'not_configured' (honest, and no request is sent); its own
         sliding window (6/60s) -> 429."""
+        # P1-3: every venue probe is SIGNED with the owner's exchange key,
+        # so the whole endpoint is owner-credential surface -> Bearer first,
+        # before the rate window is spent (401 shape identical to
+        # _require_token). An unauthenticated caller never reaches a venue.
+        if not self._require_token():
+            return
         if not _exchange_scope_rate_ok():
             return self._json({"error": "rate limited"}, 429)
         try:
@@ -12037,6 +13581,10 @@ class Handler(BaseHTTPRequestHandler):
         if errors:
             return self._json({"error": "validation failed",
                                "details": errors[:6], "plan_id": pid}, 400)
+        detail = _reject_literal_mcp_headers(plan.get("patch"))
+        if detail:
+            return self._json({"error": "validation failed",
+                               "details": [detail], "plan_id": pid}, 400)
         code, body = self._apply_clean_settings(clean)
         if code != 200:
             return self._json(body, code)
@@ -12274,6 +13822,13 @@ class Handler(BaseHTTPRequestHandler):
             patch = json.loads(self.rfile.read(length).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return self._json({"error": "invalid JSON body"}, 400)
+        # P1-1 write hardening: a literal credential in an MCP header is
+        # refused here, before the merge — the reason names the rule, never
+        # the value.
+        detail = _reject_literal_mcp_headers(patch)
+        if detail:
+            return self._json({"error": "validation failed",
+                               "details": [detail]}, 400)
         clean, errors = validate_settings_patch(patch)
         if errors:
             return self._json({"error": "validation failed", "details": errors}, 400)
@@ -12292,6 +13847,14 @@ class Handler(BaseHTTPRequestHandler):
             stored = {}
         if not isinstance(stored, dict):
             stored = {}
+        # P1-1: a patch that echoes the projection's `<redacted>` placeholder
+        # means "keep the stored value" — resolve it against the document we
+        # are merging onto, so a console save can never clobber a real
+        # credential with its own display form.
+        clean, redact_err = _unredact_settings_patch(clean, stored)
+        if redact_err:
+            return 400, {"error": "validation failed",
+                         "details": [redact_err]}
         merged = deep_merge(stored, clean)
         changed = merged != stored
         if changed:
@@ -12310,7 +13873,11 @@ class Handler(BaseHTTPRequestHandler):
                 with _usage_lock:
                     _usage_cache["ts"], _usage_cache["data"] = 0.0, None
         return 200, {"ok": True, "changed": changed,
-                     "settings": load_settings()}
+                     # P2-⑧: the WRITE answer is projected exactly like the
+                     # GET — app.js merges it into its settings view, and a
+                     # projection only ever changes the SHAPE of sensitive
+                     # values (never drops a field).
+                     "settings": project_settings(load_settings())}
 
     def _handle_console_port_write(self) -> None:
         """POST /api/console/port {port: 1024..65535} — the settings card's
@@ -12393,6 +13960,12 @@ def main() -> None:
     threading.Thread(target=_startup_warm_body,
                      kwargs={"session_path": chat_session_path()},
                      daemon=True, name="warm-body").start()
+    # Audit P2: the ONE retention prune besides an explicit settings write —
+    # a read never deletes, so the boot run is what keeps an enabled
+    # `mycore.session_prune_days` from depending on a poll. Fail-soft by
+    # contract (session_prune_view never raises).
+    threading.Thread(target=session_prune_view, kwargs={"force": True},
+                     daemon=True, name="session-prune").start()
     print(f"I'm AiDog console -> http://{HOST}:{PORT}/  (loopback only, {VERSION})")
     srv.serve_forever()
 

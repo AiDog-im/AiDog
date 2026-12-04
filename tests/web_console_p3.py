@@ -112,14 +112,18 @@ def post(path: str, doc, token: str | None) -> tuple[int, dict | str]:
 
 
 def post_raw(path: str, doc, ctype: str = "application/json",
-             origin: str | None = None, timeout: int = 40) -> tuple[int, str, bytes]:
+             origin: str | None = None, timeout: int = 40,
+             bearer: str | None = None) -> tuple[int, str, bytes]:
     """POST returning (status, content-type, body-bytes) — for /api/say, whose
-    success response is audio, not JSON."""
+    success response is audio, not JSON. `bearer` optionally carries the
+    WEB_TOKEN (P1-3: the byok engine is owner-credential surface)."""
     data = json.dumps(doc).encode()
     req = urllib.request.Request(BASE + path, data=data, method="POST")
     req.add_header("Content-Type", ctype)
     if origin:
         req.add_header("Origin", origin)
+    if bearer:
+        req.add_header("Authorization", f"Bearer {bearer}")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.headers.get("Content-Type", ""), r.read()
@@ -531,6 +535,66 @@ def mutating_suite(*, report=True) -> int:
 
     s, _ct, _b = post_raw("/api/say", {"text": "hi", "engine": "bogus"})
     check("POST /api/say engine=bogus -> 400", s == 400, f"got {s}")
+
+    # --- P1-3: /api/say — the byok leg spends the OWNER's TTS credential,
+    # so it needs the WEB_TOKEN Bearer; the keyless edge leg keeps its
+    # tokenless contract (the voice UX never regresses). ---
+    s, _ct, _b = post_raw("/api/say", {"text": "hi", "engine": "byok"})
+    check("POST /api/say engine=byok without token -> 401", s == 401,
+          f"got {s}")
+    s, _ct, _b = post_raw("/api/say", {"text": "hi", "engine": "edge"})
+    check("POST /api/say engine=edge without token stays open (no 401)",
+          s != 401, f"got {s}")
+    s, _ct, _b = post_raw("/api/say", {"text": "hi", "engine": "byok"},
+                          bearer=token)
+    check("POST /api/say engine=byok with a valid Bearer -> not 401",
+          s != 401, f"got {s}")
+
+    # P1-3 in-process: the gate sits BEFORE the engine, so an unauthenticated
+    # byok request never reaches an upstream call at all (a counted spy).
+    import io as _p3io
+    from unittest.mock import patch as _p3patch
+
+    def _say_box(doc, bearer):
+        raw = json.dumps(doc).encode()
+        h = _srv.Handler.__new__(_srv.Handler)
+        h.headers = {"Content-Type": "application/json",
+                     "Content-Length": str(len(raw))}
+        if bearer:
+            h.headers["Authorization"] = "Bearer " + bearer
+        h.rfile = _p3io.BytesIO(raw)
+        box = {}
+        h._json = lambda obj, code=200: box.setdefault("res", (code, obj))
+        h._send = lambda code, data, ctype=None: box.setdefault(
+            "res", (code, data))
+        h._handle_say()
+        return box.get("res")
+
+    with _p3patch.object(_srv, "_synth_say_byok",
+                         side_effect=RuntimeError("byok tts: no base URL")) as _byok, \
+            _p3patch.object(_srv, "_synth_say", return_value=b"ID3fake") as _edge, \
+            _p3patch.object(_srv, "_say_rate_ok", return_value=True):
+        res = _say_box({"text": "hi", "engine": "byok"}, None)
+        check("P1-3 byok without Bearer -> 401 and ZERO upstream calls",
+              res is not None and res[0] == 401 and _byok.call_count == 0,
+              f"status={res and res[0]} calls={_byok.call_count}")
+        res = _say_box({"text": "hi", "engine": "byok"}, token)
+        check("P1-3 byok with a valid Bearer reaches the engine (no 401)",
+              res is not None and res[0] == 503 and _byok.call_count == 1,
+              f"status={res and res[0]} calls={_byok.call_count}")
+        res = _say_box({"text": "hi", "engine": "edge"}, None)
+        check("P1-3 edge without Bearer stays tokenless (no 401)",
+              res is not None and res[0] != 401,
+              f"status={res and res[0]}")
+
+    # --- P1-3: the exchange scope probe is SIGNED with the owner's key,
+    # so the whole endpoint is behind the Bearer gate. ---
+    s, body = get("/api/exchange/scope?venue=okx")
+    check("GET /api/exchange/scope without token -> 401",
+          s == 401, f"got {s} {str(body)[:120]}")
+    s, body = get_auth("/api/exchange/scope?venue=okx", token)
+    check("GET /api/exchange/scope with a valid Bearer -> not 401",
+          s != 401 and isinstance(body, dict), f"got {s} {str(body)[:140]}")
 
     print("SKIP  provider voice synthesis (offline fixture)")
 
@@ -1678,6 +1742,27 @@ def mutating_suite(*, report=True) -> int:
         s, body = post("/api/secrets", {"name": "MODEL_UP_K1", "value": ""},
                        token)
         check("clear MODEL_UP_K1 -> 200", s == 200, f"got {s} {body}")
+        # P1-4: OPENAI_API_TOKEN is the INBOUND /v1 gate token — it must not
+        # resolve as an OUTBOUND key anywhere (per-key probe, discover),
+        # while the console model slots keep working unchanged.
+        s, body = post("/api/mycore/upstreams/test",
+                       {"url": "http://127.0.0.1:9/v1",
+                        "slot": "OPENAI_API_TOKEN"}, token)
+        check("P1-4 inbound gate token is not an outbound probe slot -> 400",
+              s == 400 and "model key slot" in str(body)
+              and "OPENAI_API_TOKEN" not in str(body), f"got {s} {body}")
+        s, body = post("/api/models/discover",
+                       {"base_url": "http://127.0.0.1:9/v1",
+                        "slot": "OPENAI_API_TOKEN"}, token)
+        check("P1-4 inbound gate token is not a discover slot -> 400",
+              s == 400 and "model key slot" in str(body)
+              and "OPENAI_API_TOKEN" not in str(body), f"got {s} {body}")
+        s, body = post("/api/models/discover",
+                       {"base_url": "http://127.0.0.1:9/v1",
+                        "slot": "MODEL_API_KEY"}, token)
+        check("P1-4 a real model slot still resolves (no slot-grammar refusal)",
+              s == 200 and "model key slot" not in str(body),
+              f"got {s} {str(body)[:160]}")
         # reset every knob this leg touched (leave settings as found — the
         # owner's endpoint rows captured above are restored verbatim)
         s, body = post("/api/settings", {
@@ -2489,6 +2574,1306 @@ def mutating_suite(*, report=True) -> int:
         except OSError as e:  # noqa: BLE001
             check("settings.json restored after channels writes", False,
                   type(e).__name__)
+
+    # --- P1-1: a tokenless settings read must never echo a credential the
+    # stored document holds — a literal MCP HTTP header and the signed
+    # query of mycore.base_url — and a save that echoes the projection back
+    # must KEEP the stored value (the placeholder is a "keep" sentinel,
+    # never a write). Self-contained: the raw bytes are restored in the
+    # finally, before any later leg reads them. ---
+    if token:
+        _p1_orig = settings_path.read_bytes() if settings_path.exists() else b""
+        try:
+            _p1_lit = "sk-P1-1-LITERAL-SENTINEL"
+            _p1_query = "QUERY-SENTINEL-VALUE"
+            _doc = json.loads(_p1_orig) if _p1_orig else {}
+            if not isinstance(_doc, dict):
+                _doc = {}
+            _mc = _doc.setdefault("mycore", {})
+            _mc["mcp"] = json.dumps([{
+                "name": "lit", "transport": "http",
+                "url": "http://127.0.0.1:9/mcp",
+                "headers": {"Authorization": _p1_lit}}])
+            _mc["base_url"] = f"http://127.0.0.1:9/v1?sig={_p1_query}"
+            # P1-①: TWO backup endpoint rows carry the SAME signed query —
+            # the primary URL is not the only one a tokenless read projects.
+            _mc["endpoints"] = [
+                {"url": f"http://127.0.0.1:9/v1?sig={_p1_query}",
+                 "model": "model-a"},
+                {"url": f"https://backup.example/v1?sig={_p1_query}",
+                 "model": "model-b", "keys": ["MODEL_UP_K1"]}]
+            settings_path.write_text(json.dumps(_doc), encoding="utf-8")
+
+            s, body = get("/api/settings")
+            txt = json.dumps(body) if isinstance(body, dict) else ""
+            check("P1-1 settings GET projects the literal header + base_url query",
+                  s == 200 and isinstance(body, dict)
+                  and _p1_lit not in txt and _p1_query not in txt
+                  and body.get("mcp_headers_redacted") is True
+                  and body.get("base_url_query_redacted") is True
+                  and body.get("endpoints_query_redacted") is True
+                  and "<redacted>" in str((body.get("mycore") or {}).get("mcp")),
+                  f"got {s} {txt[:220]}")
+            s, body = get("/api/config")
+            check("P1-1 config GET projects the base_url query",
+                  s == 200 and isinstance(body, dict)
+                  and _p1_query not in json.dumps(body),
+                  f"got {s} {str(body)[:200]}")
+            s, body = get("/api/status")
+            _cfg = (body or {}).get("config") if isinstance(body, dict) else None
+            check("P1-1 status GET projects the config base_url query",
+                  s == 200 and isinstance(_cfg, dict)
+                  and _p1_query not in json.dumps(_cfg),
+                  f"got {s} {str(_cfg)[:200]}")
+            s, body = get("/api/mycore/endpoints")
+            _rows = (body or {}).get("endpoints") \
+                if isinstance(body, dict) else None
+            check("P1-1 endpoints GET projects EVERY row url (not just row0)",
+                  s == 200 and isinstance(body, dict)
+                  and _p1_query not in json.dumps(body)
+                  and isinstance(_rows, list) and len(_rows) == 3
+                  and all(str(r.get("url", "")).startswith(("http://", "https://"))
+                          and "<redacted>" in str(r.get("url"))
+                          for r in _rows)
+                  and body.get("endpoints_query_redacted") is True,
+                  f"got {s} {str(body)[:240]}")
+            # P1-①: /api/setup is a tokenless read — its endpoint field is
+            # projected exactly like every other settings surface.
+            s, setup = get("/api/setup")
+            _setup_ep = ((setup or {}).get("model") or {}).get("endpoint") \
+                if isinstance(setup, dict) else None
+            check("P1-1 setup GET projects model.endpoint (query hidden)",
+                  s == 200 and isinstance(_setup_ep, str)
+                  and _p1_query not in json.dumps(setup)
+                  and "<redacted>" in _setup_ep,
+                  f"got {s} {_setup_ep!r}")
+
+            # writeback: echo the PROJECTED document straight back — the
+            # stored credential must survive (sentinel = keep the value),
+            # and the WRITE answer is projected too (P2-⑧).
+            s, proj = get("/api/settings")
+            _pmc = (proj or {}).get("mycore") or {}
+            s, body = post("/api/settings",
+                           {"mycore": {"mcp": _pmc.get("mcp"),
+                                       "base_url": _pmc.get("base_url"),
+                                       "endpoints": _pmc.get("endpoints")}},
+                           token)
+            _stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            _smc = _stored.get("mycore") or {}
+            check("P1-1 placeholder writeback keeps the stored credential",
+                  s == 200 and _p1_lit in str(_smc.get("mcp"))
+                  and _p1_query in str(_smc.get("base_url"))
+                  and all(_p1_query in str(e.get("url"))
+                          for e in (_smc.get("endpoints") or [])),
+                  f"got {s} {str(body)[:160]}")
+            _resp_txt = json.dumps((body or {}).get("settings") or {})
+            check("P2-8 a settings WRITE answer is projected too",
+                  s == 200 and isinstance((body or {}).get("settings"), dict)
+                  and _p1_lit not in _resp_txt and _p1_query not in _resp_txt,
+                  f"got {s} {_resp_txt[:200]}")
+
+            # a NEW literal credential is refused — the reason names the
+            # rule, never the value.
+            _bad = json.dumps([{
+                "name": "lit", "transport": "http",
+                "url": "http://127.0.0.1:9/mcp",
+                "headers": {"Authorization": _p1_lit + "-NEW"}}])
+            s, body = post("/api/settings", {"mycore": {"mcp": _bad}}, token)
+            check("P1-1 a literal MCP credential is refused (rule, no value)",
+                  s == 400 and "$SLOT" in str(body)
+                  and _p1_lit not in str(body), f"got {s} {str(body)[:200]}")
+
+            # --- P1-④: a placeholder is only restored onto the DESTINATION
+            # it was stored against — an old signature must never ride to a
+            # new host on the first hop. ---
+            s, body = post("/api/settings",
+                           {"mycore": {"base_url":
+                                       "http://127.0.0.1:10/v1?<redacted>"}},
+                           token)
+            check("P1-4 base_url moved to another host + placeholder -> 400",
+                  s == 400 and "destination" in str(body)
+                  and _p1_query not in str(body),
+                  f"got {s} {str(body)[:200]}")
+            s, body = post("/api/settings",
+                           {"mycore": {"base_url": _pmc.get("base_url"),
+                                       "shell": "docker:image=ubuntu:latest"}},
+                           token)
+            _stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            _smc = _stored.get("mycore") or {}
+            check("P1-4 same destination + placeholder restores (unrelated "
+                  "field changed)",
+                  s == 200 and _p1_query in str(_smc.get("base_url"))
+                  and _smc.get("shell") == "docker:image=ubuntu:latest",
+                  f"got {s} {str(body)[:160]}")
+            _moved = json.loads(json.dumps(_pmc.get("endpoints") or []))
+            if _moved:
+                _moved[0]["url"] = "http://127.0.0.1:11/v1?<redacted>"
+            s, body = post("/api/settings", {"mycore": {"endpoints": _moved}},
+                           token)
+            check("P1-4 an endpoint row moved to another host + placeholder "
+                  "-> 400",
+                  s == 400 and "destination" in str(body)
+                  and _p1_query not in str(body),
+                  f"got {s} {str(body)[:200]}")
+            _moved_mcp = json.dumps([{
+                "name": "lit", "transport": "http",
+                "url": "http://127.0.0.1:12/mcp",
+                "headers": {"Authorization": "<redacted>"}}])
+            s, body = post("/api/settings", {"mycore": {"mcp": _moved_mcp}},
+                           token)
+            check("P1-4 an MCP server url change + placeholder header -> 400",
+                  s == 400 and "server url changed" in str(body)
+                  and _p1_lit not in str(body),
+                  f"got {s} {str(body)[:200]}")
+
+            # --- P2-⑦: the sentinel is detected by VALUE, not by the inner
+            # JSON's spelling — a `\u003c` escaped placeholder is the same
+            # placeholder (the old substring test never saw it and would
+            # have persisted it over the real credential). ---
+            _esc = ('[{"name": "lit", "transport": "http", '
+                    '"url": "http://127.0.0.1:9/mcp", '
+                    '"headers": {"Authorization": '
+                    '"\\u003credacted\\u003e"}}]')
+            s, body = post("/api/settings", {"mycore": {"mcp": _esc}}, token)
+            _stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            _smcp = str((_stored.get("mycore") or {}).get("mcp"))
+            check("P2-7 an escaped placeholder is still the placeholder",
+                  s == 200 and _p1_lit in _smcp
+                  and "<redacted>" not in _smcp
+                  and "u003c" not in _smcp,
+                  f"got {s} {_smcp[:200]}")
+
+            # --- P2-⑦: a backup RESTORE runs the same literal refusal a
+            # console save runs — a literal key in a restored document is
+            # refused and nothing is written. ---
+            _br_before = settings_path.read_bytes() \
+                if settings_path.exists() else b""
+            s, body = post("/api/backup/restore",
+                           {"schema": "aidog.backup.v1",
+                            "schemaVersion": "1",
+                            "payload": {"settings": {"mycore": {
+                                "mcp": _bad}}},
+                            "apply": {"settings": True}}, token)
+            _br_after = settings_path.read_bytes() \
+                if settings_path.exists() else b""
+            _br_set = (body or {}).get("settings") \
+                if isinstance(body, dict) else None
+            check("P2-7 a backup restore with a literal key is refused",
+                  s == 503 and isinstance(_br_set, dict)
+                  and _br_set.get("applied") is False
+                  and "$SLOT" in str(_br_set.get("errors"))
+                  and _p1_lit not in str(_br_set.get("errors"))
+                  and _br_before == _br_after,
+                  f"got {s} {str(body)[:240]}")
+
+            # --- P1-①/P1-④: the one-line upstreams track projects its
+            # endpoint queries too, and the restore is destination-bound
+            # like every other URL (in-process: the grammar is the unit
+            # under test here, not the route). ---
+            _up_line = f"https://line.example/v1?sig={_p1_query}|MODEL_UP_K2"
+            _proj = _srv.project_settings({"mycore": {"upstreams": _up_line}})
+            _up_txt = json.dumps(_proj)
+            check("P1-1 the one-line upstreams track projects its query",
+                  _p1_query not in _up_txt
+                  and _proj.get("upstreams_query_redacted") is True
+                  and "<redacted>" in str(
+                      (_proj.get("mycore") or {}).get("upstreams")),
+                  _up_txt[:200])
+            _up_patch = {"mycore": {
+                "upstreams": (_proj.get("mycore") or {}).get("upstreams")}}
+            _back, _err = _srv._unredact_settings_patch(
+                json.loads(json.dumps(_up_patch)),
+                {"mycore": {"upstreams": _up_line}})
+            check("P1-4 the upstreams placeholder restores on the same "
+                  "destination",
+                  _err is None
+                  and _back["mycore"]["upstreams"] == _up_line,
+                  f"err={_err}")
+            _up_moved = dict(_up_patch["mycore"])
+            _up_moved["upstreams"] = str(_up_moved["upstreams"]).replace(
+                "line.example", "other.example")
+            _back2, _err2 = _srv._unredact_settings_patch(
+                {"mycore": _up_moved},
+                {"mycore": {"upstreams": _up_line}})
+            check("P1-4 a moved upstreams entry refuses the restore",
+                  _err2 is not None and _p1_query not in str(_err2)
+                  and "line.example" not in str(_err2),
+                  f"err={_err2}")
+
+            # --- D-1 (car D): the four remaining URL families project on
+            # every settings read — channels.webhook.url (query AND the
+            # credential-in-path Slack shape), media.image_base_url /
+            # media.tts_base_url, ledger.endpoint, usage.metrics_url —
+            # restore on a write-back that did not move, and refuse a moved
+            # one with the RULE and never the value. ---
+            _d1_token = "D1-SLACK-PATH-TOKEN-SENTINEL"
+            _d1_query = "D1-QUERY-SENTINEL-VALUE"
+            _d1_slack = ("https://hooks.slack.com/services/T1D1/B2D1/"
+                         f"{_d1_token}?sig={_d1_query}")
+            _d1_media = f"https://media.example/v1?sig={_d1_query}"
+            _d1_ledger = f"https://ledger.example/collect?sig={_d1_query}"
+            _d1_usage = f"http://127.0.0.1:3456/metrics?sig={_d1_query}"
+            _d1_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_d1_doc, dict):
+                _d1_doc = {}
+            _d1_doc.setdefault("channels", {}).setdefault("webhook", {})[
+                "url"] = _d1_slack
+            _d1_med = _d1_doc.setdefault("media", {})
+            _d1_med["image_base_url"] = _d1_media
+            _d1_med["tts_base_url"] = _d1_media
+            _d1_doc.setdefault("ledger", {})["endpoint"] = _d1_ledger
+            _d1_doc.setdefault("usage", {})["metrics_url"] = _d1_usage
+            settings_path.write_text(json.dumps(_d1_doc), encoding="utf-8")
+
+            s, body = get("/api/settings")
+            _d1_txt = json.dumps(body) if isinstance(body, dict) else ""
+            _d1_wh = ((body or {}).get("channels") or {}).get("webhook") \
+                if isinstance(body, dict) else None
+            check("D-1 settings GET projects the webhook path + query",
+                  s == 200 and isinstance(body, dict)
+                  and _d1_token not in _d1_txt and _d1_query not in _d1_txt
+                  and "<redacted>" in str((_d1_wh or {}).get("url"))
+                  and body.get("channels_webhook_path_redacted") is True
+                  and body.get("channels_webhook_query_redacted") is True,
+                  f"got {s} {str(_d1_wh)[:160]}")
+            check("D-1 settings GET projects media/ledger/usage queries",
+                  s == 200 and isinstance(body, dict)
+                  and "<redacted>" in str(
+                      ((body or {}).get("media") or {}).get("image_base_url"))
+                  and "<redacted>" in str(
+                      ((body or {}).get("media") or {}).get("tts_base_url"))
+                  and "<redacted>" in str(
+                      ((body or {}).get("ledger") or {}).get("endpoint"))
+                  and "<redacted>" in str(
+                      ((body or {}).get("usage") or {}).get("metrics_url"))
+                  and body.get("media_urls_query_redacted") is True
+                  and body.get("ledger_endpoint_query_redacted") is True
+                  and body.get("usage_metrics_query_redacted") is True,
+                  f"got {s} {_d1_txt[:240]}")
+            # /api/channels is read-only inbound TRUTH: its top-level
+            # webhook.url is THIS console's loopback route, never the stored
+            # outbound destination — no stored secret can ride there.
+            s, ch = get("/api/channels")
+            check("D-1 /api/channels webhook block carries no stored url",
+                  s == 200 and isinstance(ch, dict)
+                  and _d1_token not in json.dumps(ch)
+                  and _d1_query not in json.dumps(ch)
+                  and str((ch.get("webhook") or {}).get("url", "")).startswith(
+                      "http"),
+                  f"got {s} {str(ch)[:200]}")
+            # the usage panel echoes usage.metrics_url as sources.metrics —
+            # projected at the response boundary (the fetch already ran).
+            _d1_pu = _srv.project_usage_urls({"sources": {"metrics": _d1_usage}})
+            check("D-1 usage sources.metrics projects at the boundary",
+                  _d1_query not in json.dumps(_d1_pu)
+                  and "<redacted>" in str(
+                      (_d1_pu.get("sources") or {}).get("metrics")),
+                  str(_d1_pu)[:200])
+            s, d1_usage = get("/api/usage")
+            check("D-1 usage GET never echoes the metrics query",
+                  s == 200 and _d1_query not in json.dumps(d1_usage),
+                  f"got {s} {str(d1_usage)[:160]}")
+
+            # write-back: echo the PROJECTED values straight back — every
+            # stored URL must survive (destination unchanged = keep).
+            s, d1_proj = get("/api/settings")
+            _d1_pw = ((d1_proj or {}).get("channels") or {}).get("webhook") \
+                if isinstance(d1_proj, dict) else None
+            _d1_pm = (d1_proj or {}).get("media") if isinstance(d1_proj, dict) \
+                else None
+            _d1_pl = (d1_proj or {}).get("ledger") if isinstance(d1_proj, dict) \
+                else None
+            _d1_pu2 = (d1_proj or {}).get("usage") if isinstance(d1_proj, dict) \
+                else None
+            s, body = post("/api/settings",
+                           {"channels": {"webhook": {
+                               "url": (_d1_pw or {}).get("url")}},
+                            "media": {
+                                "image_base_url": (_d1_pm or {}).get(
+                                    "image_base_url"),
+                                "tts_base_url": (_d1_pm or {}).get(
+                                    "tts_base_url")},
+                            "ledger": {"endpoint": (
+                                _d1_pl or {}).get("endpoint")},
+                            "usage": {"metrics_url": (
+                                _d1_pu2 or {}).get("metrics_url")}},
+                           token)
+            _d1_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            _d1_swh = ((_d1_stored.get("channels") or {}).get("webhook")
+                       or {}).get("url")
+            check("D-1 placeholder writeback keeps every stored URL",
+                  s == 200 and isinstance(body, dict)
+                  and _d1_token in str(_d1_swh) and _d1_query in str(_d1_swh)
+                  and _d1_query in str(
+                      (_d1_stored.get("media") or {}).get("image_base_url"))
+                  and _d1_query in str(
+                      (_d1_stored.get("media") or {}).get("tts_base_url"))
+                  and _d1_query in str(
+                      (_d1_stored.get("ledger") or {}).get("endpoint"))
+                  and _d1_query in str(
+                      (_d1_stored.get("usage") or {}).get("metrics_url")),
+                  f"got {s} {str(body)[:200]}")
+            _d1_wtxt = json.dumps((body or {}).get("settings") or {})
+            check("D-1 the settings WRITE answer is projected too",
+                  s == 200 and _d1_token not in _d1_wtxt
+                  and _d1_query not in _d1_wtxt,
+                  f"got {s} {_d1_wtxt[:200]}")
+
+            # a MOVED destination must re-enter the value: the reason names
+            # the rule, never a URL, a token or a query.
+            for _d1_patch, _d1_why in (
+                    ({"channels": {"webhook": {"url":
+                        "https://other.example/<redacted>"}}},
+                     "channels.webhook.url"),
+                    ({"media": {"image_base_url":
+                        "https://other.example/v1?<redacted>"}},
+                     "media.image_base_url"),
+                    ({"ledger": {"endpoint":
+                        "https://other.example/collect?<redacted>"}},
+                     "ledger.endpoint"),
+                    ({"usage": {"metrics_url":
+                        "http://localhost:9/metrics?<redacted>"}},
+                     "usage.metrics_url"),
+            ):
+                s, body = post("/api/settings", _d1_patch, token)
+                check(f"D-1 {_d1_why} moved + placeholder -> 400 (rule, "
+                      "no echo)",
+                      s == 400 and "destination" in str(body)
+                      and _d1_token not in str(body)
+                      and _d1_query not in str(body)
+                      and "other.example" not in str(body)
+                      and "localhost" not in str(body),
+                      f"got {s} {str(body)[:200]}")
+            _d1_after = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("D-1 a refused write leaves every stored URL intact",
+                  _d1_token in str(((_d1_after.get("channels") or {}).get(
+                      "webhook") or {}).get("url"))
+                  and _d1_query in str(
+                      (_d1_after.get("usage") or {}).get("metrics_url")),
+                  str(_d1_after.get("usage"))[:160])
+
+            # the OUTBOUND leg never sees the projection: the sender builds
+            # its adapter from the STORED document, so a redacted read can
+            # never break delivery (transport seam captured, no network).
+            from mycore import channels as _d1_ch
+            _d1_seen: dict = {}
+
+            def _d1_cap(url, payload, headers, timeout):
+                _d1_seen["url"] = url
+                return "{}"
+
+            _d1_chans = _d1_ch.load_channels(REPO, _d1_after,
+                                             transport=_d1_cap)
+            _d1_chans["webhook"]._send("", "ping")
+            check("D-1 the webhook send path uses the STORED url",
+                  _d1_seen.get("url") == _d1_slack,
+                  f"seen={_d1_seen}")
+            # the projection itself is a pure function of the stored doc
+            _d1_unit = _srv.project_settings({"channels": {"webhook": {
+                "url": _d1_slack}}, "media": {"image_base_url": _d1_media},
+                "ledger": {"endpoint": _d1_ledger},
+                "usage": {"metrics_url": _d1_usage}})
+            _d1_utxt = json.dumps(_d1_unit)
+            check("D-1 project_settings covers the four families alone",
+                  _d1_token not in _d1_utxt and _d1_query not in _d1_utxt
+                  and _d1_unit.get("channels_webhook_path_redacted") is True
+                  and _d1_unit.get("media_urls_query_redacted") is True
+                  and _d1_unit.get("ledger_endpoint_query_redacted") is True
+                  and _d1_unit.get("usage_metrics_query_redacted") is True,
+                  _d1_utxt[:240])
+            _d1_back, _d1_err = _srv._unredact_settings_patch(
+                json.loads(json.dumps({
+                    "channels": {"webhook": {"url":
+                        "https://hooks.slack.com/<redacted>?"
+                        + "<redacted>"}},
+                    "media": {"image_base_url": "https://media.example/v1?"
+                             + "<redacted>"},
+                    "ledger": {"endpoint": "https://ledger.example/collect?"
+                              + "<redacted>"},
+                    "usage": {"metrics_url": "http://127.0.0.1:3456/metrics?"
+                             + "<redacted>"}})),
+                {"channels": {"webhook": {"url": _d1_slack}},
+                 "media": {"image_base_url": _d1_media,
+                           "tts_base_url": _d1_media},
+                 "ledger": {"endpoint": _d1_ledger},
+                 "usage": {"metrics_url": _d1_usage}})
+            check("D-1 path+query restore resolves both placeholders",
+                  _d1_err is None
+                  and _d1_back["channels"]["webhook"]["url"] == _d1_slack
+                  and _d1_back["media"]["image_base_url"] == _d1_media
+                  and _d1_back["ledger"]["endpoint"] == _d1_ledger
+                  and _d1_back["usage"]["metrics_url"] == _d1_usage,
+                  f"err={_d1_err} {json.dumps(_d1_back)[:220]}")
+
+            # --- E-car (P1-1 / P1-2 / P2-① / P2-② / P2-③): the residual
+            # findings of the astra terminal review. Every leg writes its
+            # own settings bytes and is undone by the `finally` below. ---
+            # P1-1: the webhook PATH is opaque on EVERY host — the old rule
+            # only knew Slack/Discord, so a Feishu-style path credential
+            # rode every tokenless read.
+            _e1_feishu = "https://feishu.example/hook/SECRET-TAIL?sig=FAKE"
+            _e1_new = "https://feishu.example/hook/NEW-TAIL?sig=NEWQ"
+            _e1_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_e1_doc, dict):
+                _e1_doc = {}
+            _e1_doc.setdefault("channels", {}).setdefault("webhook", {})[
+                "url"] = _e1_feishu
+            settings_path.write_text(json.dumps(_e1_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _e1_txt = json.dumps(body) if isinstance(body, dict) else ""
+            _e1_url = (((body or {}).get("channels") or {}).get("webhook")
+                       or {}).get("url") if isinstance(body, dict) else None
+            check("E-P1-1 a Feishu-style path credential never rides a "
+                  "tokenless read",
+                  s == 200 and "SECRET-TAIL" not in _e1_txt
+                  and "FAKE" not in _e1_txt
+                  and _e1_url == "https://feishu.example/<redacted>?<redacted>"
+                  and body.get("channels_webhook_path_redacted") is True
+                  and body.get("channels_webhook_query_redacted") is True,
+                  f"got {s} {str(_e1_url)[:160]}")
+            s, body = post("/api/settings",
+                           {"channels": {"webhook": {"url": _e1_url}}},
+                           token)
+            _e1_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("E-P1-1 a same-origin placeholder writeback keeps the "
+                  "stored url",
+                  s == 200 and str(((_e1_stored.get("channels") or {}).get(
+                      "webhook") or {}).get("url")) == _e1_feishu,
+                  f"got {s} {str(body)[:160]}")
+            s, body = post("/api/settings",
+                           {"channels": {"webhook": {"url":
+                               "https://other.example/<redacted>?<redacted>"}}},
+                           token)
+            check("E-P1-1 a MOVED webhook origin + placeholder -> 400 "
+                  "(rule, no echo)",
+                  s == 400 and "destination" in str(body)
+                  and "SECRET-TAIL" not in str(body)
+                  and "FAKE" not in str(body)
+                  and "other.example" not in str(body),
+                  f"got {s} {str(body)[:200]}")
+            s, body = post("/api/settings",
+                           {"channels": {"webhook": {"url": _e1_new}}}, token)
+            _e1_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("E-P1-1 a full new webhook url (no placeholder) saves "
+                  "normally",
+                  s == 200 and str(((_e1_stored.get("channels") or {}).get(
+                      "webhook") or {}).get("url")) == _e1_new,
+                  f"got {s} {str(body)[:160]}")
+            # the OUTBOUND leg never sees the projection (same rule the D-1
+            # Slack case proved, generalized to ANY host): the sender builds
+            # its adapter from the STORED document.
+            from mycore import channels as _e1_ch
+            _e1_seen: dict = {}
+
+            def _e1_cap(url, payload, headers, timeout):
+                _e1_seen["url"] = url
+                return "{}"
+
+            _e1_chans = _e1_ch.load_channels(
+                REPO, json.loads(settings_path.read_text(encoding="utf-8")),
+                transport=_e1_cap)
+            _e1_chans["webhook"]._send("", "ping")
+            check("E-P1-1 the webhook send path uses the STORED url (any host)",
+                  _e1_seen.get("url") == _e1_new, f"seen={_e1_seen}")
+
+            # P1-2: the MCP entry's OWN url query is projected too (this
+            # entry carries NO custom header, so headers were never the
+            # leak) and the restore runs by service name + ORIGIN.
+            _e2_mcp = json.dumps([{"name": "e2", "transport": "http",
+                                   "url": "https://mcp.example/v1?sig=MCPFAKE"}])
+            _e2_doc = json.loads(settings_path.read_text(encoding="utf-8"))
+            if not isinstance(_e2_doc, dict):
+                _e2_doc = {}
+            _e2_doc.setdefault("mycore", {})["mcp"] = _e2_mcp
+            settings_path.write_text(json.dumps(_e2_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _e2_txt = json.dumps(body) if isinstance(body, dict) else ""
+            _e2_proj = ((body or {}).get("mycore") or {}).get("mcp") \
+                if isinstance(body, dict) else None
+            check("E-P1-2 the MCP entry url query is projected (no custom "
+                  "header)",
+                  s == 200 and "MCPFAKE" not in _e2_txt
+                  and body.get("mcp_urls_query_redacted") is True
+                  and "<redacted>" in str(_e2_proj),
+                  f"got {s} {str(_e2_proj)[:160]}")
+            s, body = post("/api/settings", {"mycore": {"mcp": _e2_proj}},
+                           token)
+            _e2_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("E-P1-2 same-origin placeholder writeback restores the "
+                  "stored query",
+                  s == 200 and "sig=MCPFAKE" in str(
+                      (_e2_stored.get("mycore") or {}).get("mcp")),
+                  f"got {s} {str(body)[:160]}")
+            s, body = post("/api/settings", {"mycore": {"mcp": json.dumps([
+                {"name": "e2", "transport": "http",
+                 "url": "https://evil.example/v1?<redacted>"}])}}, token)
+            check("E-P1-2 a MOVED mcp origin + placeholder -> 400 "
+                  "(rule, no echo)",
+                  s == 400 and "destination" in str(body)
+                  and "evil.example" not in str(body)
+                  and "MCPFAKE" not in str(body),
+                  f"got {s} {str(body)[:200]}")
+
+            # P2-①: BOTH ends carry a malformed port — neither destination
+            # resolves, and `None == None` must not read as "unchanged".
+            _e3_doc = json.loads(settings_path.read_text(encoding="utf-8"))
+            if not isinstance(_e3_doc, dict):
+                _e3_doc = {}
+            _e3_doc.setdefault("mycore", {})[
+                "base_url"] = "http://bad.example:99999/v1?sig=BADSLOT"
+            settings_path.write_text(json.dumps(_e3_doc), encoding="utf-8")
+            s, body = post("/api/settings",
+                           {"mycore": {"base_url":
+                                       "http://bad.example:99999/v1?<redacted>"}},
+                           token)
+            check("E-P2-1 two unresolvable destinations never read as equal",
+                  s == 400 and "destination" in str(body)
+                  and "bad.example" not in str(body)
+                  and "BADSLOT" not in str(body),
+                  f"got {s} {str(body)[:200]}")
+
+            # P2-②: the restore key is origin + PATH — two rows on one host
+            # with different tails keep their OWN signature, and two stored
+            # rows that cannot be told apart are an honest refusal.
+            _e4_rows = [{"url": "https://a.example/p2?<redacted>", "model": "m2"},
+                        {"url": "https://a.example/p1?<redacted>", "model": "m1"}]
+            _e4_out, _e4_err = _srv._unredact_endpoints(
+                json.loads(json.dumps(_e4_rows)),
+                {"endpoints": [{"url": "https://a.example/p1?sig=Q1",
+                                "model": "m1"},
+                               {"url": "https://a.example/p2?sig=Q2",
+                                "model": "m2"}]})
+            check("E-P2-2 two rows on one host restore to their OWN "
+                  "signature",
+                  _e4_err is None
+                  and _e4_out[0]["url"] == "https://a.example/p2?sig=Q2"
+                  and _e4_out[1]["url"] == "https://a.example/p1?sig=Q1",
+                  f"err={_e4_err} {json.dumps(_e4_out)}")
+            _e4_amb, _e4_aerr = _srv._unredact_endpoints(
+                [{"url": "https://a.example/p1?<redacted>", "model": "m1"}],
+                {"endpoints": [{"url": "https://a.example/p1?sig=1",
+                                "model": "m1"},
+                               {"url": "https://a.example/p1?sig=2",
+                                "model": "m2"}]})
+            check("E-P2-2 two stored rows with the same origin+path -> 400 "
+                  "(ambiguous)",
+                  _e4_amb[0]["url"] == "https://a.example/p1?<redacted>"
+                  and _e4_aerr is not None and "destination" in _e4_aerr
+                  and "a.example" not in _e4_aerr
+                  and "sig=" not in _e4_aerr,
+                  f"err={_e4_aerr}")
+
+            # P2-③: a sentinel in a position the projection never uses is
+            # refused (raw AND percent-encoded), and a legal restore leaves
+            # no marker behind — nothing is ever persisted with one.
+            _e5_back, _e5_err = _srv._unredact_settings_patch(
+                {"mycore": {"base_url": "http://h.example/v1?abc%3Credacted%3E"}},
+                {"mycore": {"base_url": "http://h.example/v1?sig=REAL"}})
+            check("E-P2-3 an encoded non-canonical placeholder is refused",
+                  _e5_err is not None and "whole query string" in _e5_err
+                  and "h.example" not in _e5_err
+                  and "REAL" not in _e5_err, f"err={_e5_err}")
+            _e5_back, _e5_err = _srv._unredact_settings_patch(
+                {"channels": {"webhook": {"url":
+                    "https://h.example/a/<redacted>/b?sig=1"}}},
+                {"channels": {"webhook": {"url": "https://h.example/a/REAL?sig=2"}}})
+            check("E-P2-3 a placeholder in the middle of the path is refused",
+                  _e5_err is not None and "whole path" in _e5_err
+                  and "h.example" not in _e5_err, f"err={_e5_err}")
+            _e5_back, _e5_err = _srv._unredact_settings_patch(
+                {"mycore": {"base_url": "http://h.example/v1?<redacted>"}},
+                {"mycore": {"base_url": "http://h.example/v1?sig=REAL"}})
+            check("E-P2-3 a whole-query placeholder restores and leaves NO "
+                  "marker",
+                  _e5_err is None
+                  and _e5_back["mycore"]["base_url"]
+                  == "http://h.example/v1?sig=REAL"
+                  and "<redacted>" not in json.dumps(_e5_back),
+                  f"err={_e5_err} {json.dumps(_e5_back)[:160]}")
+
+            # --- F-car (P1-1 / P1-2 / P1-3 / P2-1 / P2-2): the astra
+            # E-verify residuals. Every leg writes its own settings bytes
+            # and is undone by the `finally` below. ---
+
+            # F-P1-1 (WRITE): an MCP http URL the standard parser refuses
+            # (an unclosed IPv6 literal) is refused at the single settings
+            # grammar — rule text, never the URL or its query.
+            s, body = post("/api/settings", {"mycore": {"mcp": json.dumps([
+                {"name": "f1", "transport": "http",
+                 "url": "http://[::1/foo?sig=FAKE"}])}}, token)
+            check("F-P1-1 an unparseable MCP url -> 400 (rule, no echo)",
+                  s == 400 and "parseable" in str(body)
+                  and "FAKE" not in str(body) and "[::1" not in str(body),
+                  f"got {s} {str(body)[:200]}")
+
+            # F-P1-1 (READ): the SAME bad value injected straight into the
+            # stored document. Two independent proofs: the tokenless read
+            # carries no query, and the pure projection function itself
+            # answers the placeholder instead of the raw text (the old
+            # `except ValueError: return url, False` WAS the echo).
+            _f1_mcp = ('[{"name": "f1", "transport": "http", '
+                       '"url": "http://[::1/foo?sig=FAKE"}]')
+            _f1_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_f1_doc, dict):
+                _f1_doc = {}
+            _f1_doc.setdefault("mycore", {})["mcp"] = _f1_mcp
+            settings_path.write_text(json.dumps(_f1_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _f1_txt = json.dumps(body) if isinstance(body, dict) else ""
+            _f1_proj, _f1_h, _f1_u, _f1_e = _srv._redact_mcp_config(_f1_mcp)
+            check("F-P1-1 an injected unparseable url never rides a read",
+                  s == 200 and "sig=FAKE" not in _f1_txt
+                  and "sig=FAKE" not in _f1_proj
+                  and _f1_u is True and _f1_e is False
+                  and "<redacted>" in _f1_proj,
+                  f"got {s} proj={_f1_proj[:160]}")
+            check("F-P1-1 the url projection never returns unparseable raw",
+                  _srv._redact_url_query("http://[::1/foo?sig=FAKE")
+                  == ("<redacted>", True),
+                  str(_srv._redact_url_query("http://[::1/foo?sig=FAKE")))
+            _f1_doc = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(_f1_doc, dict):
+                (_f1_doc.get("mycore") or {}).pop("mcp", None)
+                settings_path.write_text(json.dumps(_f1_doc),
+                                         encoding="utf-8")
+
+            # F-P1-2 (WRITE): a REPEATED `url` member in the inner JSON is
+            # refused by the single settings grammar — the console save and
+            # the backup restore run the same validator, so both are caught.
+            _f2_raw = ('[{"name": "f2", "transport": "http", '
+                       '"url": "https://mcp.example/v1?sig=FAKE", '
+                       '"url": "https://mcp.example/v2"}]')
+            s, body = post("/api/settings", {"mycore": {"mcp": _f2_raw}},
+                           token)
+            check("F-P1-2 a duplicate url member -> 400 (rule, no echo)",
+                  s == 400 and "duplicate" in str(body)
+                  and "FAKE" not in str(body),
+                  f"got {s} {str(body)[:200]}")
+            s, body = post("/api/backup/restore",
+                           {"schema": "aidog.backup.v1",
+                            "schemaVersion": "1",
+                            "payload": {"settings": {"mycore": {
+                                "mcp": _f2_raw}}},
+                            "apply": {"settings": True}}, token)
+            _f2_set = (body or {}).get("settings") \
+                if isinstance(body, dict) else None
+            check("F-P1-2 a backup restore with a duplicate member is "
+                  "refused",
+                  s == 503 and isinstance(_f2_set, dict)
+                  and _f2_set.get("applied") is False
+                  and "duplicate" in str(_f2_set.get("errors"))
+                  and "FAKE" not in str(_f2_set.get("errors")),
+                  f"got {s} {str(body)[:220]}")
+
+            # F-P1-2 (READ): the SAME document injected into storage — the
+            # first member's signature must never come back, and the
+            # projection must hand over its OWN re-serialization of the
+            # checked object instead of the raw text (the old "nothing
+            # changed -> return raw" shortcut was exactly the leak).
+            _f2_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_f2_doc, dict):
+                _f2_doc = {}
+            _f2_doc.setdefault("mycore", {})["mcp"] = _f2_raw
+            settings_path.write_text(json.dumps(_f2_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _f2_txt = json.dumps(body) if isinstance(body, dict) else ""
+            _f2_p, _f2_h, _f2_u, _f2_e = _srv._redact_mcp_config(_f2_raw)
+            check("F-P1-2 an injected duplicate member never rides a read",
+                  s == 200 and "FAKE" not in _f2_txt
+                  and "FAKE" not in _f2_p and _f2_p != _f2_raw
+                  and _f2_e is False
+                  and json.loads(_f2_p)[0].get("url")
+                  == "https://mcp.example/v2",
+                  f"got {s} proj={_f2_p[:200]}")
+            _f2_doc = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(_f2_doc, dict):
+                (_f2_doc.get("mycore") or {}).pop("mcp", None)
+                settings_path.write_text(json.dumps(_f2_doc),
+                                         encoding="utf-8")
+
+            # F-residual (hand-edited store only — the writer refuses both
+            # shapes): wholesale-unparseable and parsed non-list documents
+            # are projected as a WHOLE field now, never echoed: they may
+            # contain anything, including a credential.
+            for _fx_tag, _fx_raw in (
+                    ("unparseable",
+                     '[{"name": "legacy", "headers": {"Authorization": '
+                     '"Bearer FAKE-LEGACY"}, oops'),
+                    ("non-list",
+                     '{"token": "FAKE-OBJECT"}')):
+                _fx_doc = json.loads(
+                    settings_path.read_text(encoding="utf-8")) \
+                    if settings_path.exists() else {}
+                if not isinstance(_fx_doc, dict):
+                    _fx_doc = {}
+                _fx_doc.setdefault("mycore", {})["mcp"] = _fx_raw
+                settings_path.write_text(json.dumps(_fx_doc),
+                                         encoding="utf-8")
+                s, body = get("/api/settings")
+                _fx_txt = json.dumps(body) if isinstance(body, dict) else ""
+                _fx_val = (((body or {}).get("mycore") or {}).get("mcp")) \
+                    if isinstance(body, dict) else None
+                # Wall 1: load_settings() validates and DROPS this shape
+                # (field absent today). Wall 2: _redact_mcp_config projects
+                # the whole field if a raw doc ever reaches it. Either way
+                # the credential text never rides a tokenless read.
+                check(f"F-residual a {_fx_tag} MCP document is projected "
+                      f"as a whole, never echoed",
+                      s == 200 and "FAKE" not in _fx_txt
+                      and _fx_val in (None, _srv.REDACTED),
+                      f"got {s} val={_fx_val!r}")
+            _fx_doc = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(_fx_doc, dict):
+                (_fx_doc.get("mycore") or {}).pop("mcp", None)
+                settings_path.write_text(json.dumps(_fx_doc),
+                                         encoding="utf-8")
+
+            # F-P1-3: the webhook FRAGMENT was the one part of the URL the
+            # projection still shipped in the clear (`#` after a hidden
+            # path, `sig=...` after a hidden query).
+            _f3_url = "https://frag.example/hook/SECRET#PRIVATE"
+            _f3_new = "https://frag.example/hook/NEW#FRESH"
+            _f3_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_f3_doc, dict):
+                _f3_doc = {}
+            _f3_doc.setdefault("channels", {}).setdefault("webhook", {})[
+                "url"] = _f3_url
+            settings_path.write_text(json.dumps(_f3_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _f3_txt = json.dumps(body) if isinstance(body, dict) else ""
+            _f3_pj = (((body or {}).get("channels") or {}).get("webhook")
+                      or {}).get("url") if isinstance(body, dict) else None
+            check("F-P1-3 a webhook fragment never rides a read",
+                  s == 200 and "SECRET" not in _f3_txt
+                  and "PRIVATE" not in _f3_txt
+                  and _f3_pj == "https://frag.example/<redacted>"
+                  and body.get("channels_webhook_path_redacted") is True,
+                  f"got {s} {_f3_pj!r}")
+            s, body = post("/api/settings",
+                           {"channels": {"webhook": {"url": _f3_pj}}},
+                           token)
+            _f3_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("F-P1-3 a same-origin writeback restores path AND fragment",
+                  s == 200 and str((((_f3_stored.get("channels") or {}).get(
+                      "webhook") or {}).get("url"))) == _f3_url,
+                  f"got {s} {str(body)[:160]}")
+            s, body = post("/api/settings",
+                           {"channels": {"webhook": {"url": _f3_new}}},
+                           token)
+            _f3_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("F-P1-3 a full new webhook url (fragment included) saves",
+                  s == 200 and str((((_f3_stored.get("channels") or {}).get(
+                      "webhook") or {}).get("url"))) == _f3_new,
+                  f"got {s} {str(body)[:160]}")
+            # the OUTBOUND leg reads the STORED document, so the sender
+            # still carries the fragment a projection dropped.
+            _f3_seen: dict = {}
+
+            def _f3_cap(url, payload, headers, timeout):
+                _f3_seen["url"] = url
+                return "{}"
+
+            _f3_chans = _e1_ch.load_channels(
+                REPO, json.loads(settings_path.read_text(encoding="utf-8")),
+                transport=_f3_cap)
+            _f3_chans["webhook"]._send("", "ping")
+            check("F-P1-3 the webhook send path uses the STORED fragment",
+                  _f3_seen.get("url") == _f3_new, f"seen={_f3_seen}")
+
+            # F-P2-1: the terminal sweep must see the PARSED MCP object —
+            # a `\u003c` escaped placeholder in a field the restore does
+            # not support (stdio `cwd`) would otherwise be persisted and
+            # handed to the runtime as a directory name.
+            _f4_cwd = ('[{"name": "f4", "transport": "stdio", '
+                       '"command": "python3 x.py", '
+                       '"cwd": "\\u003credacted\\u003e"}]')
+            s, body = post("/api/settings", {"mycore": {"mcp": _f4_cwd}},
+                           token)
+            check("F-P2-1 an escaped placeholder in a stdio cwd -> 400",
+                  s == 400 and "cwd" in str(body)
+                  and "<redacted>" not in str(body)
+                  and "u003c" not in str(body),
+                  f"got {s} {str(body)[:240]}")
+            _f4_ok = json.dumps([{"name": "f4", "transport": "stdio",
+                                  "command": "python3 x.py",
+                                  "cwd": "/srv/mcp"}])
+            s, body = post("/api/settings", {"mycore": {"mcp": _f4_ok}},
+                           token)
+            _f4_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("F-P2-1 a normal stdio entry still saves",
+                  s == 200 and "/srv/mcp" in str(
+                      (_f4_stored.get("mycore") or {}).get("mcp")),
+                  f"got {s} {str(body)[:160]}")
+
+            # F-P2-2: the placeholder SHAPE is a per-field whitelist — only
+            # channels.webhook.url ever accepts a path marker, and only as
+            # the WHOLE path; every other URL family accepts the WHOLE query
+            # and nothing else.
+            s, body = post("/api/settings", {"media": {"image_base_url":
+                           "https://m.example/v1/<redacted>"}}, token)
+            check("F-P2-2 a path-shaped placeholder in media -> 400",
+                  s == 400 and "whole query string" in str(body)
+                  and "m.example" not in str(body),
+                  f"got {s} {str(body)[:200]}")
+            _f5_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_f5_doc, dict):
+                _f5_doc = {}
+            _f5_doc.setdefault("channels", {}).setdefault("webhook", {})[
+                "url"] = "https://w.example/hook/KEEP"
+            settings_path.write_text(json.dumps(_f5_doc), encoding="utf-8")
+            s, body = post("/api/settings", {"channels": {"webhook": {"url":
+                           "https://w.example/pre/<redacted>"}}}, token)
+            check("F-P2-2 a partial path placeholder in webhook -> 400",
+                  s == 400 and "whole path" in str(body)
+                  and "w.example" not in str(body),
+                  f"got {s} {str(body)[:200]}")
+            s, body = post("/api/settings", {"channels": {"webhook": {"url":
+                           "https://w.example/<redacted>"}}}, token)
+            _f5_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("F-P2-2 a whole-path webhook placeholder restores",
+                  s == 200 and str((((_f5_stored.get("channels") or {}).get(
+                      "webhook") or {}).get("url")))
+                  == "https://w.example/hook/KEEP",
+                  f"got {s} {str(body)[:160]}")
+
+            # --- G-car P1-①: a stdio MCP `env` block. The read face hides
+            # EVERY value that is not a `$SLOT` NAME (blanket — no shape
+            # guessing) and reports it under its OWN marker; the write face
+            # still ACCEPTS a literal env value (the documented asymmetry)
+            # and restores a projected one from storage by service name +
+            # url, so a save can never clobber the stored value. ---
+            _g_env_canary = "AUDIT-CANARY-STDIO"
+            _g_env_slot = "$G_ENV_SLOT"
+            _g_mcp_env = json.dumps([{
+                "name": "g1", "transport": "stdio",
+                "command": "python3 g1.py",
+                "url": "https://g1.example/mcp",
+                "env": {"API_KEY": _g_env_canary,
+                        "REGION": _g_env_slot,
+                        "MODE": "gzip"}}])
+            _g_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_g_doc, dict):
+                _g_doc = {}
+            _g_doc.setdefault("mycore", {})["mcp"] = _g_mcp_env
+            settings_path.write_text(json.dumps(_g_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _g_txt = json.dumps(body) if isinstance(body, dict) else ""
+            _g_proj = ((body or {}).get("mycore") or {}).get("mcp") \
+                if isinstance(body, dict) else None
+            _g_rows = json.loads(_g_proj) if isinstance(_g_proj, str) \
+                else []
+            _g_env = (_g_rows[0].get("env") if _g_rows else {}) or {}
+            check("G-P1-1 a stdio env literal never rides a tokenless read",
+                  s == 200 and isinstance(body, dict)
+                  and _g_env_canary not in _g_txt
+                  and body.get("mcp_env_redacted") is True
+                  and body.get("mcp_headers_redacted") is None
+                  and _g_env.get("API_KEY") == "<redacted>"
+                  and _g_env.get("MODE") == "<redacted>"
+                  and _g_env.get("REGION") == _g_env_slot,
+                  f"got {s} {str(_g_env)[:200]}")
+            # writeback of the projected document: the stored literal
+            # survives (placeholder = keep), and the WRITE answer is
+            # projected too, so the canary never rides a write response.
+            s, body = post("/api/settings", {"mycore": {"mcp": _g_proj}},
+                           token)
+            _g_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            _g_smcp = str((_g_stored.get("mycore") or {}).get("mcp"))
+            check("G-P1-1 an env placeholder writeback keeps the stored value",
+                  s == 200 and _g_env_canary in _g_smcp
+                  and _g_env_slot in _g_smcp
+                  and _g_env_canary not in json.dumps(body),
+                  f"got {s} {str(body)[:200]}")
+            # the identity rule: the same service name + a MOVED url must
+            # not receive the stored env value (rule text, never a value).
+            _g_moved = json.loads(_g_proj)
+            _g_moved[0]["url"] = "https://g2.example/mcp"
+            s, body = post("/api/settings",
+                           {"mycore": {"mcp": json.dumps(_g_moved)}}, token)
+            _g_after = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("G-P1-1 an env placeholder on a moved server -> 400",
+                  s == 400 and "server url changed" in str(body)
+                  and _g_env_canary not in str(body)
+                  and _g_env_canary in str(
+                      (_g_after.get("mycore") or {}).get("mcp")),
+                  f"got {s} {str(body)[:200]}")
+            # THE ASYMMETRY: a NEW literal env value is accepted on write
+            # (env carries non-secret configuration too) — and still never
+            # echoed on the next read.
+            _g_new_lit = "NEW-LITERAL-ENV-VALUE"
+            s, body = post("/api/settings", {"mycore": {"mcp": json.dumps([
+                {"name": "g1", "transport": "stdio",
+                 "command": "python3 g1.py",
+                 "url": "https://g1.example/mcp",
+                 "env": {"API_KEY": _g_new_lit}}])}}, token)
+            _g_ok = s == 200
+            s, body = get("/api/settings")
+            check("G-P1-1 a literal env write is accepted but never echoed",
+                  _g_ok and s == 200
+                  and _g_new_lit not in json.dumps(body)
+                  and body.get("mcp_env_redacted") is True,
+                  f"got {_g_ok}/{s} {str(body)[:200]}")
+            # a `$SLOT`-only env block: nothing to hide, so no marker.
+            s, body = post("/api/settings", {"mycore": {"mcp": json.dumps([
+                {"name": "g1", "transport": "stdio",
+                 "command": "python3 g1.py",
+                 "env": {"REGION": _g_env_slot}}])}}, token)
+            s, body = get("/api/settings")
+            check("G-P1-1 a $SLOT-only env block stays visible, no marker",
+                  s == 200 and _g_env_slot in json.dumps(body)
+                  and body.get("mcp_env_redacted") is None,
+                  f"got {s} {str(body)[:200]}")
+
+            # --- G-car P1-②: a custom header value CONTAINING whitespace is
+            # a credential — the old "whitespace -> not a secret" escape let
+            # `Bearer <token>` through on both faces. ---
+            _g_hdr_canary = "AUDIT-CANARY-HTTP"
+            _g_hdr_val = f"Bearer {_g_hdr_canary}"
+            _g_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_g_doc, dict):
+                _g_doc = {}
+            _g_doc.setdefault("mycore", {})["mcp"] = json.dumps([{
+                "name": "g2", "transport": "http",
+                "url": "http://127.0.0.1:9/mcp",
+                "headers": {"X-Service-Authorization": _g_hdr_val}}])
+            settings_path.write_text(json.dumps(_g_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _g_htxt = json.dumps(body) if isinstance(body, dict) else ""
+            _g_hproj = ((body or {}).get("mycore") or {}).get("mcp") \
+                if isinstance(body, dict) else None
+            check("G-P1-2 a spaced Bearer header never rides a tokenless read",
+                  s == 200 and _g_hdr_canary not in _g_htxt
+                  and body.get("mcp_headers_redacted") is True
+                  and "<redacted>" in str(_g_hproj),
+                  f"got {s} {str(_g_hproj)[:200]}")
+            # the SAME predicate refuses a NEW write — rule text, no echo.
+            s, body = post("/api/settings", {"mycore": {"mcp": json.dumps([
+                {"name": "g3", "transport": "http",
+                 "url": "http://127.0.0.1:9/mcp",
+                 "headers": {"X-Service-Authorization": _g_hdr_val}}])}},
+                token)
+            check("G-P1-2 a NEW spaced Bearer header -> 400 (rule, no echo)",
+                  s == 400 and "$SLOT" in str(body)
+                  and _g_hdr_canary not in str(body),
+                  f"got {s} {str(body)[:200]}")
+            # a media-type value and a SHORT protocol token are not
+            # credentials — writable and readable as before; a `$SLOT`
+            # reference is a NAME — writable and readable as before.
+            s, body = post("/api/settings", {"mycore": {"mcp": json.dumps([
+                {"name": "g4", "transport": "http",
+                 "url": "http://127.0.0.1:9/mcp",
+                 "headers": {"X-Content-Type": "application/json",
+                             "X-Encoding": "gzip",
+                             "X-Token": "$G_HDR_SLOT"}}])}}, token)
+            _g4_ok = s == 200
+            s, body = get("/api/settings")
+            _g4_proj = ((body or {}).get("mycore") or {}).get("mcp") \
+                if isinstance(body, dict) else None
+            _g4_rows = json.loads(_g4_proj) if isinstance(_g4_proj, str) \
+                else []
+            _g4_h = (_g4_rows[0].get("headers") if _g4_rows else {}) or {}
+            check("G-P1-2 media-type + short + $SLOT headers stay editable",
+                  _g4_ok and s == 200
+                  and _g4_h.get("X-Content-Type") == "application/json"
+                  and _g4_h.get("X-Encoding") == "gzip"
+                  and _g4_h.get("X-Token") == "$G_HDR_SLOT"
+                  and body.get("mcp_headers_redacted") is None,
+                  f"got {_g4_ok}/{s} {str(_g4_h)[:200]}")
+
+            # ship-gate-2: the parameter tail must be PARAMETER-shaped —
+            # `type/v1; Bearer <token>` is a credential wearing a
+            # media-type prefix, not a media type.
+            _g5_val = "vendor/v1; Bearer AUDIT-CANARY-PARAM"
+            _g5_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_g5_doc, dict):
+                _g5_doc = {}
+            _g5_doc.setdefault("mycore", {})["mcp"] = json.dumps([
+                {"name": "g5", "transport": "http",
+                 "url": "http://127.0.0.1:9/mcp",
+                 "headers": {"X-Service-Authorization": _g5_val}}])
+            settings_path.write_text(json.dumps(_g5_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _g5_txt = json.dumps(body) if isinstance(body, dict) else ""
+            check("G2 a credential behind a media-type prefix never rides "
+                  "a tokenless read",
+                  s == 200 and "AUDIT-CANARY-PARAM" not in _g5_txt
+                  and body.get("mcp_headers_redacted") is True,
+                  f"got {s}")
+            s, body = post("/api/settings", {"mycore": {"mcp": json.dumps([
+                {"name": "g5b", "transport": "http",
+                 "url": "http://127.0.0.1:9/mcp",
+                 "headers": {"X-Service-Authorization": _g5_val}}])}},
+                token)
+            check("G2 a NEW credential behind a media-type prefix -> 400 "
+                  "(rule, no echo)",
+                  s == 400 and "AUDIT-CANARY-PARAM" not in str(body),
+                  f"got {s} {str(body)[:160]}")
+            # a REAL parameter suffix stays exempt (charset=value)
+            s, body = post("/api/settings", {"mycore": {"mcp": json.dumps([
+                {"name": "g6", "transport": "http",
+                 "url": "http://127.0.0.1:9/mcp",
+                 "headers": {"X-Content-Type":
+                             "application/json; charset=utf-8"}}])}},
+                token)
+            _g6_ok = s == 200
+            s, body = get("/api/settings")
+            _g6_proj = ((body or {}).get("mycore") or {}).get("mcp") \
+                if isinstance(body, dict) else None
+            _g6_rows = json.loads(_g6_proj) if isinstance(_g6_proj, str) \
+                else []
+            _g6_h = (_g6_rows[0].get("headers") if _g6_rows else {}) or {}
+            check("G2 a real media-type parameter suffix stays editable",
+                  _g6_ok and s == 200
+                  and _g6_h.get("X-Content-Type")
+                  == "application/json; charset=utf-8"
+                  and body.get("mcp_headers_redacted") is None,
+                  f"got {_g6_ok}/{s} {str(_g6_h)[:160]}")
+            _g5_doc = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(_g5_doc, dict):
+                (_g5_doc.get("mycore") or {}).pop("mcp", None)
+                settings_path.write_text(json.dumps(_g5_doc),
+                                         encoding="utf-8")
+        finally:
+            if _p1_orig:
+                settings_path.write_bytes(_p1_orig)
+            elif settings_path.exists():
+                settings_path.unlink()
+
+    # --- P1-5 / P1-⑥: a directory read must not run the MCP attach (the
+    # live registry build). The contract after audit P1-⑥: a COLD anonymous
+    # read answers `unavailable` and builds NOTHING (no double build from
+    # two anonymous readers, no negative-cache gap), only a Bearer-carrying
+    # read builds/refreshes, a failed build caches nothing so the next
+    # Bearer can retry, and an expired snapshot is served honestly as
+    # `stale` instead of rebuilding. The attach is counted through an
+    # injected spy — no network, no child. ---
+    _p5_cache = _srv._reg_cache["snapshot"]
+    _p5_builds = {"n": 0}
+    _p5_orig_build = _srv.build_registry
+
+    def _p5_counting_build(*_a, **_k):
+        _p5_builds["n"] += 1
+        return _p5_orig_build(*_a, **_k)
+
+    def _p5_failing_build(*_a, **_k):
+        _p5_builds["n"] += 1
+        return None
+
+    def _p5_http_get(path, bearer=None):
+        """One in-process GET through the REAL Handler.do_GET, so the build
+        counter below counts exactly what the ROUTE did (the fixture console
+        is a separate process — a socket GET could not prove it)."""
+        h = _srv.Handler.__new__(_srv.Handler)
+        h.headers = ({"Authorization": f"Bearer {bearer}"}
+                     if bearer else {})
+        h.rfile = _io.BytesIO(b"")
+        h.path = path
+        box: dict = {}
+        h._json = lambda obj, code=200: box.setdefault("res", (code, obj))
+        h.do_GET()
+        return box.get("res")
+
+    try:
+        _srv._reg_cache["snapshot"] = None
+        _srv.build_registry = _p5_counting_build
+        # an ANONYMOUS GET of a cold snapshot: honest `unavailable`,
+        # and the build count stays at zero.
+        s, caps_cold = _p5_http_get("/api/capabilities")
+        n_cold = _p5_builds["n"]
+        check("P1-⑥ a cold anonymous GET answers `unavailable`, zero builds",
+              s == 200 and isinstance(caps_cold, dict)
+              and caps_cold.get("tools_state") == "unavailable"
+              and caps_cold.get("tools") == [] and n_cold == 0,
+              f"got {s} state={caps_cold.get('tools_state')} n={n_cold}")
+        caps1 = _srv.collect_capabilities(refresh=False)
+        n1 = _p5_builds["n"]
+        caps2 = _srv.collect_capabilities(refresh=False)
+        n2 = _p5_builds["n"]
+        check("P1-5/P1-⑥ an anonymous directory read builds NOTHING",
+              n1 == 0 and n2 == 0
+              and caps1.get("tools_state") == "unavailable"
+              and caps2.get("tools_state") == "unavailable"
+              and caps1.get("tools") == [] and caps2.get("tools") == [],
+              f"n1={n1} n2={n2} state={caps1.get('tools_state')}")
+        # concurrent anonymous readers must not stack builds either (the
+        # cache reference is locked, the build is never reached).
+        import threading as _p5_th
+        _p5_barrier = _p5_th.Barrier(6)
+        _p5_states: list = []
+
+        def _p5_anon():
+            _p5_barrier.wait(timeout=10)
+            _p5_states.append(_srv.registry_snapshot(refresh=False)[2])
+
+        _p5_threads = [_p5_th.Thread(target=_p5_anon) for _ in range(6)]
+        for _t in _p5_threads:
+            _t.start()
+        for _t in _p5_threads:
+            _t.join(timeout=30)
+        check("P1-⑥ concurrent anonymous reads still build NOTHING",
+              _p5_builds["n"] == 0 and len(_p5_states) == 6
+              and all(st == "unavailable" for st in _p5_states),
+              f"n={_p5_builds['n']} states={_p5_states}")
+        # a valid Bearer is the ONLY builder: one GET, one build, `live`.
+        if token:
+            s, caps3 = _p5_http_get("/api/capabilities", bearer=token)
+        else:
+            s, caps3 = 200, _srv.collect_capabilities(refresh=True)
+        check("P1-5 a Bearer-carrying read builds the live registry once",
+              _p5_builds["n"] == 1 and s == 200
+              and caps3.get("tools_state") == "live"
+              and isinstance(caps3.get("tools"), list)
+              and bool(caps3.get("tools")),
+              f"n={_p5_builds['n']} s={s} state={caps3.get('tools_state')}")
+        _srv._reg_cache["snapshot"]["ts"] = time.time() - (_srv._REG_TTL + 5)
+        caps4 = _srv.collect_capabilities(refresh=False)
+        check("P1-5 an expired snapshot is served as `stale`, never rebuilt",
+              _p5_builds["n"] == 1 and caps4.get("tools_state") == "stale"
+              and caps4.get("tools") == caps3.get("tools"),
+              f"n={_p5_builds['n']} state={caps4.get('tools_state')}")
+        # a FAILED build caches nothing: the snapshot stays empty, the
+        # answer stays honest, and the next Bearer may retry.
+        _srv._reg_cache["snapshot"] = None
+        _srv.build_registry = _p5_failing_build
+        caps_f1 = _srv.collect_capabilities(refresh=True)
+        n_f1 = _p5_builds["n"]
+        caps_f2 = _srv.collect_capabilities(refresh=True)
+        n_f2 = _p5_builds["n"]
+        check("P1-⑥ a failed build caches no snapshot and a Bearer retries",
+              caps_f1.get("tools_state") == "unavailable"
+              and caps_f2.get("tools_state") == "unavailable"
+              and _srv._reg_cache["snapshot"] is None
+              and n_f1 == 2 and n_f2 == 3,
+              f"s1={caps_f1.get('tools_state')} s2={caps_f2.get('tools_state')} "
+              f"snap={_srv._reg_cache['snapshot']} n=({n_f1},{n_f2})")
+        # warm it back for the two read-only legs below.
+        _srv.build_registry = _p5_counting_build
+        _srv.collect_capabilities(refresh=True)
+        with _p3patch.object(_srv, "read_env_slot", return_value=""):
+            n_before = _p5_builds["n"]
+            _srv._availability_sources(refresh=False)
+            _srv._with_availability([{"name": "x",
+                                      "requires": ["read_file"]}],
+                                    refresh=False)
+        check("P1-5 the skills availability projection rides the same cache",
+              _p5_builds["n"] == n_before,
+              f"n={_p5_builds['n']} before={n_before}")
+        s, caps_http = get("/api/capabilities")
+        check("P1-5 capabilities carries an honest tools_state",
+              s == 200 and isinstance(caps_http, dict)
+              and caps_http.get("tools_state") in ("live", "stale", "unavailable")
+              and isinstance(caps_http.get("tools"), list),
+              f"got {s} {caps_http.get('tools_state')}")
+        # --- E-car P2-④ / F-car P2-3: two Bearer refreshes at once build
+        # ONCE. The build is serialized AND the winner PUBLISHES its
+        # snapshot before releasing the build lock, so the waiter can never
+        # re-read an empty cache in the unlock→publish gap. The race is made
+        # deterministic with EVENTS, not sleeps: thread A parks inside the
+        # builder, the test proves thread B is QUEUED on the build lock,
+        # then A is released — with the publish inside the lock B's re-read
+        # always sees the fresh snapshot and the builder stays at 1. ---
+        import threading as _e6_th
+        _srv._reg_cache["snapshot"] = None
+        _e6_calls = {"n": 0}
+        _e6_orig_build = _srv.build_registry
+        _e6_entered = _e6_th.Event()
+        _e6_release = _e6_th.Event()
+
+        def _e6_gated_build(*_a, **_k):
+            """Counts every build and parks until the test releases it —
+            no `sleep`, the release is an explicit event."""
+            _e6_calls["n"] += 1
+            _e6_entered.set()
+            _e6_release.wait(timeout=15)
+            return _e6_orig_build(*_a, **_k)
+
+        class _TrackedLock:
+            """`threading.Lock` stand-in that reports how many threads are
+            QUEUED on it, so the test can prove thread B is waiting before
+            it releases thread A (event sync instead of a sleep)."""
+
+            def __init__(self):
+                self._l = _e6_th.Lock()
+                self._cond = _e6_th.Condition()
+                self.waiting = 0
+
+            def acquire(self, *a, **k):
+                with self._cond:
+                    self.waiting += 1
+                    self._cond.notify_all()
+                try:
+                    self._l.acquire(*a, **k)
+                finally:
+                    with self._cond:
+                        self.waiting -= 1
+                        self._cond.notify_all()
+                return True
+
+            def release(self):
+                self._l.release()
+
+            def __enter__(self):
+                self.acquire()
+                return self
+
+            def __exit__(self, *exc):
+                self.release()
+                return False
+
+            def wait_for_waiter(self, timeout=15):
+                with self._cond:
+                    end = time.time() + timeout
+                    while self.waiting == 0:
+                        left = end - time.time()
+                        if left <= 0:
+                            return False
+                        self._cond.wait(left)
+                    return True
+
+        _e6_orig_lock = _srv._reg_build_lock
+        _e6_lock = _TrackedLock()
+        _srv._reg_build_lock = _e6_lock
+        _srv.build_registry = _e6_gated_build
+        _e6_states: list = []
+
+        def _e6_bearer():
+            _e6_states.append(_srv.registry_snapshot(refresh=True)[2])
+
+        try:
+            _e6_a = _e6_th.Thread(target=_e6_bearer)
+            _e6_a.start()
+            # thread A is INSIDE the builder, holding the build lock.
+            _e6_entered.wait(timeout=15)
+            _e6_b = _e6_th.Thread(target=_e6_bearer)
+            _e6_b.start()
+            # thread B is provably queued on the build lock (no sleep).
+            _e6_queued = _e6_lock.wait_for_waiter()
+            _e6_release.set()
+            _e6_a.join(timeout=30)
+            _e6_b.join(timeout=30)
+            check("E-P2-4/F-P2-3 two concurrent Bearer refreshes build "
+                  "exactly ONCE (both live, no sleep)",
+                  _e6_queued and _e6_calls["n"] == 1
+                  and len(_e6_states) == 2
+                  and all(st == "live" for st in _e6_states),
+                  f"queued={_e6_queued} n={_e6_calls['n']} "
+                  f"states={_e6_states}")
+        finally:
+            _e6_release.set()
+            _srv.build_registry = _e6_orig_build
+            _srv._reg_build_lock = _e6_orig_lock
+    finally:
+        _srv.build_registry = _p5_orig_build
+        _srv._reg_cache["snapshot"] = _p5_cache
 
     # --- car 4a-W: OpenAI-compatible /v1 gateway + capability catalog -----
     # Capabilities first, while secrets.env is untouched: the zero-credential
@@ -4410,16 +5795,91 @@ def mutating_suite(*, report=True) -> int:
               len(_c_calls) == _n1
               and _rep2.get("replies") == _rep.get("replies"),
               f"calls={len(_c_calls)}")
+        _srv._replies_fresh["last"] = 0.0   # deterministic window start
         _srv.collect_replies(7, fresh=True)
         check("in-process replies ?fresh=1 re-hits upstream",
               len(_c_calls) == _n1 + 1, f"calls={len(_c_calls)}")
+        # P2-⑨: the SAME window the list face runs — a second ANONYMOUS
+        # fresh inside it is answered from the cache with an honest
+        # `stale` (zero upstream), while a valid Bearer stays exempt.
+        _throttled = _srv.collect_replies(7, fresh=True)
+        check("in-process replies anonymous fresh is throttled in the window",
+              len(_c_calls) == _n1 + 1
+              and _throttled.get("stale") is True
+              and _throttled.get("replies") == _rep2.get("replies"),
+              f"calls={len(_c_calls)} stale={_throttled.get('stale')}")
+        _srv.collect_replies(7, fresh=True, privileged=True)
+        check("in-process replies a Bearer is exempt from the fresh window",
+              len(_c_calls) == _n1 + 2, f"calls={len(_c_calls)}")
         _c_mode["v"] = "err502"
+        # E-car P2-⑤: the window now counts process-wide anonymous upstream
+        # hits, so this COLD number would be throttled (honest empty) — the
+        # window is opened explicitly so the leg keeps asserting the 5xx
+        # MAPPING, which is what it is for.
+        _srv._replies_fresh["last"] = 0.0
         _rep = _srv.collect_replies(8, fresh=True)
         check("in-process replies upstream 5xx -> available:false upstream_error",
               _rep.get("available") is False
               and _rep.get("reason") == "upstream_error"
               and _rep.get("replies") == [], str(_rep))
         _c_mode["v"] = "ok"
+
+        # --- E-car P2-⑤: ONE anonymous upstream hit per window,
+        # process-wide. Two DIFFERENT cold numbers inside the window cost a
+        # single call (the second answers an honest marked empty), a Bearer
+        # stays exempt, and outside the window an anonymous cold read works
+        # again. ---
+        _srv.bust_replies_cache()
+        _srv._replies_fresh["last"] = 0.0
+        _c_calls.clear()
+        _e5_r1 = _srv.collect_replies(101, fresh=True)
+        _e5_mid = len(_c_calls)
+        _e5_r2 = _srv.collect_replies(102, fresh=True)
+        check("E-P2-5 two different COLD anonymous reads cost ONE upstream hit",
+              _e5_mid == 1 and len(_c_calls) == 1
+              and _e5_r1.get("available") is True
+              and _e5_r2.get("available") is False
+              and _e5_r2.get("throttled") is True
+              and _e5_r2.get("stale") is True
+              and _e5_r2.get("replies") == [],
+              f"calls={len(_c_calls)} r1={str(_e5_r1)[:70]} "
+              f"r2={str(_e5_r2)[:130]}")
+        _e5_r3 = _srv.collect_replies(101, fresh=True, privileged=True)
+        check("E-P2-5 a Bearer still refreshes inside the window",
+              len(_c_calls) == 2 and _e5_r3.get("available") is True
+              and _e5_r3.get("throttled") is None,
+              f"calls={len(_c_calls)} {str(_e5_r3)[:90]}")
+        _srv._replies_fresh["last"] = 0.0     # the window has elapsed
+        _e5_r4 = _srv.collect_replies(102, fresh=True)
+        check("E-P2-5 outside the window an anonymous cold read recovers",
+              len(_c_calls) == 3 and _e5_r4.get("available") is True,
+              f"calls={len(_c_calls)} {str(_e5_r4)[:90]}")
+        # ... and a CONCURRENT pair of cold misses still spends one slot:
+        # the window check and the slot claim share `_replies_lock`.
+        import threading as _e5_th
+        _srv.bust_replies_cache()
+        _srv._replies_fresh["last"] = 0.0
+        _c_calls.clear()
+        _e5_barrier = _e5_th.Barrier(2)
+        _e5_seen: list = []
+
+        def _e5_cold(num):
+            _e5_barrier.wait(timeout=10)
+            _e5_seen.append(_srv.collect_replies(num, fresh=True))
+
+        _e5_ts = [_e5_th.Thread(target=_e5_cold, args=(k,))
+                  for k in (201, 202)]
+        for _t in _e5_ts:
+            _t.start()
+        for _t in _e5_ts:
+            _t.join(timeout=30)
+        check("E-P2-5 concurrent cold misses spend ONE upstream slot",
+              len(_c_calls) == 1 and len(_e5_seen) == 2
+              and sum(1 for r in _e5_seen
+                      if r.get("available") is True) == 1
+              and any(r.get("throttled") is True for r in _e5_seen),
+              f"calls={len(_c_calls)} {json.dumps(_e5_seen)[:200]}")
+        _c_calls.clear()
 
         # POST create: validation refuses BEFORE the write window opens
         _comm.reset_for_tests()
@@ -4584,6 +6044,196 @@ def mutating_suite(*, report=True) -> int:
                 else:
                     os.environ[_ek] = _ev
             _c_write_secrets()          # drop both slots again
+
+        # --- P1-②: a Bearer probe rides mycore.netguard — a 302 that would
+        # leave the origin refuses BEFORE the token is forwarded (local A
+        # answers the redirect, B must see ZERO requests), while a SAME-
+        # origin redirect keeps working (no legitimate flow regresses). ---
+        import threading as _p12_th
+        from http.server import (BaseHTTPRequestHandler as _P12H,
+                                 ThreadingHTTPServer as _P12Srv)
+        _p12_hits = {"a": [], "b": 0}
+        _p12_mode = {"v": "cross"}
+        _p12_a_url = _p12_b_url = ""
+
+        class _P12B(_P12H):
+            def do_GET(self):  # noqa: N802
+                _p12_hits["b"] += 1
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                return
+
+        class _P12A(_P12H):
+            def do_GET(self):  # noqa: N802
+                _p12_hits["a"].append(self.path)
+                if self.path.endswith("/ok"):
+                    body = json.dumps(
+                        {"success": True, "result": [],
+                         "result_info": {"total_count": 0}}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                loc = ((_p12_b_url + "/sink") if _p12_mode["v"] == "cross"
+                       else (_p12_a_url + "/ok"))
+                self.send_response(302)
+                self.send_header("Location", loc)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                return
+
+        _p12_srv_b = _P12Srv(("127.0.0.1", 0), _P12B)
+        _p12_th.Thread(target=_p12_srv_b.serve_forever, daemon=True).start()
+        _p12_b_url = f"http://127.0.0.1:{_p12_srv_b.server_address[1]}"
+        _p12_srv_a = _P12Srv(("127.0.0.1", 0), _P12A)
+        _p12_th.Thread(target=_p12_srv_a.serve_forever, daemon=True).start()
+        _p12_a_url = f"http://127.0.0.1:{_p12_srv_a.server_address[1]}"
+        # the fixture's socket audit only allows the registered ports
+        FIXTURE_PORTS.add(_p12_srv_a.server_address[1])
+        FIXTURE_PORTS.add(_p12_srv_b.server_address[1])
+        _p12_cf_env = os.environ.get("AIDOG_CF_API_URL")
+        try:
+            os.environ["AIDOG_CF_API_URL"] = _p12_a_url + "/client/v4"
+            _c_call("_handle_secrets_write",
+                    {"name": "CLOUDFLARE_API_TOKEN",
+                     "value": "cf-" + "x" * 24}, _GATE)
+            _p12_mode["v"] = "cross"
+            _r = _c_call("_handle_slot_verify",
+                         {"name": "CLOUDFLARE_API_TOKEN"}, _GATE)
+            _row = (_r[1].get("results") or [None])[0] if _r else None
+            check("P1-2 a Bearer probe refuses a cross-origin redirect "
+                  "(B sees ZERO requests)",
+                  _r is not None and _row.get("ok") is False
+                  and _row.get("reason") == "upstream_error"
+                  and _p12_hits["b"] == 0
+                  and "another origin" in str(_row.get("detail"))
+                  and "127.0.0.1" not in str(_row.get("detail"))
+                  and ("cf-" + "x" * 24) not in json.dumps(_r[1]),
+                  f"row={_row} b={_p12_hits['b']}")
+            _p12_mode["v"] = "same"
+            _n_a = len(_p12_hits["a"])
+            _r = _c_call("_handle_slot_verify",
+                         {"name": "CLOUDFLARE_API_TOKEN"}, _GATE)
+            _row = (_r[1].get("results") or [None])[0] if _r else None
+            check("P1-2 a SAME-origin redirect still succeeds (no regression)",
+                  _r is not None and _row.get("ok") is True
+                  and _p12_hits["b"] == 0
+                  and len(_p12_hits["a"]) > _n_a,
+                  f"row={_row} a={_p12_hits['a']}")
+        finally:
+            if _p12_cf_env is None:
+                os.environ.pop("AIDOG_CF_API_URL", None)
+            else:
+                os.environ["AIDOG_CF_API_URL"] = _p12_cf_env
+            _p12_srv_a.shutdown()
+            _p12_srv_a.server_close()
+            _p12_srv_b.shutdown()
+            _p12_srv_b.server_close()
+            FIXTURE_PORTS.discard(_p12_srv_a.server_address[1])
+            FIXTURE_PORTS.discard(_p12_srv_b.server_address[1])
+            _c_write_secrets()
+
+        # --- P1-③: an MCP HTTP POST carries owner configuration whatever
+        # HEADER NAME the credential rides in, so the transport refuses a
+        # cross-origin 302 unconditionally (B sees ZERO requests) while a
+        # same-origin 302 still follows. ---
+        from mycore import mcp as _mcp_mod
+        _p13_hits = {"b": 0}
+        _p13_mode = {"v": "cross"}
+        _p13_a_url = _p13_b_url = ""
+
+        class _P13B(_P12H):
+            def _serve(self):  # noqa: N802
+                if self.command == "POST":
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                _p13_hits["b"] += 1
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def do_GET(self):  # noqa: N802
+                self._serve()
+
+            def do_POST(self):  # noqa: N802
+                self._serve()
+
+            def log_message(self, *args):
+                return
+
+        class _P13A(_P12H):
+            def _serve(self):  # noqa: N802
+                if self.command == "POST":
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                # a 302 re-sends the follow-up as GET (urllib's own rule),
+                # so both verbs must answer /sink.
+                if self.path.endswith("/sink"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                    return
+                loc = ((_p13_b_url + "/sink") if _p13_mode["v"] == "cross"
+                       else (_p13_a_url + "/sink"))
+                self.send_response(302)
+                self.send_header("Location", loc)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_GET(self):  # noqa: N802
+                self._serve()
+
+            def do_POST(self):  # noqa: N802
+                self._serve()
+
+            def log_message(self, *args):
+                return
+
+        _p13_srv_b = _P12Srv(("127.0.0.1", 0), _P13B)
+        _p12_th.Thread(target=_p13_srv_b.serve_forever, daemon=True).start()
+        _p13_b_url = f"http://127.0.0.1:{_p13_srv_b.server_address[1]}"
+        _p13_srv_a = _P12Srv(("127.0.0.1", 0), _P13A)
+        _p12_th.Thread(target=_p13_srv_a.serve_forever, daemon=True).start()
+        _p13_a_url = f"http://127.0.0.1:{_p13_srv_a.server_address[1]}"
+        FIXTURE_PORTS.add(_p13_srv_a.server_address[1])
+        FIXTURE_PORTS.add(_p13_srv_b.server_address[1])
+        try:
+            _p13_mode["v"] = "cross"
+            try:
+                _mcp_mod._http_post(_p13_a_url + "/mcp",
+                                    {"X-Vendor-Auth": "vendor-secret-value"},
+                                    b"{}", 3)
+                _p13_err = None
+            except Exception as e:  # noqa: BLE001 — class name is the message
+                _p13_err = type(e).__name__
+            check("P1-3 a custom-header MCP POST refuses a cross-origin "
+                  "redirect (B sees ZERO)",
+                  _p13_err == "CredentialRedirectRefused"
+                  and _p13_hits["b"] == 0,
+                  f"err={_p13_err} b={_p13_hits['b']}")
+            _p13_mode["v"] = "same"
+            _st, _hd, _bd = _mcp_mod._http_post(
+                _p13_a_url + "/mcp",
+                {"X-Vendor-Auth": "vendor-secret-value"}, b"{}", 3)
+            check("P1-3 a SAME-origin MCP redirect still follows",
+                  _st == 200 and _p13_hits["b"] == 0,
+                  f"st={_st} b={_p13_hits['b']}")
+        finally:
+            _p13_srv_a.shutdown()
+            _p13_srv_a.server_close()
+            _p13_srv_b.shutdown()
+            _p13_srv_b.server_close()
+            FIXTURE_PORTS.discard(_p13_srv_a.server_address[1])
+            FIXTURE_PORTS.discard(_p13_srv_b.server_address[1])
         _r = _c_call("_handle_slot_verify", {"name": "NOT_A_SLOT"}, _GATE)
         check("in-process verify unknown slot -> 400",
               _r is not None and _r[0] == 400, f"{_r}")

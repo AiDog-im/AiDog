@@ -32,7 +32,8 @@ console's standard `Cache-Control: no-store`.
   beyond are the configured upstreams, in chain order.
 - **Slot positions** are 1-based inside their endpoint. A slot carries a
   `label` **only when it is a catalog model slot** (`MODEL_API_KEY`,
-  `OPENAI_API_TOKEN`, `MODEL_UP_K1`…`MODEL_UP_K8`). The legacy operator-level
+  `MODEL_UP_K1`…`MODEL_UP_K8` — never `OPENAI_API_TOKEN`, the inbound gate
+  token). The legacy operator-level
   upstream grammar allows arbitrary slot names, and such a name is **not**
   echoed — the position is shown instead.
 - **Three states, and they mean three different things:**
@@ -116,8 +117,8 @@ The explicit connectivity test stays a separate, Bearer-gated action
     (env wins over settings; a structured endpoint without a pool inherits
     the primary slot), and an unreadable configuration answers
     `available: false` with an empty list.
-- **Standing gates**: `python3 -m mycore.tests.run` → **3508/3508** ·
-  `python3 tests/web_console_p3.py` → **632/632** · locale packs **2022** keys
+- **Standing gates**: `python3 -m mycore.tests.run` → **3577/3577** ·
+  `python3 tests/web_console_p3.py` → **736/736** · locale packs **2022** keys
   per pack.
 
 ## Honest limits

@@ -170,6 +170,22 @@ def _kv(raw, field_name: str, name: str) -> dict:
     return out
 
 
+def _no_duplicate_keys(pairs) -> dict:
+    """`object_pairs_hook` that REFUSES a repeated member anywhere in the
+    document (F-car P1-2, write side). `json.loads` would silently keep the
+    LAST spelling, so a signature hidden in the FIRST `url` member would be
+    dropped from the parsed object while the raw text still carried it —
+    and a save could persist a document whose two spellings disagree.
+    Raises ValueError; parse_config maps it to a 400 with rule text only
+    (never a member name or value)."""
+    seen: set[str] = set()
+    for key, _value in pairs:
+        if key in seen:
+            raise ValueError("duplicate member in a JSON object")
+        seen.add(key)
+    return dict(pairs)
+
+
 def parse_config(raw: str | None) -> list[ServerConfig]:
     """Parse the settings/env MCP config. Returns [] for empty/off; raises
     ValueError with the exact reason otherwise (web/server maps it to 400)."""
@@ -180,8 +196,12 @@ def parse_config(raw: str | None) -> list[ServerConfig]:
         raise ValueError(f"mycore.mcp must be at most {MAX_CONFIG_CHARS} chars")
     if "\x00" in text:
         raise ValueError("mycore.mcp contains a NUL byte")
+    # F-car P1-2 (write): duplicate members are refused at this single
+    # settings grammar, so BOTH write paths — the console save and the
+    # backup restore, which run the same validate_settings_patch — see the
+    # same refusal instead of a last-one-wins document.
     try:
-        doc = json.loads(text)
+        doc = json.loads(text, object_pairs_hook=_no_duplicate_keys)
     except ValueError as e:
         raise ValueError(f"mycore.mcp is not valid JSON: {e}") from None
     if not isinstance(doc, list):
@@ -237,7 +257,13 @@ def parse_config(raw: str | None) -> list[ServerConfig]:
             try:
                 _p = urllib.parse.urlsplit(url)
             except ValueError:
-                _p = None
+                # F-car P1-1 (write): a URL the standard parser REFUSES (an
+                # unclosed IPv6 literal, ...) used to be accepted here and
+                # then echoed verbatim by every read-side projection, query
+                # string included. Refused at the grammar instead — rule
+                # text, never the URL.
+                raise ValueError(f"mcp server '{name}': http url must be a "
+                                 "parseable http(s) URL") from None
             if _p is not None and (_p.username or _p.password):
                 raise ValueError(f"mcp server '{name}': http url must not "
                                  "embed credentials (use headers with $SLOT)")
@@ -859,12 +885,19 @@ def _http_post(url: str, headers: dict, body: bytes,
     """One POST through the SINGLE outbound seam (car: official MCP
     mounts). `mycore.tools` outbound_config/opener/refusal is the one egress
     policy, reused here exactly like x402/prosearch (one policy, never a
-    second copy): proxy off -> stock direct urlopen (byte-identical to the
-    pre-seam behavior); enabled+usable -> every request rides the proxy (no
-    direct fallback); enabled+bad_url or https+proxy-auth -> REFUSE before
+    second copy): proxy off -> the direct origin-locked opener (stock
+    behaviour except a cross-origin 30x, which refuses); enabled+usable ->
+    every request rides the proxy with the SAME origin-lock (no direct
+    fallback); enabled+bad_url or https+proxy-auth -> REFUSE before
     any socket (fail-closed; the honest word is McpError's whole message).
-    An HTTP status still returns to the transport unchanged."""
+    An HTTP status still returns to the transport unchanged. Redirects that
+    would leave the request's origin are refused by mycore.netguard: the
+    direct leg installs the ORIGIN-LOCKED handler (P1-③ — an MCP request
+    always carries owner configuration, whatever header name the credential
+    rides in, so no header-name test can decide this), and the proxied leg
+    passes the same handler to tools.outbound_opener."""
     from . import tools as _tools          # local: keeps the module graph acyclic
+    from . import netguard as _netguard
     refusal = _tools.outbound_refusal(url)
     if refusal:
         raise McpError(f"http: proxy policy {refusal} (refused)")
@@ -872,11 +905,15 @@ def _http_post(url: str, headers: dict, body: bytes,
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         if cfg["state"] == "ready":
-            with _tools.outbound_opener(cfg).open(req, timeout=timeout) as resp:
+            with _tools.outbound_opener(
+                    cfg, redirect_handler=_netguard.OriginLockRedirectHandler()
+            ).open(req, timeout=timeout) as resp:
                 return (resp.status,
                         {k.lower(): v for k, v in resp.headers.items()},
                         resp.read(4_000_000))
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        # Direct leg: the origin-locked opener — a 30x that would leave this
+        # origin raises instead of forwarding the headers (P1-③).
+        with _netguard.origin_lock_opener().open(req, timeout=timeout) as resp:
             return (resp.status,
                     {k.lower(): v for k, v in resp.headers.items()},
                     resp.read(4_000_000))

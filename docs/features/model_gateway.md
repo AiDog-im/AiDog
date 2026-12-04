@@ -28,9 +28,13 @@ compatibility with the one-line spec.
   same chat-safe `entry N` reasons as the one-line parser (never a URL, slot
   value or model id from the input).
 * **Key allowlist is deliberately narrower than the one-line spec**:
-  `MODEL_API_KEY | OPENAI_API_TOKEN | MODEL_UP_K[1-8]` only
-  (`KEY_SLOT_ALLOW_RE`). The one-line/env path keeps its operator-level
-  grammar (any env-var name) — a settings write can never aim a sensitive
+  `MODEL_API_KEY | MODEL_UP_K[1-8]` only
+  (`KEY_SLOT_ALLOW_RE`). `OPENAI_API_TOKEN` — the console's INBOUND `/v1`
+  gate token — is excluded on purpose: it is never an outbound key, and
+  every name in this list is a value this server may send to an
+  operator-chosen external host. The one-line/env path keeps its
+  operator-level grammar (any env-var name, except that same gate token) —
+  a settings write can never aim a sensitive
   non-model slot (channel/bot/GH tokens) at an operator-chosen URL. This
   defense-in-depth boundary is stated, not accidental.
 * Keys reuse `Upstream.key_env` verbatim (`",".join(keys)`), so chain /

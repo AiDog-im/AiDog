@@ -1870,6 +1870,11 @@ def test_provider_presets(browser) -> list[str]:
     page.click("#presetOrBtn")
     page.click("#presetThBtn")
     page.click("#presetAnyBtn")
+    # PR9b (audit 2026-12-04, P1): switching the endpoint clears the
+    # stale probe key, so the next DISCOVER cannot pair it with a new host.
+    stale = page.evaluate("() => document.getElementById('discKey').value")
+    check("PR9b an endpoint switch clears the stale probe key",
+          stale == "", repr(stale))
     page.evaluate("() => saveSettings()")
     page.wait_for_timeout(300)
     out = page.evaluate("""() => ({

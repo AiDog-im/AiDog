@@ -39,6 +39,12 @@ Hard contracts, enforced here and asserted by ``mycore/tests/run.py``
    and no environment variable beyond the settings file. Nothing is logged
    to stderr; the tool result is the only surface that shows the quote, and
    the owner asked for exactly that.
+5. NO REDIRECT, NO SECOND HOST (audit P2). The allow-list check names one
+   URL; a 3xx would turn it into an open fetcher. Every 3xx is refused
+   before the next hop is contacted (``RefuseRedirect``), and the response
+   URL is re-checked against the requested one as a belt — a quote is only
+   ever produced by the endpoint the owner listed, and the refusal text
+   carries no URL.
 5. MISSING STAYS MISSING. A field the server did not send is absent from
    the record — no amount, asset, address, rate or expiry is ever invented.
    The only derived number is ``expires_at`` = receipt time +
@@ -90,6 +96,34 @@ _store_lock = threading.Lock()
 
 class X402Error(RuntimeError):
     """Honest x402 failure; never contains a credential (there are none)."""
+
+
+class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Audit P2: the quote fetch NEVER follows a 3xx.
+
+    The allow-list gate checked exactly the URL the owner named; urllib's
+    default redirect handler would GET whatever the first hop answers with
+    (a URL nobody approved) and copy our headers onto it. The refusal is
+    raised from ``redirect_request`` — the next hop is contacted by
+    ``HTTPRedirectHandler.http_error_302`` only AFTER this method returns,
+    so a refused redirect costs ZERO requests to the target. The message
+    carries no URL (same rule as every x402 refusal): the caller sees the
+    policy, never the destination."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
+        try:
+            fp.close()          # the first hop's body: owned by us now
+        except Exception:  # noqa: BLE001 — a closed socket is not a crash
+            pass
+        raise X402Error(
+            "endpoint answered a redirect — the x402 quote fetch refuses "
+            "every 3xx and never follows it (list the FINAL URL in "
+            "x402.endpoints; no request was made to the redirect target)")
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(RefuseRedirect())
+"""The direct-path opener: stock handler stack minus redirects (the
+allow-listed URL must answer by itself). Built once, like urllib's own."""
 
 
 # ------------------------------------------------------------- settings ----
@@ -212,12 +246,12 @@ def _fetch(url: str, timeout: float) -> tuple[int, dict, str]:
         "User-Agent": USER_AGENT, "Accept": "application/json"})
     try:
         if cfg["state"] == "ready":
-            with tools.outbound_opener(cfg).open(req, timeout=timeout) as resp:
-                return resp.status, _lower(resp.headers), \
-                    resp.read(MAX_BODY).decode("utf-8", "replace")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, _lower(resp.headers), \
-                resp.read(MAX_BODY).decode("utf-8", "replace")
+            with tools.outbound_opener(
+                    cfg, redirect_handler=RefuseRedirect()).open(
+                        req, timeout=timeout) as resp:
+                return _answer(url, resp)
+        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
+            return _answer(url, resp)
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -230,6 +264,24 @@ def _fetch(url: str, timeout: float) -> tuple[int, dict, str]:
             raise X402Error(
                 f"proxy fetch failed ({tools.outbound_reason(e)})") from None
         raise X402Error(f"fetch failed: {type(e).__name__}") from None
+
+
+def _answer(url: str, resp) -> tuple[int, dict, str]:
+    """Read one opened response, refusing anything that is NOT the URL we
+    asked for (belt over the no-redirect handler: a transport that
+    normalized or rewrote the target is still a target nobody listed)."""
+    final = resp.geturl()
+    if isinstance(final, str) and final != url:
+        raise X402Error("endpoint answered from a different URL than the "
+                        "allow-listed one — quote refused (no payment "
+                        "challenge read)")
+    status = int(getattr(resp, "status", 200) or 200)
+    if 300 <= status < 400:
+        raise X402Error("endpoint answered a redirect — the x402 quote "
+                        "fetch refuses every 3xx (no request was made to "
+                        "the redirect target)")
+    return status, _lower(resp.headers), \
+        resp.read(MAX_BODY).decode("utf-8", "replace")
 
 
 # -------------------------------------------------------------- parsing ----

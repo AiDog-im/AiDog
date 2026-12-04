@@ -30,6 +30,12 @@ with patch.dict(os.environ, {}, clear=True):
 
 AUDIO = b"ID3 offline test audio"
 LOCAL = {"media": {"tts_engine": "byok", "tts_base_url": "http://127.0.0.1:9/v1"}}
+# P1-3: the byok leg of POST /api/say spends the owner's TTS credential and
+# now sits behind the WEB_TOKEN Bearer gate. The handler tests below drive
+# the route end-to-end, so they present this token; the slot reader is
+# patched per call so TTS_API_KEY stays absent (no key -> no credential
+# header -> the mocked stock urlopen keeps intercepting the upstream leg).
+WEB_TOKEN = "tts-regression-web-token-0123456789"
 
 
 def response(data=AUDIO, content_type="audio/mpeg"):
@@ -47,6 +53,11 @@ class TTSLifecycle(unittest.TestCase):
         # Default denial also protects every accidentally added transport call.
         self.transport = self.enterContext(patch.object(
             server.urllib.request, "urlopen", side_effect=AssertionError("unexpected upstream call")))
+        # P1-2: a credential-bearing request rides mycore.netguard's guarded
+        # opener instead of urllib.request.urlopen — point the SAME spy at it
+        # so every upstream leg stays intercepted (denied or mocked).
+        self.enterContext(patch.object(server.netguard, "urlopen",
+                                       self.transport))
         self.enterContext(patch.object(server, "_byok_say_lock", threading.Lock()))
         self.enterContext(patch.object(server, "_byok_say_retry_at", 0.0))
         self.enterContext(patch.object(server.time, "monotonic", return_value=1000.0))
@@ -178,20 +189,27 @@ class TTSLifecycle(unittest.TestCase):
                 self.assert_unlocked()
 
     def post_say(self):
-        """Use http.client so mocking urllib never intercepts the test client."""
+        """Use http.client so mocking urllib never intercepts the test client.
+        Carries the WEB_TOKEN Bearer the byok leg now requires (P1-3)."""
         class QuietHandler(server.Handler):
             def log_message(self, *args):
                 pass
+
+        def slot(name):
+            return WEB_TOKEN if name == "WEB_TOKEN" else None
 
         with ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler) as httpd:
             thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             thread.start()
             client = http.client.HTTPConnection(*httpd.server_address, timeout=3)
             try:
-                client.request("POST", "/api/say", json.dumps({"text": "hello", "engine": "byok"}),
-                               {"Content-Type": "application/json"})
-                res = client.getresponse()
-                return res.status, res.getheader("Content-Type"), res.read()
+                with patch.object(server, "read_env_slot", side_effect=slot):
+                    client.request("POST", "/api/say",
+                                   json.dumps({"text": "hello", "engine": "byok"}),
+                                   {"Content-Type": "application/json",
+                                    "Authorization": "Bearer " + WEB_TOKEN})
+                    res = client.getresponse()
+                    return res.status, res.getheader("Content-Type"), res.read()
             finally:
                 client.close()
                 httpd.shutdown()
@@ -246,6 +264,11 @@ const context = {
   voiceBusy:false, voiceLastText:'', voiceLastAt:0, voiceError:'',
   params: new URLSearchParams(), dismissedLevel:'', unsavedMode:false,
   window:{speechSynthesis:true},
+  // P1-3: `speak()` now carries the console Bearer on the /api/say call,
+  // so the isolated VM needs the two globals every browser has: the token
+  // key name and a (empty) storage.
+  TOKEN_KEY: 'aidog.token',
+  localStorage: {getItem: () => null, setItem() {}},
   document:{documentElement:{lang:'en'}, getElementById(id) {
     return nodes[id] ||= {hidden:true, innerHTML:''};
   }},

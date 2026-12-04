@@ -132,8 +132,8 @@ a fake-zero that reads like "no tokens were used".
 | slot missing | 503 | `{"error":{"message":"OPENAI_API_TOKEN not configured in secrets.env","type":"server_error","code":null}}` |
 | bad bearer | 401 | `{"error":{"message":"unauthorized","type":"invalid_request_error","code":null}}` |
 | malformed body / messages / cap exceeded | 400 (413 for oversize) | `{error:{message,type:"invalid_request_error",code:null}}` |
-| model call failure (non-stream) | 502 | `{error:{message:"[mycore: model call failed …]","type":"server_error",code:null}}` — the loop's vetted note (status/class names only, never keys) |
-| model failure (stream) | 200 + error frame | `data: {"error":{…,"type":"server_error"}}` then `[DONE]` |
+| model call failure (non-stream) | 502 | `{error:{message:"HTTP <status>" | "model call failed" | "transport failure" …,"type":"server_error",code:null}}` — a FIXED class only (audit P2): the upstream reason phrase and any endpoint a crossed-endpoint failure tried stay in the server log, never in the body |
+| model failure (stream) | 200 + error frame | `data: {"error":{…,"type":"server_error","message":"<same fixed class>"}}` then `[DONE]` — same rule, frames are public bytes |
 
 ## Testing evidence
 

@@ -47,9 +47,12 @@ Guards, in order:
 3. engine presence (503 when absent);
 4. validation: non-empty text, `lang ∈ {en,zh}`, `≤200` chars (400) — all **before**
    the rate budget is spent;
-5. sanitize through `sanitize_event_text` (tokens/bearer/brand redaction);
-6. sliding-window rate limit: 8 synth/min → `429` + `Retry-After`;
-7. engine failure → `502` **with the error detail** (honest, never fake audio).
+5. when the RESOLVED engine is `byok`, the WEB_TOKEN Bearer is required
+   (401) — that leg spends the owner's TTS credential. The `edge` leg is
+   keyless and stays open without a token (the voice UX never regresses);
+6. sanitize through `sanitize_event_text` (tokens/bearer/brand redaction);
+7. sliding-window rate limit: 8 synth/min → `429` + `Retry-After`;
+8. engine failure → `502` **with the error detail** (honest, never fake audio).
 
 Voices: `en-GB-RyanNeural` / `zh-CN-YunxiNeural` (A/B against the Bettany timbre
 per `docs/research/aidog_voice_and_clients.md` is still an owner ear-test).

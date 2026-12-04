@@ -27,6 +27,14 @@ report can be checked against this machine's own activity:
   stops this one too; `searched` and `last_run` are NEVER touched — those
   belong to the profiling leg's keyword ledger and interval, and research
   is an explicit owner action, not the autonomous accumulation tick.
+- **Non-public addresses never get a socket.** A seed URL or a search hit
+  may name an internal host; `prosearch.address_refusal` resolves the
+  target BEFORE any request (an IP literal needs no DNS) and refuses
+  loopback, RFC1918/ULA, link-local (cloud metadata), multicast,
+  unspecified and reserved addresses — re-checked on every redirect hop and
+  on the URL the transport finally reports. The report lists it as
+  `blocked: private address` under "Not verified", never cites it, and a
+  private target does NOT stop the day (that is the anti-bot answer's job).
 - **Multi-round within hard bounds.** Each round runs one query (the
   question first, then caller `queries`, then a deterministic follow-up
   derived from the pages already read — a stopword-filtered term-frequency
@@ -54,6 +62,40 @@ report can be checked against this machine's own activity:
 | findings | ≤ 12, excerpts ≤ 400 chars |
 | report | ≤ 9,500 chars (tool result cap 10,000) |
 | model tokens | **0** — no model client exists in the module |
+
+## Address-safety trust boundary (E-car, P1-3 / P1-4)
+
+The address classifier is `is_global` **and** none of loopback / private /
+link-local / multicast / unspecified / reserved. Requiring `is_global` is
+what closes the shared-address-space hole: CGNAT `100.64.0.0/10` (and the
+benchmarking range `198.18.0.0/15`) is *not* `is_private` on this Python,
+so an "absent from the deny list" test admitted it. The explicit deny list
+stays as well — `is_global` alone is true for a multicast address on some
+Python versions. The seams stay injectable (`resolver` / `classifier` on
+every entry point), so tests classify without touching the network.
+
+Two egress paths, two honest guarantees:
+
+- **Direct (no outbound proxy configured)** — end-to-end pinned: the
+  target is resolved once, every address it publishes is classified, and
+  the socket dials the approved address under the original Host header /
+  TLS server name. A DNS rebinding between check and connect cannot swap
+  it.
+- **Owner-proxied (`mycore.tools.outbound_config` reports `ready`)** — the
+  proxy resolves the name and dials it, so this process cannot pin the
+  connect. What still holds on that path: a fail-closed local pre-flight of
+  the first URL, a re-check of every redirect hop, and a re-check of the
+  final URL before its body is read. The address actually connected to is
+  the **proxy's own DNS/ACL decision** — and the owner-configured proxy is
+  a trusted, product-level premise (it is owner infrastructure, like any
+  other owner-configured egress). Pinning the proxy leg would mean either
+  bypassing the proxy (defeating its egress-IP masking) or trusting the
+  proxy's `CONNECT` answer anyway, so the boundary is documented rather
+  than pretended.
+
+Nothing here moves the search gate: `mycore.search.enabled` still ships
+OFF, and a refusal still reports `private` / `unusable` without echoing
+the URL.
 
 ## Honest limits (deliberately NOT built)
 
@@ -85,6 +127,6 @@ report can be checked against this machine's own activity:
 - `mycore/ledger.py`: `deep_research` classifies a turn as `research`.
 - `mycore/acp.py`: `TOOL_KINDS["deep_research"] = "search"`.
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **3508/3508** ·
-  `python3 tests/web_console_p3.py` → **632/632** · locale packs **2022**
+- **Standing gates**: `python3 -m mycore.tests.run` → **3577/3577** ·
+  `python3 tests/web_console_p3.py` → **736/736** · locale packs **2022**
   keys per pack.

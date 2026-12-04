@@ -114,13 +114,20 @@ def _now() -> float:
 def _urllib_transport(url: str, method: str, headers: dict,
                       payload: bytes | None, timeout: float) -> tuple[int, str]:
     """Default transport: (status, body-text). Never raises for HTTP errors —
-    the caller classifies. Transport-level failures raise OSError/URLError."""
+    the caller classifies. Transport-level failures raise OSError/URLError.
+
+    Rides mycore.netguard (audit P1-②): this is the transport every
+    Bearer-carrying community call uses (including the two PAT slot live
+    probes), so a 30x that would leave the origin refuses instead of
+    forwarding the Authorization header. A keyless read takes the stock
+    path unchanged."""
     req = urllib.request.Request(url, data=payload, method=method)
     req.add_header("User-Agent", "aidog-community")
     for k, v in headers.items():
         req.add_header(k, v)
+    from . import netguard                    # local: no import cycle
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with netguard.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.read(MAX_BYTES).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         try:

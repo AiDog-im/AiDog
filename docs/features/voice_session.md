@@ -43,9 +43,11 @@ stops the loop instead of silently retrying forever.
 
 ## 2. `POST /api/stt` — the local contract
 
-Same family as `/api/say`: **no bearer** (loopback console feature), guarded
-by Origin + rate limit + size caps. The body IS the audio — it runs on its
-own `STT_MAX_BODY` budget, not the JSON `MAX_BODY`.
+Same family as `/api/say`'s tokenless `edge` leg: **no bearer** (loopback
+console feature), guarded by Origin + rate limit + size caps. (Only
+`/api/say`'s `byok` engine needs the WEB_TOKEN Bearer — it spends the
+owner's TTS credential; the STT leg spends none.) The body IS the audio — it
+runs on its own `STT_MAX_BODY` budget, not the JSON `MAX_BODY`.
 
 | Leg | Answer |
 |---|---|

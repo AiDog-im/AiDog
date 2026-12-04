@@ -809,7 +809,12 @@ class _ProxyAuthHandler(urllib.request.ProxyHandler):
         self._auth_header = auth_header
 
     def proxy_open(self, req, proxy, type_):  # noqa: N802 — stdlib signature
-        if self._auth_header and req.type == "http":
+        # stdlib's ProxyHandler.proxy_open exempts NO_PROXY hosts BEFORE it
+        # attaches any proxy credential — mirror that order, or an exempt
+        # host's direct hop would carry the owner's AIDOG_PROXY_AUTH to the
+        # ORIGIN (audit 2026-12-04, P1).
+        exempt = bool(req.host) and urllib.request.proxy_bypass(req.host)
+        if self._auth_header and req.type == "http" and not exempt:
             req.add_unredirected_header("Proxy-Authorization", self._auth_header)
         return super().proxy_open(req, proxy, type_)
 
@@ -877,17 +882,30 @@ def outbound_config(settings: dict | None = None) -> dict:
     return {"state": "ready", "url": url}
 
 
-def outbound_opener(cfg: dict) -> urllib.request.OpenerDirector:
+def outbound_opener(cfg: dict, *,
+                    redirect_handler: urllib.request.BaseHandler | None = None
+                    ) -> urllib.request.OpenerDirector:
     """Opener that sends every request through the owner's proxy. The URL
     carries NO credential (validate refuses userinfo — settings.json holds
     none); when the AIDOG_PROXY_AUTH slot is set, a Basic header rides the
     PROXY hop via _ProxyAuthHandler. Neither the URL nor the slot value is
-    ever built into a message here."""
+    ever built into a message here.
+
+    The credential-redirect guard (mycore.netguard) rides along on every
+    proxied request too (P1-②): a 30x that would leave the request's origin
+    raises instead of forwarding the credential header — a no-op for a
+    request that carries none. `redirect_handler` (a caller's own
+    HTTPRedirectHandler subclass, e.g. x402's refuse-every-redirect leg)
+    REPLACES that guard for this one opener — the caller owns the redirect
+    policy of a request whose destination must stay exactly the URL it
+    named (audit P2); the proxy hop and every other handler are unchanged."""
     proxies = {"http": cfg["url"], "https": cfg["url"]}
     auth = _proxy_auth_header()
     handler = (_ProxyAuthHandler(proxies, auth) if auth
                else urllib.request.ProxyHandler(proxies))
-    return urllib.request.build_opener(handler)
+    from . import netguard as _netguard          # local: no import cycle
+    return urllib.request.build_opener(
+        handler, redirect_handler or _netguard.CredAwareRedirectHandler())
 
 
 def outbound_reason(exc: BaseException) -> str:

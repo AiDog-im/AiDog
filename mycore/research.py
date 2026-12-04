@@ -273,6 +273,15 @@ def run(question: object, *, rounds: object = DEFAULT_ROUNDS,
             return f"wall-clock budget reached ({WALL_CLOCK_S:g}s)"
         timeout = max(1.0, min(HTTP_TIMEOUT_S, wall_left))
         text, fstatus = fetch_fn(url, allow, timeout)
+        if fstatus == ps.ST_PRIVATE:
+            # audit P2: the target (a seed or a search hit) points at a
+            # non-public address — the fetch layer refused it before any
+            # socket. Per-URL refusal, NOT an engine block: the day budget
+            # and the other URLs stay untouched. Nothing was fetched, so it
+            # is never counted as a page (no wire bytes, no finding); the
+            # round/page caps still bound how many attempts a run may make.
+            not_read.append({"url": url, "reason": "blocked: private address"})
+            return ""
         fetched += 1
         # charged = UTF-8 size of what came back; for a valid UTF-8 response
         # this IS the wire size, for an invalid one it over-counts, which

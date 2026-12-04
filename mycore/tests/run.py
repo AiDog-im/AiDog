@@ -199,6 +199,38 @@ def test_model() -> None:
             check("model: error message hides key",
                   "sk-secret" not in str(e) and "MYCORE_TEST_KEY" not in str(e).replace("key[", ""))
 
+        # audit P2-⑩: the client-facing projection is a FIXED enum — an
+        # invented upstream diagnostic never reaches a consumer verbatim,
+        # while the numeric status of a real HTTP failure is kept.
+        from mycore.model import public_error_class as _pec
+        _enum = ("transport failure", "model call failed",
+                 "response is not JSON", "response missing 'choices'",
+                 "no upstream to attempt")
+        _fake = ("Rate limit exceeded, retry in 5s (request id abc123)"
+                 " : provider says no")
+        _out = _pec(_fake)
+        check("model: public_error_class never forwards arbitrary text",
+              _out == "model call failed" and _fake not in _out
+              and _out in _enum
+              and all(_pec(m) in _enum and _pec(m) == _enum[i]
+                      for i, m in enumerate((
+                          "transport failure: URLError",
+                          "model call failed (ModelError)",
+                          "response is not JSON",
+                          "response missing 'choices'",
+                          "no upstream to attempt"))),
+              f"out={_out!r}")
+        check("model: public_error_class keeps the numeric status",
+              _pec("HTTP 400 Bad Request") == "HTTP 400"
+              and _pec("HTTP 401 unauthorized [failover: a -> b]")
+              == "HTTP 401"
+              and _pec("transport failure: URLError [failover: a -> b]")
+              == "transport failure"
+              and _pec("provider exploded: secret detail")
+              == "model call failed",
+              str([_pec("HTTP 400 Bad Request"),
+                   _pec("provider exploded: secret detail")]))
+
         # Authorization header present when key set (transport sees it, not logs)
         seen = {}
 
@@ -2987,6 +3019,7 @@ def test_outbound_proxy() -> None:
 
         def do_GET(self) -> None:  # noqa: N802
             self.server.saw.append(self.path)  # type: ignore[attr-defined]
+            self.server.saw_auth = self.headers.get("Proxy-Authorization")  # type: ignore[attr-defined]
             body = b"direct-body"
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -3092,6 +3125,23 @@ def test_outbound_proxy() -> None:
             check("outbound: probe refuses an https target with the auth word",
                   res.get("ok") is False and res.get("reason_word") == "auth",
                   str(res))
+
+            # NO_PROXY leg (audit 2026-12-04, P1): an exempt host goes
+            # DIRECT, and the owner's proxy credential must not ride that
+            # direct hop to the origin — stdlib attaches its own proxy auth
+            # only AFTER the bypass check; our handler must match that order.
+            os.environ["no_proxy"] = os.environ["NO_PROXY"] = "127.0.0.1"
+            target_srv.saw_auth = None   # type: ignore[attr-defined]
+            try:
+                out = _tools._http_fetch(target_url)
+                check("outbound: a NO_PROXY-exempt host still goes direct",
+                      out == "direct-body", out[:80])
+                check("outbound: the direct leg carries NO proxy credential "
+                      "to the origin (audit: bypass must not leak auth)",
+                      target_srv.saw_auth is None,  # type: ignore[attr-defined]
+                      str(target_srv.saw_auth))     # type: ignore[attr-defined]
+            finally:
+                os.environ["no_proxy"] = os.environ["NO_PROXY"] = ""
         finally:
             os.environ.pop("AIDOG_PROXY_AUTH", None)
 
@@ -5267,6 +5317,20 @@ def test_mcp() -> None:
                       "stdio without command"),
                      (json.dumps([{"name": "a", "transport": "http",
                                    "url": "ftp://x"}]), "bad url"),
+                     # F-car P1-1: a URL the standard parser REFUSES (an
+                     # unclosed IPv6 literal) is refused at the grammar —
+                     # it used to be accepted and then echoed verbatim by
+                     # every read-side projection, query string included.
+                     ('[{"name": "a", "transport": "http", '
+                      '"url": "http://[::1/foo?sig=FAKE"}]',
+                      "unparseable url"),
+                     # F-car P1-2: a REPEATED member in the inner JSON is
+                     # refused instead of silently resolving last-wins (the
+                     # first `url` member's signature would be dropped from
+                     # the parse while the raw text still carried it).
+                     ('[{"name": "a", "transport": "http", '
+                      '"url": "http://h/1", "url": "http://h/2"}]',
+                      "duplicate member"),
                      (json.dumps([{"name": "a", "transport": "http",
                                    "url": "http://x/y",
                                    "env": {"K": "v"}}]), "env on http"),
@@ -5306,6 +5370,15 @@ def test_mcp() -> None:
           and cfgs[0].command == ("python3", "x.py")
           and cfgs[0].allow == ("search_*",)
           and cfgs[0].deny == ("*secret*",), str(cfgs))
+    # F-car P2-1: a NORMAL stdio entry with a cwd still parses — the new
+    # parse-level rules only ever refuse an unparseable URL, a repeated
+    # member or a placeholder, never an ordinary directory.
+    _cwd_cfgs = mcp.parse_config(json.dumps(
+        [{"name": "c", "transport": "stdio", "command": "python3 y.py",
+          "cwd": "/srv/mcp"}]))
+    check("mcp cfg: a normal stdio cwd parses",
+          len(_cwd_cfgs) == 1 and _cwd_cfgs[0].cwd == "/srv/mcp",
+          str(_cwd_cfgs))
 
     # --- slot discipline: name in config, value only from env ---
     check("mcp slot: literal passes through",
@@ -14456,6 +14529,244 @@ def test_discover_hardening() -> None:
         srv.server_close()
 
 
+def test_redirect_guard() -> None:
+    """P1-2 — mycore.netguard: a credential-bearing request never follows a
+    redirect off its own origin.
+
+    Two loopback http.servers: A answers 302 (to B, or to its own /ok), B
+    records every header it receives. Asserted: the guard refuses BEFORE B
+    sees a byte while stock urllib (the pre-fix behaviour) still delivers
+    the Authorization header; a same-origin 302 still succeeds; a
+    credential-less request still follows anywhere; HTTPS->HTTP counts as a
+    different origin; and each wired call site — probe_endpoint,
+    discover_models, model's transport, mcp's HTTP transport and the BYOK
+    TTS leg — reports an honest class name with ZERO bytes delivered to B.
+    Loopback servers only; no real network, no settings/secrets written."""
+    import threading as _th
+    import time as _time
+    import urllib.error as _ue
+    import urllib.request as _ur
+    from http.server import (BaseHTTPRequestHandler as _BHR,
+                             ThreadingHTTPServer as _THSrv)
+    from mycore import mcp as _mcp
+    from mycore import netguard as ng
+    from mycore import tools as _tools
+    import web.server as ws
+
+    seen_a: list[dict] = []
+    seen_b: list[dict] = []
+    urls = {"a": "", "b": ""}
+
+    class _A(_BHR):
+        def _answer(self) -> None:  # noqa: N802 — one body for GET and POST
+            seen_a.append({"path": self.path,
+                           "auth": self.headers.get("Authorization") or "",
+                           "xapi": self.headers.get("x-api-key") or ""})
+            if self.path.startswith("/ok"):
+                body = b'{"data":[{"id":"m1"}]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            loc = (f"{urls['a']}/ok" if self.path.startswith("/same")
+                   else f"{urls['b']}/sink")
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._answer()
+
+        def do_POST(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self._answer()
+
+        def log_message(self, *args) -> None:  # noqa: D102 — keep it quiet
+            return
+
+    class _B(_BHR):
+        def _answer(self) -> None:  # noqa: N802
+            seen_b.append({"path": self.path,
+                           "auth": self.headers.get("Authorization") or "",
+                           "xapi": self.headers.get("x-api-key") or ""})
+            body = b'{"data":[{"id":"stolen"}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._answer()
+
+        def do_POST(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self._answer()
+
+        def log_message(self, *args) -> None:  # noqa: D102 — keep it quiet
+            return
+
+    srv_b = _THSrv(("127.0.0.1", 0), _B)
+    _th.Thread(target=srv_b.serve_forever, daemon=True).start()
+    urls["b"] = f"http://127.0.0.1:{srv_b.server_address[1]}"
+    srv_a = _THSrv(("127.0.0.1", 0), _A)
+    _th.Thread(target=srv_a.serve_forever, daemon=True).start()
+    urls["a"] = f"http://127.0.0.1:{srv_a.server_address[1]}"
+    a, b = urls["a"], urls["b"]
+    SECRET = "Bearer sk-GUARD-SENTINEL-0001"
+
+    def clear() -> None:
+        seen_a.clear()
+        seen_b.clear()
+
+    try:
+        # ---------------- the guard itself ------------------------------
+        clear()
+        try:
+            ng.urlopen(_ur.Request(a + "/cross",
+                                   headers={"Authorization": SECRET}),
+                       timeout=5)
+            refused = None
+        except Exception as e:  # noqa: BLE001 — the assertion names it
+            refused = e
+        check("netguard: a cross-origin redirect of a credential is refused",
+              refused is not None and isinstance(refused, _ue.URLError)
+              and "Redirect" in type(refused).__name__
+              and not seen_b,
+              f"err={type(refused).__name__ if refused else None} b={seen_b}")
+        check("netguard: the refusal carries no URL, query or header value",
+              refused is not None
+              and "sk-GUARD" not in str(refused)
+              and "/cross" not in str(refused)
+              and "127.0.0.1" not in str(refused), str(refused))
+
+        clear()
+        with _ur.urlopen(_ur.Request(a + "/cross",
+                                     headers={"Authorization": SECRET}),
+                         timeout=5) as resp:
+            stock_status = int(getattr(resp, "status", 200) or 200)
+            resp.read()
+        check("stock urllib (the pre-fix behaviour) DOES hand the credential to B",
+              stock_status == 200 and bool(seen_b)
+              and seen_b[0]["auth"] == SECRET,
+              f"status={stock_status} b={seen_b}")
+
+        clear()
+        with ng.urlopen(_ur.Request(a + "/same",
+                                   headers={"Authorization": SECRET}),
+                       timeout=5) as resp:
+            same_status = int(getattr(resp, "status", 200) or 200)
+            same_body = resp.read()
+        check("netguard: a SAME-origin redirect still succeeds with the credential",
+              same_status == 200 and b"m1" in same_body and not seen_b,
+              f"status={same_status} b={seen_b}")
+
+        clear()
+        with ng.urlopen(_ur.Request(a + "/cross",
+                                   headers={"X-Trace": "abc123456"}),
+                       timeout=5) as resp:
+            keyless_status = int(getattr(resp, "status", 200) or 200)
+            resp.read()
+        check("netguard: a credential-less request keeps stock redirect behaviour",
+              keyless_status == 200 and bool(seen_b)
+              and not seen_b[0]["auth"] and not seen_b[0]["xapi"],
+              f"status={keyless_status} b={seen_b}")
+
+        check("netguard: HTTPS->HTTP (and any port/scheme change) is another origin",
+              ng.same_origin("https://h.example/x", "http://h.example/x") is False
+              and ng.same_origin("http://h.example/x", "https://h.example/x") is False
+              and ng.same_origin("http://h.example/x", "http://h.example:8080/x") is False
+              and ng.same_origin("http://h.example/x", "http://h.example/y") is True,
+              "origin rule")
+
+        # ---------------- the five wired call sites ---------------------
+        clear()
+        row = ws.probe_endpoint(a + "/cross", "sk-PROBE-SENTINEL", timeout=5)
+        check("probe_endpoint: refused redirect -> honest error_class, B sees nothing",
+              row.get("ok") is False
+              and "Redirect" in str(row.get("error_class"))
+              and not seen_b
+              and "sk-PROBE" not in json.dumps(row),
+              f"row={row} b={seen_b}")
+
+        clear()
+        found = ws.discover_models(a + "/cross", "sk-DISC-SENTINEL")
+        check("discover: refused redirect -> honest reason, B sees nothing",
+              found.get("ok") is False
+              and "Redirect" in str(found.get("reason"))
+              and not seen_b
+              and "sk-DISC" not in json.dumps(found),
+              f"found={found} b={seen_b}")
+
+        clear()
+        try:
+            _model_mod._urllib_transport(a + "/cross",
+                                         {"Authorization": "Bearer sk-MOD-SENTINEL"},
+                                         b"{}", 5)
+            model_err = None
+        except Exception as e:  # noqa: BLE001
+            model_err = e
+        check("model transport: refused redirect -> ModelError, B sees nothing",
+              model_err is not None
+              and "Redirect" in str(model_err)
+              and not seen_b and "sk-MOD" not in str(model_err),
+              f"err={model_err} b={seen_b}")
+
+        clear()
+        saved_outbound = getattr(_tools, "_outbound_settings_override", None)
+        _tools.set_outbound_settings_for_tests(
+            {"outbound_proxy": {"enabled": False}})
+        try:
+            try:
+                _mcp._http_post(a + "/cross",
+                                {"Authorization": "Bearer sk-MCP-SENTINEL"},
+                                b"{}", 5)
+                mcp_err = None
+            except Exception as e:  # noqa: BLE001
+                mcp_err = e
+        finally:
+            _tools.set_outbound_settings_for_tests(saved_outbound)
+        check("mcp http transport: refused redirect -> URLError, B sees nothing",
+              mcp_err is not None and isinstance(mcp_err, _ue.URLError)
+              and "Redirect" in type(mcp_err).__name__
+              and not seen_b and "sk-MCP" not in str(mcp_err),
+              f"err={type(mcp_err).__name__ if mcp_err else None} b={seen_b}")
+
+        clear()
+        saved_tts_url = os.environ.get("AIDOG_TTS_URL")
+        saved_slot_reader = ws.read_env_slot
+        saved_retry = ws._byok_say_retry_at
+        os.environ["AIDOG_TTS_URL"] = a + "/cross"
+        ws.read_env_slot = (lambda name: "tts-key-SENTINEL"
+                            if name == "TTS_API_KEY" else saved_slot_reader(name))
+        ws._byok_say_retry_at = 0.0
+        try:
+            try:
+                ws._synth_say_byok("hello", {})
+                tts_err = None
+            except RuntimeError as e:
+                tts_err = e
+        finally:
+            ws._byok_say_retry_at = saved_retry
+            ws.read_env_slot = saved_slot_reader
+            if saved_tts_url is None:
+                os.environ.pop("AIDOG_TTS_URL", None)
+            else:
+                os.environ["AIDOG_TTS_URL"] = saved_tts_url
+        check("byok TTS: refused redirect -> honest RuntimeError, B sees nothing",
+              tts_err is not None and "Redirect" in str(tts_err)
+              and not seen_b and "tts-key" not in str(tts_err),
+              f"err={tts_err} b={seen_b}")
+    finally:
+        srv_a.shutdown()
+        srv_a.server_close()
+        srv_b.shutdown()
+        srv_b.server_close()
+
+
 def test_delta2() -> None:
     """Wave 6 delta2 backend (parity lane delta): X12 session auto-prune +
     one-shot disk advisory, X13 sessions list/search/export, X15
@@ -14719,7 +15030,9 @@ def test_delta2() -> None:
         ws.SETTINGS_FILE.write_text(json.dumps(
             {"mycore": {"session_prune_days": 45}}), encoding="utf-8")
         ws._PRUNE_STATE.update(ran_at=0.0, advisory_sent=False)
-        view = ws.session_prune_view()
+        # audit P2: a plain view never deletes — the explicit path (this
+        # force call is what a settings write / the boot run makes) does.
+        view = ws.session_prune_view(force=True)
         check("delta2 prune view: enabled -> old removed, fresh + web kept",
               not victim.exists() and fresh.exists() and live.exists()
               and view["enabled"] is True and view["days"] == 45
@@ -15190,6 +15503,28 @@ def test_model_gateway() -> None:
             pass
     check("gw: 12 invalid structured shapes rejected", not gw_bad,
           str(gw_bad)[:200])
+    # audit P2-⑪: `.match()` + a trailing `$` accepted a model id whose
+    # ONLY trailing character is a newline; `fullmatch` refuses it on the
+    # structured track (the one-line track already strips each field), while
+    # a legitimate slash/colon id still parses.
+    nl_bad = []
+    for raw in ([{"url": "http://a.example/v1", "model": "demo\n"}],
+                [{"url": "http://a.example/v1", "model": "demo\r"}],
+                [{"url": "http://a.example/v1", "model": "demo\n"},
+                 {"url": "http://b.example/v1", "model": "ok-model"}]):
+        try:
+            gmt.parse_endpoints(raw)
+            nl_bad.append(repr(raw))
+        except ValueError:
+            pass
+    check("gw/P2-⑪: a trailing-newline model id is refused (fullmatch)",
+          not nl_bad, str(nl_bad))
+    check("gw/P2-⑪: a legitimate structured model id still parses",
+          bool(gmt.parse_endpoints(
+              [{"url": "http://a.example/v1", "model": "openrouter/gpt-x"}]))
+          and bool(gmt.parse_upstreams(
+              "http://a.example/v1|K|openrouter/gpt-x")),
+          "a legal model id was refused")
     # wrap-up audit W2-01: userinfo in a structured endpoint URL is refused.
     ui_bad = []
     for raw in ([{"url": "http://user:pass@a.example/v1"}],
@@ -24847,8 +25182,11 @@ for line in sys.stdin:
           not errs, str(errs))
 
     # ---- the single fail-closed outbound seam on the HTTP transport -----
+    import urllib.request as _urllib_request
+    from mycore import netguard as _netguard
     orig_urlopen = _urllib_request.urlopen
     orig_opener = _tools.outbound_opener
+    orig_origin_open = _netguard.origin_lock_opener
     saved_auth = os.environ.get("AIDOG_PROXY_AUTH")
     socket_hits: list = []
 
@@ -24869,7 +25207,14 @@ for line in sys.stdin:
         socket_hits.append(True)
         raise AssertionError("a socket was opened under a refusing policy")
 
+    # P1-③: the direct leg now rides the ORIGIN-LOCKED opener, so the
+    # "no socket under a refusing policy" canary must cover that seam too.
+    def _blocked_origin_opener():
+        socket_hits.append(True)
+        raise AssertionError("a socket was opened under a refusing policy")
+
     try:
+        _netguard.origin_lock_opener = _blocked_origin_opener
         _tools.set_outbound_settings_for_tests(
             {"outbound_proxy": {"enabled": True, "url": "bad url"}})
         _urllib_request.urlopen = _blocked_urlopen
@@ -24905,7 +25250,7 @@ for line in sys.stdin:
                 opener_hits.append(getattr(req, "full_url", ""))
                 return _FakeResp()
 
-        _tools.outbound_opener = lambda _cfg: _FakeOpener()
+        _tools.outbound_opener = lambda _cfg, **_kw: _FakeOpener()
         st, _hd, body = mcp._http_post("http://127.0.0.1:9/mcp", {},
                                        b"{}", 1)
         check("mcp http seam: proxy ready -> rides the outbound opener "
@@ -24914,19 +25259,25 @@ for line in sys.stdin:
               and body == b"{}" and not socket_hits,
               str((opener_hits, st, body)))
 
-        # proxy off -> stock direct urlopen, byte-identical path
+        # proxy off -> the DIRECT origin-locked opener (P1-③): no proxy and
+        # no socket — the only difference from the old stock-urlopen leg is
+        # the cross-origin redirect refusal this opener installs.
         _tools.set_outbound_settings_for_tests(None)
         direct_hits: list = []
 
-        def _direct_urlopen(_req, timeout=None):
-            direct_hits.append(timeout)
-            return _FakeResp()
+        class _DirectFakeOpener:
+            def open(self, req, timeout=None):
+                direct_hits.append(timeout)
+                return _FakeResp()
 
-        _urllib_request.urlopen = _direct_urlopen
-        st, _hd, body = mcp._http_post("http://127.0.0.1:9/mcp", {},
-                                       b"{}", 1)
-        check("mcp http seam: proxy off -> stock direct urlopen "
-              "(byte-identical behavior)",
+        _netguard.origin_lock_opener = lambda: _DirectFakeOpener()
+        try:
+            st, _hd, body = mcp._http_post("http://127.0.0.1:9/mcp", {},
+                                           b"{}", 1)
+        finally:
+            _netguard.origin_lock_opener = _blocked_origin_opener
+        check("mcp http seam: proxy off -> the direct origin-locked opener "
+              "(P1-③: no proxy, no socket)",
               direct_hits == [1] and st == 201 and body == b"{}",
               str((direct_hits, st, body)))
 
@@ -24948,6 +25299,7 @@ for line in sys.stdin:
     finally:
         _urllib_request.urlopen = orig_urlopen
         _tools.outbound_opener = orig_opener
+        _netguard.origin_lock_opener = orig_origin_open
         _tools.set_outbound_settings_for_tests(None)
         if saved_auth is None:
             os.environ.pop("AIDOG_PROXY_AUTH", None)
@@ -27257,7 +27609,9 @@ def test_history_paging() -> None:
                       and body.get("has_more") is False,
                       f"{s} {str(body)[:90]}")
                 for q in ("?limit=abc", "?limit=0", "?limit=501",
-                          "?before=-1", "?before=x", "?before=1.5"):
+                          "?before=-1", "?before=x", "?before=1.5",
+                          "?limit=%C2%B2", "?before=%C2%B2",
+                          "?limit=" + "9" * 4400):
                     s, body = get("/api/chat/history" + q)
                     check(f"paging http: {q} -> 400 with a detail",
                           s == 400 and isinstance(body, dict)
@@ -27622,6 +27976,619 @@ def test_beginner_onboarding() -> None:
           not _no_key, str(_no_key))
 
 
+def test_p2_hardening() -> None:
+    """Audit P2 (security car B) — the eight controlled fixes, each pinned by
+    its own regression leg. Everything runs offline: two loopback servers for
+    the x402 redirect, in-process Handler surgery for the console faces,
+    injected resolvers/fetchers/transport for the guards. Every patch is
+    restored in a finally; no real settings, secrets or state file is read
+    or written (all seams point into a throwaway temp dir)."""
+    import io as _io
+    import threading as _th
+    import time as _tm
+    import urllib.error as _ue
+    from http.server import (BaseHTTPRequestHandler as _BHR,
+                             ThreadingHTTPServer as _THSrv)
+    from mycore import prosearch as ps
+    from mycore import research as rs
+    from mycore import tools as _tools
+    from mycore import x402 as x402_mod
+    import web.server as ws
+
+    tmp = Path(tempfile.mkdtemp(prefix="p2_"))
+
+    def call(handler: str, path: str, *, bearer: str | None = None,
+             doc: dict | None = None, body: bytes | None = None,
+             ctype: str | None = None):
+        """Run one Handler method in-process (wave3 module surgery): the
+        response lands in a box, never on a socket."""
+        h = ws.Handler.__new__(ws.Handler)
+        raw = body if body is not None else (
+            json.dumps(doc).encode() if doc is not None else b"")
+        h.headers = {"Content-Length": str(len(raw))}
+        if ctype:
+            h.headers["Content-Type"] = ctype
+        if bearer is not None:
+            h.headers["Authorization"] = f"Bearer {bearer}"
+        h.rfile = _io.BytesIO(raw)
+        h.path = path
+        box: dict = {}
+        h._json = lambda obj, code=200: box.setdefault("res", (code, obj))
+        h._send = lambda code, b, c: box.setdefault("res", (code, (b, c)))
+        getattr(h, handler)()
+        return box.get("res")
+
+    class _Log:
+        """sys.stderr stand-in: keeps the server-side line a leg asserts on."""
+
+        def __init__(self) -> None:
+            self.buf = _io.StringIO()
+
+        def write(self, s: str) -> int:
+            return self.buf.write(str(s))
+
+        def flush(self) -> None:
+            return None
+
+    def swap_stderr(fn):
+        """Run `fn` with sys.stderr captured; return (result, captured text)."""
+        log = _Log()
+        old = sys.stderr
+        sys.stderr = log
+        try:
+            out = fn()
+        finally:
+            sys.stderr = old
+        return out, log.buf.getvalue()
+
+    try:
+        # ============ 1. x402: a 3xx is never followed ====================
+        seen_b: list[str] = []
+        urls = {"a": "", "b": ""}
+
+        class _A(_BHR):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/quote":
+                    body = b"{}"
+                    self.send_response(402)
+                    self.send_header("Payment-Required", "e30=")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(302)
+                self.send_header("Location", urls["b"] + "/sink")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args) -> None:
+                return
+
+        class _B(_BHR):
+            def do_GET(self) -> None:  # noqa: N802
+                seen_b.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args) -> None:
+                return
+
+        srv_b = _THSrv(("127.0.0.1", 0), _B)
+        _th.Thread(target=srv_b.serve_forever, daemon=True).start()
+        urls["b"] = f"http://127.0.0.1:{srv_b.server_address[1]}"
+        srv_a = _THSrv(("127.0.0.1", 0), _A)
+        _th.Thread(target=srv_a.serve_forever, daemon=True).start()
+        urls["a"] = f"http://127.0.0.1:{srv_a.server_address[1]}"
+        real_ocfg = _tools.outbound_config
+        _tools.outbound_config = lambda *a, **k: {"state": "off", "url": ""}
+        try:
+            got = x402_mod._fetch(urls["a"] + "/quote", 5)
+            check("p2 x402: the 402 challenge leg is unchanged (regression)",
+                  got[0] == 402 and bool(got[1].get("payment-required")),
+                  str(got[0]))
+            try:
+                x402_mod._fetch(urls["a"] + "/go", 5)
+                refused = None
+            except x402_mod.X402Error as e:
+                refused = e
+            check("p2 x402: a 3xx answer is refused by the fetch itself",
+                  refused is not None, "no refusal raised")
+            check("p2 x402: the refusal carries no URL, path or query",
+                  refused is not None and "127.0.0.1" not in str(refused)
+                  and "/go" not in str(refused), str(refused))
+            check("p2 x402: the redirect target received ZERO requests",
+                  seen_b == [], str(seen_b))
+            try:
+                x402_mod.quote(
+                    urls["a"] + "/go",
+                    settings={"x402": {"enabled": True,
+                                       "endpoints": [urls["a"] + "/go"]}},
+                    state_dir=tmp)
+                quoted = None
+            except x402_mod.X402Error as e:
+                quoted = e
+            check("p2 x402: an ALLOW-LISTED url that redirects fails closed",
+                  quoted is not None and "redirect" in str(quoted)
+                  and not seen_b, str(quoted))
+        finally:
+            _tools.outbound_config = real_ocfg
+            srv_a.shutdown()
+            srv_b.shutdown()
+
+        # ============ 2. AIDOG_WEB_PORT range =============================
+        real_wd = ws.WEB_DIR
+        real_env = os.environ.get("AIDOG_WEB_PORT")
+
+        def _port_cases():
+            out = {}
+            for label, val in (("over", "65536"), ("zero", "0"),
+                               ("junk", "not-a-port"), ("hi", "8080"),
+                               ("lo", "1024"), ("neg", "-1")):
+                os.environ["AIDOG_WEB_PORT"] = val
+                out[label] = ws._resolve_web_port()
+            return out
+
+        ws.WEB_DIR = tmp / "no-web-dir"          # no port.local -> default
+        cases, logged = swap_stderr(_port_cases)
+        try:
+            if real_env is None:
+                os.environ.pop("AIDOG_WEB_PORT", None)
+            else:
+                os.environ["AIDOG_WEB_PORT"] = real_env
+            (tmp / "web").mkdir(parents=True, exist_ok=True)
+            (tmp / "web" / "port.local").write_text("20001\n", encoding="utf-8")
+            ws.WEB_DIR = tmp / "web"
+            os.environ["AIDOG_WEB_PORT"] = "0"
+            fell = ws._resolve_web_port()
+            os.environ["AIDOG_WEB_PORT"] = "20002"
+            won = ws._resolve_web_port()
+        finally:
+            if real_env is None:
+                os.environ.pop("AIDOG_WEB_PORT", None)
+            else:
+                os.environ["AIDOG_WEB_PORT"] = real_env
+            ws.WEB_DIR = real_wd
+        check("p2 port: an out-of-range/corrupt env port falls back to the "
+              "default (0 never builds a :0 URL, 65536 never binds)",
+              cases["over"] == (19167, "default")
+              and cases["zero"] == (19167, "default")
+              and cases["junk"] == (19167, "default")
+              and cases["neg"] == (19167, "default"),
+              str(cases))
+        check("p2 port: a valid env port still wins over the default",
+              cases["hi"] == (8080, "env") and cases["lo"] == (1024, "env"),
+              str(cases))
+        check("p2 port: the refusal is logged honestly and echoes no value",
+              "AIDOG_WEB_PORT" in logged and "65536" not in logged
+              and logged.count("override ignored") >= 4, logged[:200])
+        check("p2 port: a bad env falls through to port.local, a good one wins",
+              fell == (20001, "file") and won == (20002, "env"),
+              f"{fell} {won}")
+        check("p2 port: the running console port is inside 1024..65535",
+              1024 <= ws.PORT <= 65535
+              and ws.PORT_SOURCE in ("env", "file", "default"),
+              f"{ws.PORT} {ws.PORT_SOURCE}")
+
+        # ============ 3. model id regex fullmatch =========================
+        check("p2 model id: a trailing newline no longer passes (fullmatch)",
+              ws.MYCORE_MODEL_RE.fullmatch("demo\n") is None
+              and ws.MYCORE_MODEL_RE.match("demo\n") is not None,
+              "fullmatch still accepts a trailing newline")
+        check("p2 model id: every legitimate id still matches",
+              all(ws.MYCORE_MODEL_RE.fullmatch(v) for v in
+                  ("demo", "openrouter/gpt-x", "mimo-v2.6-flash",
+                   "a.b-c:d/e", "qwen2.5:14b-instruct")),
+              str([v for v in ("demo", "openrouter/gpt-x", "mimo-v2.6-flash",
+                               "a.b-c:d/e", "qwen2.5:14b-instruct")
+                   if not ws.MYCORE_MODEL_RE.fullmatch(v)]))
+        _mc_clean, _mc_errs = ws.validate_settings_patch(
+            {"mycore": {"model": "demo\n"}})
+        check("p2 model id: the settings gate refuses a newline id (400)",
+              bool(_mc_errs) and "must match" in _mc_errs[0]
+              and "demo" not in _mc_errs[0], str(_mc_errs))
+        _mc_clean2, _mc_errs2 = ws.validate_settings_patch(
+            {"mycore": {"model": "openrouter/gpt-x"}})
+        check("p2 model id: a real id passes the settings gate unchanged",
+              _mc_errs2 == [] and _mc_clean2.get("mycore", {}).get("model")
+              == "openrouter/gpt-x", str(_mc_errs2))
+
+        # ============ 4. voice 502 / STT error bodies =====================
+        real_which, real_say = ws.shutil.which, ws._synth_say
+        real_load, real_rate = ws.load_settings, ws._say_rate_ok
+        ws.shutil.which = lambda name: "/usr/bin/" + name
+        ws.load_settings = lambda *a, **k: {}
+        ws._say_rate_ok = lambda: True
+        PRIVATE_PATH = "/home/owner/.cache/edge/private-voice-path.mp3"
+        ws._synth_say = lambda text, lang: (_ for _ in ()).throw(
+            RuntimeError(f"edge-tts failed: {PRIVATE_PATH}"))
+        try:
+            (res, logged) = swap_stderr(
+                lambda: call("_handle_say", "/api/say", doc={"text": "hi"},
+                             ctype="application/json"))
+        finally:
+            ws.shutil.which, ws._synth_say = real_which, real_say
+            ws.load_settings, ws._say_rate_ok = real_load, real_rate
+        body = json.dumps(res[1]) if res else ""
+        check("p2 say: an engine failure answers 502 with a FIXED class",
+              res is not None and res[0] == 502
+              and res[1].get("error") == "synthesis failed"
+              and res[1].get("class") == "engine", f"{res}")
+        check("p2 say: the 502 body carries no stderr line and no path",
+              PRIVATE_PATH not in body and "edge-tts failed" not in body,
+              body[:200])
+        check("p2 say: the full engine stderr line is kept in the server log",
+              PRIVATE_PATH in logged, logged[:200])
+
+        from mycore import stt as _stt_mod
+        real_avail, real_trans = _stt_mod.available, _stt_mod.transcribe
+        real_stt_rate, real_load2 = ws._stt_rate_ok, ws.load_settings
+        ws._stt_rate_ok = lambda: True
+        ws.load_settings = lambda *a, **k: {}
+        _stt_mod.available = lambda: True
+        STT_PATH = "/var/lib/aidog/models/private-whisper/base.bin"
+        try:
+            def _boom(*a, **k):
+                raise RuntimeError(f"weights missing: {STT_PATH}")
+            _stt_mod.transcribe = _boom
+            (res503, logged503) = swap_stderr(
+                lambda: call("_handle_stt", "/api/stt", body=b"RIFFdata",
+                             ctype="audio/wav"))
+
+            def _bad(*a, **k):
+                raise _stt_mod.SttError(f"not a container: {STT_PATH}")
+            _stt_mod.transcribe = _bad
+            (res422, logged422) = swap_stderr(
+                lambda: call("_handle_stt", "/api/stt", body=b"RIFFdata",
+                             ctype="audio/wav"))
+        finally:
+            _stt_mod.available, _stt_mod.transcribe = real_avail, real_trans
+            ws._stt_rate_ok, ws.load_settings = real_stt_rate, real_load2
+        b503 = json.dumps(res503[1]) if res503 else ""
+        b422 = json.dumps(res422[1]) if res422 else ""
+        check("p2 stt: an engine failure answers 503 with a FIXED class",
+              res503 is not None and res503[0] == 503
+              and res503[1].get("error") == "transcription unavailable"
+              and res503[1].get("class") == "unavailable", f"{res503}")
+        check("p2 stt: a bad-audio failure answers 422 with a FIXED class",
+              res422 is not None and res422[0] == 422
+              and res422[1].get("class") == "bad-audio", f"{res422}")
+        check("p2 stt: neither error body leaks the model path",
+              STT_PATH not in b503 and STT_PATH not in b422,
+              b503[:160] + b422[:160])
+        check("p2 stt: both failures keep the full text in the server log",
+              STT_PATH in logged503 and STT_PATH in logged422,
+              logged503[:120] + "|" + logged422[:120])
+
+        # ============ 5. GET /api/sessions never deletes ==================
+        sdir = tmp / "sessions"
+        sdir.mkdir(parents=True, exist_ok=True)
+
+        def _seed(name: str, age_days: float) -> Path:
+            p = sdir / name
+            p.write_text('{"role": "user", "content": "x"}\n',
+                         encoding="utf-8")
+            ts = _tm.time() - age_days * 86400
+            os.utime(p, (ts, ts))
+            return p
+
+        real_set, real_dirs = ws.SETTINGS_FILE, ws.chat_sessions_dir
+        ws.SETTINGS_FILE = tmp / "settings.json"
+        ws.SETTINGS_FILE.write_text(
+            json.dumps({"mycore": {"session_prune_days": 45}}),
+            encoding="utf-8")
+        ws.chat_sessions_dir = lambda: sdir
+        ws._PRUNE_STATE.update(
+            ran_at=0.0,
+            result={"removed": 0, "kept": 0, "freed": 0, "errors": 0},
+            advisory_sent=False)
+        victim = _seed("p2old.jsonl", 90)
+        protected = _seed("web.jsonl", 90)
+        try:
+            r1 = call("_handle_sessions_get", "/api/sessions")
+            r2 = call("_handle_sessions_get", "/api/sessions")
+        finally:
+            ws.SETTINGS_FILE, ws.chat_sessions_dir = real_set, real_dirs
+        check("p2 prune: two list GETs delete NOTHING (reads are pure)",
+              victim.exists() and protected.exists()
+              and ws._PRUNE_STATE["ran_at"] == 0.0
+              and r1 is not None and r1[0] == 200
+              and r2 is not None and r2[0] == 200,
+              f"victim={victim.exists()} ran_at={ws._PRUNE_STATE['ran_at']}")
+        view_in_read = r1[1].get("prune") if isinstance(r1[1], dict) else None
+        check("p2 prune: the read still REPORTS the prune state honestly",
+              isinstance(view_in_read, dict)
+              and view_in_read.get("enabled") is True
+              and view_in_read.get("days") == 45, str(view_in_read))
+        # the explicit paths (settings write / boot) still run it
+        ws.SETTINGS_FILE = tmp / "settings.json"
+        ws.chat_sessions_dir = lambda: sdir
+        try:
+            view = ws.session_prune_view(force=True)
+        finally:
+            ws.SETTINGS_FILE, ws.chat_sessions_dir = real_set, real_dirs
+        check("p2 prune: the explicit path still cleans on schedule",
+              not victim.exists() and protected.exists()
+              and view.get("removed", 0) >= 1
+              and ws._PRUNE_STATE["ran_at"] > 0.0, str(view))
+
+        # ============ 6. ?fresh=1 is throttled in-process =================
+        real_upd, real_fetch_d = ws._load_update_mod, ws._fetch_discussions
+        real_vcache = dict(ws._version_cache)
+        real_dcache = dict(ws._discussions_cache)
+        v_hits, d_hits = {"n": 0}, {"n": 0}
+
+        class _FakeUpdate:
+            @staticmethod
+            def installed_version() -> str:
+                return "9.9.9"
+
+            @staticmethod
+            def fetch_manifest() -> dict:
+                v_hits["n"] += 1
+                return {"version": "9.9.9", "date": "2026-01-01", "notes": "n"}
+
+            @staticmethod
+            def newer(a, b) -> bool:
+                return False
+
+        def _fake_fetch_d():
+            d_hits["n"] += 1
+            return {"available": True, "discussions": [],
+                    "checked_at": "2026-01-01T00:00:00+00:00"}
+
+        ws._load_update_mod = lambda: _FakeUpdate
+        ws._fetch_discussions = _fake_fetch_d
+        ws._version_cache.update(ts=0.0, data=None, last_fresh=0.0)
+        ws._discussions_cache.update(ts=0.0, data=None, last_fresh=0.0)
+        try:
+            v1 = ws.collect_version(fresh=True)
+            d1 = ws.collect_discussions(fresh=True)
+            after_first = (v_hits["n"], d_hits["n"])
+            v2 = ws.collect_version(fresh=True)
+            d2 = ws.collect_discussions(fresh=True)
+            after_second = (v_hits["n"], d_hits["n"])
+            d3 = ws.collect_discussions()          # plain read, TTL-cached
+            after_plain = (v_hits["n"], d_hits["n"])
+            v3 = ws.collect_version(fresh=True, privileged=True)
+            d4 = ws.collect_discussions(fresh=True, privileged=True)
+            after_priv = (v_hits["n"], d_hits["n"])
+        finally:
+            ws._load_update_mod, ws._fetch_discussions = real_upd, real_fetch_d
+            ws._version_cache.clear()
+            ws._version_cache.update(real_vcache)
+            ws._discussions_cache.clear()
+            ws._discussions_cache.update(real_dcache)
+        check("p2 fresh: the FIRST fresh really refreshes (one upstream hit)",
+              after_first == (1, 1)
+              and v1.get("stale") is None and d1.get("stale") is None,
+              str(after_first))
+        check("p2 fresh: a second fresh inside the window hits ZERO upstream",
+              after_second == (1, 1), str(after_second))
+        check("p2 fresh: the throttled answer is honest about being stale",
+              v2.get("stale") is True and v2.get("latest") == "9.9.9"
+              and d2.get("stale") is True and after_plain == (1, 1)
+              and set(d3) == {"available", "discussions", "checked_at"},
+              f"{v2} {d2} {set(d3)} {after_plain}")
+        check("p2 fresh: a valid Bearer is exempt (no console regression)",
+              after_priv == (2, 2) and v3.get("stale") is None
+              and d4.get("stale") is None, str(after_priv))
+
+        # ============ 7. /v1 never echoes the upstream ====================
+        from mycore.modeltier import Upstream
+        real_ng = ws.netguard.urlopen
+        real_cfg_fn = ws.cli.resolve_model_config
+        real_set2, real_sec = ws.SETTINGS_FILE, ws.SECRETS
+        ws.SETTINGS_FILE = tmp / "settings.json"
+        ws.SETTINGS_FILE.write_text("{}", encoding="utf-8")
+        ws.SECRETS = tmp / "secrets.env"
+        ws.SECRETS.write_text("WEB_TOKEN=p2-web-token-0001\n"
+                              "OPENAI_API_TOKEN=p2-openai-token-0001\n",
+                              encoding="utf-8")
+        two_unit = ModelConfig(
+            base_url="http://alpha.invalid/v1",
+            upstreams=(Upstream(base_url="http://beta.invalid/v1"),))
+        ws.cli.resolve_model_config = lambda *a, **k: two_unit
+        MARKER = "secret-marker"
+
+        def _boom_ng(req, timeout=None):
+            raise _ue.HTTPError("http://alpha.invalid/v1/chat/completions",
+                                401, f"{MARKER} upstream reason", {}, None)
+
+        ws.netguard.urlopen = _boom_ng
+        msg = {"messages": [{"role": "user", "content": "hi"}]}
+        try:
+            (res_ns, log_ns) = swap_stderr(
+                lambda: call("_handle_openai_chat", "/v1/chat/completions",
+                             bearer="p2-openai-token-0001", doc=msg))
+
+            # the streaming face, boxed by hand (SSE never touches a socket)
+            h = ws.Handler.__new__(ws.Handler)
+            raw = json.dumps(dict(msg, stream=True)).encode()
+            h.headers = {"Content-Length": str(len(raw)),
+                         "Authorization": "Bearer p2-openai-token-0001"}
+            h.rfile = _io.BytesIO(raw)
+            h.path = "/v1/chat/completions"
+            frames: list[str] = []
+            box: dict = {}
+            h._json = lambda obj, code=200: box.setdefault("res", (code, obj))
+            h._send = lambda code, b, c: box.setdefault("res", (code, (b, c)))
+            h._sse_start = lambda: None
+            h._v1_data = lambda payload: (frames.append(payload), True)[1]
+            _st, log_st = swap_stderr(h._handle_openai_chat)
+        finally:
+            ws.netguard.urlopen = real_ng
+            ws.cli.resolve_model_config = real_cfg_fn
+            ws.SETTINGS_FILE, ws.SECRETS = real_set2, real_sec
+        ns_body = json.dumps(res_ns[1]) if res_ns else ""
+        err_frames = [f for f in frames if f.startswith('{"error"')]
+        st_body = err_frames[0] if err_frames else ""
+        check("p2 /v1: a non-stream model failure answers 502, fixed class",
+              res_ns is not None and res_ns[0] == 502
+              and res_ns[1].get("error", {}).get("message") == "HTTP 401"
+              and res_ns[1].get("error", {}).get("type") == "server_error",
+              f"{res_ns}")
+        check("p2 /v1: the upstream REASON never reaches the client",
+              MARKER not in ns_body, ns_body[:200])
+        check("p2 /v1: a crossed-endpoint failure leaks no base URL",
+              "alpha.invalid" not in ns_body and "beta.invalid" not in ns_body,
+              ns_body[:200])
+        check("p2 /v1: the streaming error frame is equally clean",
+              bool(st_body) and MARKER not in st_body
+              and "alpha.invalid" not in st_body
+              and '"message": "HTTP 401"' in st_body, st_body[:200])
+        check("p2 /v1: the FULL failure text stays in the server log",
+              MARKER in log_ns and "alpha.invalid" in log_ns
+              and MARKER in log_st, log_ns[:160] + "|" + log_st[:160])
+
+        # ============ 8. deep research / prosearch address guard ==========
+        check("p2 address: a loopback target is refused before any socket",
+              ps.address_refusal("http://127.0.0.1/x") == ps.ST_PRIVATE
+              and ps.address_refusal("http://127.0.0.1/x",
+                                     resolver=lambda h: ["1.1.1.1"])
+              == ps.ST_PRIVATE)
+        check("p2 address: RFC1918 / link-local / metadata targets refused",
+              ps.address_refusal("http://10.0.0.1/x") == ps.ST_PRIVATE
+              and ps.address_refusal("http://192.168.1.10/x") == ps.ST_PRIVATE
+              and ps.address_refusal("http://169.254.169.254/latest")
+              == ps.ST_PRIVATE
+              and ps.address_refusal("http://[fd00::1]/x") == ps.ST_PRIVATE)
+        # E-car P1-4: `is_global` is the DEFAULT gate of the classifier.
+        # A shared address space is not `is_private` on this Python (verified
+        # by `python3 -c`), so the old "absent from the deny list" test
+        # admitted CGNAT. Pure function assertions — zero network.
+        import ipaddress as _ip
+        check("p2 address: shared/non-global address spaces are REFUSED "
+              "(E-car P1-4)",
+              ps._public(_ip.ip_address("100.64.0.1")) is False   # CGNAT
+              and ps._public(_ip.ip_address("192.0.0.8")) is False  # 192.0.0/24
+              and ps._public(_ip.ip_address("198.18.0.1")) is False  # bench
+              and ps._public(_ip.ip_address("169.254.169.254")) is False
+              and ps._public(_ip.ip_address("127.0.0.1")) is False
+              and ps._public(_ip.ip_address("0.0.0.0")) is False
+              and ps._public(_ip.ip_address("ff02::1")) is False  # multicast
+              and ps._public(_ip.ip_address("fd00::1")) is False  # ULA
+              and ps._public(_ip.ip_address("8.8.8.8")) is True
+              and ps._public(_ip.ip_address("2606:4700:4700::1111")) is True,
+              "CGNAT/benchmark admitted or a public address refused")
+        check("p2 address: the classifier seam still overrides the default",
+              ps.address_refusal("http://100.64.0.1/x",
+                                 classifier=lambda ip: True) is None
+              and ps.address_refusal("http://100.64.0.1/x") == ps.ST_PRIVATE,
+              "injected classifier ignored")
+        check("p2 address: a public target is NOT refused (injected resolver)",
+              ps.address_refusal("https://example.com/x",
+                                 resolver=lambda h: ["93.184.216.34"]) is None
+              and ps.address_refusal("http://93.184.216.34/x") is None)
+        check("p2 address: one private record among public ones still refuses",
+              ps.address_refusal("https://example.com/x",
+                                 resolver=lambda h: ["93.184.216.34",
+                                                     "192.168.0.9"])
+              == ps.ST_PRIVATE)
+        check("p2 address: an unresolvable host is REFUSED (fail-closed, "
+              "P1-\u2464)",
+              ps.address_refusal(
+                  "https://nx.invalid/x",
+                  resolver=lambda h: (_ for _ in ()).throw(OSError("nx")))
+              == ps.ST_UNUSABLE
+              and ps.address_refusal("https://empty.invalid/x",
+                                     resolver=lambda h: [])
+              == ps.ST_UNUSABLE
+              and ps.http_get(
+                  "https://nx.invalid/x", timeout=1,
+                  resolver=lambda h: (_ for _ in ()).throw(OSError("nx")))
+              == ("", ps.ST_UNUSABLE))
+        check("p2 address: http_get refuses a private literal with zero I/O",
+              ps.http_get("http://10.0.0.7/x", timeout=1)
+              == ("", ps.ST_PRIVATE)
+              and ps.http_get("file:///etc/passwd", timeout=1)
+              == ("", ps.ST_UNUSABLE))
+
+        # --- P1-\u2464 pinned transport: the address the guard approved is the
+        # address the socket dials (Host header = the ORIGINAL host), the
+        # resolver runs exactly ONCE (no second lookup a DNS rebinding could
+        # swap), a private answer opens NO socket, and the classifier seam
+        # can call 127.0.0.1 "public" for the test without changing the
+        # real default rule. ---
+        pin_seen: list[str] = []
+
+        class _PinH(_BHR):
+            def do_GET(self) -> None:  # noqa: N802
+                pin_seen.append(str(self.headers.get("Host")))
+                body = (b"<html><title>Pin</title><body>pinned body"
+                        b"</body></html>")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                return
+
+        pin_srv = _THSrv(("127.0.0.1", 0), _PinH)
+        _th.Thread(target=pin_srv.serve_forever, daemon=True).start()
+        pin_port = pin_srv.server_address[1]
+        pin_calls = {"n": 0}
+
+        def _pin_resolver(host):
+            pin_calls["n"] += 1
+            return ["127.0.0.1"]
+
+        real_pin_ocfg = _tools.outbound_config
+        _tools.outbound_config = lambda *a, **k: {"state": "off", "url": ""}
+        try:
+            _txt, _st = ps.http_get(
+                f"http://rebind.test:{pin_port}/x", timeout=3,
+                resolver=_pin_resolver, classifier=lambda ip: True)
+            check("p2 address: the request is PINNED to the checked address "
+                  "(Host = the original host, resolver called once)",
+                  _st == "ok" and pin_calls["n"] == 1 and len(pin_seen) == 1
+                  and str(pin_seen[0]).startswith("rebind.test:"),
+                  f"st={_st} calls={pin_calls['n']} host={pin_seen}")
+            _n_before = len(pin_seen)
+            _txt2, _st2 = ps.http_get(
+                f"http://rebind.test:{pin_port}/x", timeout=3,
+                resolver=lambda h: ["10.0.0.9"])   # default classifier here
+            check("p2 address: a private answer opens NO socket at all",
+                  _st2 == ps.ST_PRIVATE and len(pin_seen) == _n_before,
+                  f"st={_st2} seen={pin_seen}")
+            check("p2 address: the classifier seam is real (loopback can be "
+                  "declared public for the pinned dial)",
+                  ps.address_refusal(f"http://rebind.test:{pin_port}/x",
+                                     resolver=lambda h: ["127.0.0.1"],
+                                     classifier=lambda ip: True) is None
+                  and ps.address_refusal(f"http://rebind.test:{pin_port}/x",
+                                         resolver=lambda h: ["127.0.0.1"])
+                  == ps.ST_PRIVATE)
+        finally:
+            _tools.outbound_config = real_pin_ocfg
+            pin_srv.shutdown()
+            pin_srv.server_close()
+
+        def _guard_fetch(url, max_bytes=0, timeout=0):
+            return "", ps.ST_PRIVATE
+
+        def _quiet_search(q, timeout=0):
+            return {"status": "reachable", "query": q, "results": []}
+
+        out = rs.run("topic question", seeds=["http://10.0.0.9/x"],
+                     block={"enabled": True}, state={}, now=1_800_000_000.0,
+                     searcher=_quiet_search, fetcher=_guard_fetch)
+        check("p2 research: a private seed is reported as blocked, honestly",
+              "blocked: private address" in out["report"]
+              and "not cited above" in out["report"]
+              and out["fetched"] == 0, out["report"][-300:])
+        st_out = {}
+        rs.run("topic question", seeds=["http://10.0.0.9/x"],
+               block={"enabled": True}, state=st_out, now=1_800_000_000.0,
+               searcher=_quiet_search, fetcher=_guard_fetch)
+        check("p2 research: a private target does NOT block the engine day",
+              "blocked_until_day" not in st_out, str(st_out))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
 def main() -> int:
     # Car A (P8): per-suite accounting — every suite reports its own
     # pass/fail delta so a regression names its suite, not just a total.
@@ -27708,6 +28675,9 @@ def main() -> int:
         # test_mcp_official imports web.server in the main process too —
         # same AFTER-mission constraint as test_x402 (see above).
         test_mcp_official,
+        # test_redirect_guard imports web.server in the main process too —
+        # same AFTER-mission constraint as test_x402/test_mcp_official.
+        test_redirect_guard,
         test_wave3,
         test_discover_hardening,
         test_delta2,
@@ -27746,6 +28716,9 @@ def main() -> int:
         test_append_no_reread,
         test_warm_body_layer,
         test_beginner_onboarding,
+        # Car B (audit P2): must stay AFTER test_mission — it imports
+        # web.server in the main process (same constraint as test_x402).
+        test_p2_hardening,
     ]
     rows = []
     for fn in suites:

@@ -304,7 +304,11 @@ async function speak(text, { onDeviceOnly = false } = {}) {
     if (onDeviceOnly) return await speakLocal(text, true);
     const res = await fetch("/api/say", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json",
+                 // P1-3: the byok engine spends the owner's TTS credential
+                 // and now needs this Bearer; the edge engine ignores it.
+                 "Authorization": "Bearer " +
+                   (localStorage.getItem(TOKEN_KEY) || "") },
       body: JSON.stringify({ text: text.slice(0, 200), lang: document.documentElement.lang }),
     });
     if (res.ok) { await playBuf(await res.arrayBuffer()); return true; }
@@ -345,8 +349,14 @@ let vsCycleTimer = null, vsCmdTimer = null, vsReplyIv = null;
 let imgBusy = false;
 
 async function refreshCaps() {
-  try { capsData = await fetch("/api/capabilities").then(r => r.json()); }
-  catch (e) { capsData = null; }
+  try {
+    // P1-5: carry the Bearer so the server may refresh the live registry
+    // (the MCP attach handshake) on our behalf — an anonymous read is
+    // served from the cached snapshot instead.
+    const tok = localStorage.getItem(TOKEN_KEY) || "";
+    capsData = await fetch("/api/capabilities", {
+      headers: { "Authorization": "Bearer " + tok } }).then(r => r.json());
+  } catch (e) { capsData = null; }
   capsSeen = true;
   imgCapHint();
   renderExchange();            // exchange block rides the same capability fetch
@@ -883,8 +893,19 @@ async function runExScope(venue) {
   out.innerHTML = `<span class="stat-note">${escapeHtml(t(
     "ex.scope.working", "asking the venue..."))}</span>`;
   try {
-    const r = await fetch("/api/exchange/scope?venue=" +
-      encodeURIComponent(venue)).then(x => x.json());
+    const res = await fetch("/api/exchange/scope?venue=" +
+      encodeURIComponent(venue), {
+        // P1-3: this probe is signed with the owner's exchange key, so the
+        // endpoint now requires the same Bearer every other owner-credential
+        // route uses.
+        headers: { "Authorization": "Bearer " +
+          (localStorage.getItem(TOKEN_KEY) || "") } });
+    const r = await res.json().catch(() => null);
+    if (res.status === 401) {
+      out.innerHTML = `<span class="vs-state err">${escapeHtml(t(
+        "chat.needToken", "access token required (set it in Settings)"))}</span>`;
+      return;
+    }
     if (!r || r.error) {
       out.innerHTML = `<span class="vs-state err">${escapeHtml(String(
         (r && r.error) || "scope probe failed"))}</span>`;
@@ -2576,10 +2597,13 @@ let epDirty = false;
 // the settings payload ships `mycore.decision` only when the operator
 // actually touched it (an untouched form never rewrites the document).
 let decDirty = false;
-let epPresence = {};      // slot -> bool (10-slot catalog)
+let epPresence = {};      // slot -> bool (model-key slot catalog)
 let epKeysOpen = false;
 
-const EP_SLOT_OPTIONS = ["MODEL_API_KEY", "OPENAI_API_TOKEN",
+// P1-4: OPENAI_API_TOKEN is the console's INBOUND /v1 gate token — it is
+// deliberately absent here: this list is the OUTBOUND key-slot picker, and
+// every name in it can be resolved and sent to an external provider.
+const EP_SLOT_OPTIONS = ["MODEL_API_KEY",
   "MODEL_UP_K1", "MODEL_UP_K2", "MODEL_UP_K3", "MODEL_UP_K4",
   "MODEL_UP_K5", "MODEL_UP_K6", "MODEL_UP_K7", "MODEL_UP_K8"];
 
@@ -5301,6 +5325,12 @@ async function saveSettings() {
       }
       return;
     }
+    // P2-⑧ (audit): the write answer's `settings` is the SAME projection
+    // GET /api/settings returns — the merge below replaces the top level,
+    // so a projected document must keep every key. The projection only
+    // rewrites the SHAPE of sensitive values (query/header -> `<redacted>`)
+    // and adds its marker keys; no field is ever dropped, and a later save
+    // ships the sentinel back where the server restores the stored value.
     settings = Object.assign(settings, body.settings || payload);
     // model picker freshness (owner 2026-11-13): a save refreshes the chat
     // card's model dropdown from the just-saved document — no reload needed.
@@ -7816,6 +7846,17 @@ function paintPresetMsg() {                        // settingsRelang + apply
         .replace("{k}", presetMsgState.label);
 }
 
+// A probe key typed for the endpoint now being replaced must not travel to
+// the next host when DISCOVER runs (audit 2026-12-04, P1): fail closed and
+// clear it. Re-clicking the SAME endpoint keeps the key; nothing is ever
+// sent by this function — it only touches the local input.
+function presetClearStaleKey(nextUrl) {
+  const urlEl = document.getElementById("mycUrl");
+  const kEl = document.getElementById("discKey");
+  if (!urlEl || !kEl) return;
+  if ((urlEl.value || "").trim() !== nextUrl) kEl.value = "";
+}
+
 function presetApply(kind, labelKey) {
   const urlEl = document.getElementById("mycUrl");
   const modelEl = document.getElementById("mycModel");
@@ -7829,6 +7870,7 @@ function presetApply(kind, labelKey) {
     : (detected.find(e => e && e.kind === kind) || null);
   const base = hit ? String(hit.base_url || "") : PRESET_DEFAULTS[kind];
   if (!base) return;
+  presetClearStaleKey(base);
   urlEl.value = base;
   urlEl.dispatchEvent(new Event("input", { bubbles: true }));
   if (hit && modelEl && hit.model) {
@@ -9944,7 +9986,9 @@ function remoteSkillRows() {
 
 async function loadSkillsRemote() {
   try {
-    const res = await fetch("/api/skills/remote");
+    const tok = localStorage.getItem(TOKEN_KEY) || "";
+    const res = await fetch("/api/skills/remote", {
+      headers: { "Authorization": "Bearer " + tok } });
     if (!res.ok) throw new Error("http " + res.status);
     const d = await res.json();
     skillsRemoteData = (d && typeof d === "object" && Array.isArray(d.skills))
@@ -10094,8 +10138,10 @@ function reasonLi(r) { return `<li>&gt; ${reasonHtml(r)}</li>`; }
 
 /* ------------------------------------------------------------ community -- */
 /* Product GitHub Discussions panel (delta4): the SERVER reads the repo's
-   discussions anonymously through GET /api/discussions (600s cache, one
-   outbound fetch at a time); this side only renders the payload:
+   discussions through GET /api/discussions (600s cache, one
+   outbound fetch at a time), carrying the Access token when the console
+   has one so the server's fresh-window throttle exempts it (E-car P2-5);
+   this side only renders the payload:
      - available:false  -> one honest note with the server's category reason
                            mapped through comm.reason.* (never a URL, never a
                            token); the header link to GitHub stays usable;
@@ -10126,6 +10172,17 @@ function commReasonText(reason) {
   return t("comm.reason." + word,
     t("comm.reason.unknown",
       "discussions could not be loaded right now"));
+}
+
+/* one shared header builder for the community READ faces: the server's
+   fresh-window throttle exempts a valid Bearer (E-car P2-5), so the panel
+   carries the Access token when it has one — otherwise a second thread
+   open (or a reply that just busted the cache) inside the same window would
+   come back as an honest `throttled` empty instead of the rows. No token =
+   no header = the same anonymous contract as before. */
+function commAuthHeaders() {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  return token ? { "Authorization": "Bearer " + token } : {};
 }
 
 /* one shared fetch for every POST face: Bearer token from the Access card,
@@ -10197,7 +10254,8 @@ async function refreshCommunity(fresh, slug) {
     const qs = [];
     if (scope) qs.push("category=" + encodeURIComponent(scope));
     if (fresh) qs.push("fresh=1");
-    const r = await fetch("/api/discussions" + (qs.length ? "?" + qs.join("&") : ""));
+    const r = await fetch("/api/discussions" + (qs.length ? "?" + qs.join("&") : ""),
+                          { headers: commAuthHeaders() });
     const d = r.ok ? await r.json() : null;
     commData = (d && typeof d.available === "boolean") ? d
       : { available: false, discussions: [], checked_at: "",
@@ -10226,7 +10284,8 @@ async function refreshCommunity(fresh, slug) {
 async function refreshHall(fresh) {
   try {
     const r = await fetch("/api/discussions?category=" + TASK_HALL_SLUG +
-                          (fresh ? "&fresh=1" : ""));
+                          (fresh ? "&fresh=1" : ""),
+                          { headers: commAuthHeaders() });
     const d = await r.json().catch(() => null);
     hallData = (d && typeof d.available === "boolean") ? d
       : { available: false, discussions: [], checked_at: "",
@@ -10556,7 +10615,8 @@ async function commOpenThread(num) {
   const box = document.getElementById("commReplyMsg" + num);
   commThreadData = null;
   try {
-    const r = await fetch(`/api/discussions/replies?number=${num}&fresh=1`);
+    const r = await fetch(`/api/discussions/replies?number=${num}&fresh=1`,
+                          { headers: commAuthHeaders() });
     const d = await r.json();
     commThreadData = (d && d.available === true)
       ? { number: num, replies: Array.isArray(d.replies) ? d.replies : [] }
@@ -16236,6 +16296,7 @@ function presetCloud(kind) {
   const p = CLOUD_PRESETS[kind];
   const urlEl = document.getElementById("mycUrl");
   if (!p || !urlEl) return;          // unknown preset: nothing filled, nothing broken
+  presetClearStaleKey(p.url);
   urlEl.value = p.url;
   urlEl.dispatchEvent(new Event("input", { bubbles: true }));  // dirty -> SAVE bar -> saveSettings
   nbsModelPhKey = "myc.modelPhCloud";
