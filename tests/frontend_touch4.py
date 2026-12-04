@@ -32,7 +32,21 @@ What this proves, with the cached Chromium and NO product process:
      and a FRESH Overview — the first-visit welcome banner still up — does
      not scroll sideways at 390px or 320px in either pack. Measured before
      this leg existed: the en banner overflowed to 430px at a 390px
-     viewport; the zh copy happened to fit.
+     viewport; the zh copy happened to fit;
+  7. the HUB's finish surface (UX car, part 1): desktop/nextsteps.js is
+     EXECUTED by node and returns the same four lines deploy/install.sh
+     `next_steps()` prints (console URL / first thing / where a bot is
+     configured / how to check status), main.js prints them after the
+     console is ensured without breaking the one-line selftest contract,
+     build.files ships the module, desktop/README.md and
+     docs/installation.md repeat all four verbatim, the card carries no
+     credential-shaped value, and the .js stays free of CJK;
+  8. the Overview "Runtime configuration" block (UX car, part 2): OPEN by
+     default, exactly the six documented rows, decoy credential/token/
+     address fields in the same payload never reach the table, the
+     collapsed state keeps a chevron plus a one-line hint of what is
+     inside (both packs), and the four advanced/secondary disclosures
+     (epAdv, endpointCooldown, tgSwapSteps, missionCsRow) stay collapsed.
 
 The API calls are STUBBED here: nothing in the repository, the sessions or
 the production state dir is read or written.
@@ -46,6 +60,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import urllib.parse
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -220,6 +236,16 @@ class Api:
         self.history_page = 0
         self.posts: list[dict] = []
         self.usage_self: dict | None = None   # None -> the honest empty face
+        # Novice car (B/C): per-test fixtures for the checklist's three
+        # reads. None keeps the historical default face; the *_fail flags
+        # answer 500 so a leg can prove the "couldn't check" path.
+        self.setup_doc: dict | None = None
+        self.chan_doc: dict | None = None
+        self.hist_doc: dict | None = None
+        self.setup_fail = False
+        self.chan_fail = False
+        self.hist_fail = False
+        self.settings_posts: list[dict] = []   # recorded POST /api/settings
 
     def route(self, route):
         url = urlsplit(route.request.url)
@@ -236,7 +262,23 @@ class Api:
             return route.fulfill(json=dict(self.status))
         if method == "GET" and path == "/api/settings":
             return route.fulfill(json=dict(SETTINGS))
+        if method == "GET" and path == "/api/setup":
+            # Novice car (B): the checklist's setup face — 500 / default {}
+            # / a full doc, chosen per leg.
+            if self.setup_fail:
+                return route.fulfill(status=500, json={"error": "fixture"})
+            return route.fulfill(
+                json=dict(self.setup_doc) if self.setup_doc is not None else {})
+        if method == "GET" and path == "/api/channels":
+            if self.chan_fail:
+                return route.fulfill(status=500, json={"error": "fixture"})
+            return route.fulfill(
+                json=dict(self.chan_doc) if self.chan_doc is not None else {})
         if method == "GET" and path == "/api/chat/history":
+            if self.hist_fail:
+                return route.fulfill(status=500, json={"error": "fixture"})
+            if self.hist_doc is not None:
+                return route.fulfill(json=dict(self.hist_doc))
             if not self.paged_history:
                 return route.fulfill(json={"messages": [], "count": 0,
                                            "has_more": False})
@@ -264,6 +306,16 @@ class Api:
                     {"name": "studio", "default": False, "active": True},
                 ],
             })
+        if method == "POST" and path == "/api/settings":
+            # Novice car (C): the preset save leg — record the EXACT body the
+            # single writer sent and answer like the real server does.
+            try:
+                doc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                doc = {}
+            self.settings_posts.append(doc)
+            return route.fulfill(
+                json={"ok": True, "changed": True, "settings": doc})
         if method != "GET":
             return route.fulfill(status=404, json={})
         if path == "/api/usage/self":
@@ -1459,6 +1511,632 @@ def test_usage_cache(browser) -> list[str]:
     return errors
 
 
+# --------------- 11. novice first-run checklist (car B) -----------------
+# A fully-working console face: all three checklist reads answer with real,
+# honest state (reachable model + TG configured + service running + one
+# configured route + an assistant turn).
+SETUP_DONE = {
+    "ready": True, "service": "running",
+    "model": {"endpoint": "https://openrouter.ai/api/v1", "reachable": True},
+    "items": [
+        {"id": "model_endpoint", "required": True, "ok": True,
+         "fmt": True, "state": "reachable"},
+        {"id": "tg_token", "required": True, "ok": True,
+         "fmt": True, "state": "set"},
+        {"id": "tg_allowlist", "required": True, "ok": True,
+         "fmt": True, "state": "set"},
+    ],
+}
+CHANNELS_DONE = {"channels": [
+    {"name": "discord", "enabled": True, "configured": True,
+     "note": "", "inbound": False},
+    {"name": "slack", "enabled": False, "configured": False,
+     "note": "disabled", "inbound": False},
+]}
+HISTORY_DONE = {"messages": [
+    {"id": 1, "role": "user", "content": "hi"},
+    {"id": 2, "role": "assistant", "content": "hello"},
+], "count": 2, "has_more": False}
+
+
+def _nbs_snap(page) -> dict:
+    """The rendered checklist plus the two independent dismissal keys."""
+    return page.evaluate("""() => {
+      const card = document.getElementById('nbSteps');
+      const steps = {};
+      document.querySelectorAll('#nbSteps [data-nbs]').forEach(li => {
+        const st = li.querySelector('.nbs-state');
+        steps[li.dataset.nbs] = {
+          cls: li.className,
+          text: st ? st.textContent : '',
+          stateCls: st ? st.className : '' };
+      });
+      const routes = document.getElementById('nbsRoutes');
+      const welcome = document.getElementById('nbWelcome');
+      return { hidden: card ? card.hidden : null,
+               stored: localStorage.getItem('aidog_nb_steps'),
+               seen: localStorage.getItem('aidog_nb_seen'),
+               welcomeHidden: welcome ? welcome.hidden : null,
+               steps,
+               routesHidden: routes ? routes.hidden : null,
+               routesText: routes ? (routes.textContent || '').trim() : '' };
+    }""")
+
+
+def _nbs_wait_settled(page) -> bool:
+    """True once RE-CHECK is idle AND every state left the transient
+    'checking…' face — i.e. all three reads landed (or failed honestly).
+    False (never a crash) when the contract is not met in time."""
+    try:
+        page.wait_for_function("""() => {
+          const b = document.getElementById('nbsRecheck');
+          const els = document.querySelectorAll('#nbSteps .nbs-state');
+          if (!b || b.disabled || els.length !== 3) return false;
+          return [...els].every(e => {
+            const t = (e.textContent || '').trim();
+            return t && !t.includes('…');
+          });
+        }""", timeout=8000)
+        return True
+    except Exception:  # noqa: BLE001 — the timeout IS the finding
+        return False
+
+
+def test_novice_checklist(browser) -> list[str]:
+    """Car B — the first-run checklist reads ONLY live console state.
+
+    Fixtures, one contract each:
+      * every source unreadable -> three honest "couldn't check" faces
+        (the `unknown` class), zero fake ticks, honest route chips;
+      * dismissal persists across a reload AND stays independent of the
+        welcome's own key (aidog_nb_seen untouched, welcome still shows);
+      * a forged completion marker in localStorage is refused — status
+        comes from the reads, never from storage;
+      * an empty-but-readable transcript renders honest pending (never
+        unknown, never done);
+      * a completed fixture renders three real ticks + honest route chips;
+      * RE-CHECK re-reads (a pending fixture flips to done), the GO
+        buttons land on the right views, the zh pack translates, and the
+        new keys exist in BOTH packs.
+    """
+    errors: list[str] = []
+
+    # --- 1. every source unreadable -> honest unknown, never a fake tick --
+    api = Api()
+    api.setup_fail = api.chan_fail = api.hist_fail = True
+    page, errs = open_console(browser, api, view="overview")
+    errors += errs
+    if not _wait_attached(page, "#nbSteps"):
+        check("NB13 the checklist card exists", False, "#nbSteps missing")
+        page.close()
+        return errors
+    settled = _nbs_wait_settled(page)
+    s = _nbs_snap(page)
+    check("NB13 the checklist opens on a first visit (nothing dismissed)",
+          settled and s["hidden"] is False and s["stored"] is None, str(s))
+    for step, why in (("model", "setup"), ("chat", "transcript"),
+                      ("bot", "channels")):
+        st = s["steps"].get(step, {})
+        check(f'NB14 an unreadable {why} renders "couldn\'t check", never a tick',
+              "unknown" in st.get("stateCls", "")
+              and "couldn't check" in st.get("text", "")
+              and "is-done" not in st.get("cls", ""), str(st))
+    check("NB15 no step fakes a done tick while every source is down",
+          not any("is-done" in v.get("cls", "") for v in s["steps"].values()),
+          str(s["steps"]))
+    check("NB16 the routes list stays honest too (couldn't check)",
+          "couldn't check" in s["routesText"], s["routesText"][:80])
+
+    # --- 2. dismissal persists AND is independent of the welcome key ------
+    page.click("#nbsDismiss")
+    page.wait_for_timeout(150)
+    s = _nbs_snap(page)
+    check("NB17 DISMISS hides the card and stores ONLY its own key",
+          s["hidden"] is True and s["stored"] == "1" and s["seen"] is None,
+          str(s))
+    page.reload()
+    page.wait_for_timeout(600)
+    s = _nbs_snap(page)
+    check("NB18 the dismissal survives a reload; the welcome key stays untouched",
+          s["hidden"] is True and s["stored"] == "1" and s["seen"] is None
+          and s["welcomeHidden"] is False, str(s))
+    page.close()
+
+    # --- 3. a forged completion marker in localStorage is refused ---------
+    api2 = Api()   # default faces: setup {} -> unreadable, history empty
+    page2, errs = open_console(browser, api2, view="overview")
+    errors += errs
+    if not _wait_attached(page2, "#nbSteps"):
+        check("NB19 a forged completion marker is refused", False,
+              "#nbSteps missing")
+        page2.close()
+        return errors
+    page2.evaluate("""() => {
+      localStorage.setItem('aidog_nb_steps_done', '1');
+      localStorage.setItem('aidog_nb_steps_state',
+        '{"model":"done","chat":"done","bot":"done"}');
+      localStorage.setItem('aidog_nb_state', 'done');
+    }""")
+    page2.reload()
+    page2.wait_for_timeout(600)
+    settled = _nbs_wait_settled(page2)
+    s = _nbs_snap(page2)
+    check("NB19 a forged completion marker in storage is refused",
+          settled and not any("is-done" in v.get("cls", "")
+                              for v in s["steps"].values()), str(s["steps"]))
+    check("NB20 an empty-but-readable transcript is honest PENDING, not unknown",
+          "unknown" not in s["steps"]["chat"].get("stateCls", "")
+          and "no reply yet" in s["steps"]["chat"].get("text", ""),
+          str(s["steps"]["chat"]))
+    page2.close()
+
+    # --- 4. a completed fixture -> three real ticks + honest route chips --
+    api3 = Api()
+    api3.setup_doc = dict(SETUP_DONE)
+    api3.chan_doc = dict(CHANNELS_DONE)
+    api3.hist_doc = dict(HISTORY_DONE)
+    page3, errs = open_console(browser, api3, view="overview")
+    errors += errs
+    if not _wait_attached(page3, "#nbSteps"):
+        check("NB21 a completed fixture renders three real ticks", False,
+              "#nbSteps missing")
+        page3.close()
+        return errors
+    settled = _nbs_wait_settled(page3)
+    s = _nbs_snap(page3)
+    done_words = {"model": "reachable", "chat": "replied", "bot": "connected"}
+    check("NB21 a completed fixture renders three real ticks with their own words",
+          settled and all("is-done" in s["steps"][k].get("cls", "")
+                          and w in s["steps"][k].get("text", "")
+                          for k, w in done_words.items()), str(s["steps"]))
+    check("NB22 the routes list reports each route honestly (TG first)",
+          s["routesText"].startswith("Telegram")
+          and "Telegram · configured" in s["routesText"]
+          and "discord · configured" in s["routesText"]
+          and "slack · disabled" in s["routesText"], s["routesText"])
+
+    # --- 5. RE-CHECK really re-reads (pending -> done) --------------------
+    api4 = Api()   # start honest-pending/unknown, then flip the fixtures
+    page4, errs = open_console(browser, api4, view="overview")
+    errors += errs
+    if not _wait_attached(page4, "#nbSteps") or not _nbs_wait_settled(page4):
+        check("NB23 RE-CHECK re-reads the sources", False, "never settled")
+        page4.close()
+        return errors
+    before = _nbs_snap(page4)
+    api4.setup_doc = dict(SETUP_DONE)
+    api4.chan_doc = dict(CHANNELS_DONE)
+    api4.hist_doc = dict(HISTORY_DONE)
+    page4.click("#nbsRecheck")
+    settled = _nbs_wait_settled(page4)
+    after = _nbs_snap(page4)
+    check("NB23 RE-CHECK re-reads the sources (state flips with them)",
+          settled
+          and "is-done" not in before["steps"]["model"].get("cls", "")
+          and "is-done" in after["steps"]["model"].get("cls", "")
+          and "is-done" in after["steps"]["chat"].get("cls", "")
+          and "is-done" in after["steps"]["bot"].get("cls", ""),
+          "before=" + str(before["steps"]) + " after=" + str(after["steps"]))
+
+    # --- 6. the GO buttons land on the right views ------------------------
+    page4.click("#nbsModelGo")
+    page4.wait_for_timeout(250)
+    v1 = page4.evaluate("() => (document.querySelector('.view.is-active') || {}).id")
+    page4.click('.nav-item[data-view="overview"]')
+    page4.wait_for_timeout(350)
+    page4.click("#nbsChatGo")
+    page4.wait_for_timeout(250)
+    v2 = page4.evaluate("() => (document.querySelector('.view.is-active') || {}).id")
+    page4.click('.nav-item[data-view="overview"]')
+    page4.wait_for_timeout(350)
+    page4.click("#nbsBotGo")
+    page4.wait_for_timeout(250)
+    v3 = page4.evaluate("() => (document.querySelector('.view.is-active') || {}).id")
+    check("NB24 the GO buttons land on Settings / Chat / Settings",
+          v1 == "view-settings" and v2 == "view-chat" and v3 == "view-settings",
+          f"{v1} {v2} {v3}")
+    page4.close()
+
+    # --- 7. the zh pack translates the checklist labels -------------------
+    page5, errs = open_console(browser, Api(), view="overview", lang="zh")
+    errors += errs
+    _nbs_wait_settled(page5)
+    labels = page5.evaluate("""() => [...document.querySelectorAll(
+        '#nbSteps .nbs-label')].map(e => e.textContent)""")
+    check("NB25 the zh pack translates the checklist labels",
+          len(labels) == 3 and all(any("\u4e00" <= c <= "\u9fff" for c in t)
+                                   for t in labels), str(labels))
+    page5.close()
+
+    # --- 8. BOTH packs carry every new key (checklist + presets) ----------
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    wanted = ["nbs.title", "nbs.lead", "nbs.s1", "nbs.s2", "nbs.s3",
+              "nbs.dismiss", "nbs.unknown", "nbs.chatOk", "nbs.chatNone",
+              "nbs.botOk", "nbs.botNone", "myc.presetOpenrouter",
+              "myc.presetTokens", "myc.presetAny", "myc.presetCloudMsg",
+              "myc.presetManualMsg", "myc.modelPhCloud"]
+    missing = [k for k in wanted
+               if k not in packs["en"] or k not in packs["zh"]]
+    check("NB26 both packs carry every new checklist/preset key",
+          not missing, str(missing))
+    sentence = [k for k in wanted
+                if k not in ("myc.presetOpenrouter", "myc.presetTokens")]
+    check("NB27 the zh pack really translates the sentence keys",
+          all(any("\u4e00" <= c <= "\u9fff" for c in packs["zh"][k])
+              for k in sentence),
+          str({k: packs["zh"].get(k) for k in sentence
+               if not any("\u4e00" <= c <= "\u9fff"
+                          for c in str(packs["zh"].get(k, "")))}))
+    check("NB28 the en pack carries no CJK",
+          not [k for k in wanted
+               if any("\u4e00" <= c <= "\u9fff" for c in packs["en"][k])], "")
+    check("NB29 zero page errors across the checklist run",
+          not errors, str(errors[:3]))
+    return errors
+
+
+# ----------------- 12. LLM provider presets (car C) --------------------
+def test_provider_presets(browser) -> list[str]:
+    """Car C — the cloud presets fill ONLY what their docs verified.
+
+    OpenRouter/TokensHubs fill their doc-verified base_url through the
+    normal input event (dirty -> SAVE bar -> saveSettings single writer);
+    "Any endpoint" never invents a URL (focus only); a bad value fails
+    CLOSED with an honest error and NO write; and a pasted probe key never
+    reaches the page text, localStorage or any settings write.
+    """
+    errors: list[str] = []
+    api = Api()
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    try:
+        page.wait_for_selector("#presetOrBtn", state="visible", timeout=6000)
+    except Exception:  # noqa: BLE001 — absence is the finding
+        check("PR1 the preset buttons are visible on the Model card", False,
+              "#presetOrBtn not visible")
+        page.close()
+        return errors
+
+    # --- PR1-PR3: OpenRouter fills the verified URL + message + dirty -----
+    page.click("#presetOrBtn")
+    v = page.evaluate("() => document.getElementById('mycUrl').value")
+    check("PR1 the OpenRouter preset fills its doc-verified base_url",
+          v == "https://openrouter.ai/api/v1", str(v))
+    msg = page.evaluate(
+        "() => (document.getElementById('presetMsg') || {}).textContent || ''")
+    check("PR2 the preset message points at key + DISCOVER + SAVE",
+          "DISCOVER" in msg and "SAVE" in msg, msg)
+    dirty = page.evaluate("""() => {
+      const c = document.getElementById('modelCard');
+      return !!(c && c.dataset.dirty === '1'); }""")
+    check("PR3 the fill raises dirty through the normal input event",
+          dirty, str(dirty))
+
+    # --- PR4: TokensHubs -------------------------------------------------
+    page.click("#presetThBtn")
+    v = page.evaluate("() => document.getElementById('mycUrl').value")
+    check("PR4 the TokensHubs preset fills its doc-verified base_url",
+          v == "https://api.tokenshubs.com/v1", str(v))
+
+    # --- PR5: "Any endpoint" never invents a URL — focus only ------------
+    page.evaluate("""() => { document.getElementById('mycUrl').value =
+      'https://keep.example/v1'; }""")
+    page.click("#presetAnyBtn")
+    snap = page.evaluate("""() => ({
+      v: document.getElementById('mycUrl').value,
+      focus: document.activeElement.id })""")
+    check("PR5 'Any endpoint' never invents a URL — it only focuses the field",
+          snap["v"] == "https://keep.example/v1" and snap["focus"] == "mycUrl",
+          str(snap))
+
+    # --- PR6: the preset URL survives SAVE (the single writer) -----------
+    page.click("#presetOrBtn")   # back to the verified URL (re-dirties)
+    page.evaluate("() => saveSettings()")
+    page.wait_for_timeout(300)
+    st = page.evaluate("""() => { const s = document.getElementById('saveState');
+      return { t: s.textContent, c: s.className }; }""")
+    post = api.settings_posts[-1] if api.settings_posts else {}
+    check("PR6 SAVE carries the preset URL through the normal writer",
+          post.get("mycore", {}).get("base_url") == "https://openrouter.ai/api/v1"
+          and "err" not in st["c"], str(st) + " " + str(post.get("mycore")))
+
+    # --- PR7: a bad value fails CLOSED — honest error, NO write ----------
+    before_n = len(api.settings_posts)
+    page.evaluate("""() => { const el = document.getElementById('mycUrl');
+      el.value = 'javascript:alert(1)';
+      el.dispatchEvent(new Event('input', { bubbles: true })); }""")
+    page.evaluate("() => saveSettings()")
+    page.wait_for_timeout(250)
+    st = page.evaluate("""() => { const s = document.getElementById('saveState');
+      return { t: s.textContent, c: s.className }; }""")
+    check("PR7 a bad value fails CLOSED — an honest error and NO write",
+          "err" in st["c"] and len(api.settings_posts) == before_n,
+          str(st) + " posts=" + str(len(api.settings_posts)))
+
+    # --- PR8: a valid preset saves again after the refusal ---------------
+    page.click("#presetOrBtn")
+    page.evaluate("() => saveSettings()")
+    page.wait_for_timeout(250)
+    check("PR8 a valid preset saves again after the refusal",
+          len(api.settings_posts) == before_n + 1,
+          str(len(api.settings_posts)))
+
+    # --- PR9: a pasted key never reaches output ---------------------------
+    canary = "sk-LEAK-CANARY-9f3a2b"
+    page.evaluate("(k) => { document.getElementById('discKey').value = k; }",
+                  canary)
+    page.click("#presetOrBtn")
+    page.click("#presetThBtn")
+    page.click("#presetAnyBtn")
+    page.evaluate("() => saveSettings()")
+    page.wait_for_timeout(300)
+    out = page.evaluate("""() => ({
+      text: document.body.innerText,
+      ls: Object.values(localStorage).join(String.fromCharCode(10)) })""")
+    blob = json.dumps(api.settings_posts)
+    check("PR9 a pasted key never appears in the page, storage or a write",
+          canary not in out["text"] and canary not in out["ls"]
+          and canary not in blob,
+          "text=" + str(canary in out["text"]) +
+          " ls=" + str(canary in out["ls"]) +
+          " posts=" + str(canary in blob))
+    check("PR10 zero page errors across the preset run",
+          not errors, str(errors[:3]))
+    page.close()
+    return errors
+
+
+# --------------- 16. HUB finish card + Overview runtime config (UX car) ---
+# Part 1 (HUB): the desktop shell's own finish surfaces must carry the SAME
+#   four lines the shell card prints at the end of every install path -
+#   parsed from deploy/install.sh itself, so the assertion cannot drift away
+#   from the real wording on one side.
+# Part 2 (console): the Overview "Runtime configuration" disclosure is OPEN
+#   by default, its six rows are credential-free (decoy credentials in the
+#   same payload must never render), and an operator who collapses it still
+#   gets a chevron plus a one-line hint of what is inside - in both packs.
+
+INSTALL_SAY_RE = re.compile(r'say "((?:[^"\\]|\\.)*)"')
+# A value that must never appear in a status/config face (the product's rule
+# is write-only, never echoed). Deliberately narrow: the card itself names
+# the Telegram "token + allowlist" SLOT, which is a slot name, not a value.
+CRED_SHAPE_RE = re.compile(
+    r"(?i)(api[_-]?key|secret|password|bearer\s|token\s*[=:]"
+    r"|begin\s+[a-z ]*private key|://[^/\s]*@|sk-[a-z0-9]{8,})")
+
+
+def _install_card_lines() -> list[str]:
+    """The literal `say` lines inside deploy/install.sh next_steps()."""
+    text = (ROOT / "deploy/install.sh").read_text(encoding="utf-8")
+    body = text.split("next_steps() {", 1)[1].split("\n}", 1)[0]
+    return INSTALL_SAY_RE.findall(body)
+
+
+def _hub_card_lines() -> list[str]:
+    """What desktop/nextsteps.js actually returns - EXECUTED by plain node
+    (no Electron, no console, no network), because a static string match
+    would not prove the module loads in the packaged shell."""
+    script = ("const {nextStepsLines}=require('./desktop/nextsteps.js');"
+              "process.stdout.write(JSON.stringify("
+              "nextStepsLines('http://127.0.0.1:19167')));")
+    try:
+        out = subprocess.run(["node", "-e", script], cwd=str(ROOT), text=True,
+                             capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    try:
+        lines = json.loads(out.stdout)
+    except ValueError:
+        return []
+    return lines if isinstance(lines, list) else []
+
+
+def test_hub_next_steps() -> list[str]:
+    """UX car part 1 - the HUB's finish surface carries the shell card.
+
+    The HUB opens the console itself (desktop/main.js boot: resolve repo ->
+    ensure console -> load the console URL), so the console's first-run
+    checklist is the on-screen guidance; what was missing was the four-line
+    card on the shell's OWN surfaces. Every one of them repeats the shell
+    card verbatim - console URL, first thing to do, where a bot is
+    configured, how to check status - with no second format and no
+    credential anywhere in the card.
+    """
+    shell = _install_card_lines()
+    hub = _hub_card_lines()
+    check("HS1 the HUB card module loads under plain node and returns 4 lines",
+          len(hub) == 4, str(hub))
+    ready_first = next((s for s in shell
+                        if s.startswith("first:     open the console")), "")
+    bot = next((s for s in shell if s.startswith("bot:")), "")
+    status = next((s for s in shell if s.startswith("status:")), "")
+    check("HS2 the HUB card repeats the shell card's first/bot/status lines",
+          len(hub) == 4 and hub[1] == ready_first and hub[2] == bot
+          and hub[3] == status, f"hub={hub} shell={shell}")
+    check("HS3 the console line is the resolved URL, never a bare label",
+          len(hub) == 4 and
+          re.fullmatch(r"console:   http://127\.0\.0\.1:\d{1,5}", hub[0])
+          is not None, str(hub[:1]))
+    setup = (ROOT / "deploy/aidog_setup.py").read_text(encoding="utf-8")
+    check("HS4 the wizard card (aidog setup) still carries the same lines",
+          bool(ready_first) and ready_first in setup and bot in setup
+          and status in setup and "console:   {console_url()}" in setup, "")
+    main_js = (ROOT / "desktop/main.js").read_text(encoding="utf-8")
+    check("HS5 the shell prints the card after the console is ensured",
+          "require('./nextsteps')" in main_js
+          and "nextSteps(log, state.base);" in main_js
+          and main_js.index("ensureConsole") < main_js.index("nextSteps(log"),
+          "")
+    check("HS6 the selftest one-line contract is untouched (log no-ops)",
+          "if (SELFTEST) return; // keep selftest stdout to exactly one line"
+          in main_js, "")
+    pkg = json.loads((ROOT / "desktop/package.json").read_text(encoding="utf-8"))
+    files = (pkg.get("build") or {}).get("files") or []
+    check("HS7 the packaged shell ships the card module (build.files)",
+          "nextsteps.js" in files, str(files))
+    for rel in ("desktop/README.md", "docs/installation.md"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        missing = [line for line in hub if line not in text]
+        check(f"HS8 {rel} carries all four card lines verbatim",
+              not missing, str(missing))
+    for rel in ("desktop/nextsteps.js", "desktop/main.js"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        cjk = [ch for ch in text if "\u4e00" <= ch <= "\u9fff"]
+        check(f"HS9 {rel} stays English-only (no CJK in .js)", not cjk,
+              "".join(cjk[:5]))
+    shaped = [line for line in hub if CRED_SHAPE_RE.search(line)]
+    check("HS10 no credential-shaped value anywhere in the card",
+          not shaped, str(shaped))
+    return []
+
+
+def test_overview_runtime_config(browser) -> list[str]:
+    """UX car part 2 - the Overview "Runtime configuration" block.
+
+    Owner ruling: the block opens by default (a lone collapsed bar among
+    open cards reads as disabled). The precondition is asserted here, not
+    assumed: the payload carries decoy credential/token/address fields and
+    none of them may reach the table, and the six documented rows are the
+    only rows that render.
+    """
+    errors: list[str] = []
+    decoys = {
+        "model_api_key": "sk-decoy-credential-000111",
+        "tg_token": "742999:AA-decoy-bot-token",
+        "wallet_address": "0xDeC0y0000000000000000000000000000000001",
+    }
+    config = dict({
+        "model_provider": "openai-compatible",
+        "model_base_url": "http://127.0.0.1:3460/v1",
+        "model_default": "local-alpha",
+        "fallback_enabled": True,
+        "telemetry_off": True,
+        "external_skill_dirs": [],
+    }, **decoys)
+    packs = {lang: json.loads((ROOT / "overlay/locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    row_keys = ["config.provider", "config.endpoint", "config.model",
+                "config.fallback", "config.telemetry", "config.skills"]
+    snap_js = """() => {
+      const d = document.getElementById('cfgDisc');
+      if (!d) return null;
+      const sum = d.querySelector('summary');
+      const hint = d.querySelector('.ov-disc-hint');
+      const arrow = getComputedStyle(sum, '::after');
+      const hs = hint ? getComputedStyle(hint) : null;
+      const rows = [...d.querySelectorAll('#cfgTable tr')].map(tr =>
+        [...tr.children].map(td => td.textContent));
+      return { open: d.open, rows,
+               hint: hint ? hint.textContent.trim() : null,
+               hintDisplay: hs ? hs.display : null,
+               arrowWidth: arrow.borderLeftWidth,
+               arrowTransform: arrow.transform,
+               title: (sum.querySelector('[data-i18n="sec.runtime"]') ||
+                       { textContent: '' }).textContent.trim(),
+               tableText: (d.querySelector('#cfgTable') ||
+                           { textContent: '' }).textContent };
+    }"""
+
+    api = Api()
+    page, errs = open_console(browser, api, view="overview",
+                              status=dict(STATUS_STUDIO, config=config))
+    errors += errs
+    if not _wait_attached(page, "#cfgDisc", timeout=4000):
+        check("RC1 the Overview runtime block exists and is OPEN by default",
+              False, "#cfgDisc missing")
+        page.close()
+        return errors
+    try:
+        page.wait_for_selector("#cfgTable tr", timeout=4000)
+    except Exception:  # noqa: BLE001 — the row check below reports it
+        pass
+    snap = page.evaluate(snap_js)
+    check("RC1 the Overview runtime block exists and is OPEN by default",
+          bool(snap) and snap["open"] is True, str(snap and snap["open"]))
+    labels = [r[0] for r in (snap or {}).get("rows", [])]
+    check("RC2 exactly the six documented rows render, labels from the pack",
+          len((snap or {}).get("rows", [])) == 6
+          and labels == [packs["en"][k] for k in row_keys], str(labels))
+    values = [(snap or {}).get("rows", [])[i][1] for i in range(6)] \
+        if len((snap or {}).get("rows", [])) == 6 else []
+    check("RC3 the rows paint the real config values (URL/model/booleans)",
+          values == ["openai-compatible", "http://127.0.0.1:3460/v1",
+                     "local-alpha", packs["en"]["common.on"],
+                     packs["en"]["config.telemetry_off"], "0"], str(values))
+    text = (snap or {}).get("tableText", "")
+    leaked = [v for v in decoys.values() if v in text]
+    check("RC4 no credential-shaped value reaches the block (decoys refused)",
+          not leaked and not CRED_SHAPE_RE.search(text),
+          f"leaked={leaked} text={text[:120]}")
+    check("RC5 while open the one-line hint stays out of the way",
+          (snap or {}).get("hintDisplay") == "none"
+          and (snap or {}).get("arrowWidth") == "5px"
+          and (snap or {}).get("arrowTransform") not in (None, "none"),
+          str({k: (snap or {}).get(k) for k in
+               ("hintDisplay", "arrowWidth", "arrowTransform")}))
+
+    # --- an operator collapses it: chevron + one-line hint of what's inside
+    page.click("#cfgDisc > summary")
+    page.wait_for_timeout(200)
+    down = page.evaluate(snap_js)
+    check("RC6 collapsed on purpose: hint shows what is inside, chevron flips",
+          bool(down) and down["open"] is False
+          and down["hintDisplay"] != "none"
+          and down["hint"] == packs["en"]["sec.runtimeHint"]
+          and down["arrowWidth"] == "5px" and down["arrowTransform"] == "none",
+          str({k: down.get(k) for k in
+               ("open", "hintDisplay", "hint", "arrowTransform")}))
+    page.click("#cfgDisc > summary")
+    page.wait_for_timeout(200)
+    up = page.evaluate(snap_js)
+    check("RC7 re-opening hides the hint again (no doubled affordance)",
+          bool(up) and up["open"] is True and up["hintDisplay"] == "none",
+          str({k: up.get(k) for k in ("open", "hintDisplay")}))
+
+    # --- the other disclosures in the console stay collapsed (untouched) ---
+    others = page.evaluate("""() => ['epAdv', 'endpointCooldown',
+        'tgSwapSteps', 'missionCsRow'].map(id => ({ id,
+        open: document.getElementById(id) ? document.getElementById(id).open
+                                          : null }))""")
+    check("RC8 the advanced/secondary disclosures stay collapsed",
+          isinstance(others, list) and len(others) == 4
+          and all(o.get("open") is False for o in others), str(others))
+    page.close()
+
+    # --- the hint is localized in BOTH packs -----------------------------
+    check("RC9 the hint key exists in both packs",
+          "sec.runtimeHint" in packs["en"] and "sec.runtimeHint" in packs["zh"],
+          "")
+    page2, errs2 = open_console(browser, Api(), view="overview", lang="zh",
+                                status=dict(STATUS_STUDIO, config=config))
+    errors += errs2
+    if _wait_attached(page2, "#cfgDisc", timeout=4000):
+        try:
+            page2.wait_for_selector("#cfgTable tr", timeout=4000)
+        except Exception:  # noqa: BLE001 — reported by the check below
+            pass
+        page2.click("#cfgDisc > summary")
+        page2.wait_for_timeout(200)
+        zh = page2.evaluate(snap_js)
+        check("RC10 the zh pack labels the title and the collapsed hint",
+              bool(zh) and zh["title"] == packs["zh"]["sec.runtime"]
+              and zh["hint"] == packs["zh"]["sec.runtimeHint"],
+              str({k: (zh or {}).get(k) for k in ("title", "hint")}))
+        page2.close()
+    else:
+        check("RC10 the zh pack labels the title and the collapsed hint",
+              False, "#cfgDisc missing in zh")
+        page2.close()
+    check("RC11 zero page errors across the runtime-config run",
+          not errors, str(errors[:3]))
+    return errors
+
+
 def main() -> int:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -1479,6 +2157,10 @@ def main() -> int:
             errors += test_usage_cache(browser)
             errors += test_a11y_and_sheet(browser, Api())
             errors += test_mobile_first_paint(browser, Api())
+            errors += test_novice_checklist(browser)
+            errors += test_provider_presets(browser)
+            errors += test_overview_runtime_config(browser)
+            errors += test_hub_next_steps()
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"

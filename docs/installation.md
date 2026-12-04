@@ -77,6 +77,20 @@ can run the **native portable shell**:
    cannot find your install, set `AIDOG_REPO` to the clone path — the
    shell's error page says the same thing.
 
+Once the shell has found the console, this install path ends with the
+same four lines every install path ends with (the shell prints them on
+its own terminal output; `desktop/README.md` carries the same card):
+
+```
+console:   http://127.0.0.1:19167
+first:     open the console and send one message in Chat
+bot:       Settings -> Telegram (token + allowlist) — or run:  aidog setup
+status:    aidog setup --check
+```
+
+On screen the first thing to do is the console's own first-run checklist
+(Model reachable → first reply in Chat → a bot on your phone).
+
 Honest boundaries: the Windows shell is **attach-only** — it never spawns
 the console (there is no python3/tmux stack to spawn on Windows); the
 artifact is **unsigned**; no macOS build is published. Verified 2026-11-03

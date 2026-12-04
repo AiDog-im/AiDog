@@ -24014,13 +24014,21 @@ def test_research() -> None:
     check("research: bad settings block -> honest config refusal",
           out["status"] == "config" and out["report"] == ""
           and calls["search"] == 0 and calls["fetch"] == 0, str(out))
+    # The tool body has no block= passthrough, so isolate through the
+    # documented settings seam rather than reading the machine's real
+    # web/settings.json — an owner may legitimately have search enabled
+    # there, and this leg would then fail for a reason unrelated to it.
+    _saved_settings = rs.settings_block
+    rs.settings_block = lambda: {"enabled": False}
     try:
-        rs.run_tool("a question")   # real settings: enabled=false
+        rs.run_tool("a question")
         check("research: run_tool refuses when disabled (no network)",
               False, "no error")
     except rs.ResearchError as e:
         check("research: run_tool refuses when disabled (no network)",
               "no network call" in str(e), str(e))
+    finally:
+        rs.settings_block = _saved_settings
 
     # ---------------- B. chat-safe validation (never echo a value) ---------
     for kwargs, needle in (({"question": ""}, "question"),

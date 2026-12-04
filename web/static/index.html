@@ -308,6 +308,53 @@
                   data-i18n="nb.dismiss">dismiss this welcome</button>
         </div>
       </div>
+      <!-- Novice onboarding car (owner ask 2026-12-03): the first-run
+           checklist — ONE novice path with LIVE status for the three things
+           that make the product actually work: a reachable model, a first
+           reply in Chat, and a bot on the phone. Every status is read from
+           real state (/api/setup, /api/channels, /api/chat/history — the
+           last one is server.py:8540 → chat_history at server.py:5279;
+           there is no /api/chat-history route) and
+           renders honestly: unknown stays "couldn't check", never a fake
+           tick. Dismissed per browser via localStorage `aidog_nb_steps`
+           (independent of the welcome's aidog_nb_seen) — local only, never
+           telemetry; buttons stay OUT of any role=status live region. -->
+      <div class="nb-welcome nb-steps" id="nbSteps" hidden>
+        <div class="nb-body">
+          <p class="nb-title" data-i18n="nbs.title">Get to your first working bot</p>
+          <p class="nb-hint stat-note" data-i18n="nbs.lead">Three steps, live status — read from this console, never guessed.</p>
+          <ol class="nbs-list">
+            <li class="nbs-step" data-nbs="model">
+              <span class="nbs-mark" aria-hidden="true">&#9675;</span>
+              <span class="nbs-label" data-i18n="nbs.s1">Model reachable</span>
+              <span class="nbs-state" id="nbsModelState"></span>
+              <button class="btn" type="button" id="nbsModelGo"
+                      data-i18n="jrn.go">GO</button>
+            </li>
+            <li class="nbs-step" data-nbs="chat">
+              <span class="nbs-mark" aria-hidden="true">&#9675;</span>
+              <span class="nbs-label" data-i18n="nbs.s2">First reply in Chat</span>
+              <span class="nbs-state" id="nbsChatState"></span>
+              <button class="btn" type="button" id="nbsChatGo"
+                      data-i18n="jrn.go">GO</button>
+            </li>
+            <li class="nbs-step" data-nbs="bot">
+              <span class="nbs-mark" aria-hidden="true">&#9675;</span>
+              <span class="nbs-label" data-i18n="nbs.s3">A bot on your phone</span>
+              <span class="nbs-state" id="nbsBotState"></span>
+              <button class="btn" type="button" id="nbsBotGo"
+                      data-i18n="jrn.go">GO</button>
+            </li>
+          </ol>
+          <div class="nbs-routes" id="nbsRoutes" hidden></div>
+        </div>
+        <div class="nb-actions">
+          <button class="btn" type="button" id="nbsRecheck"
+                  data-i18n="act.recheck">RE-CHECK</button>
+          <button class="btn nb-x" type="button" id="nbsDismiss"
+                  data-i18n="nbs.dismiss">hide this checklist</button>
+        </div>
+      </div>
       <!-- Round C (P4): ONE technical home. The sentence above is the human
            summary; the raw rows that used to shout from three widgets sit
            behind this toggle — the cross-cutting facts painted here, plus the
@@ -627,10 +674,24 @@
         </div>
 
         <!-- relayout 4.1 (0.5.82): the read-only CHANNEL kv duplicates the
-             Settings model card - demoted to a collapsed disclosure at the end
-             of the grid (design 4.1). Same #cfgTable, same paint path. -->
-        <details class="card span-2 ov-disc" id="cfgDisc">
-          <summary data-i18n="sec.runtime">Runtime configuration</summary>
+             Settings model card - demoted to a disclosure at the end of the
+             grid (design 4.1). Same #cfgTable, same paint path.
+             UX car (owner ruling 2026-12-04): OPEN by default. Every row is
+             read through web/server.py read_config_bits ("presence/booleans
+             only, no secrets"; _mycore_config_bits: "URLs/model ids only -
+             credentials never serialize") and a stored base_url may not
+             embed credentials at write time (server.py mycore.base_url
+             validator), so no row can carry a credential, token, key or
+             address - a lone collapsed bar among open cards reads as broken
+             rather than intentional. The Round C P4 ruling above still
+             holds: ONE consolidated block, not raw rows scattered across
+             three widgets. An operator may still collapse it, and the
+             summary then carries a one-line hint of what is inside. -->
+        <details class="card span-2 ov-disc" id="cfgDisc" open>
+          <summary>
+            <span data-i18n="sec.runtime">Runtime configuration</span>
+            <span class="ov-disc-hint" data-i18n="sec.runtimeHint">provider, endpoint, model, fallback chain, telemetry, external skills</span>
+          </summary>
           <table class="kv" id="cfgTable"></table>
         </details>
       </div>
@@ -1908,6 +1969,22 @@
                         data-i18n="myc.presetOllama">Ollama</button>
                 <button class="btn" type="button" id="presetLmBtn"
                         data-i18n="myc.presetLmstudio">LM Studio</button>
+                <!-- Provider presets (car C, owner ask): cloud endpoints
+                     verified2026-12-04 from the providers' own public
+                     documentation (citations live in the JS block before
+                     the boot sequence); they only FILL the two fields
+                     above and raise dirty through the normal input event —
+                     saveSettings() stays the single writer, nothing is
+                     written until SAVE, nothing reaches the network on
+                     click (the directory read stays the operator's own
+                     explicit DISCOVER). The free local/keyless gateway
+                     stays the FIRST button a novice sees. -->
+                <button class="btn" type="button" id="presetOrBtn"
+                        data-i18n="myc.presetOpenrouter">OpenRouter</button>
+                <button class="btn" type="button" id="presetThBtn"
+                        data-i18n="myc.presetTokens">TokensHubs</button>
+                <button class="btn" type="button" id="presetAnyBtn"
+                        data-i18n="myc.presetAny">Any endpoint</button>
                 <span class="save-state" id="presetMsg" role="status"></span>
               </div>
             </div>

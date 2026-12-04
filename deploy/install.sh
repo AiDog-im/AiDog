@@ -13,6 +13,14 @@
 #   5. verify     — console health, run_service readiness, model endpoint,
 #                   empty credential slot NAMES (values are never printed),
 #                   doctor summary (bare exit code — no pipes)
+#   6. next steps — the honest closing card (console URL from the SAME port
+#                   logic as step 1, the one thing to do first, where a bot
+#                   is configured, how to check status). A real run on an
+#                   interactive TTY also OFFERS to open the console in the
+#                   browser; --check, a pipe and AIDOG_NONINTERACTIVE
+#                   (aidog setup --yes) print the card only — the install
+#                   never blocks and never fails because a browser could
+#                   not open.
 #
 # Exit codes:
 #   0 = fully ready (doctor clean, service provisioned, console healthy)
@@ -58,6 +66,11 @@ CHECK_ONLY=0
 for arg in "$@"; do
   [ "$arg" = "--check" ] && CHECK_ONLY=1
 done
+
+# Novice onboarding car (A): the console URL for the closing card — the
+# SAME port logic as the top of this file (env > web/port.local > 19167),
+# never a hardcoded number.
+console_url() { printf 'http://127.0.0.1:%s' "$WEB_PORT"; }
 
 say()  { printf '[install] %s\n' "$*"; }
 step() { printf '\n[install] == %s\n' "$*"; }
@@ -227,9 +240,11 @@ fi
 
 # --------------------------------------------------------------- verify ----
 step "verify"
+CONSOLE_OK=0
 # 1) web console
 if [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/api/health" || true)" = "200" ]; then
   note "web console http://127.0.0.1:$WEB_PORT/api/health -> ok"
+  CONSOLE_OK=1
 else
   if [ "$CHECK_ONLY" = 1 ]; then
     note "web console not running (--check does not boot; bash deploy/boot_services.sh start)"
@@ -288,12 +303,60 @@ else
   tail -n 1 data/install_doctor.log 2>/dev/null | sed 's/^/[install]   /'
 fi
 
+# ------------------------------------------------------------ next steps --
+# Novice onboarding car (A): EVERY install path ends with the same honest
+# card — the exact console URL (the port logic above, never hardcoded), the
+# ONE thing to do first, where a bot is configured and how to check status.
+# `state` = ready | pending, so the first line never promises a console that
+# is not up yet. --check prints the card too (report-only: print, never
+# prompt — its contract is zero interaction).
+next_steps() {
+  local state="$1"
+  step "next steps"
+  say "console:   $(console_url)"
+  if [ "$state" = "ready" ]; then
+    say "first:     open the console and send one message in Chat"
+  else
+    say "first:     resolve the items above, then open the console and send one message in Chat"
+  fi
+  say "bot:       Settings -> Telegram (token + allowlist) — or run:  aidog setup"
+  say "status:    aidog setup --check"
+}
+
+# Interactive ONLY, and only for a real run whose console answered /api/health.
+# Never on a pipe, never under --check (report-only), never under
+# AIDOG_NONINTERACTIVE (aidog setup --yes keeps its non-interactive contract).
+# A declined prompt, a missing opener or a failing opener prints one line and
+# changes NOTHING: the exit code below is decided before this runs.
+offer_browser() {
+  [ "$CHECK_ONLY" = 0 ] || return 0
+  [ -z "${AIDOG_NONINTERACTIVE:-}" ] || return 0
+  [ -t 0 ] || return 0
+  [ "$CONSOLE_OK" = 1 ] || return 0
+  local url ans=""
+  url="$(console_url)"
+  printf '[install] open %s in your browser now? [y/N] ' "$url"
+  read -r ans || ans=""
+  case "$ans" in
+    y|Y|yes|YES)
+      if command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "$url" >/dev/null 2>&1 || say "could not open a browser — visit $url yourself"
+      elif command -v open >/dev/null 2>&1; then
+        open "$url" >/dev/null 2>&1 || say "could not open a browser — visit $url yourself"
+      else
+        say "no browser opener found — visit $url yourself"
+      fi ;;
+    *) say "not opening a browser — visit $url any time" ;;
+  esac
+}
+
 # ----------------------------------------------------------------- done ----
 step "result"
 if [ "$doctor_rc" -eq 0 ] && [ "$PENDING" -eq 0 ]; then
   say "READY — everything provisioned and green."
-  say "chat with your bot via Telegram (see docs/installation.md), console: http://127.0.0.1:$WEB_PORT"
   [ "$CHECK_ONLY" = 1 ] && say "--check: report only — nothing was written, installed or booted."
+  next_steps ready
+  offer_browser
   exit 0
 else
   if [ "$CHECK_ONLY" = 1 ]; then
@@ -303,5 +366,7 @@ else
     say "INSTALLED — pending items above (fail-closed by design, nothing broken)."
     say "fill the listed slots in secrets.env / settings, then re-run:  aidog setup"
   fi
+  next_steps pending
+  offer_browser
   exit 2
 fi

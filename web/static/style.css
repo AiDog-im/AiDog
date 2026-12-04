@@ -208,6 +208,25 @@ body {
 .nb-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .nb-x { opacity: .78; font-weight: 500; }
 
+/* Novice onboarding car (2026-12-03): the first-run checklist — same card
+   family as the welcome (it reuses .nb-welcome for the box), with its own
+   step list. Every row is a live fact: the mark is coloured by state
+   class only (done / pending / unknown), the detail text wraps — no fixed
+   widths, so the first phone paint never scrolls sideways. */
+.nbs-list { list-style: none; margin: 8px 0 0; padding: 0;
+  display: flex; flex-direction: column; gap: 6px; }
+.nbs-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 13.5px; line-height: 1.45; }
+.nbs-mark { flex: none; width: 1.2em; text-align: center;
+  font-weight: 700; color: var(--muted); }
+.nbs-step.is-done .nbs-mark { color: var(--ok); }
+.nbs-step.is-pending .nbs-mark { color: var(--amber); }
+.nbs-label { font-weight: 600; color: var(--navy); }
+.nbs-state { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.nbs-routes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;
+  align-content: flex-start; }
+.nbs-routes .chip { font-size: 11.5px; white-space: normal; }
+
 /* -------------------------------------------------------------- sidebar --- */
 .sidebar {
   grid-area: side;
@@ -2415,6 +2434,14 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   border-top: 4px solid transparent; border-bottom: 4px solid transparent;
   transition: transform .15s ease; }
 .ov-disc[open] > summary::after { transform: rotate(90deg); }
+/* One-line hint of what is inside — visible ONLY while the block is
+   collapsed, so a block an operator collapsed still announces itself
+   instead of looking disabled. Hidden again the moment it opens. */
+.ov-disc-hint { flex: 0 1 auto; min-width: 0; margin-left: 2px;
+  font-size: 11px; font-weight: 500; letter-spacing: .02em;
+  text-transform: none; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-disc[open] > summary .ov-disc-hint { display: none; }
 .ov-disc > summary:focus-visible { outline: 2px solid var(--blue);
   outline-offset: 3px; border-radius: 4px; }
 .ov-disc > .kv { margin-top: 12px; }

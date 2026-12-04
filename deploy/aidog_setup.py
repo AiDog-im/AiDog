@@ -453,8 +453,78 @@ def slot_report() -> tuple[int, list[str]]:
 
 # ----------------------------------------------------------------------- main
 
+# --- novice onboarding car (A): the honest closing card -------------------
+def console_url() -> str:
+    """Where the console actually listens — the SAME resolution order as
+    web/server.py `_resolve_web_port` (the authority for the bind): env
+    AIDOG_WEB_PORT (must parse as int) > web/port.local (1024..65535) >
+    19167. Never a hardcoded number; mirrors deploy/install.sh's card in
+    every normal case."""
+    env = os.environ.get("AIDOG_WEB_PORT", "").strip()
+    if env:
+        try:
+            return f"http://127.0.0.1:{int(env)}"
+        except ValueError:
+            pass  # corrupt override: the console ignores it too — fall through
+    try:
+        pinned = int((REPO / "web" / "port.local").read_text(
+            encoding="utf-8").strip())
+    except (OSError, ValueError):
+        pinned = 0
+    if 1024 <= pinned <= 65535:
+        return f"http://127.0.0.1:{pinned}"
+    return "http://127.0.0.1:19167"
+
+
+def next_steps(rc: int) -> None:
+    """The closing card every wizard path ends with: exact console URL,
+    the ONE thing to do first, where a bot is configured, how to check
+    status. Prints only — never writes, never echoes a value. `rc` steers
+    the first line so it never promises a console that is not up yet."""
+    say("— next steps —")
+    say(f"console:   {console_url()}")
+    if rc == 0:
+        say("first:     open the console and send one message in Chat")
+    else:
+        say("first:     resolve the items above, then open the console and send one message in Chat")
+    say("bot:       Settings -> Telegram (token + allowlist) — or run:  aidog setup")
+    say("status:    aidog setup --check")
+
+
+def _open_browser(url: str) -> bool:
+    """Best-effort, detached, never raises: a missing or failing opener is
+    reported in one line and changes nothing (the exit code is already
+    decided by the caller)."""
+    for cmd in (("xdg-open", url), ("open", url)):
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def offer_browser() -> None:
+    """Interactive TTY only — a pipe, `--check` (report-only) and `--yes`
+    (non-interactive contract) print the card and never prompt, so scripted
+    runs can never block here."""
+    if not sys.stdin.isatty():
+        return
+    url = console_url()
+    answer = read_value(f"open {url} in your browser now? [y/N]", False)
+    if answer is None or answer.lower() not in ("y", "yes"):
+        say("not opening a browser — visit it any time")
+        return
+    if _open_browser(url):
+        say(f"opening {url} …")
+    else:
+        say(f"could not open a browser — visit {url} yourself")
+
+
 def cmd_check() -> int:
     rc, _ = slot_report()
+    next_steps(rc)          # --check stays report-only: card, no prompt
     return rc
 
 
@@ -603,8 +673,12 @@ def cmd_wizard(boot: bool) -> int:
                             False)
         if answer is not None and answer.lower() in ("y", "yes"):
             say("running deploy/install.sh …")
+            # install.sh prints ITS own closing card (+ TTY browser offer);
+            # never a second card from here.
             return subprocess.call(["bash", str(INSTALL_SH)], cwd=str(REPO))
         say("skipped boot — run 'aidog setup' again (or bash deploy/install.sh) when ready")
+    next_steps(rc)
+    offer_browser()          # TTY only; piped/EOF runs print the card and move on
     return rc
 
 
@@ -637,8 +711,12 @@ def main(argv: list[str] | None = None) -> int:
                 say("created web/settings.json from template")
             rc, _ = slot_report()
             say("boot skipped (--no-boot) — re-run without --no-boot to boot")
+            next_steps(rc)   # --yes is the non-interactive contract: no prompt
             return rc
-        return subprocess.call(["bash", str(INSTALL_SH)], cwd=str(REPO))
+        # `--yes` delegates to install.sh (which prints the card); pin the
+        # non-interactive contract so ITS TTY browser offer never fires either.
+        return subprocess.call(["bash", str(INSTALL_SH)], cwd=str(REPO),
+                               env={**os.environ, "AIDOG_NONINTERACTIVE": "1"})
     return cmd_wizard(boot=not args.no_boot)
 
 

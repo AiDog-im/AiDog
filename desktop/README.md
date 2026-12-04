@@ -18,6 +18,29 @@ An Electron shell around the **local** I'm AiDog web console:
 This package is a **shell only**: it contains no Python and no web assets.
 A complete local install is required for full function.
 
+## After install — next steps
+
+The shell has no installer script of its own (the portable archive is
+extract-and-run): on launch it resolves the local install, ensures the
+console (attaches if healthy, spawns it if not) and opens the console
+itself, so the console's first-run checklist is the guidance a user sees
+on screen. The shell also prints the same four lines every install path
+ends with (`deploy/install.sh` `next_steps()`, `aidog setup`) on its own
+terminal output after a successful launch — same wording, never a second
+format:
+
+```
+console:   http://127.0.0.1:19167
+first:     open the console and send one message in Chat
+bot:       Settings -> Telegram (token + allowlist) — or run:  aidog setup
+status:    aidog setup --check
+```
+
+The URL is the resolved one — `AIDOG_WEB_PORT` env, then `web/port.local`,
+then the `19167` default (same chain as `web/server.py`), never a
+hardcoded guess. When no install can be found the shell shows `error.html`
+instead and prints no card, because there is no console URL to promise.
+
 ## Run (dev)
 
 ```sh

@@ -26,6 +26,7 @@
       "preload.js",
       "repo.js",
       "supervisor.js",
+      "nextsteps.js",
       "error.html",
       "assets/**",
       "package.json"

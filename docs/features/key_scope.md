@@ -1,6 +1,6 @@
 # Observed key scope — asking the venue what the key may really do
 
-Status: implemented in the development tree (not yet released).
+Status: shipped in v0.5.100 (2026-11-21). (Previously read "implemented in the development tree (not yet released)".)
 
 Audit item #11, candidate 1 ("key-scope display"). The product asks a venue
 for READ access. Until now the console showed only what the product

@@ -2,8 +2,9 @@
 // I'm AiDog desktop shell -- Electron entry point.
 //
 // Flow: resolve local install repo (repo.js) -> ensure local console
-// (supervisor.js: attach if healthy, spawn if not) -> main console window
-// + HUD control window + system tray.
+// (supervisor.js: attach if healthy, spawn if not) -> the same four-line
+// next-steps card every install path ends with (nextsteps.js) -> main
+// console window + HUD control window + system tray.
 //
 // Honest platform notes:
 //   - Frameless transparent windows work on Windows and Linux (Linux needs
@@ -18,6 +19,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, screen } = require('electron');
 const path = require('path');
 const { resolveRepo, baseUrl } = require('./repo');
 const { ensureConsole, stopSpawned } = require('./supervisor');
+const { nextSteps } = require('./nextsteps');
 
 const argv = process.argv.slice(1);
 const SELFTEST = argv.includes('--selftest');
@@ -390,6 +392,15 @@ async function boot() {
   }
   state.console = consoleState;
   state.base = consoleState.base;
+
+  // The HUB's finish surface: the SAME four lines deploy/install.sh and
+  // `aidog setup` print at the end of every install path (console URL as
+  // resolved above, the ONE first thing, where a bot is configured, how to
+  // check status). The shell has no installer of its own, so this is the
+  // one place it speaks after a successful launch — stderr only, no
+  // credential, and log() is a no-op under --selftest (one-line contract).
+  // The two failure paths above keep their honest error page instead.
+  nextSteps(log, state.base);
 
   const main = createMainWindow();
   const loadMain = trackLoad(main, 'main'); // listeners before loadURL

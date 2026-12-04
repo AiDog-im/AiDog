@@ -258,7 +258,7 @@ Every release is cut only after these run green on a clean tree:
 Catalog scope: **32 registered tools** · **9 exchange venues** · **28
 real-machine E2E suites** — all green.
 
-Locale packs: `en` (default) + `zh`, **2004 keys** each, parity lint in CI;
+Locale packs: `en` (default) + `zh`, **2022 keys** each, parity lint in CI;
 the marketing site ships its own **424-key** bilingual pack.
 
 ## Documentation
@@ -294,11 +294,12 @@ source, documentation, deployment and tests.
   catalog, `prepare` → owner approval → `execute`); parity hardening and
   polish continue under owner acceptance — every capability ships with tests
   and an honest boundary note.
-- **Next** — the remaining Web3 stage (identity & payments: ERC-8004 on-chain
-  agent identity and official MCP opt-in mounts), researched and staged for
-  a coming release. The **x402 read-only dry run has shipped** (challenge
-  parse + audit quote behind an opt-in switch; the payment send half is
-  deliberately not built).
+- **Next** — the remaining Web3 stage (identity: ERC-8004 on-chain agent
+  identity), researched and staged for a coming release. The **official MCP
+  opt-in mounts have shipped in v0.5.116** (closed registry of first-party
+  servers; community MCP is permanently banned), and the **x402 read-only
+  dry run has shipped** (challenge parse + audit quote behind an opt-in
+  switch; the payment send half is deliberately not built).
 
 ## Versioning & Updates
 

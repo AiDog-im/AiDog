@@ -322,7 +322,7 @@
   "caps.c15T": "Always under your hand",
   "caps.c15B": "A tail you can read — IDLE, WORKING, PAUSED, BUDGET HOLD — plus STOP and PAUSE on the Overview, daily budget guardrails, and rules and forbidden zones the constitution has to honour.",
   "caps.c16T": "It keeps a memory of you",
-  "caps.c16B": "Beyond the tasks it keeps a profile of you — what you prefer, what you said matters — written and updated by the model itself and shown as a gauge in the console. A local analysis of your own session history breaks the same profile into four axes (trait, topic, tier, coverage) with the evidence attached. A browsable, editable view of the curated memory files themselves is not here yet.",
+  "caps.c16B": "Beyond the tasks it keeps a profile of you — what you prefer, what you said matters — written and updated by the model itself and shown as a gauge in the console. A local analysis of your own session history breaks the same profile into four axes (trait, topic, tier, coverage) with the evidence attached. The curated memory files themselves can now be browsed read-only in the console; editing them is not here yet.",
   "sniff.smellLine": "Sniffing the room — the part of a dog that notices before you do.",
   "sec.bkT": "One passphrase, one file",
   "sec.bkB": "Backup & Restore encrypts your credentials, settings and memory into a single .ckx file inside your browser — the passphrase never reaches the server. You can also schedule agent backups that re-run it on a timer you set, with a local call meter and a round-trip restore check.",

@@ -7805,6 +7805,10 @@ function paintPresetMsg() {                        // settingsRelang + apply
   const msg = document.getElementById("presetMsg");
   if (!msg || !presetMsgState) return;
   msg.className = "save-state";
+  if (presetMsgState.custom) {          // cloud/manual preset: its own sentence
+    msg.textContent = t(presetMsgState.custom, presetMsgState.fb || "");
+    return;
+  }
   msg.textContent = presetMsgState.hit
     ? t("myc.presetApplied", "endpoint filled — press SAVE to keep it")
     : t("myc.presetNone",
@@ -7928,6 +7932,7 @@ function settingsRelang() {
   discPaintMsg();              // D1: discovery status line repaints
   discPaintAdd();              // D1: ADD label repaints with the selection
   discPaintBar();              // D1: source filter chips repaint with the pack
+  nbsRelang();                 // novice car: checklist states + preset placeholder follow
 }
 
 /* ------------------------------ car B2: evolution / exchange / overview --
@@ -8931,6 +8936,7 @@ async function readSetup() {
   renderSetup();
   renderOvState();             // round C (P4): ready / endpoint state follows
   renderOvTech();
+  nbsOnSetup();                // novice car: checklist model/bot steps follow this read
 }
 
 function actFocusEl(el) {
@@ -13163,6 +13169,10 @@ function setView(name, fromUser) {
   }
   // car D: the journey card loads when Overview opens (local facts only)
   if (name === "overview" && (fromUser || !jrnData)) refreshJourney();
+  // novice car: the first-run checklist reads live state when Overview opens
+  // (first paint or a nav click) — the same lazy rule as the journey card.
+  if (name === "overview" && (fromUser || !nbsLoaded) && !nbsDismissed())
+    nbsRefresh();
   // SNIFF car: the SENSE board lazy-loads on the same rule — first open, then
   // only on a user nav click (the sweep state changes server-side anyway).
   if (name === "sniff" && (fromUser || !sniffData)) refreshSniff();
@@ -15935,6 +15945,323 @@ function cmdkClose() {
   grip.addEventListener("pointercancel", release);
   dlg.addEventListener("close", settle);
 })();
+
+/* --- novice car B+C: the first-run checklist + provider presets ----------
+   B: ONE novice path with LIVE status for the three things that make the
+   product actually work: a reachable model, a first reply in Chat, and a
+   bot on the phone. Every state is read from real console faces:
+     GET /api/setup        -> web/server.py:8505 -> collect_setup() (8123):
+                              model_endpoint state, tg slots, service state
+     GET /api/channels     -> web/server.py:8599 -> collect_channels() (5836):
+                              per-route {name, enabled, configured}
+     GET /api/chat/history -> web/server.py:8540 -> chat_history() (5279):
+                              an assistant turn exists
+   Honest by contract: an unreadable source renders "couldn't check" (the
+   `unknown` class) — never a fake tick — and the routes list says
+   configured / not configured per route (Telegram first, then the channel
+   rows) from those same reads. Dismissal lives in localStorage
+   `aidog_nb_steps` (independent of the welcome's `aidog_nb_seen`), local
+   only, never telemetry.
+   C: cloud provider presets next to the shipped LOCAL ones. A base_url is
+   NEVER invented: each URL below was verified 2026-12-04 from the
+   provider's own public documentation (citation inline); "Any endpoint"
+   fills nothing and only focuses the field. A preset only FILLS #mycUrl
+   (+ the model placeholder) and raises dirty through the normal input
+   event — saveSettings() stays the single writer, nothing is written
+   until SAVE, and nothing reaches the network on click: the model
+   directory read stays the operator's own explicit DISCOVER (the
+   Bearer-gated POST /api/models/discover seam it always had), with the
+   manual #mycModel field as the always-available fallback.
+   Placed BEFORE the boot sequence: setView()/loadLang() run during boot
+   and read `nbsLoaded` (a `let` — TDZ would kill the whole boot). */
+const NBS_KEY = "aidog_nb_steps";   // dismissal only — never a status cache
+let nbsLoaded = false;              // the card has been opened at least once
+let nbsBusy = false;                // a refresh is in flight
+let nbsSetupRead = false;           // readSetup has completed at least once
+let nbsChat = undefined;            // undefined=checking · null=unreadable · true/false
+let nbsChanRows = undefined;        // undefined=checking · null=unreadable · array
+let nbsModelPhKey = "";             // pack key of the preset model placeholder ("" = pack default)
+const NBS_MODEL_PH_FB = "model id from the provider (DISCOVER lists them)";
+
+function nbsDismissed() {
+  try { return localStorage.getItem(NBS_KEY) === "1"; }
+  catch (e) { return false; }        // private mode: the card simply shows
+}
+
+function nbsSetupUsable() { return nbsSetupRead && !!setupData; }
+
+function nbsTgConfigured() {
+  if (!nbsSetupUsable() || !Array.isArray(setupData.items)) return null;
+  const tok = setupData.items.find(i => i && i.id === "tg_token");
+  const al = setupData.items.find(i => i && i.id === "tg_allowlist");
+  if (!tok || !al) return null;
+  return tok.state === "set" && al.state === "set";
+}
+
+function nbsCheckingFace() {
+  return { cls: "pending", text: t("act.checking", "checking…") };
+}
+
+function nbsUnknownFace() {
+  return { cls: "unknown", text: t("nbs.unknown", "couldn't check") };
+}
+
+function nbsModelFace() {
+  if (!nbsSetupRead) return nbsCheckingFace();
+  if (!setupData) return nbsUnknownFace();
+  const items = Array.isArray(setupData.items) ? setupData.items : [];
+  const it = items.find(x => x && x.id === "model_endpoint");
+  if (!it) return nbsUnknownFace();
+  if (it.state === "reachable")
+    return { cls: "done", text: t("act.st.reachable", "reachable ✓") };
+  return { cls: "pending", text: actChipText(it.state) };  // server word, verbatim
+}
+
+function nbsChatFace() {
+  if (nbsChat === undefined) return nbsCheckingFace();
+  if (nbsChat === null) return nbsUnknownFace();
+  if (nbsChat) return { cls: "done", text: t("nbs.chatOk", "replied ✓") };
+  return { cls: "pending", text: t("nbs.chatNone", "no reply yet") };
+}
+
+function nbsBotFace() {
+  const setupOk = nbsSetupUsable();
+  const chanOk = Array.isArray(nbsChanRows);
+  const svc = setupOk ? String(setupData.service || "") : "";
+  let live = false;
+  if (setupOk && nbsTgConfigured() === true && svc === "running") live = true;
+  if (!live && chanOk) {
+    for (const r of nbsChanRows) {
+      if (!r || r.enabled !== true || r.configured !== true) continue;
+      // The webhook inbound is served by THIS console process; every other
+      // route is polled by the chat service — so a non-webhook route counts
+      // only while the service runs.
+      if (r.name === "webhook" || svc === "running") { live = true; break; }
+    }
+  }
+  if (live) return { cls: "done", text: t("nbs.botOk", "connected ✓") };
+  if (!nbsSetupRead || nbsChanRows === undefined) return nbsCheckingFace();
+  if (setupOk && chanOk) return { cls: "pending", text: t("nbs.botNone", "not connected yet") };
+  return nbsUnknownFace();
+}
+
+function nbsPaintStep(name, face) {
+  const li = document.querySelector('#nbSteps [data-nbs="' + name + '"]');
+  if (!li) return;
+  li.classList.remove("is-done", "is-pending", "is-unknown");
+  li.classList.add("is-" + face.cls);
+  const mark = li.querySelector(".nbs-mark");
+  if (mark) mark.textContent = face.cls === "done" ? "\u2713"
+    : face.cls === "unknown" ? "?" : "\u25cb";
+  const st = li.querySelector(".nbs-state");
+  if (st) {
+    st.className = "nbs-state" + (face.cls === "unknown" ? " unknown" : "");
+    st.textContent = face.text;
+  }
+}
+
+function nbsRoutesPaint() {
+  const box = document.getElementById("nbsRoutes");
+  if (!box) return;
+  const chips = [];
+  const push = (name, text, cls) => chips.push(
+    '<span class="chip' + (cls ? " " + cls : "") + '">' +
+    (name ? escapeHtml(name) + " \u00b7 " : "") + escapeHtml(text) + "</span>");
+  // Telegram first — it is NOT one of the /api/channels rows.
+  if (nbsSetupRead) {
+    if (setupData) {
+      const ok = nbsTgConfigured();
+      if (ok === null) push("Telegram", t("nbs.unknown", "couldn't check"), "st-off");
+      else push("Telegram",
+        t(ok ? "chan.st.configured" : "chan.st.unconfigured",
+          ok ? "configured" : "not configured"), ok ? "st-ok" : "st-off");
+    } else {
+      push("Telegram", t("nbs.unknown", "couldn't check"), "st-off");
+    }
+  }
+  if (Array.isArray(nbsChanRows)) {
+    for (const r of nbsChanRows) {
+      if (!r || !r.name) continue;
+      const on = r.enabled === true, cfg = r.configured === true;
+      const text = !on ? t("chan.st.disabled", "disabled")
+        : cfg ? t("chan.st.configured", "configured")
+        : t("chan.st.unconfigured", "not configured");
+      push(String(r.name), text, on && cfg ? "st-ok" : "st-off");
+    }
+  } else if (nbsChanRows === null) {
+    push("", t("nbs.unknown", "couldn't check"), "st-off");
+  }
+  box.innerHTML = chips.join("");
+  box.hidden = chips.length === 0;
+}
+
+function nbsPaint() {
+  const card = document.getElementById("nbSteps");
+  if (!card || !nbsLoaded || nbsDismissed()) return;
+  if (nbsBusy) {
+    const chk = nbsCheckingFace();
+    nbsPaintStep("model", chk);
+    nbsPaintStep("chat", chk);
+    nbsPaintStep("bot", chk);
+    const box = document.getElementById("nbsRoutes");
+    if (box) { box.hidden = true; box.textContent = ""; }
+    return;
+  }
+  nbsPaintStep("model", nbsModelFace());
+  nbsPaintStep("chat", nbsChatFace());
+  nbsPaintStep("bot", nbsBotFace());
+  nbsRoutesPaint();
+}
+
+async function nbsReadSetup() {
+  // The SAME deduped read the activation card uses — one /api/setup per
+  // flight, no second status line of our own.
+  if (!setupRequest) {
+    setupRequest = readSetup().finally(() => { setupRequest = null; });
+  }
+  return setupRequest;
+}
+
+async function nbsReadChannels() {
+  try {
+    const res = await fetch("/api/channels");
+    if (!res.ok) throw new Error("http " + res.status);
+    const body = await res.json();
+    // collect_channels failure paths carry `note` (module/status unavailable)
+    // — an honest "couldn't check", never "no routes".
+    if (!body || !Array.isArray(body.channels) || body.note) {
+      nbsChanRows = null; return;
+    }
+    nbsChanRows = body.channels;
+  } catch (e) { nbsChanRows = null; }
+}
+
+async function nbsReadChat() {
+  let before = null;
+  for (let page = 0; page < 3; page++) {
+    let url = "/api/chat/history?limit=500";
+    if (before !== null) url += "&before=" + before;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("http " + res.status);
+      const h = await res.json();
+      if (!h || !Array.isArray(h.messages)) throw new Error("shape");
+      if (h.messages.some(m => m && m.role === "assistant")) { nbsChat = true; return; }
+      if (h.has_more !== true || !h.messages.length) { nbsChat = false; return; }
+      before = h.messages[0].id;      // oldest id of this page -> strictly older
+    } catch (e) { nbsChat = null; return; }
+  }
+  nbsChat = null;   // page cap hit without seeing the whole transcript — honest unknown
+}
+
+async function nbsRefresh() {
+  const card = document.getElementById("nbSteps");
+  if (!card || nbsDismissed() || nbsBusy) return;
+  nbsBusy = true;
+  nbsLoaded = true;
+  card.hidden = false;
+  nbsPaint();                       // honest "checking…" until the reads land
+  const retry = document.getElementById("nbsRecheck");
+  if (retry) retry.disabled = true;
+  try {
+    await Promise.all([nbsReadSetup(), nbsReadChannels(), nbsReadChat()]);
+  } finally {
+    nbsBusy = false;
+    if (retry) retry.disabled = false;
+  }
+  nbsPaint();
+}
+
+function nbsOnSetup() {
+  nbsSetupRead = true;              // called from readSetup on EVERY path
+  if (nbsBusy || !nbsLoaded || nbsDismissed()) return;
+  nbsPaint();
+}
+
+function nbsRelang() {
+  const mEl = document.getElementById("mycModel");
+  if (mEl && nbsModelPhKey) mEl.placeholder = t(nbsModelPhKey, NBS_MODEL_PH_FB);
+  if (nbsLoaded && !nbsDismissed()) nbsPaint();
+}
+
+function nbsGoBot() {
+  setView("settings", true);
+  requestAnimationFrame(() => {
+    const list = document.getElementById("tgCredList");
+    const row = list && !list.hidden
+      ? list.querySelector('[data-slot="MYCORE_TG_TOKEN"]') : null;
+    if (row) { actFocusEl(row); return; }
+    const card = document.getElementById("tgCard");
+    if (card) {
+      // same reveal as fleetGoApprovals: a filtered card must not stay invisible
+      card.classList.remove("is-filtered");
+      card.scrollIntoView({ block: "center" });
+      card.classList.add("is-focus");
+      setTimeout(() => card.classList.remove("is-focus"), 2400);
+    }
+  });
+}
+
+const nbsDismissEl = document.getElementById("nbsDismiss");
+if (nbsDismissEl) nbsDismissEl.addEventListener("click", () => {
+  try { localStorage.setItem(NBS_KEY, "1"); }
+  catch (e) { /* private mode: this visit only */ }
+  const card = document.getElementById("nbSteps");
+  if (card) card.hidden = true;
+});
+const nbsRecheckEl = document.getElementById("nbsRecheck");
+if (nbsRecheckEl) nbsRecheckEl.addEventListener("click", () => nbsRefresh());
+const nbsModelGoEl = document.getElementById("nbsModelGo");
+if (nbsModelGoEl) nbsModelGoEl.addEventListener("click", () =>
+  actFix("model_endpoint"));
+const nbsChatGoEl = document.getElementById("nbsChatGo");
+if (nbsChatGoEl) nbsChatGoEl.addEventListener("click", () => setView("chat", true));
+const nbsBotGoEl = document.getElementById("nbsBotGo");
+if (nbsBotGoEl) nbsBotGoEl.addEventListener("click", nbsGoBot);
+
+/* --- car C: LLM provider presets (owner ask) ---------------------------
+   The cloud doors next to the shipped LOCAL ones (the free keyless
+   gateway stays the FIRST button a novice sees — presetOaiBtn above).
+   Citations are the verification, not a promise of uptime: */
+const CLOUD_PRESETS = {
+  // Verified 2026-12-04 from https://openrouter.ai/docs/quickstart — the
+  // OpenAI SDK example there sets base_url = "https://openrouter.ai/api/v1".
+  openrouter: { url: "https://openrouter.ai/api/v1" },
+  // Verified 2026-12-04 from https://tokenshubs.com/llms.txt — "OpenAI SDK
+  // base URL: https://api.tokenshubs.com/v1 (do not duplicate /v1)".
+  tokenshubs: { url: "https://api.tokenshubs.com/v1" },
+};
+
+function presetCloud(kind) {
+  const p = CLOUD_PRESETS[kind];
+  const urlEl = document.getElementById("mycUrl");
+  if (!p || !urlEl) return;          // unknown preset: nothing filled, nothing broken
+  urlEl.value = p.url;
+  urlEl.dispatchEvent(new Event("input", { bubbles: true }));  // dirty -> SAVE bar -> saveSettings
+  nbsModelPhKey = "myc.modelPhCloud";
+  const mEl = document.getElementById("mycModel");
+  if (mEl) mEl.placeholder = t(nbsModelPhKey, NBS_MODEL_PH_FB);
+  presetMsgState = { custom: "myc.presetCloudMsg",
+    fb: "endpoint filled — paste your API key, press DISCOVER to list models, then press SAVE" };
+  paintPresetMsg();
+}
+
+function presetManual() {
+  const urlEl = document.getElementById("mycUrl");
+  // Never invent a URL: focus + select so the operator's own value replaces
+  // whatever is there. Nothing changes until they type and press SAVE.
+  if (urlEl) { urlEl.focus(); try { urlEl.select(); } catch (e) { /* no selection support */ } }
+  presetMsgState = { custom: "myc.presetManualMsg",
+    fb: "type your OpenAI-compatible base URL, then press SAVE" };
+  paintPresetMsg();
+}
+
+const presetOrEl = document.getElementById("presetOrBtn");
+if (presetOrEl) presetOrEl.addEventListener("click", () => presetCloud("openrouter"));
+const presetThEl = document.getElementById("presetThBtn");
+if (presetThEl) presetThEl.addEventListener("click", () => presetCloud("tokenshubs"));
+const presetAnyEl = document.getElementById("presetAnyBtn");
+if (presetAnyEl) presetAnyEl.addEventListener("click", presetManual);
 
 wireIntentRoute();
 wireBackup();

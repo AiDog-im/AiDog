@@ -64,14 +64,16 @@ deliberately narrow: `rm -rf ./build`, `cat /etc/hostname`,
 ## Scope ruling for #11 (preventive detection)
 
 - **Candidate 1 — key-scope display** (observed provider grants vs the
-  requested ones): **deferred**. It needs per-venue scope endpoints and a
-  design pass per venue; it is not a generic mechanism, and a half-measure
-  here would show a partial truth.
+  requested ones): **shipped in v0.5.100** (`docs/features/key_scope.md`).
+  It needs per-venue scope endpoints and a design pass per venue; it is not
+  a generic mechanism, and a half-measure here would show a partial truth —
+  so a venue that exposes no scope endpoint answers `not_observable` rather
+  than a guess.
 - **Candidate 2 — an unexpected-activity prompt** (a bounded local
-  baseline of executed orders vs today): **its own increment**. The D2 ledger
-  already records the executed orders per day; what it still needs is a
-  decided baseline window and threshold, and that is a product decision, not
-  an implementation detail.
+  baseline of executed orders vs today): **shipped in v0.5.96** (`26dd76d`,
+  landed paragraph below). The D2 ledger already records the executed orders
+  per day; the baseline window and threshold were decided as the
+  trailing-days maximum rather than left as an open product decision.
 
 Both stay inside the standing red lines: local facts only, no telemetry, no
 automatic remediation, the human decides.
