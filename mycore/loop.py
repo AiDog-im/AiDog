@@ -20,6 +20,16 @@ from .tools import ToolRegistry
 
 ChatFn = Callable[..., dict]          # same shape as ChatClient.chat
 DEFAULT_MAX_ITERS = 25
+# One tool-less wrap-up call after the budget is spent (2026-12-06): the
+# model already did the work, so it gets one final chance to ANSWER instead
+# of the user being shown the guardrail notice. No tools key on that call
+# means no tool_calls can come back — the loop cannot re-enter, so this is
+# bounded to exactly one extra call.
+WRAPUP_PROMPT = (
+    "The tool-call budget for this turn is exhausted. WITHOUT calling any "
+    "more tools, answer the user NOW from what you have already learned: "
+    "give your best final answer, and where something is still missing, say "
+    "plainly what you could not finish and what you suggest doing next.")
 
 
 @dataclass
@@ -28,7 +38,7 @@ class TurnResult:
     text: str                         # final assistant text (may be "" on hard stop)
     iterations: int                   # model calls made
     tool_calls: int                   # tool dispatches performed
-    stop: str                         # "final" | "max_iters" | "model_error"
+    stop: str                         # "final" | "max_iters" | "model_error" | "aborted"
     tool_log: list[dict] = field(default_factory=list)   # {name, ok, preview}
     in_tok: int | None = None
     out_tok: int | None = None
@@ -367,6 +377,81 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
             emit("tool_result", {"name": call["name"], "ok": ok})
             messages.append(_tool_result_message(call["id"], call["name"], result))
 
+    # ---- budget exhausted: one tool-less wrap-up call ---------------------
+    # (owner report 2026-12-06: TG users were shown the raw guardrail
+    # notice). The model has already done the work in the iterations above;
+    # one final call WITHOUT the tools key answers from that context and the
+    # user gets the answer instead of "[mycore: stopped after ...]". The
+    # call cannot re-enter the loop (no tool_calls can come back), so the
+    # bound is exactly one extra call. STOP and the run deadline still win:
+    # no wrap-up for an operator who pressed STOP or a turn that already
+    # blew its wall clock. Best-effort by design — if the wrap call fails
+    # or yields no text, today's honest notice is returned unchanged.
+    from .model import first_choice_text as _wrap_text
+    stopped_now = should_stop is not None and should_stop()
+    expired_now = bool(run_deadline and t_start is not None and
+                       (time.monotonic() - t_start) > run_deadline)
+    if not stopped_now and not expired_now:
+        messages.append({"role": "user", "content": WRAPUP_PROMPT})
+        emit("model_call", {"iteration": max_iters + 1, "wrap_up": True})
+        wrap_kw: dict = {"messages": messages}   # deliberately NO tools
+        if on_delta:
+            if should_stop is not None:
+                def _wrap_delta(piece: str) -> None:
+                    if should_stop():
+                        raise StopRequested()
+                    on_delta(piece)
+                wrap_kw["on_delta"] = _wrap_delta
+            else:
+                wrap_kw["on_delta"] = on_delta
+        wrap_doc: dict | None = None
+        try:
+            wrap_doc = chat(**wrap_kw)
+        except StopRequested:
+            usage_complete = False
+            note = ("[mycore: turn stopped by the operator (STOP) "
+                    "mid-stream]")
+            messages.append({"role": "assistant", "content": note})
+            return stop("aborted", note)
+        except Exception:                      # noqa: BLE001 — wrap is best-effort
+            usage_complete = False             # honest: this turn's usage is partial
+        if wrap_doc is not None:
+            # Totals only here: the chars->tokens ratio was already
+            # calibrated from the loop's own observations, and one wrap
+            # call must not skew it.
+            usage_calls += 1
+            wu = wrap_doc.get("usage") if isinstance(wrap_doc, dict) else None
+            if isinstance(wu, dict):
+                wi = next((wu[k] for k in ("prompt_tokens", "input_tokens")
+                           if type(wu.get(k)) is int), None)
+                wo = next((wu[k] for k in ("completion_tokens", "output_tokens")
+                           if type(wu.get(k)) is int), None)
+                if wi is None or wo is None:
+                    usage_complete = False
+                else:
+                    total_in += max(0, wi)
+                    total_out += max(0, wo)
+            else:
+                usage_complete = False
+            answer = (_wrap_text(wrap_doc) or "").strip()
+            if answer:
+                # Any text the model produced IS the answer — even if it also
+                # emitted tool calls (they are never dispatched at budget).
+                # Nothing is fabricated: an empty reply falls through to the
+                # honest notice below.
+                messages.append({"role": "assistant", "content": answer})
+                return stop("final", answer)
+    if stopped_now:
+        note = (f"[mycore: turn stopped by the operator (STOP) after "
+                f"{max_iters} completed iteration(s)]")
+        messages.append({"role": "assistant", "content": note})
+        return stop("aborted", note)
+    if expired_now:
+        note = (f"[mycore: turn stopped by the run deadline "
+                f"({int(run_deadline)}s) after {max_iters} "
+                f"completed iteration(s)]")
+        messages.append({"role": "assistant", "content": note})
+        return stop("aborted", note)
     note = (f"[mycore: stopped after {max_iters} iterations without a final "
             f"answer; {total_calls} tool call(s) executed]")
     messages.append({"role": "assistant", "content": note})

@@ -107,8 +107,14 @@ class DeploySiteTests(unittest.TestCase):
             root = Path(tmp)
             (root / 'deploy').mkdir()
             shutil.copy(ROOT / 'deploy/deploy_site.sh', root / 'deploy')
-            for name in ('site', 'mycore', 'VERSION'):
+            for name in ('site', 'VERSION', 'docs', 'overlay'):
                 (root / name).symlink_to(ROOT / name)
+            # find(1) never descends a symlinked STARTING point, so mycore
+            # gets a real directory of per-file symlinks — that is all the
+            # script reads (top-level *.py via find and via shell glob).
+            (root / 'mycore').mkdir()
+            for py in sorted((ROOT / 'mycore').glob('*.py')):
+                (root / 'mycore' / py.name).symlink_to(py)
             # Every curl call resolves to a local file or synthetic response.
             curl = root / 'curl'
             curl.write_text('''#!/bin/bash
@@ -118,6 +124,7 @@ out=""
 while (($# > 1)); do
   case "$1" in
     -o) out="$2"; shift 2;;
+    -D) hdr="$2"; shift 2;;
     -w|--noproxy|--max-time) shift 2;;
     -q|-s) shift;;
     *) exit 90;;
@@ -125,13 +132,16 @@ while (($# > 1)); do
 done
 url="$1"
 echo "$url" >> calls
+if [ -n "${hdr:-}" ]; then printf 'x-pulse-source: snapshot\n' > "$hdr"; fi
 case "$url" in
   https://www.aidog.im/|https://aidog.im/) cp site/index.html "$out";;
   https://aidog.im/models) cp site/models.html "$out";;
   https://aidog.im/api/health) echo '{"ok":true}' > "$out";;
   https://aidog.im/api/stats) echo '{"totals":{"requests":0},"installs":0,"reports":0,"daily":[],"by_model":[],"by_scenario":{},"probe_reports":0}' > "$out";;
+  https://aidog.im/api/gh) echo '{"fetched_at":"2026-12-06T00:00:00Z","repo":"AiDog-im/AiDog","url":"https://github.com/AiDog-im/AiDog","version":null,"notes_teaser":null,"stars":0,"forks":0,"watchers":0,"discussions":null}' > "$out";;
   https://aidog.im/api/*) exit 91;;
   https://aidog.im/data/gh.json) echo '{"fetched_at":"2026-11-24T00:00:00Z","stars":0,"forks":0,"watchers":0,"discussions":null,"version":null,"notes_teaser":null}' > "$out";;
+  https://aidog.im/no-such-page-aidog-probe) cp site/404.html "$out"; echo 404; exit 0;;
   https://aidog.im/*) cp "site/${url#https://aidog.im/}" "$out";;
   *) exit 92;;
 esac
@@ -149,11 +159,19 @@ if [[ "$url" == "$BAD_URL" ]]; then echo '{}' > "$out"; echo "$BAD_STATUS"; else
                     self.assertEqual(result.returncode, int(bool(endpoint)), result.stderr)
                     self.assertEqual('ALL VERIFIED' in result.stdout, not endpoint)
                     self.assertEqual([s for s in log.read_text().splitlines() if '/api/' in s],
-                                     ['https://aidog.im/api/stats', 'https://aidog.im/api/health'])
+                                     ['https://aidog.im/api/gh', 'https://aidog.im/api/stats', 'https://aidog.im/api/health'])
 
     def test_all_four_pages_have_one_deferred_beacon(self):
-        pages = sorted((ROOT / "site").glob("*.html"))
+        # 404.html (site honesty car, 0011d78) is a deliberate standalone
+        # error page: inline styles, noindex, no shared stylesheet and no
+        # analytics beacon — exempt it, and pin that exemption here.
+        pages = sorted(p for p in (ROOT / "site").glob("*.html")
+                       if p.name != "404.html")
         self.assertEqual(len(pages), 4)
+        notfound = (ROOT / "site" / "404.html").read_text()
+        self.assertIn('name="robots" content="noindex"', notfound)
+        self.assertNotIn("beacon.min.js", notfound)
+        self.assertNotIn("assets/style.css", notfound)
         for page in pages:
             with self.subTest(page=page.name):
                 parser = BeaconParser()

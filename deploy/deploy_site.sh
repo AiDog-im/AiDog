@@ -259,6 +259,19 @@ def req(url, payload=None):
 
 # repo totals (required — any failure keeps the previous snapshot)
 repo = req(f"{API}/repos/{OWNER}/{NAME}")
+# Missing/invalid counters must NOT become dated zeros: keep the previous
+# snapshot instead (astra audit 2026-12-06, finding 3 — the page would
+# otherwise redistribute a fabricated 0 as a fresh, dated number).
+counts = {}
+for _key, _src in (("stars", "stargazers_count"),
+                   ("forks", "forks_count"),
+                   ("watchers", "subscribers_count")):
+    _v = repo.get(_src)
+    if isinstance(_v, bool) or not isinstance(_v, int) or _v < 0:
+        print("DEPLOY_SITE: gh snapshot: missing/invalid %s from GitHub — "
+              "keeping the previous snapshot" % _src)
+        raise SystemExit(0)
+    counts[_key] = _v
 # latest release (404 = none published yet -> honest null, other errors keep previous)
 version = teaser = None
 try:
@@ -289,9 +302,9 @@ snap = {
     "url": f"https://github.com/{OWNER}/{NAME}",
     "version": version,
     "notes_teaser": teaser,
-    "stars": int(repo.get("stargazers_count") or 0),
-    "forks": int(repo.get("forks_count") or 0),
-    "watchers": int(repo.get("subscribers_count") or 0),
+    "stars": counts["stars"],
+    "forks": counts["forks"],
+    "watchers": counts["watchers"],
     "discussions": discussions,
 }
 os.makedirs("site/data", exist_ok=True)
@@ -529,7 +542,7 @@ if grep -q "## Product" "$verify_dir/llms.txt" \
    && grep -q "nine venues" "$verify_dir/llms.txt" \
    && grep -q "prepare → human console approval → execute" "$verify_dir/llms.txt" \
    && grep -q "ACTIVATION card" "$verify_dir/llms.txt" \
-   && grep -q "3597/3597" "$verify_dir/llms.txt" \
+   && grep -q "3610/3610" "$verify_dir/llms.txt" \
    && grep -q "aidog.im/#capabilities" "$verify_dir/llms.txt"; then
   echo "DEPLOY_SITE: VERIFY OK /llms.txt facts (capabilities, web3 gate, activation, gates)"
 else
@@ -577,6 +590,42 @@ then
   echo "DEPLOY_SITE: VERIFY OK /data/gh.json (200, dated snapshot)"
 else
   echo "DEPLOY_SITE: VERIFY FAIL /data/gh.json (http $code or shape)" >&2
+  fail=1
+fi
+
+# --- live pulse /api/gh (auto-sync; owner report 2026-12-06) --------------
+# The static snapshot above is the FALLBACK; the page loads /api/gh first
+# (a Pages Function that refreshes from the GitHub API on an edge cache),
+# so a new release shows without waiting for this deploy. Same shape, plus
+# the x-pulse-source header (live|snapshot) captured for the log; a version
+# mismatch is a WARN (edge cache / release race), never a fake pass.
+gh_code=$(curl -q -s --noproxy '*' --max-time 25 -D "$verify_dir/gh_api.hdr" \
+  -o "$verify_dir/gh_api.json" -w '%{http_code}' \
+  https://aidog.im/api/gh 2>/dev/null || echo failed)
+gh_src=$(tr -d '\r' < "$verify_dir/gh_api.hdr" 2>/dev/null \
+  | awk -F': ' 'tolower($1)=="x-pulse-source"{print $2}')
+if [ "$gh_code" = "200" ] && python3 - "$verify_dir/gh_api.json" "$_tree_version" <<'PYV'
+import json, sys
+d = json.load(open(sys.argv[1]))
+tree = sys.argv[2]
+def _int(v):
+    # bool is an int subclass in Python — an explicit exclusion, so a
+    # JSON true can never masquerade as a counter (astra finding 4).
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+assert isinstance(d.get("fetched_at"), str) and "T" in d["fetched_at"], d
+assert _int(d.get("stars")) and _int(d.get("forks")) and _int(d.get("watchers")), d
+assert d.get("discussions") is None or _int(d.get("discussions")), d
+assert d.get("version") is None or (isinstance(d.get("version"), str) and d["version"]), d
+assert d.get("notes_teaser") is None or isinstance(d.get("notes_teaser"), str), d
+assert isinstance(d.get("repo"), str) and isinstance(d.get("url"), str), d
+if d.get("version") and tree and d["version"] != tree:
+    print("DEPLOY_SITE: WARN /api/gh serves %s, tree VERSION is %s (edge cache or release race)"
+          % (d["version"], tree), file=sys.stderr)
+PYV
+then
+  echo "DEPLOY_SITE: VERIFY OK /api/gh (200, pulse shape, source ${gh_src:-unknown})"
+else
+  echo "DEPLOY_SITE: VERIFY FAIL /api/gh (http $gh_code or shape)" >&2
   fail=1
 fi
 

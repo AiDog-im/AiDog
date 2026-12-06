@@ -12698,15 +12698,31 @@ class Handler(BaseHTTPRequestHandler):
                     found["assistant"] = base_len + i   # keep the LAST one
             ids = found or None
         from mycore import fleet as fleet_module
+        # Novice pass (2026-12-06): the LIVE console shows the locale line
+        # with a next step instead of the raw machine note (the vetted raw
+        # note stays in the server log and in the session history as the
+        # honest record). Existing err.* keys only — no new locale keys.
+        # The vision-rejection note is precise and image-specific, so it
+        # keeps the explicit text.
+        if res.stop == "model_error":
+            sys.stderr.write(f"console model error: {res.text or 'unknown'}\n")
+            reply_text = (res.text if "vision:" in (res.text or "") else
+                          i18n.fmt(load_settings().get("language", "en"),
+                                   "err.model"))
+        elif res.stop == "max_iters":
+            reply_text = i18n.fmt(load_settings().get("language", "en"),
+                                  "err.max_iters", n=res.iterations)
+        else:
+            reply_text = res.text
         # C3 L1: the console reply is outbound too (it lands in the session
         # log and on screen) — mask secret shapes before it leaves.
         try:
             from mycore import redact as _redact
-            reply_text, masked_hits = _redact.mask_secrets(res.text)
+            reply_text, masked_hits = _redact.mask_secrets(reply_text)
             if masked_hits:
                 sys.stderr.write(f"outbound mask hits={masked_hits}\n")
         except Exception:  # noqa: BLE001 — masking never breaks the stream
-            reply_text = res.text
+            pass  # reply_text is already set above
         receipt = fleet_module.attach_receipt(
             reply_text, "console",
             lambda key, **kw: i18n.fmt(

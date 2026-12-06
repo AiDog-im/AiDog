@@ -521,6 +521,17 @@ def http_get(url: str, *, timeout: float = HTTP_TIMEOUT_S,
     non-public answer refuses the fetch. Only the direct path dials the
     checked address itself."""
     opener, proxy_cfg = _opener(resolver=resolver, classifier=classifier)
+    # The user-owned bridge (car 6, ruling D9) carries page reads first: the
+    # Worker dials the target from the public internet, so this process never
+    # dials it and the address guard below still owns the fallback legs. A
+    # bridge outage simply falls through to the proxy/direct policy below —
+    # the honest status word comes from whichever leg actually ran.
+    from . import bridge as _bridge  # local import: keeps this module's import surface flat
+    if _bridge.route(url) is not None:
+        try:
+            return _bridge.proxy_get(url, timeout=timeout), "ok"
+        except _bridge.BridgeError:
+            pass  # fall through: proxy/direct policy below, honest status
     if proxy_cfg.get("state") == "bad_url":
         return "", ST_ERROR             # fail-closed: never fall back direct
     if proxy_cfg.get("state") == "ready":

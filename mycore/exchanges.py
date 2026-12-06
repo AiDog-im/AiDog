@@ -222,12 +222,36 @@ def catalog() -> list[dict]:
 
 def _urllib_transport(url: str, method: str, headers: dict,
                       payload: "bytes | None", timeout: float) -> str:
+    # The user-owned bridge (car 6, ruling D9) carries public market GETs
+    # first — via proxy_get, the SAME seam http_fetch and the research page
+    # reads use (one audit line per attempt, testable transport). Public
+    # market reads are unsigned; signed/private POSTs never ride it — the
+    # Worker is GET/HEAD-only by design.
+    if method == "GET":
+        from . import bridge as _bridge  # local import: keeps this module's import surface flat
+        if _bridge.route(url) is not None:
+            try:
+                return _bridge.proxy_get(url, timeout=timeout)
+            except _bridge.BridgeError as e:
+                if e.reason == "http_error":
+                    # the venue answered through the Worker — keep its
+                    # honest status instead of falling into a network error
+                    raise ExchangeError(str(e)) from None
+                pass  # Worker outage: outbound proxy / direct policy below
     req = urllib.request.Request(url, data=payload, method=method)
     req.add_header("User-Agent", USER_AGENT)
     for k, v in headers.items():
         req.add_header(k, v)
+    # The market transport follows the SAME egress policy as http_fetch,
+    # search and MCP: the owner's settings `outbound_proxy` (prosearch
+    # precedent). Without a configured policy this stays the stock
+    # urlopen, so env-proxy semantics are unchanged.
+    from . import tools  # local import: keeps this module's import surface flat
+    cfg = tools.outbound_config()
+    open_fn = (tools.outbound_opener(cfg).open if cfg["state"] == "ready"
+               else urllib.request.urlopen)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_fn(req, timeout=timeout) as resp:
             return resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         snippet = ""

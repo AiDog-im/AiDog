@@ -408,6 +408,51 @@ class _SseAssembler:
         return surface_cached_tokens(doc)
 
 
+def repair_tool_arguments(messages: list[dict]) -> list[dict]:
+    """Heal tool_calls whose ``arguments`` string is not valid JSON, in place.
+
+    A stream cut mid-call (or a length-truncated finish) can persist a
+    TRUNCATED arguments string into the session. Dispatch already treats it
+    as ``{}`` (see ``tool_calls()``), but the raw string keeps riding along
+    in every later request — and strict providers reject the whole payload
+    with HTTP 400, permanently poisoning that chat: every new message then
+    fails with a model error (owner-visible symptom, 2026-12-06: TG kept
+    answering "(model error — the turn stopped ...)").
+
+    Repairing at the payload boundary fixes BOTH future turns (the broken
+    string never reaches the wire) and EXISTING sessions (their next send
+    heals the in-memory copy). Mutates the given dicts on purpose: callers
+    pass their live session, and one heal should stick everywhere. Returns
+    the same list for call-site convenience.
+    """
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        tcs = m.get("tool_calls")
+        if not isinstance(tcs, list):
+            continue
+        for t in tcs:
+            if not isinstance(t, dict):
+                continue
+            fn = t.get("function")
+            if not isinstance(fn, dict):
+                continue
+            raw = fn.get("arguments")
+            if isinstance(raw, str):
+                if not raw.strip():
+                    fn["arguments"] = "{}"
+                else:
+                    try:
+                        json.loads(raw)
+                    except ValueError:
+                        fn["arguments"] = "{}"
+            elif isinstance(raw, dict):
+                pass                      # already a JSON object; leave as-is
+            else:
+                fn["arguments"] = "{}"    # missing / wrong type
+    return messages
+
+
 class ChatClient:
     def __init__(self, cfg: ModelConfig | None = None,
                  transport: Transport | None = None,
@@ -625,7 +670,9 @@ class ChatClient:
         cfg = self.cfg
         payload: dict = {
             "model": opts.get("model") or model,
-            "messages": messages,
+            # Payload boundary repair: truncated tool_call arguments must
+            # never reach the wire (see repair_tool_arguments).
+            "messages": repair_tool_arguments(messages),
             "temperature": opts.get("temperature", cfg.temperature),
             "max_tokens": opts.get("max_tokens", cfg.max_tokens),
         }

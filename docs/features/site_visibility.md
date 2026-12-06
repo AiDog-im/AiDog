@@ -132,18 +132,24 @@ rollback: `docs/design/usage_ledger_design.md`.
 
 ## 6. Site dynamics (car G, 2026-11-02): pulse snapshot, /models, platforms, PWA
 
-- **Dated GitHub pulse** — `deploy/deploy_site.sh` stage 0 writes
-  `site/data/gh.json` (fetch date, release version + first-line teaser,
-  stars/forks/watchers, best-effort discussions count) straight from the
-  GitHub API using the env-only `AIDOG_COMMUNITY_PAT`; **zero CF cost** (the
-  page reads this static file, never KV — the free-tier KV write ceiling
-  stays reserved for the visits counter). API failure keeps the previous
-  snapshot: stale-but-honest, always carrying its own `fetched_at`.
-  The `#pulse` card on the home page hides entirely when no snapshot exists;
-  values render only from the file, so a stale number is visibly dated and
-  nothing is ever fabricated client-side. `site/data/` is gitignored (machine
-  state, not source); the deploy verify step asserts `/data/gh.json` 200 +
-  shape after every upload.
+- **Dated GitHub pulse, now auto-synced (owner report 2026-12-06)** — two
+  honest sources for the `#pulse` card. The page loads **`GET /api/gh`**
+  first: a Pages Function (`site/functions/api/gh.js`) reading the public
+  GitHub API **unauthenticated** (no token at the edge — zero credential
+  surface), one shared edge cache for 10 minutes, exact `/data/gh.json`
+  shape — a new release appears within the TTL instead of waiting for the
+  next site deploy. On any GitHub failure the function falls back to the
+  **deploy-time snapshot** `site/data/gh.json` (written by
+  `deploy_site.sh` stage 0 with the env-only `AIDOG_COMMUNITY_PAT`;
+  stale-but-honest, always carrying its own `fetched_at`, re-checked
+  within a minute so a recovery is not held hostage to the edge TTL).
+  Zero KV cost either way — the free-tier KV write ceiling stays reserved
+  for the visits counter. With neither source the card hides entirely;
+  values render only from those two sources, so a stale number is visibly
+  dated and nothing is ever fabricated client-side. `site/data/` is
+  gitignored (machine state, not source); the deploy verify step asserts
+  `/data/gh.json` **and** `/api/gh` 200 + shape after every upload (a
+  version mismatch against the tree VERSION is a WARN, never a pass).
 - **`/models` statistics page** — a self-contained sibling of `skills.html`
   rendering the FULL `/api/stats` document (all-time totals, last seven UTC
   days, per-model and per-scenario breakdowns) behind
@@ -154,9 +160,10 @@ rollback: `docs/design/usage_ledger_design.md`.
 - **Platforms matrix** — an honest `#platforms` section on the home page
   (Linux reference path / Windows via WSL2 / macOS verified on arm64 /
   iOS-Android via bot + site), mirrored by a `Platforms:` line in
-  `llms.txt` and a paragraph in both READMEs; the nav stays at its nine
-  anchors (the section indices run 01…09 with `platforms`=02, `pulse`=09 —
-  pinned by `tmp/e2e_site_redesign.js` and `tmp/roundc_site_probe.js`).
+  `llms.txt` and a paragraph in both READMEs; the nav stays at its eleven
+  anchors (the section indices run 01,01b…10 with `platforms`=02,
+  `pulse`=10 — pinned by `tmp/e2e_site_redesign.js` and
+  `tmp/roundc_site_probe.js`).
 - **Console PWA (manifest only)** — `web/static/manifest.webmanifest`
   (served `application/manifest+json` via the `MIME` map) + manifest link,
   `theme-color` and apple-touch-icon in the console head, PWA icons in
@@ -169,3 +176,7 @@ rollback: `docs/design/usage_ledger_design.md`.
   `tmp/e2e_frontend_ui.js` leg U14 covers the console PWA surface, and
   `deploy_site.sh` verify gained `/models` + `/data/gh.json`. The E2E suite
   inventory stays **22** — car G extended existing probes, never added one.
+  The pulse legs now cover both sources: `node tests/site_pulse.mjs` pins
+  the `/api/gh` function offline (live shape, teaser parity, fallback,
+  503, cache reuse), and `python3 tests/deploy_site_cf.py` pins the
+  deploy verify order including `/api/gh`.

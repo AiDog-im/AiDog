@@ -9004,9 +9004,21 @@ function actFix(id) {
   requestAnimationFrame(() => {
     if (fix.slot) {
       const sel = `#credList [data-slot="${fix.slot}"]`;
+      // Guided settings hides whole cards (display:none via .is-filtered);
+      // focusing a hidden row is a silent no-op — the beginner clicks FIX
+      // and nothing happens (novice pass 2026-12-06, P1). Reveal the target
+      // card first, the same way nbsGoBot does for its deep links.
+      const reveal = (el) => {
+        const card = el && el.closest(".card");
+        if (card) card.classList.remove("is-filtered");
+        return el;
+      };
       const row = document.querySelector(sel);
-      if (row) { actFocusEl(row); return; }
-      loadCreds().then(() => actFocusEl(document.querySelector(sel)));
+      if (row) { actFocusEl(reveal(row)); return; }
+      loadCreds().then(() => {
+        const loaded = document.querySelector(sel);
+        if (loaded) actFocusEl(reveal(loaded));
+      });
       return;
     }
     if (fix.field) actFocusEl(document.getElementById(fix.field));

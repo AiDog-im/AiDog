@@ -258,6 +258,45 @@ def test_model() -> None:
           first_choice_text(doc) is None)
     check("model: non-JSON response -> ModelError", True)  # covered via transport below
 
+    # truncated tool_call arguments must never reach the wire (2026-12-06:
+    # a cut-off arguments string kept in the session poisoned EVERY later
+    # request with HTTP 400 — the TG bot kept answering "(model error ...)").
+    poisoned = [{"role": "assistant", "content": "",
+                 "tool_calls": [{"id": "c1", "type": "function",
+                                 "function": {"name": "execute_code",
+                                              "arguments": '{"code": "print(1)'}}]},
+                {"role": "tool", "tool_call_id": "c1", "name": "execute_code",
+                 "content": "ERROR: whatever"},
+                {"role": "user", "content": "hi"}]
+    sent: dict = {}
+
+    def cap_transport(url, headers, payload, timeout):
+        sent["body"] = payload
+        return json.dumps(fake_response(text="ok"))
+
+    ChatClient(ModelConfig(), transport=cap_transport).chat(poisoned)
+    wire = json.loads(sent["body"])
+    wire_args_ok = all(
+        isinstance(json.loads(t["function"]["arguments"]), dict)
+        for m in wire["messages"] if m.get("tool_calls")
+        for t in m["tool_calls"])
+    check("model: truncated tool_call arguments repaired before the wire",
+          wire_args_ok, str(sent.get("body", ""))[:120])
+    check("model: repair heals the caller's session in place",
+          json.loads(poisoned[0]["tool_calls"][0]["function"]["arguments"]) == {})
+    # valid arguments pass through byte-identical (no churn on healthy traffic)
+    clean = [{"role": "assistant", "content": "",
+              "tool_calls": [{"id": "c2", "type": "function",
+                              "function": {"name": "t",
+                                           "arguments": '{"path": "x"}'}}]},
+             {"role": "tool", "tool_call_id": "c2", "name": "t",
+              "content": "ok"}]
+    ChatClient(ModelConfig(), transport=cap_transport).chat(clean)
+    wire2 = json.loads(sent["body"])
+    check("model: valid tool_call arguments untouched",
+          wire2["messages"][0]["tool_calls"][0]["function"]["arguments"]
+          == '{"path": "x"}')
+
 
 def test_registry_and_tools() -> None:
     with tempfile.TemporaryDirectory() as td:
@@ -410,6 +449,46 @@ def test_loop() -> None:
                    max_iters=3)
     check("loop: max_iters stop", res.stop == "max_iters" and res.iterations == 3)
     check("loop: stop message honest", "stopped after 3 iterations" in res.text)
+
+    # 4b) budget exhausted -> ONE tool-less wrap-up call delivers an answer
+    # (owner report 2026-12-06: TG users were shown the raw guardrail notice)
+    wrap = ScriptedChat(
+        [fake_response(calls=[("read_file", {"path": "x"})])] * 3
+        + [fake_response(text="answered after the budget")])
+    msgs = [{"role": "user", "content": "loop"}]
+    res = run_turn(msgs, wrap.chat, build_registry(allowed_roots=["/"]),
+                   max_iters=3)
+    check("loop: wrap-up converts the budget stop into a real answer",
+          res.stop == "final" and res.text == "answered after the budget",
+          (res.stop, res.text[:60]))
+    check("loop: wrap-up call carries NO tools",
+          wrap.seen_tools[-1] == set(), wrap.seen_tools)
+    check("loop: iterations still report the budget, not the wrap",
+          res.iterations == 3, res.iterations)
+    check("loop: wrap prompt persisted in history",
+          any("tool-call budget for this turn is exhausted"
+              in (m.get("content") or "") for m in msgs), True)
+
+    # 4c) a wrap-up that yields no text keeps the honest notice (no fabrication)
+    noans = ScriptedChat(
+        [fake_response(calls=[("read_file", {"path": "x"})])] * 4)
+    msgs = [{"role": "user", "content": "loop"}]
+    res = run_turn(msgs, noans.chat, build_registry(allowed_roots=["/"]),
+                   max_iters=3)
+    check("loop: tool-call-only wrap-up falls back to the honest notice",
+          res.stop == "max_iters" and "stopped after 3 iterations" in res.text,
+          (res.stop, res.text[:80]))
+
+    # 4d) the wrap-up model call failing must degrade, never raise
+    dead = ScriptedChat(
+        [fake_response(calls=[("read_file", {"path": "x"})])] * 3,
+        fail_at=4)
+    msgs = [{"role": "user", "content": "loop"}]
+    res = run_turn(msgs, dead.chat, build_registry(allowed_roots=["/"]),
+                   max_iters=3)
+    check("loop: failed wrap-up degrades to the honest notice",
+          res.stop == "max_iters" and "stopped after 3 iterations" in res.text,
+          (res.stop, res.text[:80]))
 
     # 5) model failure -> honest stop, no raise
     chat = ScriptedChat([], fail_at=1)
@@ -3073,6 +3152,13 @@ def test_outbound_proxy() -> None:
         check("outbound: the proxy saw an absolute-form request (routing proof)",
               bool(proxy_srv.saw) and proxy_srv.saw[0].startswith("http://"),  # type: ignore[attr-defined]
               str(proxy_srv.saw))  # type: ignore[attr-defined]
+        # the market transport follows the SAME owner policy (the spot
+        # sources were the one egress path still bypassing the card)
+        from mycore import exchanges as _ex
+        out = _ex._urllib_transport(target_url, "GET", {}, None, 10)
+        check("outbound: the exchange market transport routes through "
+              "the owner's proxy policy",
+              out == "via-fake-proxy", out[:80])
         check("outbound: the target origin saw NOTHING (no leak past the proxy)",
               target_srv.saw == [], str(target_srv.saw))  # type: ignore[attr-defined]
 
@@ -18503,6 +18589,12 @@ def test_bridge() -> None:
     # (security car H: pinned owner opt-in — this section proves BRIDGE
     # routing/fallback, not the private-address guard, which owns its legs
     # in test_http_fetch_private_guard.)
+    # Pin the owner's outbound-proxy card OFF for these legs (machine state
+    # must not decide the result): the outage/off-list checks prove the
+    # STOCK direct path — with the card filled the fetch would divert into
+    # the proxy leg and hang on a real network dial. The proxy leg has its
+    # own suite (test_outbound_proxy); restore None = live settings again.
+    _tools.set_outbound_settings_for_tests({})
     _tools.set_http_fetch_guard_for_tests({"allow_private": True})
     br.set_settings_for_tests({"bridge": {"enabled": True,
                                            "worker_url": "https://br.workers.dev",
@@ -18570,6 +18662,55 @@ def test_bridge() -> None:
         br.set_transport_for_tests(None)
         br.set_settings_for_tests(None)
         _tools.set_http_fetch_guard_for_tests(None)
+        _tools.set_outbound_settings_for_tests(None)   # live settings again
+
+    # ---- market transport + page reads ride the same bridge (egress car) --
+    # Same isolation as above: the signed-POST refusal leg must dial the
+    # stock path, not the owner's proxy card.
+    _tools.set_outbound_settings_for_tests({})
+    br.set_settings_for_tests({"bridge": {"enabled": True,
+                                           "worker_url": "https://br.example",
+                                           "allow": ["spot.example",
+                                                     "page.example"],
+                                           "allow_auth": [],
+                                           "max_bytes": 65536}})
+    _seen: dict = {}
+
+    def _cap(u, h, p, t):
+        _seen["url"] = u
+        return '{"ok": true}'
+
+    br.set_transport_for_tests(_cap)
+    try:
+        from mycore import exchanges as _ex
+        from mycore import prosearch as _ps
+        out = _ex._urllib_transport("https://spot.example/klines?i=1m",
+                                    "GET", {}, None, 5)
+        check("bridge: the market GET rides the owner's worker",
+              out == '{"ok": true}'
+              and _seen.get("url")
+              == "https://br.example/https://spot.example/klines?i=1m",
+              str(_seen))
+        _seen.clear()
+        try:
+            _ex._urllib_transport("https://spot.example/order", "POST",
+                                  {"X-Sign": "s"}, b"a=1", 5)
+            check("bridge: a signed market POST never rides the worker",
+                  False, "direct dial unexpectedly succeeded")
+        except Exception:
+            check("bridge: a signed market POST never rides the worker",
+                  "url" not in _seen, str(_seen))
+        _seen.clear()
+        body, st = _ps.http_get("https://page.example/doc")
+        check("bridge: a page read rides the owner's worker and reports ok",
+              st == "ok" and body == '{"ok": true}'
+              and _seen.get("url")
+              == "https://br.example/https://page.example/doc",
+              f"{st} {str(_seen)}")
+    finally:
+        br.set_transport_for_tests(None)
+        br.set_settings_for_tests(None)
+        _tools.set_outbound_settings_for_tests(None)   # live settings again
 
 
 def test_leash() -> None:
@@ -25473,7 +25614,10 @@ for line in sys.stdin:
         # proxy off -> the DIRECT origin-locked opener (P1-③): no proxy and
         # no socket — the only difference from the old stock-urlopen leg is
         # the cross-origin redirect refusal this opener installs.
-        _tools.set_outbound_settings_for_tests(None)
+        # Pin OFF explicitly: None means LIVE settings, and this machine's
+        # outbound card is filled (2026-12-06) — machine state must not
+        # decide the result (the finally below restores None = live again).
+        _tools.set_outbound_settings_for_tests({})
         direct_hits: list = []
 
         class _DirectFakeOpener:

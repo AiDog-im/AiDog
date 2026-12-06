@@ -700,19 +700,44 @@
   }
 
   /* ------------------------------------------ GitHub pulse (car G #7) ---
-     A dated snapshot (site/data/gh.json) written by deploy_site.sh when
-     this site was deployed. No file = this card stays hidden — the absence
-     of a record is not a number, and a stale record always carries its own
-     fetch date (never presented as live). Values render only from the
-     snapshot; nothing here talks to GitHub from the browser. */
+     Two honest sources, in order: the live edge snapshot /api/gh (a
+     Pages Function that refreshes from the GitHub API on a 10-minute edge
+     cache, so a new release shows up without waiting for a site deploy —
+     owner report 2026-12-06), then the deploy-time dated file
+     (data/gh.json, written by deploy_site.sh). The local static preview
+     server has no Pages Functions runtime, so loopback hosts go straight
+     to the dated file (a 404 there would only pollute the console — the
+     same rule the visits counter uses above). Neither available = this
+     card stays hidden — the absence of a record is not a number, and a
+     stale record always carries its own fetch date (never presented as
+     live). Values render only from those two sources; nothing here talks
+     to GitHub from the browser. */
   (function () {
     var grid = document.getElementById("pulseGrid");
     if (!grid) return;
-    fetch("data/gh.json", { cache: "no-cache" })
-      .then(function (r) { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
+    var load = function (url) {
+      return fetch(url, { cache: "no-cache" })
+        .then(function (r) { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
+        .then(function (d) {
+          // Shape validation lives INSIDE load(): a200 with the wrong shape
+          // must throw here so the chain falls through to the next source
+          // instead of reaching the renderer with no fallback left
+          // (astra audit 2026-12-06, finding 6).
+          if (!d || typeof d.fetched_at !== "string" ||
+              typeof d.stars !== "number" || typeof d.forks !== "number" ||
+              typeof d.watchers !== "number") {
+            throw new Error("bad pulse shape");
+          }
+          return d;
+        });
+    };
+    var first = loopbackHost() ? "data/gh.json" : "api/gh";
+    load(first)
+      .catch(function (e) {
+        if (first === "data/gh.json") throw e; // loopback already tried its only source
+        return load("data/gh.json");
+      })
       .then(function (d) {
-        if (!d || typeof d.fetched_at !== "string" ||
-            typeof d.stars !== "number") throw new Error("bad snapshot shape");
         var set = function (id, v) {
           var el = document.getElementById(id);
           if (el) el.textContent = v;
@@ -737,6 +762,6 @@
         document.getElementById("ghFoot").hidden = false;
         grid.hidden = false;
       })
-      .catch(function () { /* no snapshot -> card stays hidden, no fake numbers */ });
+      .catch(function () { /* no source at all -> card stays hidden, no fake numbers */ });
   })();
 })();

@@ -2,7 +2,7 @@
 """Offline regression legs for the proxy default (mass-market car J).
 
 Defect locked here: `deploy/boot_services.sh` used to default the service
-egress to `http://127.0.0.1:12334` (THIS host's local proxy port), so a fresh
+egress to `http://127.0.0.1:12334` (a local-proxy default this product used to bake in), so a fresh
 user without that proxy had every outbound request sent to a dead endpoint.
 The fix ships DIRECT BY DEFAULT: only an explicit value (env
 `HTTPS_PROXY`/`https_proxy`, or a non-empty first line of

@@ -84,6 +84,6 @@ process.
   re-delegate with a new run id; two runs never collide (distinct ids, one
   terminal record per clone); every row stays within the ledger's size and
   lint contracts.
-- **Standing gates**: `python3 -m mycore.tests.run` → **3597/3597** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **3610/3610** ·
   `python3 tests/web_console_p3.py` → **744/744** · locale packs **2022**
   keys per pack.
