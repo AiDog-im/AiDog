@@ -734,7 +734,14 @@ DEFAULT_SETTINGS: dict = {
                # G2 scheduled auto-apply: shipped OFF (fail-closed) — the
                # daily service leg only ever applies when this is an
                # explicit true. Absent key == today's behavior byte-for-byte.
-               "update": {"auto_apply": False}},
+               "update": {"auto_apply": False},
+               # Security car H: http_fetch's private-address switch —
+               # shipped FALSE (fail-closed): loopback/RFC1918/link-local/
+               # shared/reserved targets are refused on every leg. TRUE is
+               # the OWNER's explicit action to allow them (a local fixture,
+               # a LAN service); the value is a plain boolean and the only
+               # surface that carries it is the settings document itself.
+               "http_fetch": {"allow_private": False}},
     "usage": {"metrics_url": "http://127.0.0.1:3456/metrics",
               "pricing_config": "", "log_dir": "", "model_pricing": {}},
     # Inbound/outbound channel adapters (car C): non-secret config only —
@@ -860,7 +867,7 @@ MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp",
                "reasoning_effort", "endpoints", "rotation", "max_rpm",
                "max_tpm", "sniff", "decision", "subagent", "timeout",
                "max_tokens", "run_deadline", "allowed_roots", "profiling",
-               "search", "fleet", "update")
+               "search", "fleet", "update", "http_fetch")
 # Pipeline car: the six writable fields of the acquisition-pipeline controls
 # card (mycore.pipeline.py owns the bounds; this tuple owns the field set).
 PIPELINE_KEYS = ("enabled", "auto_source", "interval_min", "daily_cap",
@@ -2546,6 +2553,30 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                         block["auto_apply"] = val["auto_apply"]
                     clean_mc[key] = block
                     continue
+                if key == "http_fetch":
+                    # Security car H: one boolean — the owner's explicit
+                    # opt-in for private (loopback/LAN) fetch targets.
+                    # Fail-closed grammar like every other block: object
+                    # shape, unknown keys, non-boolean values all refused;
+                    # the value is a boolean in the settings document and
+                    # no other surface carries it.
+                    if not isinstance(val, dict):
+                        errors.append("mycore.http_fetch must be an object")
+                        continue
+                    unknown = [k for k in val if k not in ("allow_private",)]
+                    if unknown:
+                        errors.append("unknown mycore.http_fetch key: "
+                                      f"{str(unknown[0])[:40]}")
+                        continue
+                    block = {}
+                    if "allow_private" in val:
+                        if not isinstance(val["allow_private"], bool):
+                            errors.append("mycore.http_fetch.allow_private "
+                                          "must be a boolean")
+                            continue
+                        block["allow_private"] = val["allow_private"]
+                    clean_mc[key] = block
+                    continue
                 if key == "endpoints":
                     # v0.5.55 structured chain: grammar lives in
                     # mycore.modeltier.parse_endpoints (the validator reports
@@ -3050,7 +3081,9 @@ def load_settings() -> dict:
 # ledger.endpoint, usage.metrics_url — with per-family `*_redacted` markers.
 # E-car closes the two gaps those left: a webhook's WHOLE path is opaque on
 # every host (P1-1, no vendor guessing), and an MCP entry's own `url` query
-# is projected too (P1-2).
+# is projected too (P1-2). Security car H adds channels.signal.url (query
+# only — a signal-cli daemon URL keeps its path visible, its query is where
+# a signature would sit) under `signal_url_query_redacted`.
 REDACTED = "<redacted>"
 REDACTED_MARKER = "mcp_headers_redacted"
 
@@ -3448,6 +3481,16 @@ def project_settings(doc) -> dict:
             out["channels_webhook_query_redacted"] = True
         if p_red:
             out["channels_webhook_path_redacted"] = True
+    # Security car H: the signal daemon URL is the one `channels` URL this
+    # projection had not covered — its QUERY is a signature like any other.
+    # Query only (the path is the daemon's own route, not a credential),
+    # restored on write-back by the SAME destination-bound rules below.
+    sig = ch.get("signal") if isinstance(ch, dict) else None
+    if isinstance(sig, dict):
+        u, redacted = _redact_url_query(sig.get("url"))
+        if redacted:
+            sig["url"] = u
+            out["signal_url_query_redacted"] = True
     med = out.get("media")
     if isinstance(med, dict):
         med_red = False
@@ -4050,6 +4093,7 @@ def _resolve_settings_placeholders(clean: dict,
         return node if isinstance(node, dict) else {}
 
     for top, sub, key in (("channels", "webhook", "url"),
+                          ("channels", "signal", "url"),
                           ("media", None, "image_base_url"),
                           ("media", None, "tts_base_url"),
                           ("ledger", None, "endpoint"),

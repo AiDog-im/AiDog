@@ -243,7 +243,7 @@ and exits `2` — that is an honest "no brain configured yet", not a crash.
 | local probes fail although the network works | an inherited `HTTP(S)_PROXY` may be dead — write an empty `deploy/proxy.local` (forces direct) or unset the variables |
 | chat service stays `PENDING` | fill `MYCORE_TG_TOKEN` + `AIDOG_TG_ALLOWED_USERS`, re-run `aidog setup` |
 | model endpoint unreachable | set `mycore.base_url` to a live OpenAI-compatible endpoint |
-| Telegram messages not arriving after reboot | direct egress can be blocked — the runtime routes bot traffic through a local proxy (`HTTPS_PROXY`); set yours in the environment or start `tmux` sessions from a shell that has it |
+| Telegram messages not arriving after reboot | direct egress can be blocked — the runtime connects directly unless a proxy is configured (no proxy is assumed by default); set `HTTPS_PROXY` in the environment or pin a URL in `deploy/proxy.local`, then restart the services |
 | update check fails | fill `AIDOG_GH_PAT` (the legacy `GITHUB_PAT` slot is fallback only) |
 | doctor WARN after editing files | doctor wants a clean worktree: commit first (`0 WARN` baseline) |
 

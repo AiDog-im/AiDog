@@ -943,6 +943,129 @@ def outbound_refusal(url: str) -> str:
     return ""
 
 
+# ------------------------------------- private-address guard (security car H) --
+# `http_fetch` refuses a NON-PUBLIC target by default (FAIL-CLOSED), on
+# both egress legs — direct and owner-proxied — and on every redirect hop.
+# The classification RULE is not re-implemented here: it is
+# `mycore.prosearch.address_refusal` (audit P1-⑤), the same verdict the
+# search/deep-research legs already run, so the two surfaces cannot drift
+# (the `outbound_refusal` precedent above: one policy, one place). This
+# module only MAPS that status word onto this tool's honest refusal words
+# and owns the redirect handler that applies it per hop.
+#
+# The owner's explicit opt-in is settings `mycore.http_fetch.allow_private`
+# (default false): TRUE means the owner deliberately wants loopback/LAN
+# targets fetchable (local fixtures, an internal dashboard) — an owner
+# action, documented as such, and then every leg behaves exactly as stock.
+# The value is a boolean in the settings document; it is read here and
+# travels nowhere else (no locale key, no status/config projection bit).
+HTTP_FETCH_PRIVATE_WORD = "refused: private address"
+HTTP_FETCH_UNUSABLE_WORD = "refused: unusable address"
+
+_http_fetch_guard: dict | None = None
+
+
+def set_http_fetch_guard_for_tests(spec: dict | None) -> None:
+    """Test seam: pin http_fetch's guard inputs —
+    `{"allow_private": bool, "resolver": fn, "classifier": fn}`. `None`
+    restores the production read (settings `mycore.http_fetch.allow_private`,
+    the OS resolver, prosearch's public-address rule). Production callers
+    never pass it; the new regression legs inject a RESOLVER COUNTER here to
+    prove the refusal happens before any socket opens."""
+    global _http_fetch_guard
+    _http_fetch_guard = spec
+
+
+def http_fetch_allow_private() -> bool:
+    """The owner's opt-in switch — True only for an EXPLICIT true in
+    settings `mycore.http_fetch.allow_private`. Unreadable settings, a
+    missing block, a hand-edited non-boolean: all False (fail-closed).
+    A test may pin the answer through `set_http_fetch_guard_for_tests`."""
+    if _http_fetch_guard is not None:
+        return _http_fetch_guard.get("allow_private") is True
+    try:
+        doc = json.loads(pp.settings_path(REPO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    mc = doc.get("mycore") if isinstance(doc, dict) else None
+    blk = mc.get("http_fetch") if isinstance(mc, dict) else None
+    return isinstance(blk, dict) and blk.get("allow_private") is True
+
+
+def _guard_seams() -> tuple[object, object]:
+    """(resolver, classifier) a test injected — (None, None) in production,
+    where prosearch's defaults (OS resolver, public-address rule) apply."""
+    if _http_fetch_guard is None:
+        return None, None
+    return _http_fetch_guard.get("resolver"), _http_fetch_guard.get("classifier")
+
+
+def http_fetch_refusal(url: object, *, resolver=None,
+                       classifier=None) -> str | None:
+    """`None` = this URL may be dialed; otherwise the honest refusal WORD.
+
+    The verdict itself is `mycore.prosearch.address_refusal` — ONE rule for
+    every egress surface: an IP literal is classified directly, every address
+    the resolver publishes is classified (one public record never licenses a
+    private sibling), and a URL we cannot resolve/classify is REFUSED
+    (fail-closed). Words only: no URL, no address, no resolver detail ever
+    travels back — the caller (and the model) learns only WHY in class
+    terms. `resolver(host) -> [ip]` and `classifier(ip) -> bool` are the
+    seams the tests inject."""
+    from . import prosearch as _ps        # local: keeps the import surface flat
+    status = _ps.address_refusal(url, resolver=resolver, classifier=classifier)
+    if status is None:
+        return None
+    if status == _ps.ST_PRIVATE:
+        return HTTP_FETCH_PRIVATE_WORD
+    return HTTP_FETCH_UNUSABLE_WORD
+
+
+class _PublicOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Every redirect hop is re-checked BEFORE it is opened (same shape as
+    prosearch's private handler of that name): the anti-SSRF rule must
+    survive the redirect, not only the first request — a 302 to an internal
+    host is refused instead of being fetched.
+
+    Written here rather than imported because prosearch's handler raises
+    THAT module's status-word exception, while this tool's honest report is
+    a `ToolError` word; the classification stays shared (`http_fetch_refusal`),
+    only the report differs. `http_fetch` attaches no credential header, so
+    replacing netguard's credential-redirect guard on the proxied leg costs
+    nothing (netguard's own rule is a no-op for a header-less request)."""
+
+    def __init__(self, resolver=None, classifier=None) -> None:
+        self._resolver = resolver
+        self._classifier = classifier
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
+        refusal = http_fetch_refusal(newurl, resolver=self._resolver,
+                                     classifier=self._classifier)
+        if refusal:
+            raise ToolError(refusal)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _read_body(resp, guard, resolver, classifier, url: str,
+               max_chars: int) -> bytes:
+    """Read the body — after re-checking WHERE the transport actually
+    landed. The first URL was approved before the request went out; a
+    `geturl()` that differs from it is a landing we never approved (a hop
+    the handler could not see), so it is classified BEFORE its body is read.
+    `guard is None` (owner opt-in) = stock, no check."""
+    if guard is not None:
+        try:
+            final = resp.geturl()
+        except (AttributeError, ValueError):
+            final = None
+        if isinstance(final, str) and final and final != url:
+            refusal = http_fetch_refusal(final, resolver=resolver,
+                                         classifier=classifier)
+            if refusal:
+                raise ToolError(refusal)
+    return resp.read(max_chars * 4)
+
+
 def outbound_probe(target: str, timeout: float = 8.0) -> dict:
     """Live diagnostic (car H §3.4): ONE fetch of `target` THROUGH the
     configured proxy — the fail-closed path, no direct fallback, 8s ceiling.
@@ -979,7 +1102,15 @@ def outbound_probe(target: str, timeout: float = 8.0) -> dict:
 
 def _http_fetch(url: str, timeout: int = 20,
                 max_chars: int = 8000) -> str:
-    """GET a URL and return text (cap applied). Loopback/http(s) only.
+    """GET a URL and return text (cap applied). http(s) only.
+
+    Security car H (fail-closed): a target that is not a PUBLIC address is
+    refused before any socket opens — on the direct leg, on the proxy leg,
+    and on every redirect hop — with the honest word `refused: private
+    address` (unresolvable = `refused: unusable address`), never the
+    addresses themselves. The owner opts into private targets explicitly
+    via settings `mycore.http_fetch.allow_private`; then every leg below is
+    stock, byte for byte. See `http_fetch_refusal`.
 
     Car H (§3.4, ruling Q3=A): when settings `outbound_proxy` is enabled the
     request rides the owner's proxy (fail-closed — a proxy failure is
@@ -991,6 +1122,9 @@ def _http_fetch(url: str, timeout: int = 20,
     bridge cannot answer, the request falls back to a direct fetch and says
     so in a leading marker line — honest, never a silent success. The bridge
     is off by default, so the stock behaviour is byte-identical to before.
+    The bridge leg needs no address guard: the OWNER'S Worker dials the
+    target from the public internet, never this process (the guard below
+    still covers the direct/proxy fallback that follows it).
     """
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise ToolError("url must start with http:// or https://")
@@ -1006,6 +1140,19 @@ def _http_fetch(url: str, timeout: int = 20,
             # A bridge outage falls back to a direct request and MARKS it: a
             # failed proxied attempt is never mistaken for a bridge success.
             note = f"... [bridge {e.reason} - fetched directly instead]\n"
+    # --- security car H: the pre-flight address guard (fail-closed) ---
+    # Runs AFTER the bridge decision (that leg never dials from here) and
+    # BEFORE any socket of the direct/proxy legs. Owner opt-in = stock path
+    # with no resolution at all.
+    guard = None
+    resolver = classifier = None
+    if not http_fetch_allow_private():
+        resolver, classifier = _guard_seams()
+        refusal = http_fetch_refusal(url, resolver=resolver,
+                                     classifier=classifier)
+        if refusal:
+            raise ToolError(refusal)   # words only: no URL, no address
+        guard = _PublicOnlyRedirect(resolver, classifier)
     req = urllib.request.Request(url, method="GET",
                                  headers={"User-Agent": "mycore/0.4 (fetch)"})
     proxy_cfg = outbound_config()
@@ -1020,12 +1167,27 @@ def _http_fetch(url: str, timeout: int = 20,
         raise ToolError("proxy fetch failed (auth)")
     try:
         if proxy_cfg["state"] == "ready":
-            with outbound_opener(proxy_cfg).open(
+            # redirect_handler=guard REPLACES netguard's credential-redirect
+            # handler on this opener (prosearch does the same): this request
+            # carries no credential header, so netguard's rule is a no-op
+            # here while the per-hop address guard rides every hop.
+            with outbound_opener(proxy_cfg, redirect_handler=guard).open(
                     req, timeout=min(timeout, 60)) as resp:
-                raw = resp.read(max_chars * 4)
-        else:
+                raw = _read_body(resp, guard, resolver, classifier, url,
+                                 max_chars)
+        elif guard is None:
+            # Owner opt-in: the stock transport, byte-identical.
             with urllib.request.urlopen(req, timeout=min(timeout, 60)) as resp:
                 raw = resp.read(max_chars * 4)
+        else:
+            # Guarded direct leg: the same default handler stack (proxy env
+            # included — build_opener skips a default handler only when an
+            # instance/subclass of it is supplied), with the per-hop
+            # public-address check in place of the stock redirect handler.
+            with urllib.request.build_opener(guard).open(
+                    req, timeout=min(timeout, 60)) as resp:
+                raw = _read_body(resp, guard, resolver, classifier, url,
+                                 max_chars)
     except ToolError:
         raise                       # our own honest word travels unchanged
     except urllib.error.HTTPError as e:
@@ -1774,7 +1936,9 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                lambda pattern, path=".": _glob(pattern, path, roots))
     r.register("http_fetch", "GET a URL and return its text (truncated). "
                "GET-only — for POST/PUT or any write, use run_bash (curl) "
-               "or execute_code (urllib/requests): both reach the network.",
+               "or execute_code (urllib/requests): both reach the network. "
+               "A non-public target (loopback/LAN/…) is refused unless the "
+               "owner enables mycore.http_fetch.allow_private.",
                {"type": "object", "properties": {"url": _STR, "timeout": _INT,
                                                  "max_chars": _INT},
                 "required": ["url"]},

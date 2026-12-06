@@ -132,6 +132,38 @@ HISTORY_OLDER = {
     "count": 2, "has_more": False,
 }
 
+# Car I (checklist bounded read): the reply is on page 1 while the server
+# still reports has_more — a paging scan would ask for a second page; the
+# bounded read must stop at the reply (one limit=500 request, no before=).
+HISTORY_REPLY_FIRST = {
+    "messages": [
+        {"id": 1, "role": "user", "content": "hi"},
+        {"id": 2, "role": "assistant", "content": "hello"},
+    ],
+    "count": 2, "has_more": True,
+}
+
+# Car I (credRow placeholder): presence-only catalog, every writable slot
+# UNSET so every row opens in the editing state — the token input with its
+# placeholder is what the dual-viewport fit check measures. Shape mirrors
+# GET /api/secrets (names/groups/presence only, never a value).
+SECRETS_FIXTURE = {
+    "writable": True,
+    "store": {"state": "plain", "encrypted": False, "locked": False},
+    "slots": [
+        {"name": "MODEL_API_KEY", "group": "core", "set": False,
+         "length": 0, "writable": True},
+        {"name": "MYCORE_TG_TOKEN", "group": "core", "set": False,
+         "length": 0, "writable": True},
+        {"name": "AIDOG_TG_ALLOWED_USERS", "group": "core", "set": False,
+         "length": 0, "writable": True},
+        {"name": "CLOUDFLARE_API_TOKEN", "group": "connections",
+         "set": False, "length": 0, "writable": True},
+        {"name": "WEB_TOKEN", "group": "core", "set": True,
+         "length": None, "writable": False},
+    ],
+}
+
 # One turn, two tool bursts separated by narration — the SSE shape the real
 # server sends (tool_call with ok:null, then tool_result with ok:bool).
 SSE = (
@@ -191,6 +223,47 @@ CONTRAST_JS = r"""
 }
 """
 
+# Car I (credRow placeholder fit): measure EVERY visible token input. The
+# placeholder is not DOM text, so a mirror span in the input's own computed
+# font gives its true render width; parking the placeholder in the value and
+# reading scrollWidth is the literal containment reading the brief asks for.
+# A password field masks the parked copy to bullets, so for full-width glyphs
+# the mirror is the stricter number — both must fit.
+CRED_FIT_JS = r"""
+() => {
+  const out = [];
+  document.querySelectorAll('.cred-input').forEach(inp => {
+    if (!inp.getClientRects().length) return;      // hidden read-state row
+    const cs = getComputedStyle(inp);
+    const m = document.createElement('span');
+    m.style.cssText = 'position:absolute;left:-9999px;top:0;' +
+                      'visibility:hidden;white-space:pre;';
+    m.style.fontFamily = cs.fontFamily;
+    m.style.fontSize = cs.fontSize;
+    m.style.fontWeight = cs.fontWeight;
+    m.style.fontStyle = cs.fontStyle;
+    m.style.letterSpacing = cs.letterSpacing;
+    m.textContent = inp.placeholder;
+    document.body.appendChild(m);
+    const need = Math.ceil(m.getBoundingClientRect().width);
+    m.remove();
+    const avail = Math.floor(inp.clientWidth - parseFloat(cs.paddingLeft)
+                             - parseFloat(cs.paddingRight));
+    const old = inp.value;
+    inp.value = inp.placeholder;                  // parked copy -> scrollWidth
+    const sw = inp.scrollWidth;
+    inp.value = old;
+    const slot = inp.closest('[data-slot]');
+    out.push({ slot: slot ? slot.dataset.slot : '?', ph: inp.placeholder,
+               need, avail, sw, cw: inp.clientWidth,
+               ok: need <= avail && sw <= inp.clientWidth });
+  });
+  const de = document.documentElement;
+  return { rows: out, hscroll: de.scrollWidth > de.clientWidth,
+           dsw: de.scrollWidth, dcw: de.clientWidth };
+}
+"""
+
 PASSED = 0
 FAILED = 0
 
@@ -246,6 +319,11 @@ class Api:
         self.chan_fail = False
         self.hist_fail = False
         self.settings_posts: list[dict] = []   # recorded POST /api/settings
+        # Car I: every /api/chat/history query string the page asked for —
+        # the checklist's bounded read is asserted by COUNTING these.
+        self.history_queries: list[str] = []
+        # Car I: GET /api/secrets fixture (None keeps the historical {} face).
+        self.secrets_doc: dict | None = None
 
     def route(self, route):
         url = urlsplit(route.request.url)
@@ -275,6 +353,7 @@ class Api:
             return route.fulfill(
                 json=dict(self.chan_doc) if self.chan_doc is not None else {})
         if method == "GET" and path == "/api/chat/history":
+            self.history_queries.append(url.query)
             if self.hist_fail:
                 return route.fulfill(status=500, json={"error": "fixture"})
             if self.hist_doc is not None:
@@ -316,6 +395,12 @@ class Api:
             self.settings_posts.append(doc)
             return route.fulfill(
                 json={"ok": True, "changed": True, "settings": doc})
+        if method == "GET" and path == "/api/secrets":
+            # Car I: presence-only catalog fixture; None keeps the historical
+            # {} answer (loadCreds then hides the list, exactly as before).
+            return route.fulfill(
+                json=dict(self.secrets_doc) if self.secrets_doc is not None
+                else {})
         if method != "GET":
             return route.fulfill(status=404, json={})
         if path == "/api/usage/self":
@@ -1772,6 +1857,32 @@ def test_novice_checklist(browser) -> list[str]:
     check("NB28 the en pack carries no CJK",
           not [k for k in wanted
                if any("\u4e00" <= c <= "\u9fff" for c in packs["en"][k])], "")
+
+    # --- 9. bounded first-reply read (car I): ONE page, never a second ----
+    # The reply sits on page 1 while the server still reports has_more — a
+    # paging scan would fire a before= cursor for page 2; the bounded read
+    # (limit=500, stop at the assistant, max 3 pages) must stop at the
+    # reply: exactly one limit=500 flight and no cursor, ever.
+    api6 = Api()
+    api6.hist_doc = dict(HISTORY_REPLY_FIRST)
+    page6, errs6 = open_console(browser, api6, view="overview")
+    errors += errs6
+    if not _wait_attached(page6, "#nbSteps") or not _nbs_wait_settled(page6):
+        check("NB30 the reply-first fixture settles the checklist",
+              False, "#nbSteps never settled")
+    else:
+        s6 = _nbs_snap(page6)
+        scans = [q for q in api6.history_queries if "limit=500" in q]
+        cursors = [q for q in api6.history_queries if "before=" in q]
+        check("NB30 a reply on page 1 ticks the chat step",
+              "is-done" in s6["steps"].get("chat", {}).get("cls", ""),
+              str(s6["steps"].get("chat")))
+        check("NB31 the bounded read flies ONCE — no before= cursor",
+              len(scans) == 1 and not cursors,
+              str(api6.history_queries))
+    page6.close()
+    # NB30/NB31 run before the sweep below on purpose: the zero-page-error
+    # check stays the LAST word over the whole run (it covers this leg too).
     check("NB29 zero page errors across the checklist run",
           not errors, str(errors[:3]))
     return errors
@@ -2142,6 +2253,103 @@ def test_overview_runtime_config(browser) -> list[str]:
     return errors
 
 
+# ---------------- 16. ledger footer contrast (car I) --------------------
+def test_ledger_contrast(browser) -> list[str]:
+    """Car I — the two ledger footer pairs stay AA-green.
+
+    docs/design/frontend_relayout_design.md records a#footDocs 3.08:1 and
+    span#imgBadge 2.2:1 as backlog pairs; the tree already carries the
+    AA-safe deep tokens (no raw brand blue, no opacity-fade blink). This
+    pins both pairs as regression walls: the footer link as rendered, and
+    the badge idle AND in its live state — the live pulsing state was the
+    2.2:1 frame the ledger named.
+    """
+    errors: list[str] = []
+    page, errs = open_console(browser, Api(), view="overview")
+    errors += errs
+    page.wait_for_selector("#footDocs")
+    c = contrast(page, "#footDocs")
+    check("CT1 footDocs clears WCAG AA (ledger pair: was 3.08:1)",
+          (not c.get("missing")) and c["ratio"] >= 4.5, str(c))
+    page.close()
+
+    page, errs = open_console(browser, Api(), view="chat")
+    errors += errs
+    page.wait_for_selector("#imgBadge")
+    c = contrast(page, "#imgBadge")
+    check("CT2 imgBadge idle clears WCAG AA",
+          (not c.get("missing")) and c["ratio"] >= 4.5, str(c))
+    # the ledger's failing frame was the LIVE badge — pin that state too
+    page.evaluate("() => document.getElementById('imgBadge')"
+                  ".classList.add('live')")
+    page.wait_for_timeout(150)
+    c = contrast(page, "#imgBadge")
+    check("CT3 imgBadge LIVE clears WCAG AA (ledger pair: was 2.2:1)",
+          (not c.get("missing")) and c["ratio"] >= 4.5, str(c))
+    page.close()
+    check("CT4 zero page errors across the ledger-contrast run",
+          not errors, str(errors[:3]))
+    return errors
+
+
+# --------------- 17. credRow placeholder fit (car I) -------------------
+def test_cred_placeholder(browser) -> list[str]:
+    """Car I — the credRow token input never clips its placeholder.
+
+    The base rule floors the box at min(270px, 100%); this pins the brief's
+    two viewports (1440 desktop / 390 phone) x both packs: every visible
+    .cred-input must fit its placeholder (mirror width <= content box AND
+    parked-value scrollWidth <= clientWidth), the copy must still be the
+    pack's cred.ph (the fix may never reword it), and the settings page
+    must not scroll sideways at either width — the min() cap is what keeps
+    390/320 honest. The Credentials card carries no id, so Guided hides it:
+    open ADVANCED to measure every credRow surface.
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    n = 0
+    for lang in ("en", "zh"):
+        for width in (1440, 390):
+            n += 1
+            api = Api()
+            api.secrets_doc = dict(SECRETS_FIXTURE)
+            page, errs = open_console(browser, api, view="settings",
+                                      lang=lang, width=width)
+            errors += errs
+            expected = packs[lang]["cred.ph"]
+            # rows may be born before the pack lands (placeholder falls back
+            # to the English default); the i18n sweep rewrites them — wait
+            # until every visible row wears the pack copy under test.
+            try:
+                page.wait_for_function(
+                    """ph => {
+                      const v = [...document.querySelectorAll('.cred-input')]
+                          .filter(x => x.getClientRects().length);
+                      return v.length > 0 && v.every(x => x.placeholder === ph);
+                    }""", arg=expected, timeout=6000)
+            except Exception:  # noqa: BLE001 — a stuck copy IS the finding
+                pass
+            if page.is_visible('.set-tier-btn[data-tier="advanced"]'):
+                page.click('.set-tier-btn[data-tier="advanced"]')
+                page.wait_for_timeout(200)
+            rows = page.evaluate(CRED_FIT_JS)
+            bad = [r for r in rows["rows"] if not r["ok"]]
+            phbad = [r for r in rows["rows"] if r["ph"] != expected]
+            check(f"CI{n} {lang}@{width}: every credRow placeholder fits "
+                  f"(mirror + scrollWidth), keeps the pack copy, no hscroll",
+                  len(rows["rows"]) >= 1 and not bad and not phbad
+                  and not rows["hscroll"],
+                  str({"rows": len(rows["rows"]), "bad": bad[:4],
+                       "ph": sorted({r['ph'] for r in phbad}),
+                       "hscroll": [rows["dsw"], rows["dcw"]]}))
+            page.close()
+    check("CI5 zero page errors across the credRow-fit run",
+          not errors, str(errors[:3]))
+    return errors
+
+
 def main() -> int:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -2165,6 +2373,8 @@ def main() -> int:
             errors += test_novice_checklist(browser)
             errors += test_provider_presets(browser)
             errors += test_overview_runtime_config(browser)
+            errors += test_ledger_contrast(browser)
+            errors += test_cred_placeholder(browser)
             errors += test_hub_next_steps()
         finally:
             browser.close()

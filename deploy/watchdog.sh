@@ -44,16 +44,29 @@ W_CHAT_ID=""
 CHAT_ID="${W_CHAT_ID:-}"
 export W_ENV="$ENVF" W_CHAT="$CHAT_ID" W_LOG="$LOG"
 
-# Egress via local proxy (owner-approved, 2026-10-17): direct Telegram API is
-# unreachable from this host after a reboot. notify() inherits the exports;
-# PROXY_ENV prefixes every `tmux new` command, because tmux children inherit
-# the SERVER environment rather than this shell's.
-PROXY_URL=${HTTPS_PROXY:-${https_proxy:-http://127.0.0.1:12334}}
+# Egress: an EXPLICIT proxy only (car J mass-market fix — mirrors
+# deploy/boot_services.sh; no host proxy port is baked into the product).
+# deploy/proxy.local > env HTTPS_PROXY/https_proxy > DIRECT MODE. notify()
+# inherits the exports; PROXY_ENV prefixes every `tmux new` command, because
+# tmux children inherit the SERVER environment rather than this shell's.
+PROXY_URL=${HTTPS_PROXY:-${https_proxy:-}}
 NO_PROXY_VAL=${NO_PROXY:-${no_proxy:-localhost,127.0.0.1,::1}}
-export HTTP_PROXY="$PROXY_URL" HTTPS_PROXY="$PROXY_URL" \
-       http_proxy="$PROXY_URL" https_proxy="$PROXY_URL" \
-       NO_PROXY="$NO_PROXY_VAL" no_proxy="$NO_PROXY_VAL"
-PROXY_ENV="env HTTP_PROXY=$(shq "$PROXY_URL") HTTPS_PROXY=$(shq "$PROXY_URL") http_proxy=$(shq "$PROXY_URL") https_proxy=$(shq "$PROXY_URL") NO_PROXY=$(shq "$NO_PROXY_VAL") no_proxy=$(shq "$NO_PROXY_VAL")"
+PROXY_DIRECT=""
+if [ -f "$REPO/deploy/proxy.local" ]; then
+  _pv="$(head -n1 "$REPO/deploy/proxy.local" | tr -d '[:space:]')"
+  if [ -n "$_pv" ]; then PROXY_URL="$_pv"; else PROXY_DIRECT="1"; fi
+fi
+if [ -z "$PROXY_URL" ]; then PROXY_DIRECT="1"; fi
+if [ -n "$PROXY_DIRECT" ]; then
+  PROXY_URL=""
+  unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy
+  PROXY_ENV="env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy"
+else
+  export HTTP_PROXY="$PROXY_URL" HTTPS_PROXY="$PROXY_URL" \
+         http_proxy="$PROXY_URL" https_proxy="$PROXY_URL" \
+         NO_PROXY="$NO_PROXY_VAL" no_proxy="$NO_PROXY_VAL"
+  PROXY_ENV="env HTTP_PROXY=$(shq "$PROXY_URL") HTTPS_PROXY=$(shq "$PROXY_URL") http_proxy=$(shq "$PROXY_URL") https_proxy=$(shq "$PROXY_URL") NO_PROXY=$(shq "$NO_PROXY_VAL") no_proxy=$(shq "$NO_PROXY_VAL")"
+fi
 
 srv_pid() { tmux display-message -p '#{pid}' 2>/dev/null; }
 

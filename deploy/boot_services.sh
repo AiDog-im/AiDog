@@ -77,12 +77,18 @@ if [ -z "$WEB_PORT" ] && [ -f "$REPO/web/port.local" ]; then
 fi
 WEB_PORT="${WEB_PORT:-19167}"
 
-# Post-reboot egress fix (owner-approved, 2026-10-17): direct Telegram API egress
-# is unreachable from this host after a reboot, and tmux children inherit the
-# SERVER environment (not ours) — so every session must carry the local proxy
-# explicitly: global env table for any later `tmux new` (incl. watchdog restarts)
-# plus an `env` prefix on each start command for determinism.
-PROXY_URL=${HTTPS_PROXY:-${https_proxy:-http://127.0.0.1:12334}}
+# Egress: an EXPLICIT proxy only (mass-market fix, car J 2026-12-06). The old
+# default (`http://127.0.0.1:12334`) was THIS host's local proxy port baked
+# into the product: a fresh user without that proxy had every outbound request
+# sent to a dead endpoint (the same failure this host saw on 2026-12-05).
+# Resolution order now: deploy/proxy.local (car K switch) > env
+# HTTPS_PROXY/https_proxy > NOTHING -> DIRECT MODE. tmux children inherit the
+# SERVER environment (not ours), so the resolved choice still travels two ways:
+# the global env table for any later `tmux new` (inject_proxy below) and an
+# `env` prefix on each start command for determinism.
+# NO_PROXY_VAL keeps its meaning: it rides along only when a proxy IS set.
+# --- PROXY RESOLVE BEGIN (tests/proxy_default_offline.py evaluates this block) ---
+PROXY_URL=${HTTPS_PROXY:-${https_proxy:-}}
 NO_PROXY_VAL=${NO_PROXY:-${no_proxy:-localhost,127.0.0.1,::1}}
 # Car K (recovery center B4, owner ask 2026-11-01): deploy/proxy.local wins
 # over the env chain — a NON-EMPTY first line pins the proxy URL, an EMPTY
@@ -95,13 +101,41 @@ if [ -f "$PROXY_FILE" ]; then
   _pv="$(head -n1 "$PROXY_FILE" | tr -d '[:space:]')"
   if [ -n "$_pv" ]; then PROXY_URL="$_pv"; else PROXY_DIRECT="1"; fi
 fi
+# No proxy anywhere (env unset/empty AND no pinned value) = DIRECT MODE: ship
+# direct by default instead of one host's proxy.
+if [ -z "$PROXY_URL" ]; then PROXY_DIRECT="1"; fi
 if [ -n "$PROXY_DIRECT" ]; then
+  PROXY_URL=""
   PROXY_ENV="env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy"
 else
   PROXY_ENV="env HTTP_PROXY=$(shq "$PROXY_URL") HTTPS_PROXY=$(shq "$PROXY_URL") http_proxy=$(shq "$PROXY_URL") https_proxy=$(shq "$PROXY_URL") NO_PROXY=$(shq "$NO_PROXY_VAL") no_proxy=$(shq "$NO_PROXY_VAL")"
 fi
+# --- PROXY RESOLVE END ---
+
+# Optional machine-local Telegram API base (deploy/*.local, gitignored):
+# the first line is the URL BOTH the bot (mycore/tg.py) and the console
+# probe (web/server.py) call — the mechanism ships in git, the value stays
+# on this machine (mass-market rule: never bake one host's relay into the
+# product). Absent -> the product default (api.telegram.org).
+TGAPI_FILE="$REPO/deploy/tgapi.local"
+if [ -f "$TGAPI_FILE" ]; then
+  _tgapi="$(head -n1 "$TGAPI_FILE" | tr -d '[:space:]')"
+  case "$_tgapi" in
+    http://*|https://*) PROXY_ENV="$PROXY_ENV AIDOG_TG_API_URL=$(shq "$_tgapi")" ;;
+  esac
+fi
 
 inject_proxy() {
+  # DIRECT MODE clears the table: a proxy value a previous run left in the tmux
+  # server environment would leak into sessions started later (every start
+  # command carries `env -u ...`, a bare `tmux new` does not).
+  if [ -n "$PROXY_DIRECT" ]; then
+    local _pv_name
+    for _pv_name in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy; do
+      tmux set-environment -gu "$_pv_name" 2>/dev/null || true
+    done
+    return 0
+  fi
   tmux set-environment -g HTTP_PROXY "$PROXY_URL"
   tmux set-environment -g HTTPS_PROXY "$PROXY_URL"
   tmux set-environment -g http_proxy "$PROXY_URL"

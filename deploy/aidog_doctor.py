@@ -510,7 +510,12 @@ def check_endpoints() -> None:
         # as no-answer, not as a Telegram verdict.
         ua = {"User-Agent": "Mozilla/5.0"}
         direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        api = f"https://api.telegram.org/bot{tok}/getMe"
+        # AIDOG_TG_API_URL: the same override the bot (mycore/tg.py) and the
+        # console probe honor — a deployer's relay must be what the doctor
+        # checks too, or health would disagree with the running poller.
+        api_base = (os.environ.get("AIDOG_TG_API_URL")
+                    or "https://api.telegram.org").rstrip("/")
+        api = f"{api_base}/bot{tok}/getMe"
         routes = [
             ("", lambda u: urllib.request.urlopen(u, timeout=15)),
             ("direct", lambda u: direct.open(u, timeout=15)),
@@ -530,7 +535,7 @@ def check_endpoints() -> None:
             for attempt in (0, 1):  # outbound probes flake (observed P3)
                 try:
                     req = urllib.request.Request(
-                        url, headers=ua if via == "tgapi" else {})
+                        url, headers=ua)
                     with opener(req) as r:
                         name = __import__("json").load(r)["result"]["username"]
                     verdict = ("pass", name, via or "proxy")

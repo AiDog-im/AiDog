@@ -3385,6 +3385,89 @@ def mutating_suite(*, report=True) -> int:
             check("F-P1-3 the webhook send path uses the STORED fragment",
                   _f3_seen.get("url") == _f3_new, f"seen={_f3_seen}")
 
+            # --- security car H (item 2): channels.signal.url was the one
+            # `channels` URL family car D did not project — its QUERY is a
+            # signature like any other. Same rules as every family: the
+            # tokenless read projects it under its OWN honest marker, a
+            # same-origin write-back restores the stored query, a MOVED
+            # origin refuses with the rule and never the value, and a URL
+            # with no query sets NO marker (the flag is per-real-redaction).
+            # ---
+            _h_sig = "http://127.0.0.1:18080/v2?sig=HQUERYFAKE"
+            _h_doc = json.loads(settings_path.read_text(encoding="utf-8")) \
+                if settings_path.exists() else {}
+            if not isinstance(_h_doc, dict):
+                _h_doc = {}
+            _h_doc.setdefault("channels", {}).setdefault("signal", {})[
+                "url"] = _h_sig
+            settings_path.write_text(json.dumps(_h_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _h_txt = json.dumps(body) if isinstance(body, dict) else ""
+            _h_url = (((body or {}).get("channels") or {}).get("signal")
+                      or {}).get("url") if isinstance(body, dict) else None
+            check("H signal url query never rides a tokenless read",
+                  s == 200 and "sig=HQUERYFAKE" not in _h_txt
+                  and _h_url == "http://127.0.0.1:18080/v2?<redacted>"
+                  and body.get("signal_url_query_redacted") is True,
+                  f"got {s} {_h_url!r}")
+            s, body = post("/api/settings",
+                           {"channels": {"signal": {"url": _h_url}}}, token)
+            _h_stored = json.loads(settings_path.read_text(encoding="utf-8"))
+            check("H a same-origin signal writeback keeps the stored query",
+                  s == 200 and str((((_h_stored.get("channels") or {}).get(
+                      "signal") or {}).get("url"))) == _h_sig,
+                  f"got {s} {str(body)[:160]}")
+            s, body = post("/api/settings",
+                           {"channels": {"signal": {"url":
+                               "http://evil.example/v2?<redacted>"}}}, token)
+            check("H a MOVED signal origin + placeholder -> 400 (rule, no "
+                  "echo)",
+                  s == 400 and "destination" in str(body)
+                  and "HQUERYFAKE" not in str(body)
+                  and "evil.example" not in str(body),
+                  f"got {s} {str(body)[:200]}")
+            # no query = nothing to hide: the URL rides as stored and the
+            # honest marker is absent (it is set per real redaction only).
+            _h_plain = "http://127.0.0.1:18080/v2"
+            _h_doc = json.loads(settings_path.read_text(encoding="utf-8"))
+            if not isinstance(_h_doc, dict):
+                _h_doc = {}
+            _h_doc.setdefault("channels", {}).setdefault("signal", {})[
+                "url"] = _h_plain
+            settings_path.write_text(json.dumps(_h_doc), encoding="utf-8")
+            s, body = get("/api/settings")
+            _h_purl = (((body or {}).get("channels") or {}).get("signal")
+                       or {}).get("url") if isinstance(body, dict) else None
+            check("H a query-less signal url sets NO redaction marker",
+                  s == 200 and _h_purl == _h_plain
+                  and body.get("signal_url_query_redacted") is None,
+                  f"got {s} {_h_purl!r}")
+
+            # --- security car H (item 1) at the settings seam: the new
+            # `mycore.http_fetch.allow_private` key is a validated boolean,
+            # shipped FALSE (fail-closed), and the anonymous config bits do
+            # not carry it — the boolean exists only in the settings
+            # document, so no tokenless surface can leak anything but a
+            # presence/bool shape. ---
+            _h_clean, _h_errs = _srv.validate_settings_patch(
+                {"mycore": {"http_fetch": {"allow_private": True}}})
+            check("H http_fetch.allow_private is a validated settings key",
+                  not _h_errs and _h_clean.get("mycore", {}).get(
+                      "http_fetch") == {"allow_private": True},
+                  f"{_h_clean.get('mycore')} {_h_errs}")
+            _h_clean, _h_errs = _srv.validate_settings_patch(
+                {"mycore": {"http_fetch": {"allow_private": "yes"}}})
+            check("H a non-boolean allow_private is refused",
+                  bool(_h_errs) and "boolean" in _h_errs[0], str(_h_errs))
+            check("H the shipped default is the OFF switch",
+                  _srv.DEFAULT_SETTINGS.get("mycore", {}).get(
+                      "http_fetch") == {"allow_private": False})
+            _h_bits = _srv.project_config_bits(_srv.read_config_bits())
+            check("H the anonymous config bits carry no http_fetch value",
+                  isinstance(_h_bits, dict)
+                  and "http_fetch" not in json.dumps(_h_bits),
+                  str(_h_bits)[:200])
+
             # F-P2-1: the terminal sweep must see the PARSED MCP object —
             # a `\u003c` escaped placeholder in a field the restore does
             # not support (stdio `cwd`) would otherwise be persisted and

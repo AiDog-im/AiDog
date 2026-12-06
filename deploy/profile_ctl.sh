@@ -36,11 +36,23 @@ STATE=$ROOT/state
 SVC_SESS=aidog_svc_$NAME
 WEB_SESS=aidog_web_$NAME
 
-# Local proxy injection — same pattern as deploy/boot_services.sh (post-reboot
-# egress: tmux children inherit the SERVER env, so every session carries it).
-PROXY_URL=${HTTPS_PROXY:-${https_proxy:-http://127.0.0.1:12334}}
+# Local proxy injection — same pattern as deploy/boot_services.sh (car J:
+# an EXPLICIT proxy only — deploy/proxy.local > env > DIRECT MODE, never a
+# host proxy port baked into the product; tmux children inherit the SERVER
+# env, so every session carries the resolved choice).
+PROXY_URL=${HTTPS_PROXY:-${https_proxy:-}}
 NO_PROXY_VAL=${NO_PROXY:-${no_proxy:-localhost,127.0.0.1,::1}}
-PROXY_ENV="env HTTP_PROXY=$PROXY_URL HTTPS_PROXY=$PROXY_URL http_proxy=$PROXY_URL https_proxy=$PROXY_URL NO_PROXY=$NO_PROXY_VAL no_proxy=$NO_PROXY_VAL"
+PROXY_DIRECT=""
+if [ -f "$REPO/deploy/proxy.local" ]; then
+  _pv="$(head -n1 "$REPO/deploy/proxy.local" | tr -d '[:space:]')"
+  if [ -n "$_pv" ]; then PROXY_URL="$_pv"; else PROXY_DIRECT="1"; fi
+fi
+if [ -z "$PROXY_URL" ]; then PROXY_DIRECT="1"; fi
+if [ -n "$PROXY_DIRECT" ]; then
+  PROXY_ENV="env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy"
+else
+  PROXY_ENV="env HTTP_PROXY=$PROXY_URL HTTPS_PROXY=$PROXY_URL http_proxy=$PROXY_URL https_proxy=$PROXY_URL NO_PROXY=$NO_PROXY_VAL no_proxy=$NO_PROXY_VAL"
+fi
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 session_exists() { tmux has-session -t "$1" 2>/dev/null; }

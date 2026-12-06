@@ -77,6 +77,14 @@ def check_webhook_auth(authorization, secret) -> bool  # fail-closed, timing-saf
   **Empty = all inbound denied** — the same fail-closed rule as the TG
   `AIDOG_TG_ALLOWED_USERS` gate.
 - Route ready ⇔ `enabled` **and** `configured()` (settings + all needed slots).
+- **Read projection**: a `url` that carries a QUERY string is projected to
+  `<redacted>` on every tokenless settings read (`channels.webhook.url`
+  and `channels.signal.url`, each with its own honest
+  `*_query_redacted` flag; the webhook path is projected too). A save that
+  echoes the placeholder back restores the stored query when the
+  destination did not move and refuses with the rule — never the value —
+  when it did. The senders read the STORED document, so delivery always
+  uses the real URL.
 
 ## 3. Inbound path (service integration)
 

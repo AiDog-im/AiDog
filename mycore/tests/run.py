@@ -3039,6 +3039,12 @@ def test_outbound_proxy() -> None:
     dead_port = probe.getsockname()[1]
     probe.close()
     saved_env = {k: os.environ.get(k) for k in ("no_proxy", "NO_PROXY")}
+    # Security car H: these legs prove PROXY ROUTING, not the address guard —
+    # the owner's explicit `mycore.http_fetch.allow_private` opt-in is pinned
+    # here so every loopback fixture below stays fetchable, exactly as before
+    # the guard existed (the guard owns its own legs in
+    # test_http_fetch_private_guard).
+    _tools.set_http_fetch_guard_for_tests({"allow_private": True})
     try:
         # Stock legs run under the AMBIENT env (loopback is exempt there —
         # standard urllib semantics; without the exemption the machine's own
@@ -3170,6 +3176,7 @@ def test_outbound_proxy() -> None:
               all("http://" not in str(v) for v in res.values()), str(res))
     finally:
         _tools.set_outbound_settings_for_tests(None)
+        _tools.set_http_fetch_guard_for_tests(None)
         for key, val in saved_env.items():
             if val is None:
                 os.environ.pop(key, None)
@@ -3179,6 +3186,205 @@ def test_outbound_proxy() -> None:
         target_srv.shutdown()
         proxy_srv.server_close()
         target_srv.server_close()
+
+
+def test_http_fetch_private_guard() -> None:
+    """Security car H item 1: `http_fetch`'s private-address guard —
+    FAIL-CLOSED on every leg (direct, proxy, redirect hop) with ZERO sockets
+    (an injected resolver counter plus an opener canary prove the refusal
+    happens before any dial), the owner's explicit
+    `mycore.http_fetch.allow_private` opt-in, and a public shape the guard
+    never blocks. Fully offline: both fixtures bind 127.0.0.1 and the
+    resolver/classifier seams carry all DNS work."""
+    import importlib
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    _tools = importlib.import_module("mycore.tools")
+
+    class _Fixture(BaseHTTPRequestHandler):
+        """200 body on /x; a 302 to the sibling fixture on /hop."""
+        def log_message(self, *a):  # noqa: ARG002 — quiet test servers
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.server.saw.append(self.path)  # type: ignore[attr-defined]
+            if self.path == "/hop":
+                self.send_response(302)
+                self.send_header("Location", self.server.jump)  # type: ignore[attr-defined]
+                self.end_headers()
+                return
+            body = b"fixture-body"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    first = ThreadingHTTPServer(("127.0.0.1", 0), _Fixture)
+    sibling = ThreadingHTTPServer(("127.0.0.1", 0), _Fixture)
+    first.saw, sibling.saw = [], []   # type: ignore[attr-defined]
+    first.jump = (f"http://127.0.0.1:{sibling.server_address[1]}/secret")  # type: ignore[attr-defined]
+    for srv in (first, sibling):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = first.server_address[1]
+
+    # a canary on BOTH transports: under the guard a refusal must open no
+    # socket at all — not one urlopen, not one OpenerDirector.open.
+    opened: list = []
+
+    def _blocked(*_a, **_k):
+        opened.append(True)
+        raise AssertionError("a socket was opened under the guard")
+
+    orig_urlopen = _tools.urllib.request.urlopen
+    orig_open = _tools.urllib.request.OpenerDirector.open
+    _tools.set_http_fetch_guard_for_tests({})
+    _tools.urllib.request.urlopen = _blocked
+    _tools.urllib.request.OpenerDirector.open = _blocked
+    try:
+        # --- default: every private class refuses, honest word, no echo ---
+        for tag, target in (
+                ("loopback", f"http://127.0.0.1:{port}/x"),
+                ("rfc1918", "http://10.1.2.3/x"),
+                ("cgnat", "http://100.64.0.1/x"),
+                ("link-local", "http://169.254.169.254/latest/meta-data/")):
+            try:
+                _tools._http_fetch(target)
+                check(f"guard: a {tag} target is refused (default)", False)
+            except _tools.ToolError as e:
+                check(f"guard: a {tag} target is refused with the honest word",
+                      str(e) == "refused: private address"
+                      and target not in str(e), str(e))
+        # --- a hostname: the INJECTED resolver answers, still no socket ---
+        hits: list = []
+
+        def _resolves_private(host):
+            hits.append(host)
+            return ["10.0.0.5"]
+
+        _tools.set_http_fetch_guard_for_tests({"resolver": _resolves_private})
+        try:
+            _tools._http_fetch(f"http://internal.test:{port}/x")
+            check("guard: a hostname resolving private is refused", False)
+        except _tools.ToolError as e:
+            check("guard: a hostname resolving private is refused with the "
+                  "honest word",
+                  str(e) == "refused: private address", str(e))
+        check("guard: the injected resolver ran (counted) for the hostname",
+              hits == ["internal.test"], str(hits))
+        # --- resolution failure / empty answer = refused (fail-closed) ---
+        def _dns_fails(host):
+            raise OSError("resolve failed")
+
+        _tools.set_http_fetch_guard_for_tests({"resolver": _dns_fails})
+        try:
+            _tools._http_fetch("http://unresolvable.test/x")
+            check("guard: an unresolvable target is refused", False)
+        except _tools.ToolError as e:
+            check("guard: an unresolvable target is refused (fail-closed)",
+                  str(e) == "refused: unusable address", str(e))
+        _tools.set_http_fetch_guard_for_tests({"resolver": lambda h: []})
+        try:
+            _tools._http_fetch("http://empty.test/x")
+            check("guard: an empty resolver answer is refused", False)
+        except _tools.ToolError as e:
+            check("guard: an empty resolver answer is refused (fail-closed)",
+                  str(e) == "refused: unusable address", str(e))
+    finally:
+        _tools.urllib.request.urlopen = orig_urlopen
+        _tools.urllib.request.OpenerDirector.open = orig_open
+    check("guard: ZERO sockets under the refusal legs (opener canary)",
+          not opened, str(opened))
+    check("guard: the loopback fixture never saw a refused request",
+          first.saw == [] and sibling.saw == [],  # type: ignore[attr-defined]
+          f"{first.saw} {sibling.saw}")  # type: ignore[attr-defined]
+
+    # --- the owner's explicit opt-in: the SAME target now goes through ---
+    opt_in_hits: list = []
+
+    def _opt_in_resolver(host):
+        opt_in_hits.append(host)
+        return ["10.0.0.5"]
+
+    _tools.set_http_fetch_guard_for_tests({"allow_private": True,
+                                           "resolver": _opt_in_resolver})
+    try:
+        out = _tools._http_fetch(f"http://127.0.0.1:{port}/x")
+        check("guard: allow_private=true lets the owner's target through",
+              out == "fixture-body", out[:80])
+        check("guard: allow_private=true resolves NOTHING (stock path)",
+              opt_in_hits == [], str(opt_in_hits))
+        check("guard: the fixture served exactly the opted-in request",
+              first.saw == ["/x"], str(first.saw))  # type: ignore[attr-defined]
+    finally:
+        _tools.set_http_fetch_guard_for_tests(None)
+
+    # --- a classifier that calls loopback public: the seam drives the
+    # verdict (tests can dial a fixture without changing the real rule) ---
+    _tools.set_http_fetch_guard_for_tests({"classifier": lambda ip: True})
+    try:
+        out = _tools._http_fetch(f"http://127.0.0.1:{port}/x")
+        check("guard: the injected classifier drives the verdict",
+              out == "fixture-body", out[:80])
+    finally:
+        _tools.set_http_fetch_guard_for_tests(None)
+
+    # --- the rule survives the REDIRECT: hop 1 passes, hop 2 is refused
+    # before it is dialed (the sibling fixture stays dark). The classifier
+    # answers True only for the FIRST hop so the second hop must fail it. ---
+    seen: list = []
+
+    def _first_hop_only(ip):
+        seen.append(str(ip))
+        return len(seen) == 1
+
+    first.saw.clear()   # type: ignore[attr-defined]
+    _tools.set_http_fetch_guard_for_tests({"classifier": _first_hop_only})
+    try:
+        _tools._http_fetch(f"http://127.0.0.1:{port}/hop")
+        check("guard: a redirect to a refused address is refused", False)
+    except _tools.ToolError as e:
+        check("guard: a redirect to a refused address is refused with the "
+              "honest word",
+              str(e) == "refused: private address", str(e))
+    finally:
+        _tools.set_http_fetch_guard_for_tests(None)
+    check("guard: every hop is classified (hop 1 then hop 2)",
+          len(seen) == 2, str(seen))
+    check("guard: the redirect target was NEVER dialed (zero socket)",
+          sibling.saw == [] and first.saw == ["/hop"],  # type: ignore[attr-defined]
+          f"{first.saw} {sibling.saw}")  # type: ignore[attr-defined]
+
+    # --- a public shape is never blocked by the guard (the transport's own
+    # offline/proxy answer is a different word — never `refused:`) ---
+    _tools.set_http_fetch_guard_for_tests({"resolver": lambda h: ["8.8.8.8"]})
+    blocked = False
+    try:
+        _tools._http_fetch("http://public.invalid/x", timeout=5)
+    except _tools.ToolError as e:
+        blocked = str(e).startswith("refused:")
+    finally:
+        _tools.set_http_fetch_guard_for_tests(None)
+    check("guard: a public shape is not blocked by the guard", not blocked)
+
+    # --- the production read agrees with the settings document (the only
+    # place the boolean lives; no other surface carries it) ---
+    try:
+        doc = json.loads(_tools.pp.settings_path(_tools.REPO)
+                         .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = {}
+    mc = doc.get("mycore") if isinstance(doc, dict) else None
+    blk = mc.get("http_fetch") if isinstance(mc, dict) else None
+    expected = isinstance(blk, dict) and blk.get("allow_private") is True
+    check("guard: the production read matches the settings document",
+          _tools.http_fetch_allow_private() is expected, str(expected))
+    check("guard: the shipped settings carry no opt-in (fail-closed default)",
+          expected is False, str(expected))
+
+    first.shutdown()
+    sibling.shutdown()
+    first.server_close()
+    sibling.server_close()
 
 
 def test_evolution() -> None:
@@ -18294,6 +18500,10 @@ def test_bridge() -> None:
     br.set_state_for_tests(None)
 
     # ---- the http_fetch seam ---------------------------------------------
+    # (security car H: pinned owner opt-in — this section proves BRIDGE
+    # routing/fallback, not the private-address guard, which owns its legs
+    # in test_http_fetch_private_guard.)
+    _tools.set_http_fetch_guard_for_tests({"allow_private": True})
     br.set_settings_for_tests({"bridge": {"enabled": True,
                                            "worker_url": "https://br.workers.dev",
                                            "allow": ["bridged.example"]}})
@@ -18359,6 +18569,7 @@ def test_bridge() -> None:
     finally:
         br.set_transport_for_tests(None)
         br.set_settings_for_tests(None)
+        _tools.set_http_fetch_guard_for_tests(None)
 
 
 def test_leash() -> None:
@@ -28623,6 +28834,7 @@ def main() -> int:
         test_research,
         test_skill_dirs_chain,
         test_outbound_proxy,
+        test_http_fetch_private_guard,
         test_loop_budget,
         test_cli_precedence,
         test_tg,

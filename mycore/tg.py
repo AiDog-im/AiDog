@@ -37,7 +37,15 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-DEFAULT_API = "https://api.telegram.org"
+# AIDOG_TG_API_URL: the SAME-named override the console probe already
+# honors (web/server.py) — a deployer behind a relay points both halves at
+# one URL, so the bot and its health probe can never disagree about the
+# endpoint (defect found 2026-12-05: probe overridable, bot hardcoded).
+DEFAULT_API = os.environ.get("AIDOG_TG_API_URL") or "https://api.telegram.org"
+# Non-empty User-Agent: some edges (Cloudflare browser-integrity checks on
+# relay zones) refuse a request with NO UA header — Telegram itself ignores
+# it, so one stable product UA satisfies every hop.
+TG_UA = "aidog-tg"
 LIVE_BOT_ENV = "TELEGRAM_BOT_TOKEN"      # transition gateway's own bot (send-only safe)
 POLL_BOT_ENV = "MYCORE_TG_TOKEN"         # dedicated second bot for polling
 MAX_FILE_BYTES = 5_000_000               # TG download/upload cap (car 4c voice)
@@ -56,6 +64,7 @@ def _urllib_transport(url: str, payload: bytes | None, timeout: float) -> str:
     req = urllib.request.Request(url, data=payload, method="POST" if payload else "GET")
     if payload is not None:
         req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    req.add_header("User-Agent", TG_UA)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read().decode("utf-8")
@@ -76,6 +85,7 @@ def _urllib_bin_transport(url: str, timeout: float) -> bytes:
     response can never balloon memory — download_file turns the +1 into an
     honest 'file too large' TgError."""
     req = urllib.request.Request(url, method="GET")
+    req.add_header("User-Agent", TG_UA)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read(MAX_FILE_BYTES + 1)
@@ -95,6 +105,7 @@ MPTransport = Callable[[str, bytes, str, float], str]
 def _urllib_mp_transport(url: str, payload: bytes, content_type: str,
                          timeout: float) -> str:
     req = urllib.request.Request(url, data=payload, method="POST")
+    req.add_header("User-Agent", TG_UA)
     req.add_header("Content-Type", content_type)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

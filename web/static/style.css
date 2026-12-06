@@ -2979,3 +2979,18 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   .nb-welcome { flex-direction: column; align-items: stretch; gap: 10px; }
   .nb-actions { flex-wrap: wrap; }
 }
+
+/* ---------------------- car I: credRow placeholder fit ------------------ *
+   .ctl-row input[type=password] is flex: 1 1 0% with min-width: 0 (base rule
+   above), so in a long-label row (the Model card key row) or at phone widths
+   the token box shrank to ~10px and CLIPPED its own placeholder — measured
+   2026-12-06: en "value (no echo)" needs 127px of content (zh 126px; the
+   pre-pack fallback 237px), every credRow failed at 390px and the Model card
+   row failed at 1440px (avail=10px). Floor the box at the widest placeholder
+   copy + 18px padding + 2px border = 270px, but never past the row:
+   min(270px, 100%) so no viewport gains a sideways scroll. .token-row
+   already flex-wraps, so a crowded row moves the input to its own full-width
+   line instead of being crushed under the label. Same (0,2,1) specificity as
+   the base rule -> appended LAST so source order wins; it also beats
+   .ctl-row > *'s min-width:0 (0,1,0) at <=760px on specificity alone. */
+.ctl-row input.cred-input { min-width: min(270px, 100%); }

@@ -61,6 +61,40 @@ the owner should run the command themselves or narrow it. The list is
 deliberately narrow: `rm -rf ./build`, `cat /etc/hostname`,
 `curl … | jq`, `echo x > /tmp/x` and the rest of an ordinary day still run.
 
+## L3 — `http_fetch` private-address guard (security car H)
+
+`http_fetch` (the agent's GET tool) refuses a **non-public target by
+default** — fail-closed, on both egress legs (direct and the optional
+owner proxy) and on **every redirect hop**, before any socket opens:
+
+- refused classes: loopback, RFC1918/ULA private, link-local (including
+  the cloud-metadata address), multicast, unspecified, reserved and
+  shared/CGNAT address space — plus a host whose addresses cannot be
+  resolved and classified (an unreadable URL is never fetched);
+- every address the resolver publishes is classified: one public record
+  never licenses a private sibling;
+- the report is an honest word — `refused: private address` /
+  `refused: unusable address` — and never the URL, the resolved addresses
+  or any resolver detail;
+- the classification rule is the one `mycore.prosearch` already runs on
+  its search legs (one rule, two surfaces — the two cannot drift).
+
+**The owner's explicit action: `mycore.http_fetch.allow_private`.** The
+settings boolean ships **false** (fail-closed); setting it to `true` is a
+deliberate owner decision to allow private targets — a local fixture, an
+internal dashboard, a LAN service — and it is the only way to reach them
+through this tool. It is a plain boolean in the settings document (the
+console does not render it; no other surface carries it), validated with
+the rest of the settings grammar, and it changes nothing about the other
+egress rules above it. A bridge-routed request is unaffected: there the
+owner's own Worker dials the target from the public internet, never this
+process.
+
+Tests: `mycore/tests/run.py::test_http_fetch_private_guard` (refusals with
+an opener canary proving zero sockets, the injected-resolver count, the
+opt-in, the redirect hop, the public shape) plus the settings-grammar legs
+in `tests/web_console_p3.py`.
+
 ## Scope ruling for #11 (preventive detection)
 
 - **Candidate 1 — key-scope display** (observed provider grants vs the
