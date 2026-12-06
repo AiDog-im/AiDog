@@ -2703,6 +2703,10 @@ async function loadEndpoints() {
         model: String(e.model || ""),
         keys: (Array.isArray(e.keys) ? e.keys : [])
           .map(k => String((k && k.slot) || "")).filter(Boolean),
+        // v0.5.124: this endpoint's own caps — number when declared (0 is a
+        // real value: "no cap here"), undefined when it inherits the globals.
+        rpm: (typeof e.rpm === "number") ? e.rpm : undefined,
+        tpm: (typeof e.tpm === "number") ? e.tpm : undefined,
       }));
       // Repaint ONLY with the clean data: while an edit is pending the rows
       // cannot change, and a repaint would detach the operator's focused
@@ -2851,6 +2855,44 @@ function renderEndpoints() {
       keys.appendChild(disc);
     }
     el.appendChild(keys);
+    // v0.5.124: per-endpoint rate caps. Empty = inherit the global knobs
+    // (the pair above), 0 = no cap for THIS endpoint. Numbers only, no new
+    // network call: the values ride the normal settings save.
+    const caps = document.createElement("div");
+    caps.className = "ep-caps";
+    const capLabel = document.createElement("span");
+    capLabel.className = "ep-caps-label";
+    capLabel.textContent = t("myc.epCapsLabel", "rate caps");
+    capLabel.title = t("myc.epCapsHint",
+      "This endpoint's own sliding-window caps. Empty = inherit the global caps above; 0 = no cap for this endpoint.");
+    caps.appendChild(capLabel);
+    [["rpm", 1000, "myc.epRpmPh", "req/min"],
+     ["tpm", 10000000, "myc.epTpmPh", "tok/min"]].forEach(([field, ceiling, key, fb]) => {
+      const inp = document.createElement("input");
+      inp.type = "number"; inp.min = "0"; inp.max = String(ceiling); inp.step = "1";
+      inp.className = "ep-cap ep-cap-" + field;
+      inp.inputMode = "numeric";
+      inp.placeholder = t(key, fb);
+      inp.setAttribute("aria-label", field === "rpm"
+        ? "requests per minute for this endpoint"
+        : "tokens per minute for this endpoint");
+      inp.title = t("myc.epCapsHint",
+        "This endpoint's own sliding-window caps. Empty = inherit the global caps above; 0 = no cap for this endpoint.");
+      inp.value = (typeof row[field] === "number") ? String(row[field]) : "";
+      inp.disabled = readonly;
+      inp.addEventListener("input", () => {
+        const raw = String(inp.value || "").trim();
+        if (!raw) { delete row[field]; }
+        else {
+          const n = parseInt(raw, 10);
+          if (!Number.isFinite(n)) { delete row[field]; }
+          else row[field] = Math.min(ceiling, Math.max(0, n));
+        }
+        epDirty = true; epSetMsg("");
+      });
+      caps.appendChild(inp);
+    });
+    el.appendChild(caps);
     const res = document.createElement("div");
     res.className = "ep-result"; res.hidden = true;
     el.appendChild(res);
@@ -7015,6 +7057,11 @@ function mycoreExtraPayload() {
           const k = (Array.isArray(r.keys) ? r.keys : [])
             .filter(s => typeof s === "string" && s).slice(0, 8);
           if (k.length) e.keys = k;
+          // v0.5.124: a declared cap is sent even when it is 0 ("no cap
+          // here"); an untouched (inheriting) field is never written, so a
+          // save cannot silently invent a cap or drop an inherited one.
+          if (Number.isInteger(r.rpm)) e.rpm = r.rpm;
+          if (Number.isInteger(r.tpm)) e.tpm = r.tpm;
           return e;
         });
       out.upstreams = "";

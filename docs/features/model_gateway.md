@@ -53,6 +53,37 @@ the other side on save); a hand-edited document holding both loads fine and
 | `mycore.rotation` | `""` / `ordered` / `round_robin` | `""` = today's primary-first order |
 | `mycore.max_rpm` | int 0..1000 (0 = off) | 0 |
 | `mycore.max_tpm` | int 0..10_000_000 (0 = off) | 0 |
+| `mycore.endpoints[i].rpm` | int 0..1000, **optional** | absent = inherit `max_rpm` |
+| `mycore.endpoints[i].tpm` | int 0..10_000_000, **optional** | absent = inherit `max_tpm` |
+
+**Per-endpoint caps (v0.5.124).** A structured endpoint may carry its OWN
+sliding-window thresholds. Three states, deliberately distinguishable:
+
+| Declared on the entry | Meaning for that endpoint |
+|---|---|
+| field absent | **inherit** the global `mycore.max_rpm` / `max_tpm` |
+| `rpm: N` / `tpm: M` (>0) | this endpoint's own cap, whatever the globals say |
+| `rpm: 0` / `tpm: 0` | **no cap here** (exempt this endpoint, e.g. a local one) |
+
+* One resolver decides everything — `ModelConfig.caps_for(base_url)`
+  (declared wins, else the global knobs) feeds the candidate gate, the
+  request counter and the token counter, so the three can never disagree.
+  `ModelConfig.has_caps()` keeps a cap-free config byte-identical to the
+  pre-0.5.55 wire (no window bookkeeping at all).
+* Grammar lives in `modeltier.parse_endpoints()` (same chat-safe reasons as
+  every other entry error; `bool` refused — `True` is not a cap). The server
+  route validates through it, so `POST /api/settings` answers 400 for
+  `rpm: true` / `rpm: 99999` naming the field.
+* The primary endpoint and the one-line/env track keep the global knobs
+  (they have no place to declare a cap); a per-endpoint cap only ever
+  *narrows or exempts* a listed endpoint.
+* Console: each route row carries its own `rpm` / `tpm` pair under the key
+  chips (`.ep-caps`, `#epList .ep-cap-*`). Empty field = inherit, `0` = no
+  cap, and only declared values enter the settings payload — an untouched
+  row never invents a cap.
+* `GET /api/mycore/endpoints` echoes `rpm`/`tpm` on the rows that declare
+  them (numbers, never a URL); `GET /api/capabilities` carries
+  `mycore.gateway.endpoint_caps_count` (a count, no values).
 
 * **RotationState** (`modeltier`, process-shared, thread-safe): with
   `round_robin`, `ChatClient._candidates()` starts each call at the next
@@ -65,7 +96,10 @@ the other side on save); a hand-edited document holding both loads fine and
   so one hot key does not starve another.
 * Candidate filter order: cooling skip (v2) → rate skip → rotation. When
   EVERY remaining unit is at a cap, the **least-limited** one is still
-  attempted — the same never-silent-stop rule as the cooldown path.
+  attempted — the same never-silent-stop rule as the cooldown path. Since
+  v0.5.124 the skip/pressure comparison uses each unit's OWN thresholds
+  (`caps_for`), so an exempt endpoint is never skipped and a capped one is
+  never compared against a foreign limit.
 * Honest scope: in-process only (no cross-process persistence), same as
   cooldown state.
 
@@ -211,10 +245,20 @@ read-only proof, production byte identity) · `tmp/d1_ui_probe.js` **28/28**
 (no-token honesty, key absent from DOM/storage, discovery dirties nothing,
 ADD/dedup/chips/bar, checkbox skip, 32 cap, zh/en repaint, reload restores).
 
+## Standing gates
+
+- **Standing gates**: `python3 -m mycore.tests.run` → **3691/3691** ·
+  `python3 tests/web_console_p3.py` → **762/762** · `python3
+  tests/frontend_touch4.py` → **235/235** (legs EC1–EC8: the per-endpoint cap
+  pair renders, prefills a declared value, stays empty when inheriting, is
+  read-only on the primary row, ships ONLY declared caps, and keeps an
+  explicit 0 distinct from a cleared field) · locale packs **2045** keys per
+  pack.
+
 ## Deliberately not in this car
 
-* per-endpoint rate limits (global knobs only — the reference config is
-  global too; the schema seam is ready if the owner asks),
+* ~~per-endpoint rate limits~~ — **shipped in v0.5.124** (§2 above); the car
+  that deferred them stated the seam, this one used it,
 * cross-process persistence of rotation/rate windows (in-process, stated),
 * any local proxy process (owner decision: panel, not gateway daemon),
 * touching the one-line spec's permissive `key_env` grammar (operator-level

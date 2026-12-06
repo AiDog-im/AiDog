@@ -117,8 +117,8 @@ The explicit connectivity test stays a separate, Bearer-gated action
     (env wins over settings; a structured endpoint without a pool inherits
     the primary slot), and an unreadable configuration answers
     `available: false` with an empty list.
-- **Standing gates**: `python3 -m mycore.tests.run` → **3669/3669** ·
-  `python3 tests/web_console_p3.py` → **756/756** · locale packs **2041** keys
+- **Standing gates**: `python3 -m mycore.tests.run` → **3691/3691** ·
+  `python3 tests/web_console_p3.py` → **762/762** · locale packs **2045** keys
   per pack.
 
 ## Honest limits

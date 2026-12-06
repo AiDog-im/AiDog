@@ -16545,6 +16545,180 @@ def test_model_gateway() -> None:
 
 # ---------------------------------------------------------- SNIFF car ------
 
+def test_endpoint_rate_caps() -> None:
+    """v0.5.124: PER-ENDPOINT rate caps on the structured endpoints track.
+
+    Declared caps on one `mycore.endpoints` entry replace the global
+    mycore.max_rpm/max_tpm knobs for that endpoint only; absent inherits;
+    an explicit 0 exempts that endpoint. Fully offline: fake transports and
+    an isolated RateRegistry per case, no keys, no network."""
+    import json as _json
+    import tempfile
+    from mycore import cli as _ecli
+    from mycore import modeltier as emt
+
+    def ok(url, headers, payload, timeout):
+        return _json.dumps({"choices": [{"message": {"content": "x"}}],
+                            "usage": {"prompt_tokens": 10,
+                                      "completion_tokens": 5}})
+
+    # ---------- grammar: declared / absent / explicit zero ----------------
+    parsed = emt.parse_endpoints([
+        {"url": "http://capped.example/v1", "rpm": 5, "tpm": 700},
+        {"url": "http://plain.example/v1"},
+        {"url": "http://off.example/v1", "rpm": 0, "tpm": 0},
+    ])
+    check("epcaps: declared caps survive the parser",
+          parsed[0].caps() == (5, 700), str(parsed[0].caps()))
+    check("epcaps: an entry without caps inherits (None, not 0)",
+          parsed[1].caps() == (None, None), str(parsed[1].caps()))
+    check("epcaps: an explicit 0 means 'no cap here', not 'inherit'",
+          parsed[2].caps() == (0, 0), str(parsed[2].caps()))
+    for bad, field in (({"url": "http://x.example/v1", "rpm": True}, "rpm"),
+                       ({"url": "http://x.example/v1", "tpm": True}, "tpm"),
+                       ({"url": "http://x.example/v1", "rpm": 5000}, "rpm"),
+                       ({"url": "http://x.example/v1", "tpm": -1}, "tpm")):
+        try:
+            emt.parse_endpoints([bad])
+            check(f"epcaps: {field} {bad.get(field)!r} refused", False)
+        except ValueError as e:
+            check(f"epcaps: {field} {bad.get(field)!r} refused with a safe reason",
+                  field in str(e) and "example" not in str(e), str(e))
+
+    # ---------- ModelConfig: one resolver for the whole chain -------------
+    cfg = ModelConfig(base_url="http://prim.example/v1", max_rpm=2, max_tpm=50,
+                      upstreams=emt.parse_endpoints([
+                          {"url": "http://capped.example/v1", "rpm": 9},
+                          {"url": "http://off.example/v1", "rpm": 0, "tpm": 0},
+                          {"url": "http://plain.example/v1"}]))
+    check("epcaps: declared cap wins, the other half still inherits",
+          cfg.caps_for("http://capped.example/v1") == (9, 50),
+          str(cfg.caps_for("http://capped.example/v1")))
+    check("epcaps: explicit zeros exempt that endpoint entirely",
+          cfg.caps_for("http://off.example/v1") == (0, 0))
+    check("epcaps: an undeclared endpoint and the primary inherit both globals",
+          cfg.caps_for("http://plain.example/v1") == (2, 50)
+          and cfg.caps_for("http://prim.example/v1") == (2, 50))
+    check("epcaps: a trailing slash resolves to the same endpoint",
+          cfg.caps_for("http://capped.example/v1/") == (9, 50))
+    only_ep = ModelConfig(base_url="http://prim.example/v1",
+                          upstreams=emt.parse_endpoints([
+                              {"url": "http://capped.example/v1", "rpm": 4}]))
+    check("epcaps: a per-endpoint cap alone turns the gate on (globals 0)",
+          only_ep.has_caps() and only_ep.max_rpm == 0
+          and only_ep.caps_for("http://prim.example/v1") == (0, 0))
+    check("epcaps: a cap-free config keeps has_caps() False (wire unchanged)",
+          not ModelConfig().has_caps())
+    check("epcaps: describe() counts declared endpoints, never a URL",
+          "endpoint_caps=2" in cfg.describe()
+          and "capped.example" not in cfg.describe(), cfg.describe())
+
+    # ---------- gating: per-endpoint caps, no global knob -----------------
+    clock = [0.0]
+    reg = emt.RateRegistry(now=lambda: clock[0])
+    gated = ChatClient(only_ep, transport=ok,
+                       health=emt.HealthRegistry(now=lambda: clock[0]),
+                       rate=reg, rotation=emt.RotationState())
+    up_id = emt.HealthRegistry.identity("http://capped.example/v1", "MODEL_API_KEY")
+    check("epcaps: under its cap the capped endpoint is still a candidate",
+          [u[0] for u in gated._candidates()]
+          == ["http://prim.example/v1", "http://capped.example/v1"],
+          str([u[0] for u in gated._candidates()]))
+    for _ in range(4):
+        reg.record_request(up_id)          # the capped endpoint reaches 4/min
+    check("epcaps: at its own cap the endpoint is skipped, the uncapped one stays",
+          [u[0] for u in gated._candidates()] == ["http://prim.example/v1"],
+          str([u[0] for u in gated._candidates()]))
+    # every candidate capped -> least limited is still attempted
+    prim_id = emt.HealthRegistry.identity("http://prim.example/v1", "MODEL_API_KEY")
+    both = ModelConfig(base_url="http://prim.example/v1", max_rpm=1,
+                       upstreams=emt.parse_endpoints([
+                           {"url": "http://capped.example/v1", "rpm": 4}]))
+    reg2 = emt.RateRegistry(now=lambda: clock[0])
+    reg2.record_request(prim_id)
+    reg2.record_request(up_id)
+    both_cli = ChatClient(both, transport=ok,
+                          health=emt.HealthRegistry(now=lambda: clock[0]),
+                          rate=reg2, rotation=emt.RotationState())
+    cands = both_cli._candidates()
+    check("epcaps: all capped -> exactly one least-limited candidate",
+          len(cands) == 1, str(cands))
+
+    # an EXEMPT (declared 0) endpoint is never gated even at a full window
+    exempt = ModelConfig(base_url="http://prim.example/v1", max_rpm=1,
+                         upstreams=emt.parse_endpoints([
+                             {"url": "http://off.example/v1", "rpm": 0}]))
+    off_id = emt.HealthRegistry.identity("http://off.example/v1", "MODEL_API_KEY")
+    reg3 = emt.RateRegistry(now=lambda: clock[0])
+    for _ in range(30):
+        reg3.record_request(off_id)
+    reg3.record_request(prim_id)
+    exempt_cli = ChatClient(exempt, transport=ok,
+                            health=emt.HealthRegistry(now=lambda: clock[0]),
+                            rate=reg3, rotation=emt.RotationState())
+    check("epcaps: an explicit 0 keeps that endpoint uncapped at any volume",
+          [u[0] for u in exempt_cli._candidates()] == ["http://off.example/v1"],
+          str([u[0] for u in exempt_cli._candidates()]))
+
+    # ---------- window bookkeeping follows the same resolution -----------
+    clock2 = [0.0]
+    reg4 = emt.RateRegistry(now=lambda: clock2[0])
+
+    def prim_fails(url, headers, payload, timeout):
+        if url.startswith("http://prim.example/v1"):
+            raise ModelError("HTTP 503 unavailable")
+        return ok(url, headers, payload, timeout)
+
+    meter_cfg = ModelConfig(base_url="http://prim.example/v1",
+                            upstreams=emt.parse_endpoints([
+                                {"url": "http://capped.example/v1", "rpm": 6,
+                                 "tpm": 100}]))
+    meter_cli = ChatClient(meter_cfg, transport=prim_fails,
+                           health=emt.HealthRegistry(now=lambda: clock2[0]),
+                           rate=reg4, rotation=emt.RotationState())
+    meter_cli.chat([{"role": "user", "content": "hi"}])
+    check("epcaps: a capped unit books request + provider tokens; an uncapped "
+          "one books nothing",
+          reg4.counts(up_id) == (1, 15) and reg4.counts(prim_id) == (0, 0),
+          f"{reg4.counts(up_id)} {reg4.counts(prim_id)}")
+    reg4.record_request(up_id)
+    check("epcaps: the request window and the token window stay independent",
+          reg4.counts(up_id) == (2, 15), str(reg4.counts(up_id)))
+
+    # ---------- settings round trip through the one resolver -------------
+    with tempfile.TemporaryDirectory() as td:
+        web = Path(td) / "web"
+        web.mkdir()
+        (web / "settings.json").write_text(_json.dumps({"mycore": {
+            "base_url": "http://127.0.0.1:3460/v1", "model": "m",
+            "max_rpm": 3, "max_tpm": 30,
+            "endpoints": [{"url": "http://struct.example/v1", "rpm": 7,
+                           "tpm": 900, "keys": ["MODEL_UP_K2"]}]}}),
+            encoding="utf-8")
+        real_repo = _ecli.REPO
+        saved_env = {k: os.environ.pop(k, None)
+                     for k in ("MYCORE_BASE_URL", "MYCORE_MODEL",
+                               "MYCORE_UPSTREAMS")}
+        try:
+            _ecli.REPO = Path(td)
+            cfg = _ecli.resolve_model_config()
+            check("epcaps: settings caps resolve through cli (declared + inherited)",
+                  cfg.caps_for("http://struct.example/v1") == (7, 900)
+                  and cfg.caps_for("http://127.0.0.1:3460/v1") == (3, 30)
+                  and cfg.has_caps(),
+                  f"{cfg.caps_for('http://struct.example/v1')} "
+                  f"{cfg.caps_for('http://127.0.0.1:3460/v1')}")
+            check("epcaps: the resolved chain keeps the slot list intact",
+                  cfg.upstreams[0].key_env == "MODEL_UP_K2"
+                  and cfg.upstreams[0].caps() == (7, 900),
+                  str(cfg.upstreams[0]))
+        finally:
+            _ecli.REPO = real_repo
+            for k, v in saved_env.items():
+                if v is not None:
+                    os.environ[k] = v
+
+
 def test_sniff() -> None:
     """SNIFF (sense & proactive-discovery) car, P0: the settings registry's
     first-error discipline, the closed rule grammar (no eval of free text),
@@ -29423,6 +29597,7 @@ def main() -> int:
         test_checkpoint,
         test_modeltier,
         test_model_gateway,
+        test_endpoint_rate_caps,
         test_sniff,
         test_profiling,
         test_prosearch,

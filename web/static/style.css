@@ -3039,3 +3039,14 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   .chat-form { padding-bottom: env(safe-area-inset-bottom, 0px); }
   .save-bar { padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* --------------- car 0.5.124: per-endpoint rate caps row --------------- *
+   Each non-primary route row carries its own rpm/tpm pair under the key
+   chips. Empty input = inherit the global caps shown above the list; 0 = no
+   cap for that endpoint. Small mono pair, wrapping in the same places the
+   key chips wrap, so a 320px phone never gains a sideways scroll. */
+.ep-caps { display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+  margin-top: 2px; }
+.ep-caps-label { font-family: var(--mono); font-size: 11px;
+  letter-spacing: .06em; color: var(--muted); text-transform: lowercase; }
+.ep-caps input { width: 84px; text-align: right; font-size: 12px; }

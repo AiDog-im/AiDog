@@ -118,10 +118,24 @@ _ENTRY_SPLIT_RE = re.compile(r",\s*(?=(?:https?)://)", re.IGNORECASE)
 class Upstream:
     """One failover endpoint. `key_env` is an env-var NAME (never a value),
     optionally a comma-separated pool of slot names; empty = inherit the
-    primary config's key slot(s); `model` empty = inherit."""
+    primary config's key slot(s); `model` empty = inherit.
+
+    `rpm` / `tpm` are the OPTIONAL per-endpoint rate caps (v0.5.124). `None`
+    means "not declared here" -> the global mycore.max_rpm/max_tpm knob
+    applies; an explicit `0` means "no cap for THIS endpoint" (the operator
+    may exempt one local endpoint while capping everything else). Only the
+    structured `mycore.endpoints` track can declare them; the one-line/env
+    track keeps the global knobs unchanged.
+    """
     base_url: str
     key_env: str = ""
     model: str = ""
+    rpm: int | None = None
+    tpm: int | None = None
+
+    def caps(self) -> tuple[int | None, int | None]:
+        """Declared caps as (rpm, tpm); None = inherit the global knob."""
+        return (self.rpm, self.tpm)
 
     def key_slots(self) -> tuple[str, ...]:
         """Expanded credential pool as slot NAMES. () = inherit primary."""
@@ -197,7 +211,13 @@ def parse_endpoints(raw: object) -> tuple[Upstream, ...]:
 
     Grammar: a LIST of at most MAX_UPSTREAMS objects:
       {"url": <http(s) URL, required>, "model": <model id, optional>,
-       "keys": [<slot name>, ...] (<= MAX_KEY_SLOTS, optional)}
+       "keys": [<slot name>, ...] (<= MAX_KEY_SLOTS, optional),
+       "rpm": <int 0..MAX_RPM, optional>, "tpm": <int 0..MAX_TPM, optional>}
+
+    `rpm`/`tpm` are per-endpoint rate caps (v0.5.124): declared = this
+    endpoint's own sliding-window threshold, absent = inherit the global
+    mycore.max_rpm/max_tpm, explicit 0 = no cap for this endpoint. `bool` is
+    rejected explicitly (True is not a cap — same rule as the global knobs).
 
     Keys reference console model-key SLOTS ONLY (KEY_SLOT_ALLOW_RE) — stricter
     than the one-line spec on purpose (see the constant's comment). Empty keys
@@ -213,7 +233,8 @@ def parse_endpoints(raw: object) -> tuple[Upstream, ...]:
     for i, entry in enumerate(raw, 1):
         if not isinstance(entry, dict):
             raise ValueError(f"entry {i} must be an object")
-        unknown = [k for k in entry if k not in ("url", "model", "keys")]
+        unknown = [k for k in entry
+                   if k not in ("url", "model", "keys", "rpm", "tpm")]
         if unknown:
             raise ValueError(f"entry {i}: unknown field")
         url = entry.get("url")
@@ -249,9 +270,23 @@ def parse_endpoints(raw: object) -> tuple[Upstream, ...]:
             if slot in seen:
                 raise ValueError(f"entry {i}: duplicate key slot")
             seen.add(slot)
+        # per-endpoint caps: absent = inherit the global knobs, 0 = no cap
+        # here. bool is an int subclass, so it is refused before the range.
+        caps: dict[str, int] = {}
+        for field_name, ceiling in (("rpm", MAX_RPM), ("tpm", MAX_TPM)):
+            if field_name not in entry:
+                continue
+            raw = entry[field_name]
+            if isinstance(raw, bool) or not isinstance(raw, int) \
+                    or not 0 <= raw <= ceiling:
+                raise ValueError(
+                    f"entry {i}: {field_name} must be an integer in "
+                    f"0..{ceiling} (0 = off)")
+            caps[field_name] = raw
         # every slot passed the isinstance+regex gate above, so keys is all-str
         out.append(Upstream(base_url=url.rstrip("/"),
-                            key_env=",".join(keys), model=model))
+                            key_env=",".join(keys), model=model,
+                            rpm=caps.get("rpm"), tpm=caps.get("tpm")))
     return tuple(out)
 
 
@@ -412,8 +447,11 @@ class RateRegistry:
       * requests:  record_request(ident) once per ATTEMPT start;
       * tokens:    record_tokens(ident, n) with the provider-reported usage
                    of a successful call (honest: never estimated).
-    Thresholds (max_rpm / max_tpm, 0 = off) are passed in per check from
-    ModelConfig — the registry stores state only, no config.
+    Thresholds (rpm / tpm, 0 = off) are passed in per check from
+    ModelConfig — the registry stores state only, no config. Since v0.5.124
+    the caller resolves them PER UNIT (a structured endpoint may declare its
+    own caps), so one registry serves both the global knobs and the
+    per-endpoint overrides.
     `limited()` gates candidates; when EVERY unit is limited the caller must
     fall back to the LEAST limited one (never a silent total stop — same rule
     as the cooldown path). Events are pruned on access and capped per ident

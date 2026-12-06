@@ -2039,5 +2039,9 @@
   "nbs.botNoToken": "还没填 Telegram 机器人令牌 —— 设置 → Telegram",
   "nbs.botNoAllow": "还没填允许使用的用户 —— 设置 → Telegram",
   "nbs.botNoService": "已配置 —— 但聊天服务没有在运行",
-  "menu.page.modelMore": "…另有 {n} 个 —— 用 /model <id> 按名字设置"
+  "menu.page.modelMore": "…另有 {n} 个 —— 用 /model <id> 按名字设置",
+  "myc.epCapsLabel": "速率上限",
+  "myc.epRpmPh": "请求/分",
+  "myc.epTpmPh": "token/分",
+  "myc.epCapsHint": "这个端点自己的滑动窗口上限。留空 = 继承上面的全局上限；填 0 = 此端点不限速。"
 }

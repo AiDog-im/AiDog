@@ -1310,6 +1310,46 @@ def mutating_suite(*, report=True) -> int:
               s == 200 and eps.get("rotation") == "round_robin"
               and eps.get("max_rpm") == 10 and eps.get("max_tpm") == 50000,
               str({k: eps.get(k) for k in ("rotation", "max_rpm", "max_tpm")}))
+        # v0.5.124: PER-ENDPOINT caps on a structured endpoint entry. The
+        # grammar is parse_endpoints' (same chat-safe reasons as the globals),
+        # the echo rides GET /api/mycore/endpoints and the catalog carries a
+        # COUNT only. An explicit 0 is a real value ("no cap here") and must
+        # survive the round trip, distinguishable from "not declared".
+        s, body = post("/api/settings", {"mycore": {"endpoints": [
+            {"url": "https://gw.example/v1", "model": "m",
+             "keys": ["MODEL_API_KEY"], "rpm": 7, "tpm": 900}]}}, token)
+        check("POST per-endpoint caps -> 200", s == 200, f"got {s} {body}")
+        s, eps = get("/api/mycore/endpoints")
+        _row = next((r for r in (eps.get("endpoints") or [])
+                     if r.get("url") == "https://gw.example/v1"), {})
+        check("GET endpoints echoes the endpoint's own caps",
+              s == 200 and _row.get("rpm") == 7 and _row.get("tpm") == 900,
+              str(_row)[:200])
+        s, caps = get("/api/capabilities")
+        check("capabilities counts declared endpoint caps (no values)",
+              s == 200 and (caps.get("mycore") or {}).get("gateway", {})
+              .get("endpoint_caps_count") == 1,
+              str((caps.get("mycore") or {}).get("gateway")))
+        s, body = post("/api/settings", {"mycore": {"endpoints": [
+            {"url": "https://gw.example/v1", "rpm": True}]}}, token)
+        check("POST endpoint rpm bool -> 400 naming the field",
+              s == 400 and "rpm" in str(body), f"got {s} {body}")
+        s, body = post("/api/settings", {"mycore": {"endpoints": [
+            {"url": "https://gw.example/v1", "tpm": 99999999}]}}, token)
+        check("POST endpoint tpm over ceiling -> 400",
+              s == 400 and "tpm" in str(body), f"got {s} {body}")
+        s, body = post("/api/settings", {"mycore": {"endpoints": [
+            {"url": "https://gw.example/v1", "rpm": 0, "tpm": 0}]}}, token)
+        s2, eps2 = get("/api/mycore/endpoints")
+        _row0 = next((r for r in (eps2.get("endpoints") or [])
+                      if r.get("url") == "https://gw.example/v1"), {})
+        check("POST explicit 0 caps round-trip as 0 (not 'inherit')",
+              s == 200 and s2 == 200 and _row0.get("rpm") == 0
+              and _row0.get("tpm") == 0, f"{s} {_row0}")
+        # restore the single-row shape the gateway legs above established
+        post("/api/settings", {"mycore": {"endpoints": [
+            {"url": "https://gw.example/v1", "model": "m",
+             "keys": ["MODEL_API_KEY", "MODEL_UP_K1"]}]}}, token)
         s, body = post("/api/settings", {"mycore": {"max_rpm": 99999}}, token)
         check("POST max_rpm over ceiling -> 400", s == 400, f"got {s} {body}")
         s, body = post("/api/settings", {"mycore": {"max_tpm": True}}, token)

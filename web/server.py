@@ -7518,6 +7518,9 @@ def collect_capabilities(*, refresh: bool = False) -> dict:
         "max_rpm": getattr(cfg, "max_rpm", 0),
         "max_tpm": getattr(cfg, "max_tpm", 0),
         "endpoints_count": len(getattr(cfg, "upstreams", ()) or ()),
+        # v0.5.124: how many endpoints declare their own caps (a count, not
+        # the values — the catalog stays a names/counts/booleans contract).
+        "endpoint_caps_count": len(getattr(cfg, "endpoint_caps", lambda: {})()),
     }
     # MCP: server NAMES + count only (config carries urls/env-slot refs —
     # the parse is ours; the catalog never echoes the raw config).
@@ -9459,13 +9462,23 @@ def collect_endpoints() -> dict:
                 out["base_url_query_redacted"] = True
             else:
                 out["endpoints_query_redacted"] = True
-        rows.append({
+        row = {
             "url": url,
             "model": model,
             "primary": idx == 0,
             "keys": [{"slot": s, "set": _slot_present(s)} if s else
                      {"slot": "", "set": False} for s in slots],
-        })
+        }
+        # v0.5.124: a structured endpoint may declare its OWN rate caps.
+        # Numbers only (a declared 0 = "no cap here") — absent means the
+        # endpoint inherits the global knobs, which the panel shows from the
+        # top-level max_rpm/max_tpm fields beside it.
+        if isinstance(item, modeltier.Upstream):
+            if item.rpm is not None:
+                row["rpm"] = item.rpm
+            if item.tpm is not None:
+                row["tpm"] = item.tpm
+        rows.append(row)
     out["endpoints"] = rows
     # full model-key catalog presence so the panel can render
     # pool chips for slots no endpoint references yet — presence booleans

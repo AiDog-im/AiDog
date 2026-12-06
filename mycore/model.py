@@ -99,6 +99,39 @@ class ModelConfig:
     max_rpm: int = 0
     max_tpm: int = 0
 
+    # v0.5.124: per-endpoint caps declared on structured endpoints ride the
+    # Upstream objects themselves (rpm/tpm); these helpers are the ONE place
+    # that resolves "this unit's thresholds", so the gate, the attempt
+    # counter and the token counter can never disagree.
+    def endpoint_caps(self) -> dict[str, tuple[int, int]]:
+        """Resolved caps per endpoint URL, only for units that declare any.
+
+        Declaration semantics (mirrors parse_endpoints): a field that is
+        absent inherits the global knob, an explicit 0 means "no cap for
+        this endpoint". The primary endpoint and the one-line/env track
+        always inherit both globals."""
+        out: dict[str, tuple[int, int]] = {}
+        for u in self.upstreams:
+            if u.rpm is None and u.tpm is None:
+                continue
+            rpm = self.max_rpm if u.rpm is None else u.rpm
+            tpm = self.max_tpm if u.tpm is None else u.tpm
+            out[u.base_url.rstrip("/")] = (rpm, tpm)
+        return out
+
+    def has_caps(self) -> bool:
+        """True when ANY rate cap applies in this config (global or per
+        endpoint) — the cheap guard that keeps the cap-free path byte
+        identical to the pre-v0.5.55 wire (no window bookkeeping at all)."""
+        return bool(self.max_rpm > 0 or self.max_tpm > 0
+                    or self.endpoint_caps())
+
+    def caps_for(self, base_url: str) -> tuple[int, int]:
+        """(rpm, tpm) for one endpoint URL — declared caps win, otherwise the
+        global knobs. 0 means off."""
+        hit = self.endpoint_caps().get((base_url or "").rstrip("/"))
+        return hit if hit is not None else (self.max_rpm, self.max_tpm)
+
     def chain(self) -> tuple[tuple[str, str, str], ...]:
         """Ordered attempts: primary first, then each upstream. Every entry is
         (base_url, key_env, model) with defaults already resolved; key_env is
@@ -136,6 +169,8 @@ class ModelConfig:
             out += f" max_rpm={self.max_rpm}"
         if self.max_tpm > 0:
             out += f" max_tpm={self.max_tpm}"
+        if self.endpoint_caps():
+            out += f" endpoint_caps={len(self.endpoint_caps())}"
         if self.upstreams_note:
             out += f" upstreams-invalid: {self.upstreams_note}"
         cool = health_note([HealthRegistry.identity(u[0], u[1])
@@ -497,16 +532,19 @@ class ChatClient:
                 units = (min(units, key=lambda u: self.health.remaining(ident(u))),)
             else:
                 units = tuple(u for u in units if not self.health.cooling(ident(u)))
-        if self.cfg.max_rpm > 0 or self.cfg.max_tpm > 0:
+        if self.cfg.has_caps():
+            def caps(u: tuple[str, str, str]) -> tuple[int, int]:
+                # v0.5.124: declared per-endpoint caps win, else the globals
+                return self.cfg.caps_for(u[0])
+
             open_units = tuple(
                 u for u in units
-                if not self.rate.limited(ident(u), self.cfg.max_rpm,
-                                         self.cfg.max_tpm))
+                if not self.rate.limited(ident(u), *caps(u)))
             if open_units:
                 units = open_units
             elif len(units) > 1:
                 units = (min(units, key=lambda u: self.rate.pressure(
-                    ident(u), self.cfg.max_rpm, self.cfg.max_tpm)),)
+                    ident(u), *caps(u))),)
             # len == 1: the single unit stays (attempting it is strictly
             # better than failing the call outright — least-cold precedent).
         if self.cfg.rotation == "round_robin" and len(units) > 1:
@@ -576,8 +614,12 @@ class ChatClient:
         while i < len(units):
             base_url, key_slot, model = units[i]
             ident = HealthRegistry.identity(base_url, key_slot)
-            if self.cfg.max_rpm > 0 or self.cfg.max_tpm > 0:
-                self.rate.record_request(ident)   # attempt starts -> window
+            if self.cfg.has_caps():
+                # v0.5.124: the window is booked for THIS unit's thresholds;
+                # record_request is a no-op when both of its caps are off.
+                _rpm, _tpm = self.cfg.caps_for(base_url)
+                if _rpm > 0 or _tpm > 0:
+                    self.rate.record_request(ident)  # attempt -> window
             started = time.monotonic()
             try:
                 doc = self._attempt(base_url, key_slot, model, messages,
@@ -635,7 +677,8 @@ class ChatClient:
         meter.record(base_url, model, ok=True,
                      latency_ms=int((time.monotonic() - started) * 1000),
                      in_tok=in_tok, out_tok=out_tok, cached=cached)
-        if self.cfg.max_tpm > 0 and (in_tok or out_tok):
+        _rpm, _tpm = self.cfg.caps_for(base_url)
+        if _tpm > 0 and (in_tok or out_tok):
             self.rate.record_tokens(ident, (in_tok or 0) + (out_tok or 0))
 
     def _headers(self, base_url: str, key_env: str) -> dict:

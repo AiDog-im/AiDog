@@ -2039,5 +2039,9 @@
   "nbs.botNoToken": "Telegram token not set — Settings → Telegram",
   "nbs.botNoAllow": "allowed users not set — Settings → Telegram",
   "nbs.botNoService": "configured — the chat service is not running",
-  "menu.page.modelMore": "…and {n} more — /model <id> sets one by name"
+  "menu.page.modelMore": "…and {n} more — /model <id> sets one by name",
+  "myc.epCapsLabel": "rate caps",
+  "myc.epRpmPh": "req/min",
+  "myc.epTpmPh": "tok/min",
+  "myc.epCapsHint": "This endpoint's own sliding-window caps. Empty = inherit the global caps above; 0 = no cap for this endpoint."
 }

@@ -324,6 +324,9 @@ class Api:
         self.history_queries: list[str] = []
         # Car I: GET /api/secrets fixture (None keeps the historical {} face).
         self.secrets_doc: dict | None = None
+        # v0.5.124: GET /api/mycore/endpoints fixture. None = the historical
+        # {} face (the panel then paints its honest "unavailable" note).
+        self.endpoints_doc: dict | None = None
 
     def route(self, route):
         url = urlsplit(route.request.url)
@@ -395,6 +398,10 @@ class Api:
             self.settings_posts.append(doc)
             return route.fulfill(
                 json={"ok": True, "changed": True, "settings": doc})
+        if method == "GET" and path == "/api/mycore/endpoints":
+            return route.fulfill(
+                json=dict(self.endpoints_doc)
+                if self.endpoints_doc is not None else {})
         if method == "GET" and path == "/api/secrets":
             # Car I: presence-only catalog fixture; None keeps the historical
             # {} answer (loadCreds then hides the list, exactly as before).
@@ -1545,6 +1552,108 @@ SAFE_AREA_SURFACES = (".topbar", ".sidebar", ".nav", ".main",
                       ".chat-form", ".save-bar")
 
 
+ENDPOINTS_DOC = {
+    "source": "endpoints",
+    "rotation": "round_robin",
+    "max_rpm": 10, "max_tpm": 50000,
+    "note": "",
+    "endpoints": [
+        {"url": "http://127.0.0.1:3460/v1", "model": "local-alpha",
+         "primary": True,
+         "keys": [{"slot": "MODEL_API_KEY", "set": True}]},
+        {"url": "https://gw.example/v1", "model": "m",
+         "primary": False, "rpm": 7, "tpm": 900,
+         "keys": [{"slot": "MODEL_UP_K1", "set": False}]},
+        {"url": "https://off.example/v1", "model": "",
+         "primary": False,
+         "keys": [{"slot": "", "set": False}]},
+    ],
+    "key_presence": {"MODEL_API_KEY": True, "MODEL_UP_K1": False},
+}
+
+
+def test_endpoint_caps_ui(browser) -> list[str]:
+    """0.5.124: per-endpoint rate caps in the Model card.
+
+    Each route row carries its own rpm/tpm pair under the key chips: a
+    declared cap is prefilled, an inheriting row stays empty (the global pair
+    above the list is the fallback), and an explicit 0 is a real value that
+    must survive the round trip. Whatever the operator does, only DECLARED
+    caps enter the settings payload — an untouched row never invents one.
+    """
+    errors: list[str] = []
+    api = Api()
+    api.endpoints_doc = dict(ENDPOINTS_DOC)
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    page.wait_for_selector("#epList .ep-row", timeout=6000)
+
+    rows = page.evaluate("""() => Array.from(
+        document.querySelectorAll('#epList .ep-row')).map(r => ({
+          url: (r.querySelector('.ep-url') || {}).value || '',
+          caps: Array.from(r.querySelectorAll('.ep-cap')).map(i => ({
+            field: i.getAttribute('aria-label'),
+            value: i.value, ph: i.placeholder, disabled: i.disabled })),
+          label: (r.querySelector('.ep-caps-label') || {}).textContent || '' }))""")
+    check("EC1 every route row carries an rpm and a tpm input",
+          len(rows) == 3 and all(len(r["caps"]) == 2 for r in rows),
+          str(rows)[:300])
+    check("EC2 a declared cap is prefilled, an inheriting row stays empty",
+          rows[1]["caps"][0]["value"] == "7"
+          and rows[1]["caps"][1]["value"] == "900"
+          and rows[2]["caps"][0]["value"] == ""
+          and rows[2]["caps"][1]["value"] == "", str(rows)[:300])
+    check("EC3 the primary row shows the same pair, read-only",
+          rows[0]["caps"][0]["disabled"] and rows[0]["caps"][1]["disabled"],
+          str(rows[0]["caps"]))
+    check("EC4 the pair is labelled and announces what it measures",
+          all(r["label"] for r in rows)
+          and "requests per minute" in (rows[1]["caps"][0]["field"] or ""),
+          str([r["label"] for r in rows]))
+
+    # --- the payload carries ONLY declared caps --------------------------
+    api.settings_posts.clear()
+    page.fill("#mycBudget", "7000")            # a real dirty field
+    page.fill('#epList .ep-row:nth-of-type(2) .ep-cap-rpm', "12")
+    page.wait_for_timeout(200)
+    page.click("#saveBtn")
+    page.wait_for_timeout(500)
+    sent = api.settings_posts[-1] if api.settings_posts else {}
+    eps = (sent.get("mycore") or {}).get("endpoints") or []
+    gw = next((e for e in eps if e.get("url") == "https://gw.example/v1"), {})
+    off = next((e for e in eps if e.get("url") == "https://off.example/v1"), {})
+    check("EC5 the edited row ships its new rpm and keeps the inherited tpm",
+          gw.get("rpm") == 12 and gw.get("tpm") == 900, str(gw))
+    check("EC6 an untouched row ships no cap at all (never invented)",
+          "rpm" not in off and "tpm" not in off, str(off))
+
+    # --- an explicit 0 is a value, not an empty field --------------------
+    api.settings_posts.clear()
+    page.fill('#epList .ep-row:nth-of-type(3) .ep-cap-tpm', "0")
+    page.wait_for_timeout(200)
+    page.click("#saveBtn")
+    page.wait_for_timeout(500)
+    sent = api.settings_posts[-1] if api.settings_posts else {}
+    eps = (sent.get("mycore") or {}).get("endpoints") or []
+    off = next((e for e in eps if e.get("url") == "https://off.example/v1"), {})
+    check("EC7 typing 0 declares 'no cap here' (the key is sent as 0)",
+          off.get("tpm") == 0 and "rpm" not in off, str(off))
+
+    # --- clearing a field returns it to 'inherit' -----------------------
+    api.settings_posts.clear()
+    page.fill('#epList .ep-row:nth-of-type(2) .ep-cap-rpm', "")
+    page.wait_for_timeout(200)
+    page.click("#saveBtn")
+    page.wait_for_timeout(500)
+    sent = api.settings_posts[-1] if api.settings_posts else {}
+    eps = (sent.get("mycore") or {}).get("endpoints") or []
+    gw = next((e for e in eps if e.get("url") == "https://gw.example/v1"), {})
+    check("EC8 clearing the field drops the key (row inherits again)",
+          "rpm" not in gw and gw.get("tpm") == 900, str(gw))
+    page.close()
+    return errors
+
+
 def test_mobile_safe_area(browser, api: Api) -> list[str]:
     """S1 (0.5.123): notched-phone edges, and the Add-to-Home-Screen hint.
 
@@ -2613,6 +2722,7 @@ def main() -> int:
             errors += test_a11y_and_sheet(browser, Api())
             errors += test_mobile_first_paint(browser, Api())
             errors += test_mobile_safe_area(browser, Api())
+            errors += test_endpoint_caps_ui(browser)
             errors += test_novice_checklist(browser)
             errors += test_provider_presets(browser)
             errors += test_overview_runtime_config(browser)
