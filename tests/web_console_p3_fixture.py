@@ -25,6 +25,11 @@ FIXTURE = Path("tests/web_console_p3_fixture.py")
 SOURCE = (
     "VERSION", "release.json", "secrets.env.example", "lib/*.py", "mycore/*.py",
     "web/server.py", "web/settings.example.json", "web/static/manifest.webmanifest",
+    # car 0.5.123 (mobile S1): the smoke gate now proves the console's
+    # installability surface over HTTP, so the disposable install must serve
+    # the same head file and the two icons the manifest names. Without them a
+    # 404 would masquerade as a product defect (and vice versa).
+    "web/static/index.html", "web/static/icon-*.png",
     "overlay/locales/*.json",
     "overlay/agent/CAPABILITY_MAP.md", "deploy/aidog_setup.py",
     "deploy/aidog_update.py", "deploy/bridge/README.md", "deploy/bridge/worker.js",

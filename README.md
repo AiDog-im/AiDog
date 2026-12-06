@@ -17,7 +17,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="latest release"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-3669%2F3669-brightgreen?style=flat-square" alt="core tests 3669/3669">
-  <img src="https://img.shields.io/badge/console_smoke-751%2F751-brightgreen?style=flat-square" alt="console smoke 751/751">
+  <img src="https://img.shields.io/badge/console_smoke-756%2F756-brightgreen?style=flat-square" alt="console smoke 756/756">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="permanently free">
 </p>
 
@@ -73,9 +73,10 @@ native portable shell** (zip on the GitHub Release, attach-only to the
 WSL2 console, selftest-verified), macOS verified on arm64 (2026-11-12: Miniconda
 + conda tmux, no Homebrew/sudo), and
 iOS/Android through the chat channel plus the website — the console binds
-loopback-only on your own machine, so phone
-access is an SSH tunnel, never a cloud console. The honest matrix lives on
-the site's Platforms section; the guide is [docs/installation.md](docs/installation.md).
+loopback-only on your own machine, so phone access is an SSH tunnel, never a
+cloud console ([mobile access](docs/features/mobile_pwa.md): the copy-paste
+recipe, the HTTPS condition for the home-screen install, and the token).
+The honest matrix lives on the site's Platforms section; the guide is [docs/installation.md](docs/installation.md).
 
 **Desktop HUD shell.** A frameless Electron overlay (transparency slider,
 always-on-top, tray) ships as a portable archive on the
@@ -245,7 +246,7 @@ Every release is cut only after these run green on a clean tree:
 | Suite | Result |
 |---|---|
 | `mycore` core suite | **3669/3669** |
-| Console smoke (live HTTP) | **751/751** (disposable offline console with local model and speech fixtures) |
+| Console smoke (live HTTP) | **756/756** (disposable offline console with local model and speech fixtures) |
 | Skill router | **37/37** |
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |
@@ -258,13 +259,13 @@ Every release is cut only after these run green on a clean tree:
 Catalog scope: **32 registered tools** · **9 exchange venues** · **28
 real-machine E2E suites** — all green.
 
-Locale packs: `en` (default) + `zh`, **2040 keys** each, parity lint in CI;
+Locale packs: `en` (default) + `zh`, **2041 keys** each, parity lint in CI;
 the marketing site ships its own **424-key** bilingual pack.
 
 ## Documentation
 
 - [`docs/installation.md`](docs/installation.md) — install, slots, wizard
-- [`docs/features/`](docs/features/) — **51 capability documents**, one per
+- [`docs/features/`](docs/features/) — **52 capability documents**, one per
   feature (channels, memory, cron, subagents, MCP, voice, desktop,
   profiles, tool toggles, …), each with its honest boundaries
 - [`docs/manual_verification.md`](docs/manual_verification.md) — manual
@@ -274,7 +275,7 @@ the marketing site ships its own **424-key** bilingual pack.
 - **[aidog.im](https://aidog.im)** — product site (bilingual, PWA,
   AI-readable `llms.txt`)
 
-**All 51 at a glance** (grouped, one line per group):
+**All 52 at a glance** (grouped, one line per group):
 
 - **Agent loop & tools** — [`acp`](docs/features/acp.md) (ACP v1 stdio server) · [`openai_api_server`](docs/features/openai_api_server.md) (OpenAI-compatible `/v1` gateway) · [`terminal_backends`](docs/features/terminal_backends.md) (7-backend `run_bash` matrix) · [`execute_code`](docs/features/execute_code.md) · [`subagents`](docs/features/subagents.md) · [`mcp`](docs/features/mcp.md) · [`tool_toggles`](docs/features/tool_toggles.md) · [`browser_automation`](docs/features/browser_automation.md) · [`model_failover`](docs/features/model_failover.md) · [`model_gateway`](docs/features/model_gateway.md) (structured endpoints, rotation, rate caps, self-metering) · [`missions`](docs/features/missions.md) (never-sleeps mission loop) · [`community_posting`](docs/features/community_posting.md) (in-app Discussions posting + slot verification) · [`durable_subagents`](docs/features/durable_subagents.md) · [`fleet_cards`](docs/features/fleet_cards.md) · [`fleet_daily_cap`](docs/features/fleet_daily_cap.md) · [`deep_research`](docs/features/deep_research.md) (bounded multi-round cited research, opt-in search switch)
 - **Knowledge & memory** — [`memory_and_routing`](docs/features/memory_and_routing.md) · [`checkpoints`](docs/features/checkpoints.md) · [`context_files`](docs/features/context_files.md) (project instruction files) · [`evolution_loop`](docs/features/evolution_loop.md) · [`connectors`](docs/features/connectors.md) (read-only Linear/Notion search) · [`memory_suppression`](docs/features/memory_suppression.md)

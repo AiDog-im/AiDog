@@ -412,7 +412,8 @@ class Api:
 
 
 def open_console(browser, api: Api, *, lang: str = "en", width: int = 1280,
-                 view: str = "chat", status: dict | None = None):
+                 view: str = "chat", status: dict | None = None,
+                 standalone: bool = False):
     if status is not None:
         api.status = dict(status)
     page = browser.new_page(viewport={"width": width, "height": 900},
@@ -422,6 +423,20 @@ def open_console(browser, api: Api, *, lang: str = "en", width: int = 1280,
     page.add_init_script(
         "window.localStorage.setItem('aidog_token', %s);"
         % json.dumps(TOKEN))
+    if standalone:
+        # car S1: a standalone launch is what an installed home-screen app
+        # reports. Only the display-mode query is faked (reduced-motion must
+        # keep its real answer, so every other query falls through).
+        page.add_init_script("""
+            (() => {
+              const real = window.matchMedia.bind(window);
+              window.matchMedia = (q) => String(q).indexOf("display-mode: standalone") >= 0
+                ? { matches: true, media: q, onchange: null,
+                    addEventListener() {}, removeEventListener() {},
+                    addListener() {}, removeListener() {} }
+                : real(q);
+            })();
+        """)
     page.route("**/*", api.route)
     page.goto(f"{ORIGIN}/?view={view}&lang={lang}&skipboot=1")
     return page, errors
@@ -1526,6 +1541,126 @@ def test_mobile_first_paint(browser, api: Api) -> list[str]:
     return errors
 
 
+SAFE_AREA_SURFACES = (".topbar", ".sidebar", ".nav", ".main",
+                      ".chat-form", ".save-bar")
+
+
+def test_mobile_safe_area(browser, api: Api) -> list[str]:
+    """S1 (0.5.123): notched-phone edges, and the Add-to-Home-Screen hint.
+
+    env(safe-area-inset-*) resolves to 0 in Chromium, so a screenshot can
+    never prove this. Two honest measurements instead: (1) every surface a
+    standalone launch puts under the status bar, the notch or the
+    home-indicator strip declares its own inset, read rule-by-rule from the
+    stylesheet the console actually ships (not grepped from the file); (2)
+    the same padding at a concrete 24px — what a notched phone reports —
+    still leaves zero sideways scroll at 390 and 320, on both axes (the
+    bottom inset grows height, the landscape side insets grow width).
+    The hint itself is checked in BOTH display modes: visible in a browser
+    tab, hidden once the page already runs as the installed app.
+    """
+    page, errors = open_console(browser, api, width=390, view="overview")
+    page.wait_for_selector("#cmdkBtn")
+    found = page.evaluate("""(want) => {
+      const out = {};
+      // Chromium gives EVERY style rule an (empty) cssRules, so a truthy
+      // check would recurse into nothing and never read a selector: read
+      // selectorText first, then descend into grouping rules only.
+      const walk = (rules) => {
+        for (const r of rules) {
+          const sel = typeof r.selectorText === 'string' ? r.selectorText : '';
+          const txt = r.cssText || '';
+          if (sel && txt.indexOf('safe-area-inset') >= 0) {
+            for (const w of want) {
+              if (sel.split(',').map(s => s.trim()).includes(w)) {
+                out[w] = (out[w] || '') + txt;
+              }
+            }
+          }
+          if (r.cssRules && r.cssRules.length) walk(r.cssRules);
+        }
+      };
+      for (const sheet of document.styleSheets) {
+        try { walk(sheet.cssRules); } catch (e) {}
+      }
+      return out;
+    }""", list(SAFE_AREA_SURFACES))
+    missing = [s for s in SAFE_AREA_SURFACES if not found.get(s)]
+    no_bottom = [s for s in (".main", ".chat-form", ".save-bar")
+                 if "safe-area-inset-bottom" not in found.get(s, "")]
+    no_top = [s for s in (".topbar",) if "safe-area-inset-top" not in found.get(s, "")]
+    no_side = [s for s in (".topbar", ".sidebar", ".nav")
+               if "safe-area-inset-left" not in found.get(s, "")]
+    check("SA1 every edge-anchored surface declares a safe-area inset",
+          not missing and not no_bottom and not no_top and not no_side,
+          f"missing={missing} bottom={no_bottom} top={no_top} side={no_side}")
+    page.close()
+
+    # --- emulated insets must not cost a single pixel of width --------
+    EMULATE = """(inset) => {
+      const st = document.createElement('style');
+      st.id = 'sa-emulation';
+      st.textContent = %s.map(s => inset.axis === 'y'
+        ? `${s}{padding-top:${inset.px}px;padding-bottom:${inset.px}px}`
+        : `${s}{padding-left:${inset.px}px;padding-right:${inset.px}px}`).join(' ');
+      document.head.appendChild(st);
+      const de = document.documentElement;
+      const form = document.querySelector('.chat-form');
+      const r = form ? form.getBoundingClientRect() : { right: 0 };
+      return { sw: de.scrollWidth, cw: de.clientWidth,
+               formRight: Math.round(r.right) };
+    }"""
+    for width in (390, 320):
+        for axis in ("y", "x"):
+            page, page_errors = open_console(browser, api, width=width,
+                                             view="chat")
+            errors += page_errors
+            page.wait_for_selector(".chat-form")
+            state = page.evaluate(EMULATE % json.dumps(list(SAFE_AREA_SURFACES)),
+                                  {"axis": axis, "px": 24})
+            label = "landscape side" if axis == "x" else "portrait top/bottom"
+            check(f"SA2@{width}/{label} a 24px inset adds no sideways scroll",
+                  state["sw"] <= state["cw"] + 1, str(state))
+            check(f"SA3@{width}/{label} the composer stays inside the viewport",
+                  state["formRight"] <= state["cw"] + 1, str(state))
+            page.close()
+
+    # --- the Add-to-Home-Screen hint, in both display modes -----------
+    page, page_errors = open_console(browser, api, width=390, view="settings")
+    errors += page_errors
+    page.wait_for_selector("#accessA2hs")
+    tab = page.evaluate("""() => {
+      const el = document.getElementById('accessA2hs');
+      return { hidden: el.hidden, text: el.textContent.trim(),
+               display: getComputedStyle(el).display };
+    }""")
+    check("SA4 a browser tab shows the A2HS hint",
+          not tab["hidden"] and tab["display"] != "none"
+          and len(tab["text"]) > 30, str(tab))
+    check("SA5 the hint names the browser entry the user must look for",
+          "Add to Home Screen" in tab["text"], tab["text"][:80])
+    page.close()
+
+    page, page_errors = open_console(browser, api, width=390, view="settings",
+                                     lang="zh", standalone=True)
+    errors += page_errors
+    # the node is expected to be HIDDEN here, so wait for "attached"
+    page.wait_for_selector("#accessA2hs", state="attached")
+    installed = page.evaluate("""() => {
+      const el = document.getElementById('accessA2hs');
+      const note = document.querySelector('[data-i18n="onb.a2hs"]');
+      return { hidden: el.hidden, text: (note || el).textContent.trim(),
+               display: getComputedStyle(el).display };
+    }""")
+    check("SA6 the installed app hides its own A2HS hint",
+          installed["hidden"] and installed["display"] == "none", str(installed))
+    check("SA7 the hint is translated, not left in English",
+          len(installed["text"]) > 30 and "Add to Home Screen" not in installed["text"],
+          installed["text"][:80])
+    page.close()
+    return errors
+
+
 def _self_tiles(page) -> dict:
     """The rendered self-meter tiles + note, read off the page."""
     return page.evaluate("""() => {
@@ -2477,6 +2612,7 @@ def main() -> int:
             errors += test_usage_cache(browser)
             errors += test_a11y_and_sheet(browser, Api())
             errors += test_mobile_first_paint(browser, Api())
+            errors += test_mobile_safe_area(browser, Api())
             errors += test_novice_checklist(browser)
             errors += test_provider_presets(browser)
             errors += test_overview_runtime_config(browser)

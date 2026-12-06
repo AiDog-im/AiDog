@@ -140,6 +140,24 @@ function applyStaticText() {
   set("title", "app.title", "I'M AIDOG");
   set("subtitle", "app.subtitle", "situational console");
   set("footnote", "app.footnote", "loopback · free forever");
+  paintA2hs();
+}
+
+/* car S1 (0.5.123): the Access card's Add-to-Home-Screen hint is shown only
+   when this page is NOT already running as the installed app. The check is
+   pure in-page state — the display-mode media query (Android/desktop
+   Chromium, Safari 13+) plus iOS's own navigator.standalone — so it costs
+   zero network and is evaluated again on every language repaint. */
+function paintA2hs() {
+  const el = document.getElementById("accessA2hs");
+  if (!el) return;
+  let standalone = false;
+  try {
+    standalone = Boolean((window.matchMedia
+      && window.matchMedia("(display-mode: standalone)").matches)
+      || window.navigator.standalone === true);
+  } catch (e) { standalone = false; }
+  el.hidden = standalone;
 }
 
 /* ------------------------------------------------------------------ boot -- */

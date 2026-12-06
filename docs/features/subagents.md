@@ -113,9 +113,11 @@ changing the model-facing fan-out contract:
   threshold. This is a context bound, **not** a billing/token spend cap;
   daily guardrails remain the spend control.
 
-P0 verification in the development tree: core 2718/2718, web smoke 607/607,
-Stream browser probe 6/6, locale packs 1733/1733, source-language scan 0, and
-publish gate READY(0). This is not yet included in a release.
+P0 was verified in the development tree at the time (core 2718/2718, web
+smoke 607/607, Stream browser probe 6/6, locale packs 1733/1733,
+source-language scan 0, publish gate READY(0)) and shipped with the release
+that followed — those numbers are that snapshot, not the current tree; the
+current truth is HANDOVER §3 (`docs_numbers.py` guards it).
 
 ## The decision key and the role catalog (Need-B P1a)
 

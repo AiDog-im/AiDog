@@ -15,7 +15,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="最新版本"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-3669%2F3669-brightgreen?style=flat-square" alt="核心测试 3669/3669">
-  <img src="https://img.shields.io/badge/console_smoke-751%2F751-brightgreen?style=flat-square" alt="控制台冒烟 751/751">
+  <img src="https://img.shields.io/badge/console_smoke-756%2F756-brightgreen?style=flat-square" alt="控制台冒烟 756/756">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="永久免费">
 </p>
 
@@ -64,7 +64,7 @@ zip，附着到 WSL2 控制台，selftest 实证），macOS 已在 arm64 实测�
 （2026-11-12：Miniconda + conda tmux，不用 Homebrew/sudo），
 iOS/Android
 走聊天通道加官网——控制台只绑定在你自己机器的回环地址上，手机
-访问走 SSH 隧道，设计上就没有云端控制台。诚实矩阵见官网 Platforms 段，
+访问走 SSH 隧道，设计上就没有云端控制台（[移动访问](docs/features/mobile_pwa.md)：可直接复制的配方、装到主屏的 HTTPS 前提、令牌从哪取）。诚实矩阵见官网 Platforms 段，
 指南见 [docs/installation.md](docs/installation.md)。
 
 **桌面 HUD 壳。** 无边框 Electron 浮层（透明度滑杆、始终置顶、托盘）以
@@ -222,7 +222,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 | 套件 | 结果 |
 |---|---|
 | `mycore` 核心套件 | **3669/3669** |
-| 控制台冒烟（真实 HTTP） | **751/751**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
+| 控制台冒烟（真实 HTTP） | **756/756**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
 | 技能路由 | **37/37** |
 | 记忆持久化 | **58/58** |
 | 安装向导 | **130/130** |
@@ -235,20 +235,20 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 目录规模：**32 个注册工具** · **9 家交易所场所** · **28 套真机
 E2E**——全部全绿。
 
-语言包：`en`（默认）+ `zh` 各 **2040 键**，parity lint 把关；官网另有
+语言包：`en`（默认）+ `zh` 各 **2041 键**，parity lint 把关；官网另有
 **424 键**双语站包。
 
 ## 文档
 
 - [`docs/installation.md`](docs/installation.md) — 安装、槽位、向导
-- [`docs/features/`](docs/features/) — **51 份能力文档**，一项能力一档
+- [`docs/features/`](docs/features/) — **52 份能力文档**，一项能力一档
   （渠道、记忆、定时、子代理、MCP、语音、桌面、profile、工具开关……），
   每份都写明诚实边界
 - [`docs/manual_verification.md`](docs/manual_verification.md) — 人工验收清单
 - [`docs/security_checklist.md`](docs/security_checklist.md) — 安全审查清单
 - **[aidog.im](https://aidog.im)** — 产品官网（双语、PWA、AI 可读 `llms.txt`）
 
-**51 份一览**（分八组，每组一行）：
+**52 份一览**（分八组，每组一行）：
 
 - **代理循环与工具** — [`acp`](docs/features/acp.md)（ACP v1 stdio 服务器）· [`openai_api_server`](docs/features/openai_api_server.md)（OpenAI 兼容 `/v1` 网关）· [`terminal_backends`](docs/features/terminal_backends.md)（7 后端 `run_bash` 矩阵）· [`execute_code`](docs/features/execute_code.md) · [`subagents`](docs/features/subagents.md) · [`mcp`](docs/features/mcp.md) · [`tool_toggles`](docs/features/tool_toggles.md) · [`browser_automation`](docs/features/browser_automation.md) · [`model_failover`](docs/features/model_failover.md) · [`model_gateway`](docs/features/model_gateway.md)（结构化端点、轮询、限流、自计量）· [`missions`](docs/features/missions.md)（永不睡觉的任务守夜循环）· [`community_posting`](docs/features/community_posting.md)（站内讨论发帖 + 槽位检验） · [`durable_subagents`](docs/features/durable_subagents.md) · [`fleet_cards`](docs/features/fleet_cards.md) · [`fleet_daily_cap`](docs/features/fleet_daily_cap.md) · [`deep_research`](docs/features/deep_research.md)（有界多轮带引用研究，搜索开关 opt-in）
 - **知识与记忆** — [`memory_and_routing`](docs/features/memory_and_routing.md) · [`checkpoints`](docs/features/checkpoints.md) · [`context_files`](docs/features/context_files.md)（项目指令文件）· [`evolution_loop`](docs/features/evolution_loop.md) · [`connectors`](docs/features/connectors.md)（只读 Linear/Notion 搜索） · [`memory_suppression`](docs/features/memory_suppression.md)

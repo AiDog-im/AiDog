@@ -6471,6 +6471,51 @@ def mutating_suite(*, report=True) -> int:
     check("W1-2 GET /static/manifest.webmanifest -> 200 (control)",
           s_pos == 200, f"got {s_pos}")
 
+    # W1-3 (car 0.5.123, mobile S1): the console's installability surface is
+    # served by the product itself. The browser-side measurement (viewport,
+    # first paint, safe areas) lives in tests/frontend_touch4.py; this leg
+    # owns the HTTP side only — a broken static route or a manifest that lost
+    # its shape must fail here, where no browser stub can hide it.
+    s_mf, ct_mf, body_mf = get_raw("/static/manifest.webmanifest")
+    try:
+        _mf = json.loads(body_mf.decode("utf-8") or "{}")
+    except ValueError:
+        _mf = {}
+    _icons = _mf.get("icons") if isinstance(_mf, dict) else None
+    _icons = _icons if isinstance(_icons, list) else []
+    check("W1-3 manifest 200 + installable shape",
+          s_mf == 200 and isinstance(_mf, dict)
+          and _mf.get("display") == "standalone"
+          and _mf.get("start_url") == "/"
+          and all(isinstance(_mf.get(k), str) and _mf.get(k)
+                  for k in ("name", "short_name"))
+          and {"192x192", "512x512"} <= {i.get("sizes") for i in _icons
+                                         if isinstance(i, dict)}
+          and "maskable" in {i.get("purpose") for i in _icons
+                              if isinstance(i, dict)},
+          f"got {s_mf} ct={ct_mf} {str(body_mf)[:120]}")
+    for _icon in ("/static/icon-192.png", "/static/icon-512.png"):
+        s_ic, ct_ic, body_ic = get_raw(_icon)
+        check(f"W1-3 {_icon} -> 200 image",
+              s_ic == 200 and str(ct_ic).startswith("image/")
+              and body_ic[:4] == b"\x89PNG", f"got {s_ic} ct={ct_ic}")
+    s_home, _ct_home, body_home = get_raw("/")
+    _head = body_home.decode("utf-8", "replace") if s_home == 200 else ""
+    check("W1-3 console head carries the phone install surface",
+          s_home == 200
+          and 'name="viewport" content="width=device-width, initial-scale=1"' in _head
+          and 'rel="manifest" href="/static/manifest.webmanifest"' in _head
+          and 'name="theme-color" content="#2892ff"' in _head
+          and 'rel="apple-touch-icon" href="/static/icon-192.png"' in _head
+          and 'name="apple-mobile-web-app-capable" content="yes"' in _head,
+          f"got {s_home}")
+    # the Add-to-Home-Screen hint ships HIDDEN in the markup: only app.js
+    # reveals it when the page is not already running standalone.
+    check("W1-3 the A2HS hint ships hidden (app.js reveals it)",
+          s_home == 200 and 'id="accessA2hs"' in _head
+          and re.search(r'id="accessA2hs"[^>]*\bhidden\b', _head) is not None,
+          f"got {s_home}")
+
     # W2-01: every persisted URL field refuses embedded credentials — the
     # six server-side surfaces the audit enumerated (all 400 BEFORE any
     # write, so settings stay byte-identical).

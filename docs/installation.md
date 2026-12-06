@@ -160,6 +160,11 @@ your machine. From a phone you get the two supported faces:
   `http://127.0.0.1:19167` on the phone and add it to the home screen (the
   console is a PWA; over plain http the browser may not offer the install).
 
+The full recipe — the three shapes of tunnel, the HTTPS condition for the
+install prompt, where the access token comes from and the five common snags —
+is [docs/features/mobile_pwa.md](features/mobile_pwa.md). It records the
+ruling this product made: **a tunnel the user runs, never a relay**.
+
 ## What the installer does
 
 1. **Preflight** — Python 3.10+, tmux (bootstrapped user-space when missing, no admin rights), port sanity (`:19167` free or already ours).

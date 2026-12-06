@@ -3006,3 +3006,36 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
    the base rule -> appended LAST so source order wins; it also beats
    .ctl-row > *'s min-width:0 (0,1,0) at <=760px on specificity alone. */
 .ctl-row input.cred-input { min-width: min(270px, 100%); }
+
+/* ---------------- car S1 (0.5.123): notched-phone safe areas ----------- *
+   The console installs to the home screen (manifest display:standalone +
+   the iOS apple-mobile-web-app-capable flag), and in that mode iOS/Android
+   hand the page the WHOLE screen: the notch and the home-indicator strip
+   sit on top of the content unless every edge-anchored surface insets
+   itself. Only the memory sheet did (see .mem-dialog above).
+   env(safe-area-inset-*) is 0 in a normal browser tab and 0 in Chromium, so
+   this block is invisible until a device actually needs it — every
+   declaration keeps its own concrete padding as the fallback value, so a
+   browser without env() support renders exactly the pre-car layout.
+   Appended LAST on purpose: the <=760px rules above are (0,1,0)/(0,2,0)
+   longhands, and these win by source order at equal specificity. */
+@media (max-width: 760px) {
+  /* the topbar strip carries the status-bar/notch overlap; its own copy of
+     the 11px 14px padding stays the fallback */
+  .topbar {
+    padding-top: calc(11px + env(safe-area-inset-top, 0px));
+    padding-left: calc(14px + env(safe-area-inset-left, 0px));
+    padding-right: calc(14px + env(safe-area-inset-right, 0px));
+  }
+  /* the horizontal nav strip scrolls under the notch in landscape */
+  .sidebar {
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+  }
+  .nav { padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px); }
+  /* the composer + the sticky SAVE bar sit on the home-indicator strip */
+  .main { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .chat-form { padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .save-bar { padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+}

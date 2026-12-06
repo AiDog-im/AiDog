@@ -2848,6 +2848,11 @@
             <!-- car G (#5): honest phone/LAN note — the PWA install chip only
                  appears over HTTPS; no cloud endpoint exists by design. -->
             <div class="stat-note" data-i18n="onb.accessLan">Using this console on a phone or another machine: the server binds 127.0.0.1 only, so reach it through an SSH tunnel you control (for example ssh -L 19167:127.0.0.1:19167) — there is no cloud endpoint. Once the page answers over HTTPS it installs to your home screen as an app; over a plain http:// tunnel the browser will not offer the install.</div>
+            <!-- car S1 (0.5.123): the Add-to-Home-Screen hint. Shown ONLY
+                 when the page is not already running as the installed app
+                 (display-mode: standalone, or iOS's navigator.standalone) —
+                 the check is pure in-page state, zero network. -->
+            <div class="stat-note" id="accessA2hs" data-i18n="onb.a2hs" hidden>Turn this into a home-screen app: open your browser menu and choose “Add to Home Screen” (iOS: Share → Add to Home Screen). A browser only offers that entry over HTTPS, so a plain http:// tunnel will not show it. This line hides itself once you are running from the home screen.</div>
             <div class="ctl-row token-row">
               <label data-i18n="ctl.token" title="WEB_TOKEN">Access token</label>
               <input type="password" id="tokenInput" autocomplete="off"
