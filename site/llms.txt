@@ -22,8 +22,8 @@ I'm AiDog is a single companion you run yourself — not a platform, not an assi
   lint-and-review gated skills repository; `GET http://127.0.0.1:19167/api/skills/remote`
   (the local console, not this site) serves the same catalog fail-soft
   (remote -> bundled copy -> honest `unavailable`, never a 5xx).
-- Evidence (the same numbers shown in the site's fact strip): core tests 3610/3610 · console smoke 744/744 · skill router 37/37 · memory 58/58 · setup wizard 130/130 · profile isolation 63/63 · desktop shell 23/23 · doctor 0 FAIL · 0 WARN · 28 real-machine E2E suites · 2022 locale keys per pack · 32 registered tools · 51 capability documents · 60 self-developed modules ≈ 39.1k LOC.
-- Current release: 0.5.121.
+- Evidence (the same numbers shown in the site's fact strip): core tests 3669/3669 · console smoke 751/751 · skill router 37/37 · memory 58/58 · setup wizard 130/130 · profile isolation 63/63 · desktop shell 23/23 · doctor 0 FAIL · 0 WARN · 28 real-machine E2E suites · 2040 locale keys per pack · 32 registered tools · 51 capability documents · 60 self-developed modules ≈ 39.6k LOC.
+- Current release: 0.5.122.
 
 ## Interfaces
 

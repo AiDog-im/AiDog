@@ -2021,6 +2021,13 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 .model-chip-x { border: 0; background: none; padding: 0 2px; cursor: pointer;
   font-size: 14px; line-height: 1; color: var(--muted); }
 .model-chip-x:hover { color: var(--navy); }
+/* 0.5.122: the label is the switch — keyboard-reachable, and the ACTIVE chip
+   (the kernel model) is visibly marked rather than only announced by title. */
+.model-chip-use { cursor: pointer; border-radius: 4px; }
+.model-chip-use:hover { color: var(--blue-ink); }
+.model-chip-use:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.model-chips .chip.is-kernel { color: var(--blue-ink);
+  border-color: rgba(40, 146, 255, .55); background: var(--blue-wash); }
 /* chips terminal state: the ctl-row right side stacks the (hidden) source
    field's chips over one add box + button; the input keeps the standard
    .ctl-row input[type=text] look via the descendant selector. */

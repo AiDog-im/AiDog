@@ -918,6 +918,51 @@ def mutating_suite(*, report=True) -> int:
           s == 200 and _bm.get("enabled") == _restore["enabled"]
           and list(_bm.get("commands") or []) == _restore["commands"],
           f"{_bm} vs {_restore}")
+    # --- 0.5.122 (novice item): the console <-> bot language bridge. The two
+    #     surfaces keep their own stores; a CHANGE made here is handed to the
+    #     chat service by writing its own <state>/lang.json, and a save that
+    #     merely re-sends the current language never touches it. The fixture's
+    #     state root is inside the disposable tree, and the leg restores the
+    #     file it found (including "absent"). ---
+    _lang_path = _srv.mycore_state_dir() / "lang.json"
+    # 0.5.122: the console SEEDED the bot's language at boot (a fresh state
+    # root has no lang.json, so the console's own language is the honest
+    # default). Proven against the live fixture before the change legs run.
+    check("the console seeds the bot's language once at boot",
+          _lang_path.exists()
+          and (json.loads(_lang_path.read_text(encoding="utf-8"))
+               .get("lang") == (get("/api/settings")[1] or {}).get("language")),
+          f"exists={_lang_path.exists()}")
+    _lang_had = _lang_path.exists()
+    _lang_prev = _lang_path.read_text(encoding="utf-8") if _lang_had else None
+    try:
+        _pre_lang = (get("/api/settings")[1] or {}).get("language")
+        _alt = "zh" if _pre_lang != "zh" else "en"
+        s, body = post("/api/settings", {"language": _alt}, token)
+        check("POST language change -> 200", s == 200, f"got {s} {body}")
+        _doc = (json.loads(_lang_path.read_text(encoding="utf-8"))
+                if _lang_path.exists() else {})
+        check("the console's language pick reaches the chat service's lang.json",
+              _doc.get("lang") == _alt, str(_doc))
+        _mt = _lang_path.stat().st_mtime_ns
+        s, body = post("/api/settings", {"language": _alt}, token)
+        check("a save that keeps the language leaves lang.json untouched",
+              s == 200 and _lang_path.stat().st_mtime_ns == _mt,
+              f"got {s}")
+        s, body = post("/api/settings", {"language": "zz"}, token)
+        check("POST language outside the packs -> 400",
+              s == 400 and "language must be one of" in str(body),
+              f"got {s} {body}")
+        check("a refused language never reaches lang.json",
+              json.loads(_lang_path.read_text(encoding="utf-8")).get("lang")
+              == _alt)
+        s, body = post("/api/settings", {"language": _pre_lang}, token)
+        check("language restored to the found value", s == 200, f"got {s}")
+    finally:
+        if _lang_had:
+            _lang_path.write_text(_lang_prev, encoding="utf-8")
+        elif _lang_path.exists():
+            _lang_path.unlink()
     s, body = post("/api/settings", {"mycore": {"model": "bad model!"}}, token)
     check("POST mycore bad model -> 400", s == 400, f"got {s}")
     s, body = post("/api/settings", {"mycore": {"base_url": "ftp://x"}}, token)

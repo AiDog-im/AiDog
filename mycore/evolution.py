@@ -251,7 +251,15 @@ def rel(path: Path, repo: Path = REPO) -> str:
 # path, so two artifacts never block each other while every writer of the
 # SAME file opens the SAME lock inode.
 LOCK_DIR_NAME = "evolution"
-LOCK_WAIT = 0.25            # seconds before dropping a contended write
+# Bounded wait before a contended write is dropped (honest fail-closed
+# "io", never a silent loss). Headroom matters: the six-way race in
+# test_evolution_lock releases six writers at once, and on a shared CI
+# runner a writer can sit inside its critical section (or be descheduled)
+# for hundreds of milliseconds — at 0.25s the tail of the queue timed out
+# deterministically on every run since 2026-12-03 ("NO io" x3), while a
+# quiet local machine never tripped it. 2s still fails closed, and a real
+# stuck lock costs a caller at most that long before the honest error.
+LOCK_WAIT = 2.0             # seconds before dropping a contended write
 LOCK_RETRY = 0.005
 
 

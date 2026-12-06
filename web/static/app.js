@@ -2045,18 +2045,35 @@ function modelIdList() {
 
 /* chips = a mirror of #mycModels. Every write goes back through ONE input
    event on the field, so dirty tracking, the sticky save bar and
-   mycoreExtraPayload() see it exactly like a typed edit. */
+   mycoreExtraPayload() see it exactly like a typed edit.
+   0.5.122 (owner ask, novice usability): a chip is no longer read-only —
+   tapping its label makes THAT id the kernel model (setKernelModel). The
+   active one carries aria-pressed + a check mark. The × still removes it
+   from the whitelist only. */
 function renderModelChips() {
   const box = document.getElementById("mycModelChips");
   if (!box) return;
   const ids = modelIdList();
+  const cur = String(((document.getElementById("mycModel") || {}).value) || "")
+    .trim();
   box.innerHTML = "";
   box.hidden = ids.length === 0;
   ids.forEach(id => {
+    const on = cur === id;
     const chip = document.createElement("span");
-    chip.className = "chip";
+    chip.className = "chip" + (on ? " is-kernel" : "");
+    chip.dataset.modelId = id;
     const label = document.createElement("span");
-    label.textContent = id;
+    label.className = "model-chip-use";
+    label.textContent = on ? "\u2713 " + id : id;
+    // The label IS the switch (role/tabindex live here, never on the wrapper,
+    // so the × button is not nested inside another button).
+    label.setAttribute("role", "button");
+    label.setAttribute("tabindex", "0");
+    label.setAttribute("aria-pressed", on ? "true" : "false");
+    label.title = on ? t("myc.chipActive", "kernel model") :
+      t("myc.chipUse", "use {v} as the kernel model").replace("{v}", id);
+    label.setAttribute("aria-label", label.title);
     const x = document.createElement("button");
     x.type = "button";
     x.className = "model-chip-x";
@@ -2069,10 +2086,53 @@ function renderModelChips() {
       el.value = modelIdList().filter(m => m !== id).join(", ");
       el.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    label.addEventListener("click", () => setKernelModel(id));
+    label.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
+        e.preventDefault();
+        setKernelModel(id);
+      }
+    });
     chip.appendChild(label);
     chip.appendChild(x);
     box.appendChild(chip);
   });
+}
+
+/* 0.5.122 (owner ask): is ANY other block still waiting for the sticky bar?
+   Every flag saveSettings() would join, plus the card-level dirty marks the
+   bar paints from. The cards that own their own SAVE button (bridge, proxy,
+   backup, mission, orchestration, credentials) are deliberately absent —
+   clicking a chip must never write THOSE behind the operator's back. */
+function unsavedElsewhere() {
+  if (document.querySelector(".set-grid > .card[data-dirty='1']")) return true;
+  // bridgeDirty / proxyDirty belong here even though those cards have their
+  // own SAVE button: saveSettings() joins their half-edited blocks too, so a
+  // chip must never commit them on the operator's behalf. The decision row
+  // (decDirty) is NOT in this list — it has its own write path and never
+  // enters saveSettings().
+  return [mycDirty, mycRestartDirty, epDirty, usageDirty, chanDirty, toolsDirty,
+          guardDirty, obedDirty, ledDirty, regionDirty, bmDirty,
+          bridgeDirty, proxyDirty].some(Boolean)
+    || (typeof hookDirty !== "undefined" && hookDirty.size > 0);
+}
+
+/* 0.5.122: tap-to-switch. One input event on #mycModel — the existing single
+   write path (dirty tracking, the sticky bar, saveSettings()) stays the only
+   writer. When NOTHING else is unsaved the save is immediate ("tap = the
+   kernel model changed"); when other edits are pending only the selection
+   moves and the sticky bar asks for SAVE, so no unrelated edit is ever
+   written without the operator's consent. A server refusal renders in
+   #saveState exactly like a manual save. */
+function setKernelModel(id) {
+  const mEl = document.getElementById("mycModel");
+  if (!mEl || !id) return;
+  if (String(mEl.value || "").trim() === id) { renderModelChips(); return; }
+  const solo = !unsavedElsewhere();
+  mEl.value = id;
+  mEl.dispatchEvent(new Event("input", { bubbles: true }));
+  renderModelChips();                      // repaint the active marker
+  if (solo) saveSettings();
 }
 
 function discSelected() {
@@ -5133,8 +5193,14 @@ async function saveSettings() {
     localStorage.setItem(TOKEN_KEY, pasted);
   }
   const token = localStorage.getItem(TOKEN_KEY) || "";
+  /* 0.5.122: the reply language is a SHARED choice (bot + console), so a save
+     only states it when the operator actually PICKED one in this browser —
+     `settings.language` is what the server reported on load. Posting it
+     unconditionally let a stale tab (or any unrelated save) push its own
+     language over a choice made on the phone in the meantime. */
+  const uiLang = document.documentElement.lang;
+  const langPicked = !settings || settings.language !== uiLang;
   const payload = {
-    language: document.documentElement.lang,
     refresh_sec: parseInt(document.getElementById("refreshSelect").value, 10),
     sound: document.getElementById("soundToggle").getAttribute("aria-pressed") === "true",
     voice_volume: parseInt(document.getElementById("voiceVol").value, 10) || 0,
@@ -5156,6 +5222,7 @@ async function saveSettings() {
     },
     alert_preview: document.getElementById("alertSelect").value,
   };
+  if (langPicked) payload.language = uiLang;
   // model UX car: was this save allowed to change the mycore block? The
   // block always JOINS the payload (model/base_url ride every save), so the
   // post-save endpoint check below fires on a real mycore edit — not on
@@ -14250,6 +14317,10 @@ if (discAddBtnEl) discAddBtnEl.addEventListener("click", discAdd);
 });
 const mycModelsEl = document.getElementById("mycModels");
 if (mycModelsEl) mycModelsEl.addEventListener("input", renderModelChips);
+// 0.5.122: the active chip marker follows the kernel-model field wherever it
+// moves (typed, autofilled by discovery ADD, or set by another chip).
+const mycModelEl = document.getElementById("mycModel");
+if (mycModelEl) mycModelEl.addEventListener("input", renderModelChips);
 /* chips terminal state (round D car 2): the manual add box. It sits in
    SAVE_BAR_SKIP — typing there changes no setting; only modelAdd()'s write
    into the hidden #mycModels field raises dirty, exactly like a typed edit. */
@@ -16062,12 +16133,21 @@ function nbsDismissed() {
 
 function nbsSetupUsable() { return nbsSetupRead && !!setupData; }
 
-function nbsTgConfigured() {
+function nbsTgState() {
+  /* 0.5.122 (novice item): the three states the old single boolean hid —
+     "token set" and "allowlist set" are two DIFFERENT steps, and a token
+     without an allowlist is not "configured", it is a half-done setup whose
+     service refuses to poll (fail-closed). null = the read did not answer. */
   if (!nbsSetupUsable() || !Array.isArray(setupData.items)) return null;
   const tok = setupData.items.find(i => i && i.id === "tg_token");
   const al = setupData.items.find(i => i && i.id === "tg_allowlist");
   if (!tok || !al) return null;
-  return tok.state === "set" && al.state === "set";
+  return { token: tok.state === "set", allow: al.state === "set" };
+}
+
+function nbsTgConfigured() {
+  const st = nbsTgState();
+  return st ? (st.token && st.allow) : null;
 }
 
 function nbsCheckingFace() {
@@ -16113,6 +16193,19 @@ function nbsBotFace() {
   }
   if (live) return { cls: "done", text: t("nbs.botOk", "connected ✓") };
   if (!nbsSetupRead || nbsChanRows === undefined) return nbsCheckingFace();
+  // 0.5.122: name the ONE missing step instead of a flat "not connected yet"
+  // — the checklist is the novice's map, so it must say which line to fill
+  // (a token with no allowlist is a half-done setup, never a green light).
+  const st = setupOk ? nbsTgState() : null;
+  if (st && !st.token)
+    return { cls: "pending", text: t("nbs.botNoToken",
+      "Telegram token not set — Settings → Telegram") };
+  if (st && !st.allow)
+    return { cls: "pending", text: t("nbs.botNoAllow",
+      "allowed users not set — Settings → Telegram") };
+  if (st && st.token && st.allow && svc !== "running")
+    return { cls: "pending", text: t("nbs.botNoService",
+      "configured — the chat service is not running") };
   if (setupOk && chanOk) return { cls: "pending", text: t("nbs.botNone", "not connected yet") };
   return nbsUnknownFace();
 }

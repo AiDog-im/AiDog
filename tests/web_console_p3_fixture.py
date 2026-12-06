@@ -155,6 +155,10 @@ def serve() -> None:
         server.model_meter.activate()
         from mycore import fleet
         fleet.activate()
+        # 0.5.122: the fixture stands in for web/server.py's main(), so the
+        # SAME one-time language hand-off runs here — that is what makes the
+        # console↔bot bridge observable end to end in this suite.
+        server._seed_lang_from_console()
         print(console.server_port, flush=True)
         console.serve_forever()
 

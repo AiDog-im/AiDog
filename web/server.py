@@ -514,7 +514,8 @@ from mycore.compact import measure  # noqa: E402  (X14 context usage: the loop's
 from mycore.loop import run_turn  # noqa: E402
 from mycore.steer import SteerQueue, SteerError  # noqa: E402 (batch 4-2: queueing steering)
 from mycore.model import ChatClient, public_error_class  # noqa: E402
-from mycore.service import (state_dir as mycore_state_dir,  # noqa: E402
+from mycore.service import (read_lang_file,  # noqa: E402  (0.5.122 bridge)
+                            state_dir as mycore_state_dir,  # noqa: E402
                             BOT_COMMANDS)
 from mycore.session import (Session, export_session, list_sessions,  # noqa: E402
                              prune_old, read_head, read_page, session_file,
@@ -678,6 +679,46 @@ SHIM_PRESENT = (REPO / "deploy/upstream_shim.env").exists()
 # watchdog live beside the transition stack today and are the sole source
 # after the swap. No restarts, no credentials, no machine paths in output.
 MYCORE_STATE_DIR = profile_paths.state_dir(REPO)   # per-profile state root (env AIDOG_MC_STATE wins)
+MYCORE_LANG_FILE = "lang.json"     # the bot's reply language (0.5.122 bridge)
+
+
+def _mirror_lang_to_service(code: object) -> None:
+    """Copy a console language pick into the bot's `<state>/lang.json`.
+
+    The two surfaces keep their OWN stores (console: settings.language, bot:
+    lang.json) — this is the one hand-off, and it only ever happens when the
+    console's pick actually CHANGED. Fail-soft by contract: an unknown pack
+    (a hand-edited settings.json) changes nothing, and any filesystem problem
+    is one stderr line — the settings save has already succeeded.
+    """
+    if not isinstance(code, str) or not i18n.has_lang(code):
+        return
+    try:
+        state = mycore_state_dir()
+        state.mkdir(parents=True, exist_ok=True)
+        target = state / MYCORE_LANG_FILE
+        try:
+            current = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current = None
+        if isinstance(current, dict) and current.get("lang") == code:
+            return
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=str(state), prefix=".lang-",
+                                   suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"lang": code}) + "\n")
+            os.replace(tmp, target)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        sys.stderr.write(f"language mirrored to the chat service ({code})\n")
+    except OSError as e:  # noqa: BLE001
+        sys.stderr.write(f"language mirror failed: {type(e).__name__}\n")
 MYCORE_PIDFILE = MYCORE_STATE_DIR / "mycore_service.pid"
 MYCORE_SERVICE_LOG = MYCORE_STATE_DIR / "service.log"
 MYCORE_WD_LOG = REPO / "data" / "mycore_watchdog.log"
@@ -3046,8 +3087,24 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
     return clean, errors
 
 
+def service_reply_language() -> str | None:
+    """The chat service's own reply language (`<state>/lang.json`), or None.
+
+    Read-only and fail-soft: that file belongs to the BOT (it is what `/lang`
+    and the bot menu write). The console PROJECTS it into the settings view so
+    the two surfaces show ONE language instead of two stores that drift — a
+    projection, never a write, so no console read can ever clobber a save.
+    """
+    return read_lang_file(mycore_state_dir() / MYCORE_LANG_FILE)
+
+
 def load_settings() -> dict:
-    """Defaults overlaid with the persisted document; invalid entries dropped."""
+    """Defaults overlaid with the persisted document; invalid entries dropped.
+
+    0.5.122: the chat service's language wins when it has one — the console
+    then DISPLAYS the language the bot actually answers in, and the next save
+    writes it back to the stored document (one choice, two surfaces).
+    """
     try:
         stored = json.loads(SETTINGS_FILE.read_text())
     except (OSError, ValueError):
@@ -3055,7 +3112,11 @@ def load_settings() -> dict:
     if not isinstance(stored, dict):
         stored = {}
     clean, _ = validate_settings_patch(stored)
-    return deep_merge(DEFAULT_SETTINGS, clean)
+    merged = deep_merge(DEFAULT_SETTINGS, clean)
+    shared = service_reply_language()
+    if shared:
+        merged["language"] = shared
+    return merged
 
 
 # ------------------------------------- P1-1 read-side credential projection --
@@ -13928,6 +13989,17 @@ class Handler(BaseHTTPRequestHandler):
                 # X12: applying the switch prunes now (force beats the hourly
                 # lazy cadence — the operator just asked for it).
                 session_prune_view(force=True)
+            # 0.5.122 (novice item: the console and the bot kept two
+            # disconnected language stores): a CHANGED language pick is the
+            # user's own action, so it is mirrored into the bot's one file —
+            # <state>/lang.json. Only on a real change (a save that merely
+            # re-sends the current language never touches the bot), only for a
+            # discovered pack, and strictly best-effort: the settings write is
+            # already durable, so a mirror failure is one stderr line, never a
+            # failed save and never a credential/path in the message.
+            if "language" in clean and merged.get("language") != (
+                    service_reply_language()):
+                _mirror_lang_to_service(merged.get("language"))
             # display currency / fx / usage paths affect the next usage render
             if {"currency", "fx_rate", "usage"} & set(clean):
                 with _usage_lock:
@@ -14003,6 +14075,11 @@ def main() -> None:
     # v0.5.55: console-run chat legs meter into the same state-dir log the
     # service writes (per-day files, O_APPEND-safe across both processes).
     model_meter.activate()
+    # 0.5.122: the one-time language hand-off. A fresh install has no bot
+    # choice yet; the console's own language is the honest default, so it is
+    # seeded ONCE (never overriding a choice the bot already stored — that
+    # direction is `/lang` writing settings.language, see mycore.service).
+    _seed_lang_from_console()
     from mycore import fleet as fleet_module
     fleet_module.activate()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
@@ -14041,6 +14118,22 @@ def _startup_warm_body(session_path: Path | None = None) -> None:
         err = type(e).__name__
     if err:
         sys.stderr.write(f"warm body layer: unavailable ({err})\n")
+
+
+def _seed_lang_from_console() -> None:
+    """Seed the bot's language from the console ONCE (see main()).
+
+    Only when `<state>/lang.json` does not exist: after that the bot owns the
+    file and the console only ever writes it on a real CHANGE. Fail-soft —
+    an unreadable settings document simply seeds nothing.
+    """
+    try:
+        if (mycore_state_dir() / MYCORE_LANG_FILE).exists():
+            return
+        code = load_settings().get("language")
+    except Exception:  # noqa: BLE001 — a boot nicety must never block boot
+        return
+    _mirror_lang_to_service(code)
 
 
 def _startup_security_check(console_port: int) -> None:

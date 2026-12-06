@@ -16,8 +16,8 @@
 <p align="center">
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="latest release"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
-  <img src="https://img.shields.io/badge/core_tests-3610%2F3610-brightgreen?style=flat-square" alt="core tests 3610/3610">
-  <img src="https://img.shields.io/badge/console_smoke-744%2F744-brightgreen?style=flat-square" alt="console smoke 744/744">
+  <img src="https://img.shields.io/badge/core_tests-3669%2F3669-brightgreen?style=flat-square" alt="core tests 3669/3669">
+  <img src="https://img.shields.io/badge/console_smoke-751%2F751-brightgreen?style=flat-square" alt="console smoke 751/751">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="permanently free">
 </p>
 
@@ -58,7 +58,7 @@ run locally, and its console listens on `127.0.0.1` only.) It is built around th
   No vector store you cannot read or audit.
 - **A self-developed core.** The runtime kernel (`mycore`) is written from
   scratch in this repository — an honest function-calling loop with explicit
-  stop reasons, **60 modules ≈ 39.1k LOC, 3,610 tests**, and zero upstream
+  stop reasons, **60 modules ≈ 39.6k LOC, 3,669 tests**, and zero upstream
   dependencies after the core swap. Swap the kernel, never swap "me".
 
 It talks to you over **Telegram**, a **loopback web console**, a
@@ -244,8 +244,8 @@ Every release is cut only after these run green on a clean tree:
 
 | Suite | Result |
 |---|---|
-| `mycore` core suite | **3610/3610** |
-| Console smoke (live HTTP) | **744/744** (disposable offline console with local model and speech fixtures) |
+| `mycore` core suite | **3669/3669** |
+| Console smoke (live HTTP) | **751/751** (disposable offline console with local model and speech fixtures) |
 | Skill router | **37/37** |
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |
@@ -258,7 +258,7 @@ Every release is cut only after these run green on a clean tree:
 Catalog scope: **32 registered tools** · **9 exchange venues** · **28
 real-machine E2E suites** — all green.
 
-Locale packs: `en` (default) + `zh`, **2022 keys** each, parity lint in CI;
+Locale packs: `en` (default) + `zh`, **2040 keys** each, parity lint in CI;
 the marketing site ships its own **424-key** bilingual pack.
 
 ## Documentation

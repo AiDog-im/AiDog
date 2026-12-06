@@ -216,8 +216,7 @@ VOICE_MAX_BYTES = 5_000_000             # download cap before STT (5MB, car 4c)
 INBOX_MAX_BYTES = 5_000_000             # document download cap before save
                                         # (file car; mirrors tg.MAX_FILE_BYTES)
 
-# The 15 commands the TG bot answers — the single source of truth for
-#   * the `_command` dispatcher below (locked by tests: the branches must
+# The 15 commands the TG bot answers — the single source of truth for#   * the `_command` dispatcher below (locked by tests: the branches must
 #     equal this tuple),
 #   * the BotFather-style menu published at poll-loop start (menu.<cmd> in
 #     the locale packs), and
@@ -230,6 +229,99 @@ BOT_COMMANDS: tuple = ("start", "help", "status", "reset", "model", "lang",
                        "learn", "forget", "rewind", "cron", "reflect",
                        "evolution", "checkpoint", "sniff", "fleet",
                        "version")
+
+# 0.5.122 inline menu (owner ask: multi-level menu, language switch, model
+# switch from the bot). The callback_data grammar is deliberately tiny and
+# STABLE — a button pressed on a week-old message still parses:
+#   mm:<page>            page navigation (top | model | lang)
+#   mm:model:<index>     pick allowed_models()[index] (an INDEX, not an id:
+#                        ids can exceed Telegram's 64-byte callback_data cap)
+#   mm:lang:<code>       switch reply language (must be a discovered pack)
+#   mm:cmd:<name>        run one read-only command (status | help | version)
+MENU_CB_PREFIX = "mm"
+MENU_PAGES = ("top", "model", "lang")
+MENU_CMDS = ("status", "help", "version")
+MENU_MAX_MODEL_BTN = 60                # Telegram caps button text at 64 chars
+MENU_MODEL_ROWS = 10                   # choices per model page (+ Back = 11)
+
+def menu_model_fp(model_id: str) -> str:
+    """Short fingerprint of a model id for callback_data (4 hex chars).
+
+    Telegram stores callback_data in plain text, so the id itself never rides
+    in a button — the button carries its POSITION plus this fingerprint. A
+    whitelist edited between render and press then answers "that item is
+    stale" instead of quietly switching to whatever moved into that slot.
+    """
+    import hashlib
+    return hashlib.sha256(str(model_id).encode("utf-8")).hexdigest()[:4]
+
+
+LANG_FILE_MAX = 4096          # lang.json is a two-key file, never bigger
+
+
+def read_lang_file(path: Path) -> str | None:
+    """The language code stored in a tiny JSON file, or None.
+
+    Defensive by contract — the two readers (this service's hot reload and the
+    console's projection) must never be blocked or driven by something that is
+    not a tiny regular file: a symlink, a FIFO/device, anything over
+    LANG_FILE_MAX bytes, unreadable text and any JSON problem (a deep nest can
+    raise RecursionError) all answer None, i.e. "no stored choice".
+    """
+    import stat as _stat
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISREG(st.st_mode) \
+            or st.st_size > LANG_FILE_MAX:
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    code = doc.get("lang") if isinstance(doc, dict) else None
+    if not isinstance(code, str):
+        return None
+    code = code.strip().lower()
+    return code if code and i18n.has_lang(code) else None
+
+
+def parse_menu_callback(data: object) -> tuple[str, object] | None:
+    """Inline-menu callback_data -> (kind, arg), or None for anything else.
+
+    Pure and total: no I/O, no settings read, and it never raises (an exotic
+    Unicode digit would otherwise blow up `int()` on a hostile update). A
+    button is only a REQUEST — the caller re-checks the live whitelist / pack
+    list / command tuple, so a stale menu can never widen what the bot does.
+    """
+    try:
+        if not isinstance(data, str) or not data.startswith(
+                MENU_CB_PREFIX + ":"):
+            return None
+        parts = data.split(":", 3)
+        if len(parts) < 2:
+            return None
+        kind = parts[1]
+        if len(parts) == 2:
+            return ("page", kind) if kind in MENU_PAGES else None
+        arg = parts[2]
+        if kind == "model" and arg.isascii() and arg.isdigit() \
+                and len(arg) <= 3 and len(parts) == 4:
+            # a model button ALWAYS carries the id fingerprint — a hand-made
+            # or truncated callback is not a menu request at all.
+            fp = parts[3]
+            if len(fp) != 4 or not all(c in "0123456789abcdef" for c in fp):
+                return None
+            return ("model", (int(arg), fp))
+        if kind == "lang" and arg and len(arg) <= 16:
+            return ("lang", arg)
+        if kind == "cmd" and arg in MENU_CMDS and len(parts) == 3:
+            return ("cmd", arg)
+    except (ValueError, TypeError, UnicodeError):
+        return None
+    return None
+
 
 # Honest one-line replies. The English constants stay importable (tests and
 # tooling compare against them); live replies resolve the SAME keys through
@@ -726,6 +818,9 @@ class ChatService:
         self._auto_update_check = 0.0    # last auto-apply leg evaluation (G2)
         self._hold_state: dict[str, str] = {}   # car 7: gate log dedupe (leg -> code)
         self._tw: _Typewriter | None = None      # backlog: THIS turn's TG preview
+        self._kb: dict | None = None             # 0.5.122: inline menu for THIS
+        # reply (set by _command for start/help/model/lang, consumed once by
+        # handle_update — never a second, parallel write path)
         # (single poll loop — one turn at a time; every deliver path consumes
         # or clears it, so a stale preview can never leak into a later send)
         # Queueing steering (batch 4-2, the TG producer): the shared ack
@@ -747,6 +842,13 @@ class ChatService:
         self._inbound = InboundJournal(self.state / INBOUND_NAME)
         self.log = ServiceLog(self.state / LOG_NAME, now=now)
         self.lang = self._load_lang()
+        # 0.5.122: the fingerprint of the lang.json we loaded — a console write
+        # is picked up on the next inbound update without a restart.
+        try:
+            _st = self._lang_file_path().stat()
+            self._lang_sig: tuple | None = (_st.st_mtime_ns, _st.st_size)
+        except OSError:
+            self._lang_sig = None
         # HARD token gate (tg.py): dedicated MYCORE_TG_TOKEN required here too
         # — EXCEPT in channel-only mode (0.5.85): no token exists by
         # definition, so the client is built token-less (has_token=False ->
@@ -788,27 +890,22 @@ class ChatService:
 
     # ------------------------------------------------------------- locale ---
     def _load_lang(self) -> str:
-        """Persisted reply language (<state>/lang.json) -> pack code.
+        """Persisted reply language (lang.json) -> pack code.
 
         Fail-soft by design: absent/garbage/unknown code falls back to the
         default pack (en) and never blocks startup; a rejected persisted
         value is logged once as LANG_FALLBACK (no secret/path detail).
+
+        0.5.122 (novice item: the two language stores were disconnected): the
+        bot still owns exactly ONE file — this one. The console reaches it by
+        writing the SAME `<state>/lang.json` when its language pick CHANGES
+        (web/server.py, _mirror_lang_to_service), and _set_lang mirrors the
+        bot's choice back into `settings.language`. Neither surface ever
+        guesses the other's state at startup, so a test or a second profile
+        can never inherit a language it did not ask for.
         """
-        code = ""
-        try:
-            raw = json.loads((self.state / LANG_FILE_NAME).read_text(
-                encoding="utf-8"))
-            code = (str(raw.get("lang", "")).strip().lower()
-                    if isinstance(raw, dict) else "")
-        except (OSError, ValueError):
-            code = ""
-        if not code:
-            return i18n.DEFAULT_LANG
-        if not i18n.has_lang(code):
-            self.log.write("LANG_FALLBACK", f"value={code[:16]}",
-                           f"using={i18n.DEFAULT_LANG}")
-            return i18n.DEFAULT_LANG
-        return code
+        code = read_lang_file(self.state / LANG_FILE_NAME)
+        return code or i18n.DEFAULT_LANG
 
     def _t(self, key: str, **kw) -> str:
         """Localized user-visible string for the service-wide language."""
@@ -1010,22 +1107,49 @@ class ChatService:
         return processed
 
     # ------------------------------------------------ command menu (TG) ---
+    def _menu_description(self, lang: str, name: str) -> str:
+        """One command-menu line in `lang`: the pack's menu.<cmd> text, the
+        English text when the pack is short, the command NAME when even the
+        default pack is missing it (never the raw key — a beginner must not
+        read `menu.cron` in Telegram's own menu)."""
+        text = i18n.get(lang, "menu." + name, "")
+        if not text or text == "menu." + name:
+            text = i18n.get(i18n.DEFAULT_LANG, "menu." + name, name)
+        return text
+
     def _sync_bot_menu(self) -> None:
         """Publish or clear the Telegram command menu from web/settings.json.
 
-        botmenu.enabled=false -> deleteMyCommands; enabled (or an absent
+        botmenu.enabled=false -> deleteMyCommands (the default scope AND every
+        per-language scope we may have published); enabled (or an absent
         block = the shipped default ON) -> setMyCommands with botmenu.commands
         (absent/empty = every BOT_COMMANDS entry), each described by the
-        `menu.<cmd>` pack key in the service's current language. Fail-soft by
-        contract: any settings read problem or Telegram error is one log line
-        — the poll loop starts either way.
+        `menu.<cmd>` pack key.
+
+        0.5.122 (owner ask: the menu must follow the reply language): every
+        discovered pack gets its OWN menu — the default pack publishes with no
+        `language_code` (Telegram's fallback for locales we have no pack for),
+        each other pack under its own code. Dropping a new `overlay/locales/
+        <code>.json` file is therefore enough to get a menu in that language;
+        no code change, exactly like the reply packs themselves.
+        Fail-soft by contract: any settings read problem or Telegram error is
+        one log line — the poll loop starts either way.
         """
         block = self._settings_doc().get("botmenu")
         block = block if isinstance(block, dict) else {}
+        langs = i18n.languages() or [i18n.DEFAULT_LANG]
         try:
             if block.get("enabled") is False:
-                self.tg.delete_my_commands()
-                self.log.write("BOT_MENU", "action=delete")
+                for code in [None] + [c for c in langs
+                                      if c != i18n.DEFAULT_LANG]:
+                    try:
+                        self.tg.delete_my_commands(language_code=code)
+                    except TgError as e:
+                        self.log.write("BOT_MENU_ERR",
+                                       f"lang={code or 'default'}",
+                                       f"err={str(e)[:120]}")
+                self.log.write("BOT_MENU", "action=delete",
+                               f"langs={len(langs)}")
                 return
             names = block.get("commands")
             if not isinstance(names, list):
@@ -1036,15 +1160,251 @@ class ChatService:
                                "note=dropped_unknown_command")
             if not known:                      # absent / empty / all-invalid
                 known = list(BOT_COMMANDS)
-            menu = [{"command": n, "description": self._t("menu." + n)}
-                    for n in known]
-            self.tg.set_my_commands(menu)
-            self.log.write("BOT_MENU", "action=set", f"n={len(menu)}",
-                           f"lang={self.lang}")
+            published = 0
+            first_err = ""
+            for code in langs:
+                menu = [{"command": n,
+                         "description": self._menu_description(code, n)}
+                        for n in known]
+                # the DEFAULT pack owns Telegram's fallback scope
+                scope = None if code == i18n.DEFAULT_LANG else code
+                try:
+                    self.tg.set_my_commands(menu, language_code=scope)
+                    published += 1
+                except TgError as e:
+                    first_err = first_err or str(e)[:120]
+                    self.log.write("BOT_MENU_ERR", f"lang={code}",
+                                   f"err={str(e)[:120]}")
+            self.log.write("BOT_MENU", "action=set", f"n={len(known)}",
+                           f"langs={published}")
+            if published == 0 and first_err:
+                self.log.write("BOT_MENU_ERR", f"err={first_err}")
         except TgError as e:
             self.log.write("BOT_MENU_ERR", f"err={str(e)[:120]}")
         except Exception as e:          # noqa: BLE001 — never break the loop
             self.log.write("BOT_MENU_ERR", f"err={type(e).__name__}")
+
+    # ------------------------------------------- inline menu (0.5.122) ---
+    def _menu_text(self, page: str, chat_id: int | str) -> str:
+        """The text of one menu page (localized to the CURRENT language, so a
+        switch immediately shows itself)."""
+        if page == "model":
+            text = self._t("menu.page.model",
+                           model=self._model_for_chat(chat_id).model)
+            extra = len(self._allowed_models()) - MENU_MODEL_ROWS
+            if extra > 0:                  # honest: the rest is one command away
+                text += "\n" + self._t("menu.page.modelMore", n=extra)
+            return text
+        if page == "lang":
+            return self._t("menu.page.lang", lang=self.lang)
+        return self._t("menu.page.top")
+
+    def _menu_keyboard(self, page: str, chat_id: int | str) -> dict:
+        """The inline keyboard of one menu page — pure presentation.
+
+        Every button carries only what the handler re-verifies: a page name, a
+        POSITION in the live whitelist, a pack code, or one of three read-only
+        command names. No model id, no path, no setting value and no user text
+        ever enters callback_data (Telegram stores it in plain text on its own
+        servers and echoes it back). A long model id is truncated in the LABEL
+        only; the index it carries stays exact.
+        """
+        rows: list[list[dict]] = []
+        if page == "model":
+            ids = self._allowed_models()
+            cur = self._model_for_chat(chat_id).model
+            # MENU_MODEL_ROWS choices + the Back row = 11 rows, inside the
+            # transport's 12-row bound even for the full 32-id whitelist.
+            for idx, mid in enumerate(ids[:MENU_MODEL_ROWS]):
+                label = mid if len(mid) <= MENU_MAX_MODEL_BTN else \
+                    mid[:MENU_MAX_MODEL_BTN - 1] + "\u2026"
+                label = self._mask_outbound(label)[0]   # a label is OUTBOUND too
+                rows.append([{"text": ("\u2713 " + label if mid == cur
+                                        else label),
+                              "callback_data": f"{MENU_CB_PREFIX}:model:{idx}:"
+                                               f"{menu_model_fp(mid)}"}])
+        elif page == "lang":
+            for code in i18n.languages():
+                name = i18n.get(code, "lang.name", code)
+                rows.append([{"text": ("\u2713 " + name if code == self.lang
+                                        else name),
+                              "callback_data": f"{MENU_CB_PREFIX}:lang:{code}"}])
+        else:
+            rows.append([
+                {"text": self._t("menu.btn.model"),
+                 "callback_data": f"{MENU_CB_PREFIX}:model"},
+                {"text": self._t("menu.btn.lang"),
+                 "callback_data": f"{MENU_CB_PREFIX}:lang"},
+            ])
+            rows.append([
+                {"text": self._t("menu.btn.status"),
+                 "callback_data": f"{MENU_CB_PREFIX}:cmd:status"},
+                {"text": self._t("menu.btn.help"),
+                 "callback_data": f"{MENU_CB_PREFIX}:cmd:help"},
+            ])
+            rows.append([
+                {"text": self._t("menu.btn.version"),
+                 "callback_data": f"{MENU_CB_PREFIX}:cmd:version"},
+            ])
+        if page != "top":
+            rows.append([{"text": self._t("menu.btn.back"),
+                          "callback_data": f"{MENU_CB_PREFIX}:top"}])
+        return {"inline_keyboard": rows}
+
+    def _answer(self, cq_id: str, text: str | None = None) -> None:
+        """Best-effort ack (the client's spinner stops either way)."""
+        if self.dry_run:
+            return
+        try:
+            self.tg.answer_callback_query(cq_id, text=text)
+        except TgError as e:
+            self.log.write("MENU_ERR", "phase=answer", f"err={str(e)[:100]}")
+
+    def _menu_edit(self, chat_id: int, message_id: int, text: str,
+                   markup: dict) -> bool:
+        """Replace the menu message in place (the one message the user tapped,
+        so the chat never fills with menu copies). "message is not modified" is
+        a NORMAL outcome (tapping the page you are on) and stays silent; every
+        other failure is one honest log line and leaves the old message."""
+        text, masked = self._mask_outbound(text)
+        if masked:
+            self.log.write("OUTBOUND_MASK", f"hits={masked}")
+        if self.dry_run:
+            self.log.write("DRYRUN_MENU", f"chat={redact_chat(chat_id)}",
+                           f"chars={len(text)}")
+            return False
+        try:
+            self.tg.edit_message(chat_id, message_id, text,
+                                 reply_markup=markup)
+            return True
+        except TgError as e:
+            if "not modified" not in str(e):
+                self.log.write("MENU_ERR", "phase=edit",
+                               f"chat={redact_chat(chat_id)}",
+                               f"err={str(e)[:100]}")
+            return False
+
+    def _menu_show(self, chat_id: int, message_id: int, page: str) -> None:
+        """Paint one page into the tapped message."""
+        self._menu_edit(chat_id, message_id, self._menu_text(page, chat_id),
+                        self._menu_keyboard(page, chat_id))
+
+    def handle_callback_query(self, upd: dict) -> None:
+        """One inline-button press -> (auth gate) -> the ONE action it names.
+
+        Same fail-closed order as a message: an unauthenticated press is
+        ignored (throttled DENY log, no chat message, no state change). It IS
+        acked with an EMPTY body, so the client's spinner stops and the answer
+        carries no information at all (a presser already sees the message the
+        button is attached to; the ack adds nothing). Everything a
+        button can do already exists as a command (/model, /lang, /status,
+        /help, /version); this is a second WAY TO ASK, never a second gate.
+        """
+        cq = upd.get("callback_query")
+        if not isinstance(cq, dict):
+            return
+        cq_id = cq.get("id")
+        frm = cq.get("from") if isinstance(cq.get("from"), dict) else {}
+        uid = frm.get("id")
+        msg = cq.get("message") if isinstance(cq.get("message"), dict) else {}
+        chat = msg.get("chat") if isinstance(msg.get("chat"), dict) else {}
+        cid = chat.get("id")
+        mid = msg.get("message_id")
+        if not isinstance(cq_id, str) or not cq_id:
+            self.log.write("NOTE", "kind=callback_without_id ignored")
+            return
+        if not isinstance(cid, int) or isinstance(cid, bool):
+            self.log.write("NOTE", "kind=callback_without_chat ignored")
+            self._answer(cq_id)
+            return
+        self.log.write("IN", f"chat={redact_chat(cid)}", "kind=callback")
+        self._refresh_lang()               # a console language pick lands here
+        # THE gate: the presser's user id, exactly like a message (an attacker
+        # cannot forge `from.id`). `message.chat.id` is where the button was
+        # drawn and where the repaint goes — the same chat a command reply
+        # would use, so gating it again would only break group chats.
+        if uid not in self.allowlist:
+            self._warn_denied(cid)
+            self._answer(cq_id)          # empty ack: no text, no state change
+            return
+        if not isinstance(mid, int) or isinstance(mid, bool):
+            # no message to repaint (a keyboard attached to an inline-mode
+            # result, which this bot never sends): ack and change nothing —
+            # a menu action always belongs to the message it was drawn on.
+            self.log.write("NOTE", "kind=callback_without_message ignored")
+            self._answer(cq_id)
+            return
+        data = cq.get("data")
+        parsed = parse_menu_callback(data)
+        if parsed is None:
+            self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                           "reason=unknown_data")
+            self._answer(cq_id, self._t("menu.stale"))
+            return
+        kind, arg = parsed
+        try:
+            if kind == "page":
+                self._answer(cq_id)
+                self._menu_show(cid, mid, str(arg))
+                return
+            if kind == "model":
+                ids = self._allowed_models()
+                idx, fp = arg if isinstance(arg, tuple) else (-1, "")
+                if idx < 0 or idx >= len(ids):
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=model_index_out_of_range")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    self._menu_show(cid, mid, "model")
+                    return
+                model = ids[idx]
+                if fp and fp != menu_model_fp(model):
+                    # the whitelist moved under the button: refuse, do not
+                    # guess which model the user meant
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=model_fingerprint_mismatch")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    self._menu_show(cid, mid, "model")
+                    return
+                try:
+                    self._write_override(cid, model)
+                except OSError:
+                    self.log.write("MODEL_SET_ERR", f"chat={redact_chat(cid)}",
+                                   "err=write_failed")
+                    self._answer(cq_id, self._t("cmd.model.save_err"))
+                    return
+                self.log.write("MODEL_SET", f"chat={redact_chat(cid)}",
+                               f"model={self._mask_outbound(model)[0]}",
+                               f"idx={idx}", "via=menu")
+                self._answer(cq_id, self._mask_outbound(
+                    self._t("cmd.model.set", model=model))[0])
+                self._menu_show(cid, mid, "model")
+                return
+            if kind == "lang":
+                code = str(arg).strip().lower()
+                if not i18n.has_lang(code):
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=unknown_lang")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    return
+                if self._set_lang(code, cid) != "ok":
+                    self._answer(cq_id, self._t("cmd.lang.save_err"))
+                    return
+                # the command menu itself follows the new language
+                # immediately (owner ask), then the page repaints in it
+                self._sync_bot_menu()
+                self._answer(cq_id, self._t("cmd.lang.set", lang=code))
+                self._menu_show(cid, mid, "lang")
+                return
+            if kind == "cmd":
+                name = str(arg)
+                self._answer(cq_id)
+                out = self._command(cid, "/" + name)
+                self._menu_edit(cid, mid, out,
+                                self._menu_keyboard("top", cid))
+                return
+        except Exception as e:      # noqa: BLE001 — one bad press, one line
+            self.log.write("MENU_ERR", f"chat={redact_chat(cid)}",
+                           f"err={type(e).__name__}")
 
     # ------------------------------------------------------------- auth -----
     def _warn_denied(self, chat_id: object) -> None:
@@ -1060,6 +1420,17 @@ class ChatService:
     def handle_update(self, upd: dict) -> None:
         """One update -> (auth gate) -> command or chat turn -> single send."""
         if not isinstance(upd, dict):
+            return
+        # 0.5.122: an inline-button press is its own update kind (it carries no
+        # `message`), so it is routed BEFORE the message branch. It passes the
+        # SAME allowlist gate — see handle_callback_query.
+        if isinstance(upd.get("callback_query"), dict):
+            try:
+                self.handle_callback_query(upd)
+            except Exception as e:   # noqa: BLE001 — a hostile button must not
+                # kill the poll loop: one line, the update is spent.
+                self.log.write("MENU_ERR", "phase=update",
+                               f"err={type(e).__name__}")
             return
         msg = upd.get("message")
         if not isinstance(msg, dict):
@@ -1084,6 +1455,7 @@ class ChatService:
         else:
             in_kind = "other"
         self.log.write("IN", f"chat={redact_chat(cid)}", f"kind={in_kind}")
+        self._refresh_lang()               # a console language pick lands here
         if uid not in self.allowlist:
             self._warn_denied(cid)
             return                                   # no reply, ever
@@ -1129,15 +1501,20 @@ class ChatService:
                 reply_text = cand.strip()
         try:
             if text.startswith("/"):
+                self._kb = None
                 reply = self._command(cid, text, reply_text=reply_text)
+                kb = self._kb            # a command may attach the inline menu
+                self._kb = None
             else:
                 skey = f"{cid}:{tid}" if tid is not None else cid
+                kb = None
                 reply = self._pipeline(cid, text, session_key=skey,
                                        thread_id=tid, stream=True)
         except Exception as e:  # noqa: BLE001 — one bad update must not kill the loop
             self.log.write("UPDATE_ERR", f"chat={redact_chat(cid)}",
                            f"err={type(e).__name__}")
             reply = self._t("err.internal")
+            kb = None
         if reply:
             # car G (owner ask #7): the staged one-shot release notice rides
             # the next NON-command reply — a command already answers itself
@@ -1147,7 +1524,7 @@ class ChatService:
                 note = self._take_release_note()
                 if note:
                     reply = f"{reply}\n\n{note}"
-            self._finish_reply(cid, reply, thread_id=tid)
+            self._finish_reply(cid, reply, thread_id=tid, reply_markup=kb)
         else:
             self._tw = None          # nothing to deliver — drop any preview
         self._drain_photos(cid, tid)      # text first, photos after (car 4c)
@@ -1411,11 +1788,14 @@ class ChatService:
                                f"{_scrub_paths(str(e))[:80]}")
 
     def _send(self, chat_id: int, text: str,
-              thread_id: int | None = None) -> bool:
+              thread_id: int | None = None,
+              reply_markup: dict | None = None) -> bool:
         """The single Telegram outbound point (dry-run stops here; channel
         replies go through _channel_send with the same dry-run contract).
         `thread_id` threads the reply back into its forum topic (None =
         plain chat reply, unchanged payload).
+        `reply_markup` (0.5.122) attaches the inline menu — None omits the
+        field, so every pre-menu send stays byte-identical.
 
         C3 L1: the mask happens HERE, on the outbound side, so no secret
         shape can leave through Telegram even if it was read from disk.
@@ -1431,7 +1811,8 @@ class ChatService:
                   f"chars={len(text)} preview={preview!r}")
             return False
         try:
-            self.tg.send_message(chat_id, text, thread_id=thread_id)
+            self.tg.send_message(chat_id, text, thread_id=thread_id,
+                                 reply_markup=reply_markup)
             self.log.write("SEND_OK", f"chat={redact_chat(chat_id)}",
                            f"chars={len(text)}")
             return True
@@ -1441,7 +1822,8 @@ class ChatService:
             return False
 
     def _finish_reply(self, chat_id: int, text: str,
-                      thread_id: int | None = None) -> bool:
+                      thread_id: int | None = None,
+                      reply_markup: dict | None = None) -> bool:
         """Deliver a pipeline reply (backlog, owner 2026-11-02; recovery
         added owner 2026-11-05). When THIS turn streamed, the live preview
         owns delivery: one final edit carries the complete text (the
@@ -1449,13 +1831,25 @@ class ChatService:
         fails — dead preview or transient error — the complete text goes
         out as ONE new message, so a reply is never left silently
         truncated. Everything else takes the ordinary single send —
-        byte-identical to the pre-backlog path."""
+        byte-identical to the pre-backlog path.
+
+        0.5.122: `reply_markup` (the inline menu) belongs to the FINAL
+        message. A streamed preview cannot carry a keyboard (the typewriter
+        owns it), so the markup is delivered as a follow-up ONLY when one was
+        asked for: the command path that builds a menu returns its text in
+        one shot and takes the plain-send branch below."""
         tw = self._tw
         self._tw = None
         if tw is not None and tw.started:
             tw.finalize(text)
+            if reply_markup is not None:
+                # the typewriter owns this message; a menu is only ever built
+                # by a command, and a command never streams — log the miss
+                # instead of sending a stray second message.
+                self.log.write("MENU_SKIP", event="streamed")
             return True
-        return self._send(chat_id, text, thread_id=thread_id)
+        return self._send(chat_id, text, thread_id=thread_id,
+                          reply_markup=reply_markup)
 
     # ---------------------------------------------------------- commands ----
     def _settings_doc(self) -> dict:
@@ -1517,7 +1911,10 @@ class ChatService:
         present, else only the currently configured model id."""
         models = self._settings_block().get("models")
         if isinstance(models, list):
-            out = [m for m in models if isinstance(m, str) and m]
+            # a blank/whitespace id can never be a button label (the keyboard
+            # seam refuses empty text), so it is dropped here like any junk.
+            out = [m.strip() for m in models
+                   if isinstance(m, str) and m.strip()]
             if out:
                 return out
         return [cli.resolve_model_config().model]
@@ -1701,9 +2098,17 @@ class ChatService:
         # answered "unknown command". The reply is a plain-language welcome
         # (pack keys cmd.start.*) — no engine names, no paths, no internals.
         if name == "start":
+            # 0.5.122: the welcome carries the inline menu (tap instead of
+            # typing) and names the two things a beginner looks for next —
+            # the console, and how to switch the reply language.
+            self._kb = self._menu_keyboard("top", chat_id)
+            codes = ", ".join(i18n.languages())
             return (self._t("cmd.start.title") + "\n"
-                    + self._t("cmd.start.body"))
+                    + self._t("cmd.start.body") + "\n\n"
+                    + self._t("cmd.start.console") + "\n"
+                    + self._t("cmd.lang.show", lang=self.lang, codes=codes))
         if name == "help":
+            self._kb = self._menu_keyboard("top", chat_id)
             return (self._t("cmd.help.title") + "\n"
                     + self._t("cmd.help.body"))
         if name == "reset":
@@ -1715,6 +2120,7 @@ class ChatService:
         if name == "model":
             cfg = self._model_for_chat(chat_id)
             if not arg:
+                self._kb = self._menu_keyboard("model", chat_id)
                 return self._t("cmd.model.show", model=cfg.model,
                                host=endpoint_host(cfg.base_url))
             if arg not in self._allowed_models():
@@ -1727,7 +2133,7 @@ class ChatService:
                                "err=write_failed")
                 return self._t("cmd.model.save_err")
             self.log.write("MODEL_SET", f"chat={redact_chat(chat_id)}",
-                           f"model={arg}")
+                           f"model={self._mask_outbound(arg)[0]}")
             return self._t("cmd.model.set", model=arg)
         if name == "status":
             # A FORGOTTEN message is not a turn any more (D31): the count
@@ -1740,6 +2146,8 @@ class ChatService:
             return self._t("cmd.status.line", turns=turns, model=cfg.model,
                            uptime=up)
         if name == "lang":
+            if not arg:
+                self._kb = self._menu_keyboard("lang", chat_id)
             return self._lang_command(chat_id, arg)
         if name == "learn":
             return self._learn_command(arg)
@@ -1910,17 +2318,89 @@ class ChatService:
         code = arg.strip().lower()
         if not i18n.has_lang(code):
             return self._t("cmd.lang.bad", codes=codes)
-        self.lang = code
-        try:
-            (self.state / LANG_FILE_NAME).write_text(
-                json.dumps({"lang": code}) + "\n", encoding="utf-8")
-        except OSError:
+        if self._set_lang(code, chat_id) != "ok":
+            return self._t("cmd.lang.save_err")
+        return self._t("cmd.lang.set", lang=code)
+
+    def _set_lang(self, code: str, chat_id: int | str) -> str:
+        """Switch the service reply language: "ok" | "bad" | "err".
+
+        One implementation for both entry points (/lang and the menu button).
+        `lang.json` is the bot's ONE store, written atomically (a temp file
+        replaced into place, so a symlinked or half-written file can never be
+        truncated in place). The console does not read this file through a
+        write: it PROJECTS it (web/server.py: service_reply_language), which
+        is what keeps the two surfaces in one language without either side
+        rewriting the other's document. The other direction — a console pick
+        reaching this bot — writes THIS same file (web/server.py:
+        _mirror_lang_to_service), and the running service picks it up on the
+        next inbound update (_refresh_lang).
+        """
+        if not i18n.has_lang(code):
+            return "bad"
+        if not self._write_lang_file(code):
             self.log.write("LANG_SET_ERR", f"chat={redact_chat(chat_id)}",
                            "err=write_failed")
-            return self._t("cmd.lang.save_err")
+            return "err"
+        self.lang = code
         self.log.write("LANG_SET", f"chat={redact_chat(chat_id)}",
                        f"lang={code}")
-        return self._t("cmd.lang.set", lang=code)
+        return "ok"
+
+    def _lang_file_path(self) -> Path:
+        return self.state / LANG_FILE_NAME
+
+    def _write_lang_file(self, code: str) -> bool:
+        """Atomic lang.json write (shared by /lang and the menu button).
+
+        The temp file is created EXCLUSIVELY with a random name in the same
+        directory (never a predictable `*.tmp-<pid>`): two writers in one
+        process can never share it, and a pre-seeded link with that name can
+        never be followed instead of replaced.
+        """
+        import tempfile
+        target = self._lang_file_path()
+        try:
+            self.state.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=str(self.state), prefix=".lang-",
+                                       suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"lang": code}) + "\n")
+                os.replace(tmp, target)
+            except OSError:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            return True
+        except OSError:
+            return False
+
+    def _refresh_lang(self) -> None:
+        """Follow a language written by the CONSOLE while this process runs.
+
+        One stat per inbound update (the file is tiny and the write is rare);
+        the pack is re-read only when the fingerprint changed. Fail-soft: a
+        missing/garbage/unknown file keeps the current language and is logged
+        once — a settings write from the console must never break a turn.
+        """
+        target = self._lang_file_path()
+        try:
+            st = target.stat()
+        except OSError:
+            self._lang_sig = None
+            return
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig == self._lang_sig:
+            return
+        self._lang_sig = sig
+        code = read_lang_file(target)
+        if not code or code == self.lang:
+            return
+        self.lang = code
+        self.log.write("LANG_RELOAD", f"lang={code}")
 
     # ---------------------------------------------------------- evolution ---
     def _rel_path(self, path: object) -> str:

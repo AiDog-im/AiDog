@@ -957,7 +957,8 @@ def test_checkpoint() -> None:
         with tempfile.TemporaryDirectory() as td2:
             svc = ChatService(Path(td2), frozenset({111}), transport=fake,
                               chat=lambda messages=None, tools=None, **kw:
-                              fake_response(text="pong"))
+                              fake_response(text="pong"),
+                              repo=en_repo(Path(td2)))
 
             def cmd(text, cid=424242, uid=111, upd=1):
                 before = len(fake.sends)
@@ -2093,9 +2094,13 @@ class FakeTgTransport:
     (car 4a-M3, topic isolation). `edits` records editMessageText as
     (chat_id, message_id, text) (backlog typewriter). `fail_sends` makes
     the NEXT n sendMessage calls raise (the first-send failure leg).
-    `menus` records the command-menu sync as (method, commands) —
-    setMyCommands carries the parsed list, deleteMyCommands an empty one
-    (discoverability car)."""
+    `menus` records the command-menu sync as (method, commands, lang) —
+    setMyCommands carries the parsed list and the language_code scope (None =
+    the default scope), deleteMyCommands an empty one (discoverability car;
+    0.5.122 added the per-language scope). `markups` records the parsed
+    reply_markup of every sendMessage (None when absent) and `edit_markups`
+    the same for editMessageText (0.5.122 inline menu); `answers` records
+    answerCallbackQuery as (callback_query_id, text)."""
 
     def __init__(self, updates=None):
         self.updates = list(updates or [])
@@ -2105,7 +2110,12 @@ class FakeTgTransport:
         self.edits = []            # [(chat_id, message_id, text)] backlog
         self.fail_sends = 0        # raise on the next n sendMessage calls
         self.polls = 0
-        self.menus = []            # [(method, commands)] menu sync (discover car)
+        self.menus = []            # [(method, commands, lang)] menu sync
+        self.markups = []          # [dict|None] aligned with sends (0.5.122)
+        self.edit_markups = []     # [dict|None] aligned with edits (0.5.122)
+        self.answers = []          # [(cq_id, text)] answerCallbackQuery
+        self.edits_fail = 0        # raise on the next n editMessageText calls
+        self.edit_not_modified = 0 # answer 'message is not modified' n times
 
     def __call__(self, url, payload, timeout):
         method = url.rsplit("/", 1)[-1]
@@ -2118,14 +2128,31 @@ class FakeTgTransport:
             self.sends.append((form.get("chat_id", [""])[0],
                                form.get("text", [""])[0]))
             self.send_threads.append(form.get("message_thread_id", [None])[0])
+            self.markups.append(_parse_markup(form.get("reply_markup", [None])[0]))
             return json.dumps({"ok": True, "result": {"message_id": 1}})
         if method == "editMessageText":
+            if self.edit_not_modified > 0:
+                self.edit_not_modified -= 1
+                return json.dumps({"ok": False,
+                                   "description": "Bad Request: message is not "
+                                                  "modified"})
+            if self.edits_fail > 0:
+                self.edits_fail -= 1
+                raise RuntimeError("offline editMessageText failure")
             import urllib.parse as up
             form = up.parse_qs(payload.decode("utf-8"))
             self.edits.append((form.get("chat_id", [""])[0],
                                form.get("message_id", [""])[0],
                                form.get("text", [""])[0]))
+            self.edit_markups.append(
+                _parse_markup(form.get("reply_markup", [None])[0]))
             return json.dumps({"ok": True, "result": {"message_id": 1}})
+        if method == "answerCallbackQuery":
+            import urllib.parse as up
+            form = up.parse_qs(payload.decode("utf-8"))
+            self.answers.append((form.get("callback_query_id", [""])[0],
+                                 form.get("text", [""])[0]))
+            return json.dumps({"ok": True, "result": True})
         if method == "sendChatAction":
             import urllib.parse as up
             form = up.parse_qs(payload.decode("utf-8"))
@@ -2143,11 +2170,61 @@ class FakeTgTransport:
                 parsed = json.loads(raw) if raw else []
             except ValueError:
                 parsed = []
-            self.menus.append((method, parsed))
+            self.menus.append((method, parsed,
+                               form.get("language_code", [None])[0]))
             return json.dumps({"ok": True, "result": True})
         if method == "getMe":
             return json.dumps({"ok": True, "result": {"username": "offline_bot"}})
         return json.dumps({"ok": True, "result": {}})
+
+
+def en_repo(root) -> Path:
+    """A throwaway repo root whose settings document carries no `language`.
+
+    0.5.122 made the console's `settings.language` the SHARED default for the
+    bot (one language for the whole assistant). A suite that asserts English
+    reply text must therefore construct its service against a controlled repo
+    — never the developer's real console settings, which may be any language.
+    """
+    repo = Path(root) / "repo_en"
+    (repo / "web").mkdir(parents=True, exist_ok=True)
+    (repo / "web" / "settings.json").write_text("{}\n", encoding="utf-8")
+    # the version commands read the repo's own VERSION: mirror the real one so
+    # the fixture behaves like a tree (release.json stays absent on purpose —
+    # an honest "no manifest" answer is part of what those legs check).
+    try:
+        (repo / "VERSION").write_text(
+            (REPO / "VERSION").read_text(encoding="utf-8"), encoding="utf-8")
+    except OSError:
+        pass
+    return repo
+
+
+def _parse_markup(raw):
+    """reply_markup form field -> dict (None when the field was absent)."""
+    if not raw:
+        return None
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return {"__bad__": raw}
+    return doc if isinstance(doc, dict) else {"__bad__": raw}
+
+
+def mk_callback(update_id, uid, chat_id, data, message_id=77):
+    """A Telegram-style inline-button update (offline fixture, 0.5.122).
+    `data` is the callback_data string; `message_id` is the menu message the
+    button is attached to. uid/chat_id are separate so a test can prove the
+    two-sided allowlist gate."""
+    return {"update_id": update_id,
+            "callback_query": {
+                "id": f"cb-{update_id}",
+                "from": {"id": uid, "is_bot": False, "first_name": "x"},
+                "chat_instance": "ci",
+                "data": data,
+                "message": {"message_id": message_id,
+                            "date": 0, "chat": {"id": chat_id,
+                                                 "type": "private"}}}}
 
 
 def mk_update(update_id, uid, chat_id, text, thread_id=None, reply_text=None):
@@ -2403,7 +2480,8 @@ def test_service() -> None:
             fake = FakeTgTransport()
             state1 = tdp / "st1"
             svc = ChatService(state1, frozenset({111}), transport=fake,
-                              chat=ok_chat, now=nowf)
+                              chat=ok_chat, now=nowf,
+                              repo=en_repo(tdp))
 
             # auth: unknown id -> ignored, never answered (commands too)
             svc.handle_update(mk_update(1, 999, 123456789, "hello"))
@@ -2872,11 +2950,20 @@ def test_service() -> None:
                                 transport=fake_m, chat=ok_chat,
                                 repo=menu_repo, now=nowf)
             svc_m.run(once=True)
-            check("menu: absent block -> the full 16-command menu published",
-                  len(fake_m.menus) == 1
-                  and fake_m.menus[0][0] == "setMyCommands"
-                  and len(fake_m.menus[0][1]) == 16,
+            check("menu: absent block -> every discovered pack gets the 16-command menu",
+                  len(fake_m.menus) == len(_i18n_menu.languages())
+                  and all(m == "setMyCommands" and len(c) == 16
+                          for m, c, _l in fake_m.menus),
                   str(fake_m.menus)[:200])
+            check("menu: the default pack owns Telegram's fallback scope (no language_code)",
+                  sorted(l or "" for _m, _c, l in fake_m.menus)
+                  == sorted([""] + _i18n_menu.languages()[1:]),
+                  str([(m, l) for m, _c, l in fake_m.menus]))
+            check("menu: each pack's descriptions come from its OWN language",
+                  all(all(e["description"] == _i18n_menu.get(l, "menu." + e["command"])
+                          for e in c)
+                      for _m, c, l in fake_m.menus if l),
+                  str(fake_m.menus)[:300])
             menu_entries = fake_m.menus[0][1] if fake_m.menus else []
             check("menu: every entry is {command, description} from menu.<cmd>",
                   all(set(e) == {"command", "description"}
@@ -2900,13 +2987,15 @@ def test_service() -> None:
                                 repo=menu_repo, now=nowf)
             svc_s.run(once=True)
             check("menu: a configured subset is published exactly, in order",
-                  fake_s.menus[:1] == [("setMyCommands",
-                                        [{"command": "help",
-                                          "description": _i18n_menu.get(
-                                              "en", "menu.help")},
-                                         {"command": "status",
-                                          "description": _i18n_menu.get(
-                                              "en", "menu.status")}])],
+                  fake_s.menus[:1] == [
+                      ("setMyCommands",
+                       [{"command": "help",
+                         "description": _i18n_menu.get(
+                             "en", "menu.help")},
+                        {"command": "status",
+                         "description": _i18n_menu.get(
+                             "en", "menu.status")}],
+                       None)],
                   str(fake_s.menus)[:300])
 
             (menu_repo / "web" / "settings.json").write_text(
@@ -2916,12 +3005,370 @@ def test_service() -> None:
                                   transport=fake_off, chat=ok_chat,
                                   repo=menu_repo, now=nowf)
             svc_off.run(once=True)
-            check("menu: enabled=false clears the menu (deleteMyCommands)",
-                  [m for m, _ in fake_off.menus] == ["deleteMyCommands"]
+            check("menu: enabled=false clears the default AND every per-language menu",
+                  [m for m, _c, _l in fake_off.menus]
+                  == ["deleteMyCommands"] * len(_i18n_menu.languages())
                   and fake_off.sends == [], str(fake_off.menus))
             check("menu: the clear is logged, never silent",
                   "action=delete" in svc_off.log.read_text(),
                   svc_off.log.read_text()[-200:])
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_bot_menu() -> None:
+    """0.5.122 inline menu: the tg seam (keyboard validation, per-language
+    command menu, callback ack) and the service side (page navigation, model
+    pick by index, language switch, and the fail-closed gates). Offline."""
+    import os
+    from lib import i18n as _i18n
+    from mycore.service import ChatService, menu_model_fp, parse_menu_callback
+    from mycore.tg import POLL_BOT_ENV
+    import mycore.tg as tg_mod
+
+    saved = {k: os.environ.get(k) for k in
+             (POLL_BOT_ENV, "MYCORE_MODEL", "MYCORE_BASE_URL",
+              "AIDOG_MC_STATE")}
+    calls = []
+
+    def seam(url, payload, timeout):
+        import urllib.parse as up
+        method = url.rsplit("/", 1)[-1]
+        form = up.parse_qs((payload or b"").decode("utf-8"))
+        calls.append((method, form))
+        return json.dumps({"ok": True, "result": True})
+
+    try:
+        # a fixed kernel model: cli.resolve_model_config() reads the REAL
+        # repo's settings, so an env pin is what makes this suite independent
+        # of the developer machine (the whitelist comes from the fixture).
+        os.environ["MYCORE_MODEL"] = "m1"
+        os.environ.pop("MYCORE_BASE_URL", None)
+        os.environ[POLL_BOT_ENV] = "menu-TEST-token"
+
+        # ---------------- tg seam: markup validation ----------------
+        good = {"inline_keyboard": [[{"text": "A", "callback_data": "mm:top"}]]}
+        check("menu/tg: a well-formed inline keyboard serializes",
+              json.loads(tg_mod.validate_markup(good))
+              == {"inline_keyboard": [[{"text": "A",
+                                        "callback_data": "mm:top"}]]})
+        for bad, why in (
+                ({"inline_keyboard": [[{"text": "A", "url": "http://x"}]]},
+                 "url buttons are not part of this surface"),
+                ({"inline_keyboard": [[{"text": "A",
+                                         "callback_data": "x" * 65}]]},
+                 "callback_data over 64 bytes"),
+                ({"inline_keyboard": []}, "empty keyboard"),
+                ({"keyboard": []}, "only inline_keyboard is accepted"),
+                ({"inline_keyboard": [[{"text": ""}]]}, "empty button text"),
+                ({"inline_keyboard": [[{"text": "A",
+                                         "callback_data": "mm:top"}]]
+                  * 13}, "a wall of rows (over the 12-row bound)")):
+            try:
+                tg_mod.validate_markup(bad)
+                check(f"menu/tg: rejects {why}", False, str(bad)[:80])
+            except tg_mod.TgError:
+                check(f"menu/tg: rejects {why}", True)
+
+        # ---------------- tg seam: payloads ----------------
+        c = tg_mod.TgClient(token="t", token_env="MENU_TEST_TOKEN",
+                            transport=seam)
+        menu = [{"command": "start", "description": "hi"}]
+        c.set_my_commands(menu)
+        check("menu/tg: the default scope sends NO language_code field",
+              calls[-1][0] == "setMyCommands"
+              and "language_code" not in calls[-1][1], str(calls[-1])[:120])
+        c.set_my_commands(menu, language_code="zh")
+        check("menu/tg: a language scope rides as language_code",
+              calls[-1][1].get("language_code") == ["zh"],
+              str(calls[-1])[:120])
+        c.set_my_commands(menu, language_code="pt-BR")
+        check("menu/tg: a regional tag is accepted",
+              calls[-1][1].get("language_code") == ["pt-BR"])
+        try:
+            c.set_my_commands(menu, language_code="NOPE!")
+            check("menu/tg: a malformed language scope is refused", False)
+        except tg_mod.TgError:
+            check("menu/tg: a malformed language scope is refused", True)
+        c.delete_my_commands()
+        check("menu/tg: delete without a scope clears the default",
+              calls[-1][0] == "deleteMyCommands"
+              and "language_code" not in calls[-1][1])
+        c.delete_my_commands(language_code="zh")
+        check("menu/tg: delete with a scope clears one language",
+              calls[-1][1].get("language_code") == ["zh"])
+        c.send_message(1, "hi")
+        check("menu/tg: a plain send carries no reply_markup field",
+              "reply_markup" not in calls[-1][1], str(calls[-1])[:120])
+        c.send_message(1, "hi", reply_markup=good)
+        check("menu/tg: a menu send carries the serialized keyboard",
+              json.loads(calls[-1][1]["reply_markup"][0]) == good,
+              str(calls[-1])[:200])
+        c.edit_message(1, 5, "hi", reply_markup=good)
+        check("menu/tg: an edit can attach a keyboard",
+              calls[-1][0] == "editMessageText"
+              and json.loads(calls[-1][1]["reply_markup"][0]) == good)
+        c.answer_callback_query("cq1", text="done", show_alert=True)
+        check("menu/tg: the callback ack carries id/text/alert",
+              calls[-1][0] == "answerCallbackQuery"
+              and calls[-1][1].get("callback_query_id") == ["cq1"]
+              and calls[-1][1].get("text") == ["done"]
+              and calls[-1][1].get("show_alert") == ["true"],
+              str(calls[-1])[:200])
+        c.answer_callback_query("cq2")
+        check("menu/tg: an ack without text stays empty (no invented info)",
+              "text" not in calls[-1][1]
+              and calls[-1][1].get("show_alert") == ["false"])
+        try:
+            c.answer_callback_query("")
+            check("menu/tg: an ack without an id is refused", False)
+        except tg_mod.TgError:
+            check("menu/tg: an ack without an id is refused", True)
+
+        # ---------------- callback_data grammar ----------------
+        check("menu: callback grammar maps every product button",
+              parse_menu_callback("mm:top") == ("page", "top")
+              and parse_menu_callback("mm:model") == ("page", "model")
+              and parse_menu_callback("mm:lang") == ("page", "lang")
+              and parse_menu_callback("mm:model:2:1a2b") == ("model", (2, "1a2b"))
+              and parse_menu_callback("mm:lang:zh") == ("lang", "zh")
+              and parse_menu_callback("mm:cmd:status") == ("cmd", "status"))
+        check("menu: anything else is not a menu request",
+              all(parse_menu_callback(x) is None for x in (
+                  "", "mm", "mm:", "mm:reset", "mm:model:x", "mm:model:1234",
+                  # a model button ALWAYS carries its fingerprint
+                  "mm:model:3", "mm:model:3:",
+                  "mm:lang:" + "z" * 20, "mm:cmd:reset", "evil:top", None, 3,
+                  # an exotic Unicode digit is NOT a number (int() would raise)
+                  "mm:model:\u00b2", "mm:model:\u0663",
+                  # a malformed fingerprint is refused, never "kept anyway"
+                  "mm:model:2:zzzz", "mm:model:2:1a2b3c")))
+
+        # ---------------- service side ----------------
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            repo = tdp / "repo"
+            (repo / "web").mkdir(parents=True)
+            settings_doc = {"mycore": {"model": "m1", "models": ["m1", "m2"]},
+                            "botmenu": {"enabled": True}}
+            (repo / "web" / "settings.json").write_text(
+                json.dumps(settings_doc), encoding="utf-8")
+            fake = FakeTgTransport([])
+            svc = ChatService(tdp / "st", frozenset({111}), transport=fake,
+                              chat=lambda **kw: fake_response(text="pong"),
+                              repo=repo, now=lambda: 1000.0)
+
+            def btn_data(markup):
+                return [b["callback_data"] for row in
+                        (markup or {}).get("inline_keyboard", []) for b in row]
+
+            # /start carries the top menu
+            svc.handle_update(mk_update(1, 111, 999, "/start"))
+            top_md = fake.markups[-1]
+            check("menu: /start replies with the inline top menu",
+                  bool(top_md) and [b["text"] for row in
+                                    top_md["inline_keyboard"] for b in row],
+                  str(top_md)[:200])
+            check("menu: the top menu offers model/language/status/help/version",
+                  btn_data(top_md) == ["mm:model", "mm:lang", "mm:cmd:status",
+                                       "mm:cmd:help", "mm:cmd:version"],
+                  str(btn_data(top_md)))
+            check("menu: no setting value or model id leaks into callback_data",
+                  all("m1" not in b and "m2" not in b for b in btn_data(top_md)))
+            check("menu: /start names the console and the language switch",
+                  "aidog web" in fake.sends[-1][1]
+                  and "/lang" in fake.sends[-1][1], fake.sends[-1][1][-200:])
+
+            # page navigation repaints the SAME message
+            svc.handle_update(mk_callback(2, 111, 999, "mm:model"))
+            check("menu: a page button edits the tapped message in place",
+                  fake.edits and fake.edits[-1][1] == "77", str(fake.edits[-1:]))
+            model_md = fake.edit_markups[-1]
+            check("menu: the model page lists the whitelist by INDEX + fingerprint",
+                  [b.split(":")[:2] for b in btn_data(model_md)]
+                  == [["mm", "model"], ["mm", "model"], ["mm", "top"]]
+                  and btn_data(model_md)[0].count(":") == 3
+                  and btn_data(model_md)[2] == "mm:top",
+                  str(btn_data(model_md)))
+            check("menu: the active model is marked, the other is not",
+                  model_md["inline_keyboard"][0][0]["text"].startswith("\u2713 ")
+                  and not model_md["inline_keyboard"][1][0]["text"].startswith("\u2713"))
+            check("menu: the page navigation is acked",
+                  fake.answers and fake.answers[-1][0] == "cb-2")
+
+            # model pick -> per-chat override + toast + repaint
+            svc.handle_update(mk_callback(3, 111, 999, btn_data(model_md)[1]))
+            ov = (tdp / "st" / "sessions" / "999.model")
+            check("menu: tapping a model writes the per-chat override",
+                  ov.is_file() and ov.read_text().strip() == "m2",
+                  ov.read_text() if ov.is_file() else "missing")
+            check("menu: the model pick is confirmed with the REAL id",
+                  "m2" in (fake.answers[-1][1] if fake.answers else ""),
+                  str(fake.answers[-2:]))
+            check("menu: the repaint now marks the new model",
+                  fake.edit_markups[-1]["inline_keyboard"][1][0]["text"]
+                  .startswith("\u2713 "),
+                  str(fake.edit_markups[-1])[:200])
+            check("menu: the model switch is logged, not silent",
+                  "MODEL_SET" in svc.log.read_text()
+                  and "via=menu" in svc.log.read_text())
+
+            # a fingerprint mismatch (the whitelist moved under the button)
+            before_mm = len(fake.edits)
+            svc.handle_update(mk_callback(14, 111, 999, "mm:model:0:0000"))
+            check("menu: a stale fingerprint is refused, never guessed",
+                  ov.read_text().strip() == "m2"
+                  and len(fake.edits) == before_mm + 1
+                  and "reason=model_fingerprint_mismatch"
+                  in svc.log.read_text(), str(fake.answers[-1:]))
+
+            # out-of-range index: refused against LIVE settings
+            before = len(fake.edits)
+            svc.handle_update(mk_callback(4, 111, 999, "mm:model:9:0000"))
+            check("menu: an out-of-range model index is refused honestly",
+                  fake.answers[-1][1] == svc._t("menu.stale")
+                  and ov.read_text().strip() == "m2"
+                  and len(fake.edits) == before + 1,
+                  str(fake.answers[-2:]))
+            check("menu: the refused page is repainted from live state",
+                  fake.edit_markups[-1]["inline_keyboard"][1][0]["text"]
+                  .startswith("\u2713 "))
+            check("menu: the refusal is logged by reason only",
+                  "reason=model_index_out_of_range" in svc.log.read_text())
+
+            # unknown data: no state change, honest answer
+            before = len(fake.edits)
+            svc.handle_update(mk_callback(5, 111, 999, "mm:hax"))
+            check("menu: unknown callback data changes nothing",
+                  len(fake.edits) == before and ov.read_text().strip() == "m2"
+                  and fake.answers[-1][1] == svc._t("menu.stale"),
+                  str(fake.answers[-2:]))
+            svc.handle_update(mk_callback(6, 111, 999, "mm:cmd:reset"))
+            check("menu: a destructive command is not reachable by a button",
+                  len(fake.edits) == before
+                  and "reason=unknown_data" in svc.log.read_text())
+
+            # language switch: lang.json only (the console projects it)
+            fake.menus.clear()
+            svc.handle_update(mk_callback(7, 111, 999, "mm:lang:zh"))
+            lang_file = tdp / "st" / "lang.json"
+            mirrored = json.loads((repo / "web" / "settings.json")
+                                  .read_text(encoding="utf-8"))
+            check("menu: the language button writes the bot's lang.json",
+                  lang_file.is_file()
+                  and json.loads(lang_file.read_text()) == {"lang": "zh"})
+            check("menu: the bot writes ONLY its own lang.json (no settings write)",
+                  mirrored.get("language") is None
+                  and mirrored.get("mycore", {}).get("model") == "m1",
+                  str(mirrored)[:200])
+            check("menu: the command menu is republished for every pack",
+                  len(fake.menus) == len(_i18n.languages())
+                  and all(m == "setMyCommands" for m, _c, _l in fake.menus),
+                  str(fake.menus)[:160])
+            check("menu: the repainted page speaks the new language",
+                  fake.edits[-1][2] == _i18n.fmt("zh", "menu.page.lang",
+                                                 lang="zh"),
+                  fake.edits[-1][2][:120])
+            check("menu: the language page marks the active pack",
+                  any(b["text"].startswith("\u2713 ")
+                      for row in fake.edit_markups[-1]["inline_keyboard"]
+                      for b in row if b["callback_data"].startswith("mm:lang:")))
+            svc.handle_update(mk_callback(8, 111, 999, "mm:lang:zz"))
+            check("menu: an unknown pack is refused honestly (no raise)",
+                  json.loads(lang_file.read_text()) == {"lang": "zh"}
+                  and fake.answers[-1][1] == svc._t("menu.stale"),
+                  str(fake.answers[-2:]))
+
+            # a read-only command button
+            before = len(fake.edits)
+            svc.handle_update(mk_callback(9, 111, 999, "mm:cmd:status"))
+            check("menu: a command button answers with the command's own text",
+                  len(fake.edits) == before + 1
+                  and "m2" in fake.edits[-1][2], fake.edits[-1][2][:160])
+            check("menu: the command reply keeps a menu to come back to",
+                  bool(fake.edit_markups[-1]
+                       and fake.edit_markups[-1]["inline_keyboard"]))
+
+            # no message to repaint -> ack only, nothing changes (a menu
+            # action always belongs to the message it was drawn on)
+            sends_before = len(fake.sends)
+            edits_n = len(fake.edits)
+            no_msg = mk_callback(10, 111, 999, "mm:model")
+            del no_msg["callback_query"]["message"]
+            svc.handle_update(no_msg)
+            check("menu: a press with no message is acked, changes nothing",
+                  len(fake.sends) == sends_before
+                  and len(fake.edits) == edits_n
+                  and "kind=callback_without_chat ignored"
+                  in svc.log.read_text())
+
+            # a benign "not modified" edit stays silent
+            fake.edit_not_modified = 1
+            log_before = svc.log.read_text().count("MENU_ERR")
+            svc.handle_update(mk_callback(11, 111, 999, "mm:top"))
+            check("menu: an identical repaint is not an error",
+                  svc.log.read_text().count("MENU_ERR") == log_before)
+
+            # gates: unauthorized sender (the presser) — and a press with no chat
+            edits_before = len(fake.edits)
+            svc.handle_update(mk_callback(12, 999, 999, "mm:model:0"))
+            check("menu: an unauthorized press changes nothing",
+                  len(fake.edits) == edits_before
+                  and ov.read_text().strip() == "m2", ov.read_text())
+            check("menu: the denied press is a throttled DENY, not a reply",
+                  "DENY" in svc.log.read_text()
+                  and "reason=not-in-allowlist" in svc.log.read_text())
+            check("menu: a denied press gets an EMPTY ack (no text, no oracle)",
+                  fake.answers[-1][1] == "", str(fake.answers[-2:]))
+
+            # a console language write is picked up WITHOUT a restart
+            (tdp / "st" / "lang.json").write_text(
+                json.dumps({"lang": "en"}), encoding="utf-8")
+            import os as _os
+            _st = (tdp / "st" / "lang.json").stat()
+            _os.utime(tdp / "st" / "lang.json",
+                      ns=(_st.st_atime_ns, _st.st_mtime_ns + 10 ** 9))
+            svc.handle_update(mk_update(15, 111, 999, "/status"))
+            check("menu: a console language write reaches the running bot",
+                  svc.lang == "en" and "LANG_RELOAD" in svc.log.read_text(),
+                  svc.lang)
+
+            # the poll loop routes a callback update like any other update
+            fake2 = FakeTgTransport([mk_callback(20, 111, 999, "mm:lang:en")])
+            svc2 = ChatService(tdp / "st2", frozenset({111}), transport=fake2,
+                               chat=lambda **kw: fake_response(text="pong"),
+                               repo=repo, now=lambda: 1000.0)
+            processed = svc2.run(once=True)
+            check("menu: the poll loop handles a callback_query update",
+                  processed == 1 and fake2.edits
+                  and fake2.edits[-1][2] == _i18n.fmt("en", "menu.page.lang",
+                                                      lang="en"),
+                  f"processed={processed} edits={fake2.edits[-1:]}")
+            check("menu: a callback update never reaches the model",
+                  fake2.sends == [] or all("/" not in t0 for _c, t0 in
+                                           fake2.sends))
+
+            # the two stores: the bot's lang.json is the only startup source
+            # (the console reaches it by WRITING it, see web/server.py).
+            (tdp / "st3").mkdir()
+            svc3 = ChatService(tdp / "st3", frozenset({111}),
+                               transport=FakeTgTransport([]),
+                               chat=lambda **kw: fake_response(text="pong"),
+                               repo=repo, now=lambda: 1000.0)
+            check("menu: a console-only language never overrides the bot at boot",
+                  svc3.lang == "en", svc3.lang)
+            (tdp / "st3" / "lang.json").write_text(
+                json.dumps({"lang": "en"}), encoding="utf-8")
+            svc4 = ChatService(tdp / "st3", frozenset({111}),
+                               transport=FakeTgTransport([]),
+                               chat=lambda **kw: fake_response(text="pong"),
+                               repo=repo, now=lambda: 1000.0)
+            check("menu: an explicit bot choice beats the console default",
+                  svc4.lang == "en", svc4.lang)
     finally:
         for k, v in saved.items():
             if v is None:
@@ -9973,9 +10420,10 @@ def test_service_media() -> None:
             orig_send, orig_photo = s._send, s.tg.send_photo
             orig_doc = s.tg.send_document
 
-            def rec_send(chat_id, text, thread_id=None):
+            def rec_send(chat_id, text, thread_id=None, reply_markup=None):
                 events.append(("text", text))
-                return orig_send(chat_id, text, thread_id=thread_id)
+                return orig_send(chat_id, text, thread_id=thread_id,
+                                 reply_markup=reply_markup)
 
             def rec_photo(chat_id, photo, caption="", thread_id=None):
                 events.append(("photo", caption))
@@ -28278,10 +28726,13 @@ def test_beginner_onboarding() -> None:
         _out = _svc._command(111, "/start")
         # THE mutation assertion: before N1 this exact call answered
         # cmd.unknown ("unknown command — send /help for the list").
+        # 0.5.122 appended the console pointer + the language line (and, in
+        # the reply itself, the inline menu) — the welcome text is still the
+        # opening of the answer, byte for byte.
         check("beginner: /start answers the welcome, never cmd.unknown",
               isinstance(_out, str)
-              and _out == (en.get("cmd.start.title", "") + "\n"
-                           + en.get("cmd.start.body", ""))
+              and _out.startswith(en.get("cmd.start.title", "") + "\n"
+                                  + en.get("cmd.start.body", ""))
               and "unknown command" not in _out, str(_out)[:160])
     finally:
         if _saved_poll is None:
@@ -28985,6 +29436,7 @@ def main() -> int:
         test_typewriter,
         test_watchdog,
         test_service,
+        test_bot_menu,
         test_evolution,
         test_evolution_lock,
         test_scheduler,

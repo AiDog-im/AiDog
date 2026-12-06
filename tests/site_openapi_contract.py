@@ -16,7 +16,7 @@ assert not any((site / f).exists() for f in ("_worker.js", "_routes.json"))
 routes = {"/" + str(p.relative_to(site / "functions").with_suffix(""))
           for p in (site / "functions").rglob("*") if p.is_file()
           and p.name != "_ledger_lib.js"}
-assert routes == set(spec["paths"]) == {"/api/stats", "/api/visits", "/api/ledger", "/api/health"}
+assert routes == set(spec["paths"]) == {"/api/stats", "/api/visits", "/api/ledger", "/api/health", "/api/gh"}
 subprocess.run(["node", "tests/site_readonly.mjs"], cwd=ROOT, check=True)
 fixtures = json.loads(subprocess.check_output(
     ["node", "tests/site_openapi_fixture.mjs"], cwd=ROOT, text=True))

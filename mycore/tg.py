@@ -4,6 +4,8 @@ Surface (stdlib urllib, injectable transport for offline tests):
 
     TgClient(...).get_me()              # read-only identity probe
     TgClient(...).send_message(chat, text)
+    TgClient(...).edit_message(chat, message_id, text)   # typewriter / menu pages
+    TgClient(...).answer_callback_query(id)             # inline-button ack
     TgClient(...).send_chat_action(chat)  # typing heartbeat (stateless)
     TgClient(...).set_my_commands([...])   # publish the command menu (once/start)
     TgClient(...).delete_my_commands()     # clear the menu (botmenu.enabled=false)
@@ -50,6 +52,15 @@ LIVE_BOT_ENV = "TELEGRAM_BOT_TOKEN"      # transition gateway's own bot (send-on
 POLL_BOT_ENV = "MYCORE_TG_TOKEN"         # dedicated second bot for polling
 MAX_FILE_BYTES = 5_000_000               # TG download/upload cap (car 4c voice)
 
+# 0.5.122 inline keyboards (the novice menu). Telegram's own limits, enforced
+# here so a bad keyboard dies at this seam as a TgError instead of an API 400:
+# callback_data 1..64 BYTES, button text 1..64 chars, and only the two button
+# kinds this product emits ("url" buttons are not part of the surface — no
+# code path may hand an arbitrary operator string to Telegram as a link).
+MAX_CALLBACK_DATA = 64
+MAX_BUTTON_TEXT = 64
+BUTTON_KEYS = frozenset({"text", "callback_data"})
+
 
 class TgError(RuntimeError):
     """Honest transport/protocol failure. Carries method + exception type only."""
@@ -94,6 +105,53 @@ def _urllib_bin_transport(url: str, timeout: float) -> bytes:
         raise TgError(f"HTTP {e.code} {e.reason}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise TgError(f"transport failure: {type(e).__name__}") from None
+
+
+def _check_lang_code(code: object) -> str:
+    """Telegram `language_code` (IETF-ish tag: en, zh, pt-BR …). Validated here
+    so a pack named oddly can never reach the API as a malformed tag."""
+    if not isinstance(code, str) or not re.match(
+            r"^[a-z]{2}([-_][A-Za-z0-9]{2,8})?$", code):
+        raise TgError("bad language code")
+    return code
+
+
+def validate_markup(markup: object) -> str:
+    """An inline keyboard -> its JSON string, validated at this seam.
+
+    Only `inline_keyboard` with `{text, callback_data}` buttons is accepted:
+    this product never sends URL buttons, so an operator/agent string can
+    never become a tappable link through the menu code. Raising here (not
+    letting Telegram reject it) keeps a malformed keyboard out of the log
+    entirely — the caller logs the failure as one type word.
+    """
+    if not isinstance(markup, dict) or set(markup) != {"inline_keyboard"}:
+        raise TgError("bad reply markup")
+    rows = markup.get("inline_keyboard")
+    # Telegram's own ceiling is ~100 buttons per keyboard; this product caps a
+    # page at 10 choice rows + 1 navigation row, so 12 is the honest bound and
+    # a builder bug (a wall of buttons) still dies here.
+    if not isinstance(rows, list) or not rows or len(rows) > 12:
+        raise TgError("bad reply markup rows")
+    clean: list[list[dict]] = []
+    for row in rows:
+        if not isinstance(row, list) or not row or len(row) > 8:
+            raise TgError("bad reply markup row")
+        out: list[dict] = []
+        for btn in row:
+            if not isinstance(btn, dict) or set(btn) - BUTTON_KEYS:
+                raise TgError("bad reply markup button")
+            text = btn.get("text")
+            data = btn.get("callback_data")
+            if not isinstance(text, str) or not text.strip() \
+                    or len(text) > MAX_BUTTON_TEXT:
+                raise TgError("bad button text")
+            if not isinstance(data, str) or not data \
+                    or len(data.encode("utf-8")) > MAX_CALLBACK_DATA:
+                raise TgError("bad callback data")
+            out.append({"text": text.strip(), "callback_data": data})
+        clean.append(out)
+    return json.dumps({"inline_keyboard": clean}, ensure_ascii=False)
 
 
 # MULTIPART transport: (url, body_bytes, content_type_with_boundary,
@@ -241,12 +299,15 @@ class TgClient:
         return self._call("getMe")
 
     def send_message(self, chat_id: str | int, text: str,
-                     thread_id: int | None = None) -> dict:
+                     thread_id: int | None = None,
+                     reply_markup: dict | None = None) -> dict:
         """Stateless send — safe alongside a live poller. Text capped at 4096
         (Telegram's limit) with an honest truncation marker.
         `thread_id` (forum topic) rides as `message_thread_id` when given —
         None omits the field entirely, so non-topic chats are byte-identical
-        to the pre-topic payload."""
+        to the pre-topic payload.
+        `reply_markup` (0.5.122) is the inline keyboard this product builds;
+        None omits the field (byte-identical to the pre-menu payload)."""
         if not chat_id:
             raise TgError("chat_id is required")
         if not isinstance(text, str) or not text.strip():
@@ -256,15 +317,20 @@ class TgClient:
         payload: dict = {"chat_id": chat_id, "text": text}
         if thread_id is not None:
             payload["message_thread_id"] = thread_id
+        if reply_markup is not None:
+            payload["reply_markup"] = validate_markup(reply_markup)
         return self._call("sendMessage", payload)
 
     def edit_message(self, chat_id: str | int, message_id: int,
-                     text: str) -> dict:
+                     text: str, reply_markup: dict | None = None) -> dict:
         """Stateless edit of a message THIS bot sent — the typewriter
         preview's update path (backlog, owner 2026-11-02). Same 4096 cap
         and honest truncation as send_message; no message_thread_id (the
         message id already names the message). Safe alongside a live
-        poller, same contract as every other stateless call here."""
+        poller, same contract as every other stateless call here.
+        `reply_markup` (0.5.122): an inline keyboard to attach to the edited
+        message; None leaves the existing markup alone (the typewriter path
+        must never wipe a menu it did not build)."""
         if not chat_id:
             raise TgError("chat_id is required")
         if not isinstance(message_id, int) or isinstance(message_id, bool):
@@ -275,7 +341,23 @@ class TgClient:
             text = text[:4090] + " …[truncated]"
         payload: dict = {"chat_id": chat_id, "message_id": message_id,
                          "text": text}
+        if reply_markup is not None:
+            payload["reply_markup"] = validate_markup(reply_markup)
         return self._call("editMessageText", payload)
+
+    def answer_callback_query(self, callback_query_id: str,
+                              text: str | None = None,
+                              show_alert: bool = False) -> dict:
+        """Ack an inline-button press (answerCallbackQuery). Without it the
+        client keeps the spinner running; the ack carries NO data of its own
+        beyond what the caller passes (a short confirmation at most)."""
+        if not isinstance(callback_query_id, str) or not callback_query_id:
+            raise TgError("callback_query_id is required")
+        payload: dict = {"callback_query_id": callback_query_id,
+                         "show_alert": "true" if show_alert else "false"}
+        if isinstance(text, str) and text.strip():
+            payload["text"] = text.strip()[:200]
+        return self._call("answerCallbackQuery", payload)
 
     def send_chat_action(self, chat_id: str | int, action: str = "typing") -> dict:
         """Stateless 'typing…' indicator (safe alongside a live poller).
@@ -291,7 +373,8 @@ class TgClient:
                                               "action": action.strip()})
 
     # ------------------------------------------- command menu (discover) ---
-    def set_my_commands(self, commands: list) -> dict:
+    def set_my_commands(self, commands: list,
+                        language_code: str | None = None) -> dict:
         """Publish the bot's command menu (setMyCommands) — the discoverability
         car's one-shot sync before the poll loop starts.
 
@@ -299,6 +382,11 @@ class TgClient:
         dicts; every entry is re-validated here so a bad shape dies at the
         client seam with a TgError, never as a Telegram API error. Stateless
         like every other call on this seam — safe alongside a live poller.
+
+        `language_code` (0.5.122): Telegram's per-language menu. Omitted for
+        the default pack (it becomes the fallback for every locale we have no
+        pack for); every other discovered pack publishes its own translation
+        under its own code, so adding a language pack needs no code change.
         """
         if not isinstance(commands, list) or not commands:
             raise TgError("commands must be a non-empty list")
@@ -314,13 +402,20 @@ class TgClient:
             if not isinstance(desc, str) or not desc.strip():
                 raise TgError("command description is required")
             clean.append({"command": name, "description": desc.strip()[:256]})
-        return self._call("setMyCommands",
-                          {"commands": json.dumps(clean, ensure_ascii=False)})
+        payload: dict = {"commands": json.dumps(clean, ensure_ascii=False)}
+        if language_code is not None:
+            payload["language_code"] = _check_lang_code(language_code)
+        return self._call("setMyCommands", payload)
 
-    def delete_my_commands(self) -> dict:
+    def delete_my_commands(self, language_code: str | None = None) -> dict:
         """Clear the published command menu (botmenu.enabled=false → the
-        Telegram side must never keep advertising a menu we turned off)."""
-        return self._call("deleteMyCommands")
+        Telegram side must never keep advertising a menu we turned off).
+        `language_code` clears ONE per-language menu; None clears the default
+        one (the caller clears every published scope)."""
+        if language_code is None:
+            return self._call("deleteMyCommands")
+        return self._call("deleteMyCommands",
+                          {"language_code": _check_lang_code(language_code)})
 
     # -------------------------------------------------- media (car 4c) ---
     def get_file(self, file_id: str) -> dict:

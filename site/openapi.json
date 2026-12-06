@@ -23,6 +23,23 @@
         }
       }
     },
+    "/api/gh": {
+      "get": {
+        "operationId": "getGithubPulse",
+        "summary": "Dated GitHub pulse snapshot for the home page",
+        "description": "Same shape as /data/gh.json. Serves a fresh edge-cached read of the public GitHub API when available (x-pulse-source: live), otherwise the validated deploy-time snapshot (x-pulse-source: snapshot — stale-but-honest, it carries its own fetched_at). Neither source means 503; a number is never fabricated.",
+        "responses": {
+          "200": {
+            "description": "Pulse snapshot, live or deploy-time fallback",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Pulse" } } }
+          },
+          "503": {
+            "description": "Neither the GitHub API nor the deploy-time snapshot is available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "example": { "error": "pulse unavailable" } } }
+          }
+        }
+      }
+    },
     "/api/stats": {
       "get": {
         "operationId": "getUsageStats",
@@ -106,6 +123,21 @@
       "TokenCount": { "type": "integer", "minimum": 0, "maximum": 1000000000000000 },
       "ScenarioCount": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
       "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } },
+      "Pulse": {
+        "type": "object",
+        "required": ["fetched_at", "repo", "url", "version", "notes_teaser", "stars", "forks", "watchers", "discussions"],
+        "properties": {
+          "fetched_at": { "type": "string", "format": "date-time", "description": "When this snapshot was fetched — a stale source always carries its own date." },
+          "repo": { "type": "string", "const": "AiDog-im/AiDog" },
+          "url": { "type": "string", "format": "uri" },
+          "version": { "type": ["string", "null"], "description": "Latest release tag without the leading v; null when GitHub has no release yet." },
+          "notes_teaser": { "type": ["string", "null"], "description": "First non-empty release-notes line, truncated with an ellipsis past 180 characters." },
+          "stars": { "$ref": "#/components/schemas/Count" },
+          "forks": { "$ref": "#/components/schemas/Count" },
+          "watchers": { "$ref": "#/components/schemas/Count" },
+          "discussions": { "type": ["integer", "null"], "minimum": 0, "description": "Open-discussion count; null on an honest miss (rate limit or a full page)." }
+        }
+      },
       "Tokens": {
         "type": "object", "required": ["in", "out"],
         "properties": { "in": { "$ref": "#/components/schemas/Count" }, "out": { "$ref": "#/components/schemas/Count" } }

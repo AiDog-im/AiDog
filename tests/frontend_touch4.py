@@ -2051,6 +2051,113 @@ def _hub_card_lines() -> list[str]:
     return lines if isinstance(lines, list) else []
 
 
+def test_model_chip_switch(browser) -> list[str]:
+    """0.5.122 (owner ask): a whitelist chip IS the kernel-model switch.
+
+    Tapping a chip's label makes that id the kernel model through the ONE
+    existing write path (an input event on #mycModel -> dirty tracking -> the
+    sticky bar -> saveSettings). When nothing else is unsaved the save is
+    immediate; when another edit is pending the click only selects and the
+    bar asks for SAVE, so no unrelated edit is ever written behind the
+    operator's back. The × still removes from the whitelist only, and the
+    whole thing is keyboard-reachable.
+    """
+    errors: list[str] = []
+    api = Api()
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    try:
+        page.wait_for_selector("#mycModelChips .chip", state="visible",
+                               timeout=6000)
+    except Exception:  # noqa: BLE001 — absence is the finding
+        check("MC1 the whitelist chips render", False, "no chip visible")
+        page.close()
+        return errors
+
+    # --- MC1: one chip per whitelist id, keyboard-reachable ---------------
+    chips = page.evaluate("""() => Array.from(
+        document.querySelectorAll('#mycModelChips .chip')).map(c => ({
+          id: c.dataset.modelId,
+          role: (c.querySelector('.model-chip-use') || {}).getAttribute
+                ? c.querySelector('.model-chip-use').getAttribute('role')
+                : null,
+          tab: c.querySelector('.model-chip-use')
+                ? c.querySelector('.model-chip-use').tabIndex : null,
+          pressed: c.querySelector('.model-chip-use')
+                ? c.querySelector('.model-chip-use').getAttribute('aria-pressed')
+                : null,
+          mark: c.querySelector('.model-chip-use')
+                ? c.querySelector('.model-chip-use').textContent : '' }))""")
+    check("MC1 one chip per whitelist id, each a keyboard-reachable button",
+          [c["id"] for c in chips] == ["local-alpha", "local-beta"]
+          and all(c["role"] == "button" and (c["tab"] or 0) >= 0
+                  for c in chips)
+          and all(c["mark"] == c["id"] for c in chips), str(chips))
+
+    # --- MC2/MC3: a click selects AND saves immediately (nothing else dirty)
+    api.settings_posts.clear()
+    page.click('#mycModelChips .chip[data-model-id="local-beta"] '
+               '.model-chip-use')
+    page.wait_for_timeout(400)
+    after = page.evaluate("""() => ({
+      model: document.getElementById('mycModel').value,
+      marks: Array.from(document.querySelectorAll('#mycModelChips .chip'))
+        .map(c => { const u = c.querySelector('.model-chip-use');
+          return [c.dataset.modelId, u.getAttribute('aria-pressed'),
+                  u.textContent]; }) })""")
+    check("MC2 tapping a chip makes it the kernel model",
+          after["model"] == "local-beta", str(after["model"]))
+    check("MC3 with nothing else unsaved the switch is saved at once",
+          len(api.settings_posts) == 1
+          and (api.settings_posts[0].get("mycore") or {}).get("model")
+          == "local-beta", str(api.settings_posts)[:200])
+    check("MC4 the active chip is marked, the others are not",
+          after["marks"] == [["local-alpha", "false", "local-alpha"],
+                             ["local-beta", "true", "\u2713 local-beta"]],
+          str(after["marks"]))
+
+    # --- MC5: keyboard Enter switches too --------------------------------
+    page.evaluate("""() => document
+      .querySelector('#mycModelChips .chip[data-model-id="local-alpha"] '
+                     + '.model-chip-use').focus()""")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    kb = page.evaluate(
+        "() => document.getElementById('mycModel').value")
+    check("MC5 Enter on a focused chip switches the kernel model",
+          kb == "local-alpha", str(kb))
+
+    # --- MC6: a pending edit elsewhere is never written by the click -----
+    api.settings_posts.clear()
+    page.fill("#mycBudget", "7000")          # a real saveSettings field
+    page.wait_for_timeout(200)
+    page.click('#mycModelChips .chip[data-model-id="local-beta"] '
+               '.model-chip-use')
+    page.wait_for_timeout(400)
+    sel = page.evaluate("""() => ({
+      model: document.getElementById('mycModel').value,
+      bar: !document.getElementById('saveBar').hidden,
+      state: (document.getElementById('saveBarState') || {}).textContent })""")
+    check("MC6 with another edit pending the click only SELECTS (no write)",
+          api.settings_posts == [] and sel["model"] == "local-beta", str(sel))
+    check("MC7 the sticky bar asks for SAVE instead of a silent write",
+          sel["bar"] is True and bool(sel["state"]), str(sel))
+
+    # --- MC8: the × still only edits the whitelist ----------------------
+    page.click('#mycModelChips .chip[data-model-id="local-alpha"] '
+               '.model-chip-x')
+    page.wait_for_timeout(200)
+    x = page.evaluate("""() => ({
+      ids: document.getElementById('mycModels').value,
+      model: document.getElementById('mycModel').value })""")
+    check("MC8 the × removes from the whitelist and leaves the model alone",
+          "local-alpha" not in x["ids"] and x["model"] == "local-beta",
+          str(x))
+    check("MC9 zero page errors across the chip run", not errors, str(errors[:3]))
+    page.close()
+    return errors
+
+
 def test_hub_next_steps() -> list[str]:
     """UX car part 1 - the HUB's finish surface carries the shell card.
 
@@ -2375,6 +2482,7 @@ def main() -> int:
             errors += test_overview_runtime_config(browser)
             errors += test_ledger_contrast(browser)
             errors += test_cred_placeholder(browser)
+            errors += test_model_chip_switch(browser)
             errors += test_hub_next_steps()
         finally:
             browser.close()

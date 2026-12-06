@@ -69,8 +69,12 @@ PROFILE_KEYS = ("AIDOG_PROFILE", "AIDOG_PROFILES_DIR", "AIDOG_MC_STATE")
 # Live-service churn files under data/mycore_service (the default profile's
 # service may run concurrently on this machine) — excluded from the strict
 # mtime/hash compare, still scanned for marker bytes.
+# lang.json (0.5.122): the reply language is runtime state the console and the
+# bot both write DURING a run (the console mirrors a changed pick into it), so
+# it belongs with the log/pid/cron files — not with the durable profile layer
+# this leg compares byte for byte.
 VOLATILE_STATE = {"service.log", "boot.log", "mycore_service.pid",
-                  "cron_jobs.json"}
+                  "cron_jobs.json", "lang.json"}
 
 # Unique per-profile tokens: written into profile settings + every artifact
 # the child produces, scanned for in the default layer (cross-contamination).
