@@ -76,6 +76,19 @@ if [ -z "$WEB_PORT" ] && [ -f "$REPO/web/port.local" ]; then
   WEB_PORT="$(tr -cd '0-9' < "$REPO/web/port.local")"
 fi
 WEB_PORT="${WEB_PORT:-19167}"
+# 2026-12-07 (the 01:57 console outage): the port THIS shell resolves is not
+# always the port the aidog_web session's console binds. The session shell is
+# started by the tmux server, so it never sees the AIDOG_WEB_PORT of whoever
+# happens to call this script — an isolated test/profile console that spawns
+# `boot_services.sh` (its own restart path) used to make repair_web recycle a
+# perfectly healthy production session because nothing listened on ITS port.
+# SESSION_PORT is the honest second opinion: the chain the session itself
+# follows once the env override is gone (the settings card's pin, else 19167).
+SESSION_PORT=""
+if [ -f "$REPO/web/port.local" ]; then
+  SESSION_PORT="$(tr -cd '0-9' < "$REPO/web/port.local")"
+fi
+SESSION_PORT="${SESSION_PORT:-19167}"
 
 # Egress: an EXPLICIT proxy only (mass-market fix, car J 2026-12-06). The old
 # default (`http://127.0.0.1:12334`) was THIS host's local proxy port baked
@@ -166,10 +179,21 @@ session_exists() { tmux has-session -t "$1" 2>/dev/null; }
 web_up() {
   # Probe OUR endpoint, not just port 80-style liveness: a foreign server
   # squatting on the port must never count as "console up".
-  python3 - "$WEB_PORT" <<'PY' >/dev/null 2>&1
+  web_up_port "$WEB_PORT"
+}
+
+web_up_port() {  # $1 = port to probe (the same health contract, any port)
+  python3 - "$1" <<'PY' >/dev/null 2>&1
 import sys, urllib.request
 urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/api/health", timeout=3).read(64)
 PY
+}
+
+session_console_up() {
+  # A console answering on the port the SESSION binds is the session's own
+  # console (this shell's env override does not reach it). True only when the
+  # two ports differ — the same-port case is plain web_up().
+  [ "$WEB_PORT" != "$SESSION_PORT" ] && web_up_port "$SESSION_PORT"
 }
 
 ensure_tmux() {
@@ -261,6 +285,13 @@ repair_web() {
   # reported, never killed; only our own session / our own server.py are
   # recycled. Every branch says what it did.
   local holder grace="${AIDOG_REPAIR_GRACE:-15}"
+  # Never recycle a session that is serving on ITS OWN port: when this shell
+  # resolved a port nobody is listening on, the session's console is not the
+  # thing that is broken (see SESSION_PORT above).
+  if session_console_up; then
+    log "aidog_web: the session console is UP on $SESSION_PORT; nothing listens on $WEB_PORT (this shell's override) - NOT recycling the shared session"
+    return 0
+  fi
   log "aidog_web: console self-check failed - repairing"
   holder=$(web_port_pid)
   if [ -n "$holder" ] && ! is_our_console_pid "$holder"; then
@@ -420,7 +451,15 @@ status() {
   if [ "$PHASE" = transition ]; then
     if [ -n "$GW_PATTERN" ] && [ -n "$(our_pgrep "$GW_PATTERN")" ]; then echo "✅ gateway process: up"; else echo "❌ gateway process: DOWN"; rc=1; fi
   fi
-  if web_up; then echo "✅ web console :$WEB_PORT: up"; else echo "❌ web console :$WEB_PORT: DOWN"; rc=1; fi
+  if web_up; then
+    echo "✅ web console :$WEB_PORT: up"
+  elif session_console_up; then
+    # Honest, not a failure: the console is up on the port the SESSION binds;
+    # this shell was asked about a different one.
+    echo "✅ web console :$SESSION_PORT: up (this shell resolved :$WEB_PORT)"
+  else
+    echo "❌ web console :$WEB_PORT: DOWN"; rc=1
+  fi
   return $rc
 }
 

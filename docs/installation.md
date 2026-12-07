@@ -238,6 +238,34 @@ and exits `2` — that is an honest "no brain configured yet", not a crash.
 | Apply an update | `python3 deploy/aidog_update.py apply` (refuses with uncommitted changes, by design) |
 | Talk to your bot | Telegram: send `/start` to your bot, then chat |
 
+### Two consoles, two ports — and why `start` refuses to recycle the wrong one
+
+The console port is a machine-local setting with one default: `AIDOG_WEB_PORT`
+in this shell's environment > `web/port.local` (the Settings card's pin) >
+`19167`. A console that a **script or test kit** starts for itself
+(`AIDOG_WEB_PORT=<random> python3 web/server.py`) is a different console from
+the one in the `aidog_web` tmux session: the session's shell never inherits
+that variable, so the session's console keeps serving on its own port.
+
+Since v0.5.126 `deploy/boot_services.sh` tells them apart. When the port this
+shell resolved has nobody listening **and** a console answers on the session's
+own port (`web/port.local`, else `19167`), `start` / `aidog start` says so and
+leaves the session alone:
+
+```
+[..] aidog_web: the session console is UP on 19167; nothing listens on 45999
+    (this shell's override) - NOT recycling the shared session
+✅ web console :19167: up (this shell resolved :45999)
+```
+
+Before that guard, any process that ran `boot_services.sh` with its own port
+(an isolated E2E kit's own restart path, a profile console, a curious shell)
+recycled the healthy production session — that is what produced the
+2026-12-07 01:57 console bounces and the watchdog's `console is DOWN` alert.
+If you deliberately run the whole stack on a non-default port, pin it in
+`web/port.local` (Settings → Console → port) — the pin is exactly what makes
+the two consoles distinguishable.
+
 ## Troubleshooting
 
 | Symptom | Fix |

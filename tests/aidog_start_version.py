@@ -137,6 +137,11 @@ def build_fixture(root: Path, port: int) -> None:
     shutil.copy2(REPO / "deploy" / "boot_services.sh", root / "deploy" / "boot_services.sh")
     (root / "deploy" / "run_service.sh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     (root / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+    # The session's own port pin (what the settings card writes). It keeps this
+    # fixture off 19167 — otherwise the guard added for the 2026-12-07 outage
+    # would find the REAL console on this machine's default port and call the
+    # session healthy. machine-local state must never leak into a gate.
+    (root / "web" / "port.local").write_text(f"{port}\n", encoding="utf-8")
     (root / "web" / "server.py").write_text(
         CONSOLE.replace("sys.argv[1]", str(port)), encoding="utf-8")
     tmux = root / "bin" / "tmux"
@@ -147,18 +152,27 @@ def build_fixture(root: Path, port: int) -> None:
     pgrep.chmod(0o755)
 
 
-def run_start(root: Path, state: Path, port: int) -> tuple[int, str]:
+def run_start(root: Path, state: Path, port: int,
+              env_port: int | None = None) -> tuple[int, str]:
+    """Run boot_services `start`. `port` is the console's own port (baked into
+    the fixture server, the way a real tmux session keeps the tmux-server env);
+    `env_port` is what THIS shell resolves — different is the 2026-12-07 shape."""
+    return run_boot(root, state, "start", port, env_port)
+
+
+def run_boot(root: Path, state: Path, verb: str, port: int,
+             env_port: int | None = None) -> tuple[int, str]:
     env = dict(os.environ)
     env.update({
         "PATH": f"{root / 'bin'}:{env.get('PATH', '')}",
         "FAKE_TMUX_STATE": str(state),
-        "AIDOG_WEB_PORT": str(port),
+        "AIDOG_WEB_PORT": str(env_port if env_port is not None else port),
         "AIDOG_BOOT_SETTLE_SEC": "1",
         "AIDOG_REPAIR_GRACE": "3",
     })
     for key in ("AIDOG_MC_STATE", "AIDOG_PROFILE", "AIDOG_PROFILES_DIR"):
         env.pop(key, None)
-    proc = subprocess.run(["bash", str(root / "deploy" / "boot_services.sh"), "start"],
+    proc = subprocess.run(["bash", str(root / "deploy" / "boot_services.sh"), verb],
                           capture_output=True, text=True, env=env, timeout=90)
     return proc.returncode, proc.stdout + proc.stderr
 
@@ -279,6 +293,31 @@ def main() -> int:
             rc, out = run_start(root, state, port)
             check("v11 start recovers once the port is free",
                   rc == 0 and "all green" in out, out[-300:])
+
+            # ---- 6. a FOREIGN port in this shell must not touch the session --
+            # The 2026-12-07 outage: an isolated test/profile console (same
+            # repo tree, its own AIDOG_WEB_PORT) calls boot_services from its
+            # own restart path; boot_services probed ITS port, saw nobody
+            # listening, and recycled the healthy `aidog_web` session. Three
+            # minutes of console bounces and a real watchdog alert.
+            pidf = state / "aidog_web.pid"
+            pid_before = pidf.read_text(encoding="utf-8").strip() if pidf.exists() else ""
+            foreign = free_port()
+            rc, out = run_boot(root, state, "start", port, env_port=foreign)
+            pid_after = pidf.read_text(encoding="utf-8").strip() if pidf.exists() else ""
+            check("v12 a foreign port in this shell never recycles the session",
+                  "NOT recycling the shared session" in out
+                  and f"UP on {port}" in out and str(foreign) in out, out[-400:])
+            check("v13 the session console process is untouched",
+                  bool(pid_before) and pid_before == pid_after
+                  and health(port).get("version") == "2.0.0",
+                  f"{pid_before} -> {pid_after}")
+            check("v14 start still reports all green (an honest no-op)",
+                  rc == 0 and "all green" in out, out[-300:])
+            rc, out = run_boot(root, state, "status", port, env_port=foreign)
+            check("v15 status names the session port instead of a false DOWN",
+                  rc == 0 and f"web console :{port}: up (this shell resolved "
+                  f":{foreign})" in out, out[-400:])
 
         finally:
             cleanup_fixture(state, root)
