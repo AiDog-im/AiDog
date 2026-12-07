@@ -227,9 +227,10 @@
       .catch(function (e) { shelfFallback(); paintShelfCta(); });
   }
 
-  /* --------------------------------------------------- fact ticker --- */
-  var track = document.getElementById("factTrack");
-  if (track) track.innerHTML += track.innerHTML; // seamless -50% loop
+  /* ---------------------------------------------- verified facts strip --- */
+  // Round 2: the strip is a static spec band, not a marquee, so the track is
+  // no longer duplicated to fake a seamless loop. The facts are already in
+  // the markup; keeping the DOM honest matters more than a moving band.
 
   /* ------------------------------------- engraved graphics (Draft E) --- */
   // hero halo: three concentric rosettes that draw themselves in

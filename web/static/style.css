@@ -453,8 +453,10 @@ body {
   box-shadow: 0 0 8px rgba(194, 116, 10, .5); }
 .ticker.urgent .ticker-dot { background: var(--red);
   box-shadow: 0 0 8px rgba(230, 57, 84, .5); }
-.reason-list { margin-top: 8px; font-family: var(--mono); font-size: var(--fs-sub);
-  color: var(--amber); overflow-wrap: anywhere; }
+/* a legal disclosure is body copy, not an alarm: neutral ink, coral bullets */
+.reason-list { margin-top: 8px; font-family: var(--font); font-size: var(--fs-sub);
+  line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+.reason-list li::marker { color: var(--coral); }
 
 /* --------------------------------------------------------------- chat ----- */
 .chat-log { margin-top: 12px; max-height: min(56vh, 540px); overflow-y: auto;
@@ -2139,7 +2141,8 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 .skl-reqs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .skl-req { padding: 2px 8px; border: 1px solid var(--line);
   font-family: var(--mono); color: var(--navy); background: var(--panel); }
-.skl-req.miss { color: var(--red); border-color: rgba(208, 42, 68, .4); }
+.skl-req.miss { color: var(--amber); border-color: rgba(160, 90, 4, .32);
+  background: rgba(160, 90, 4, .06); }   /* missing tool = note, not alarm */
 .skl-act { display: flex; align-items: center; gap: 9px; margin-top: 10px;
   flex-wrap: wrap; }
 .skl-badge { font-size: var(--fs-sub); font-family: var(--mono);
@@ -3303,6 +3306,34 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
    stretched to 880px read as a banner, not a button */
 .btn { flex: none; }
 .btn-row .btn, .view-actions .btn { flex: none; }
+
+/* "+ ADD CATEGORY" is the ghost sibling of a tab, not a primary action */
+.ext-add { margin: -4px 0 var(--sp-3); }
+.ext-add .btn { text-transform: none; letter-spacing: 0; font-weight: 600;
+  font-size: var(--fs-sub); min-height: 32px; border-style: dashed;
+  border-radius: var(--r-md); color: var(--brand-ink); }
+.ext-add .btn:hover { border-style: solid; background: var(--brand-soft); }
+
+/* the catalog reads as cards, not as a 5-column chip wall: 4 columns at
+   1440, 3 at 1024, one at phone width */
+#sklCatalog { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--sp-3); }
+
+/* a bounded list ends with a counting trigger, never a silent cut */
+.btn.more { display: block; margin: var(--sp-3) auto 0; font-weight: 600;
+  letter-spacing: .02em; text-transform: none; color: var(--brand-ink);
+  border-style: dashed; border-color: var(--line); }
+.btn.more:hover { border-style: solid; border-color: var(--brand);
+  background: var(--brand-soft); }
+
+/* the folded "N not connected" list next to the connected channel chips */
+.nbs-off { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.nbs-off[hidden] { display: none; }
+.nbs-more { cursor: pointer; font: inherit; font-size: var(--fs-meta);
+  font-weight: 600; letter-spacing: .06em; padding: 3px 10px;
+  border: 1px dashed var(--line); background: transparent;
+  color: var(--brand-ink); border-radius: var(--r-pill); }
+.nbs-more:hover { background: var(--brand-soft); }
 
 /* ------------------------------------------------------ responsive ---- */
 @media (max-width: 760px) {

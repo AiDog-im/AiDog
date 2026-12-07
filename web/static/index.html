@@ -544,7 +544,7 @@
             <span class="save-state" id="doctorMsg" role="status"></span>
           </div>
           <pre class="vs-live" id="doctorOut" hidden
-               style="max-height:280px;overflow:auto;font-family:Consolas,monospace;font-size:12px;"></pre>
+               style="max-height:280px;overflow:auto;font-family:Consolas,monospace;font-size:var(--fs-meta);"></pre>
           <div class="ctl-row token-row" style="margin-top:16px">
             <label data-i18n="cron.title">Cron jobs</label>
             <span class="save-state" id="cronMsg" role="status"></span>
@@ -2662,7 +2662,7 @@
             <div id="chanTgRow" data-chan-route="telegram" hidden
                  style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);cursor:pointer;">
               <div class="ctl-row token-row">
-                <span style="font-family:var(--mono);font-size:12.5px;letter-spacing:.06em;color:var(--navy);">telegram</span>
+                <span style="font-family:var(--mono);font-size:var(--fs-sub);letter-spacing:.06em;color:var(--navy);">telegram</span>
                 <span class="chat-badge" id="chanTgChip">—</span>
               </div>
               <div class="stat-note" id="chanTgNote" data-i18n="chan.tgNote">the bot channel — token, allowlist and restart live in Bot &amp; Service</div>
@@ -2910,7 +2910,7 @@
 <!-- transient update-check toast (activation car): fixed, auto-hiding,
      carries the three honest check outcomes verbatim -->
 <div id="updToast" role="status" hidden
-     style="position:fixed;top:calc(var(--topbar-h,56px) + 12px);left:50%;transform:translateX(-50%);z-index:70;max-width:min(560px,92vw);background:#fff;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:10px;box-shadow:0 8px 24px rgba(0,22,51,.18);padding:10px 14px;font-size:12.5px;color:var(--navy);overflow-wrap:anywhere;"></div>
+     style="position:fixed;top:calc(var(--topbar-h,56px) + 12px);left:50%;transform:translateX(-50%);z-index:70;max-width:min(560px,92vw);background:#fff;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:10px;box-shadow:0 8px 24px rgba(0,22,51,.18);padding:10px 14px;font-size:var(--fs-sub);color:var(--navy);overflow-wrap:anywhere;"></div>
 
 <!-- The owner-facing FORGET confirmation (the tombstone ledger, D1/D10).
      ONE dialog serves every forget surface: the memory entries, the

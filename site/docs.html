@@ -9,44 +9,51 @@
 <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
 <meta name="theme-color" content="#2892ff">
 <meta name="robots" content="index,follow">
-<link rel="stylesheet" href="assets/style.css?v=20261117-1">
+<link rel="stylesheet" href="assets/style.css?v=20261207-1">
 <style>
-/* docs page — local styles only (this page ships no assets/main.js) */
-.docs-table { width: 100%; border-collapse: collapse; margin-top: 24px; }
+/* docs page — page-local styles only (this page ships no assets/main.js).
+   Round 2: every size and gap here is a token from assets/style.css, so the
+   docs page reads as the same product as the index: page title = section
+   heading, card copy = --fs-body, captions = --fs-meta. */
+.docs-table { width: 100%; border-collapse: collapse; margin-top: var(--sp-6); }
 .docs-table th, .docs-table td {
-  text-align: left; vertical-align: top; padding: 10px 12px;
-  border-bottom: 1px solid var(--line); font-size: 14px;
+  text-align: left; vertical-align: top; padding: var(--sp-3);
+  border-bottom: 1px solid var(--line); font-size: var(--fs-body);
 }
 .docs-table th {
-  font-family: var(--mono); font-size: 11.5px; letter-spacing: .1em;
+  font-family: var(--mono); font-size: var(--fs-meta); letter-spacing: .1em;
   text-transform: uppercase; color: var(--muted); font-weight: 600;
   border-bottom: 1px solid var(--ink);
 }
 .docs-table td { color: var(--muted); }
+/* long command rows must be able to break: an unbreakable <code> row put the
+   page 58px wide at 320 and scrolled the phone sideways */
+.docs-table td, .docs-table td code { overflow-wrap: anywhere; }
 .docs-table td:first-child { white-space: nowrap; color: var(--ink); }
 .docs-table tr:hover td { background: rgba(40, 146, 255, .05); }
-.docs-cli { margin-top: 20px; padding-left: 20px; }
-.docs-cli li { margin: 9px 0; font-size: 14.5px; color: var(--muted); }
+.docs-cli { margin-top: var(--sp-6); padding-left: var(--sp-6); }
+.docs-cli li { margin: var(--sp-2) 0; font-size: var(--fs-body); color: var(--muted); }
 .docs-cli code { color: var(--ink); }
-.docs-group { margin-top: 30px; }
+.docs-group { margin-top: var(--sp-8); }
 .docs-group h3 {
-  font-size: 15px; letter-spacing: .06em; text-transform: uppercase;
-  color: var(--blue-deep); margin-bottom: 6px;
+  font-size: var(--fs-sub); letter-spacing: .06em; text-transform: uppercase;
+  color: var(--blue-deep); margin-bottom: var(--sp-2);
 }
 .docs-grid {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 24px; margin-top: 10px; padding: 0; list-style: none;
+  gap: var(--sp-2) var(--sp-6); margin-top: var(--sp-3); padding: 0;
+  list-style: none;
 }
 .docs-grid li { margin: 0; }
 .docs-grid a {
-  display: block; padding: 9px 12px; border: 1px solid var(--line);
-  background: var(--panel); font-size: 14px; color: var(--ink);
+  display: block; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line);
+  background: var(--panel); font-size: var(--fs-body); color: var(--ink);
   transition: border-color .2s, transform .2s;
 }
 .docs-grid a:hover { border-color: rgba(40, 146, 255, .45); transform: translateY(-2px); }
-.docs-grid code { color: var(--blue-deep); font-size: 12.5px; margin-right: 6px; }
-.docs-links { margin-top: 20px; padding-left: 20px; }
-.docs-links li { margin: 10px 0; font-size: 14.5px; }
+.docs-grid code { color: var(--blue-deep); font-size: var(--fs-sub); margin-right: var(--sp-2); }
+.docs-links { margin-top: var(--sp-6); padding-left: var(--sp-6); }
+.docs-links li { margin: var(--sp-2) 0; font-size: var(--fs-body); }
 .docs-links a { color: var(--blue-deep); text-decoration: underline; }
 .docs-links a:hover { color: var(--ink); }
 @media (max-width: 640px) {
@@ -126,7 +133,7 @@
     </tbody>
   </table>
 
-  <h2 data-i18n="docs.cliHead" style="margin-top:34px">Local CLI</h2>
+  <h2 data-i18n="docs.cliHead">Local CLI</h2>
   <ul class="docs-cli">
     <li><code>bash deploy/install.sh</code> — <span data-i18n="docs.cli.install">one command: provision + boot + verify</span></li>
     <li><code>aidog setup</code> — <span data-i18n="docs.cli.setup">guided wizard: fills the slots it lists, never echoes a value</span></li>

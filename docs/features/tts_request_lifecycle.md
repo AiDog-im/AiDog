@@ -102,7 +102,7 @@ chat and other integration operations.
   matrix (bad content type → 415, cross-origin → 403, bad engine → 400,
   bad lang → 400) is unchanged.
 - **Standing gates**: `python3 -m mycore.tests.run` → **3691/3691** ·
-  `python3 tests/web_console_p3.py` → **762/762** · locale packs **2052** keys
+  `python3 tests/web_console_p3.py` → **762/762** · locale packs **2055** keys
   per pack.
 
 ## Honest limits

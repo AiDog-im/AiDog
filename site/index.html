@@ -27,7 +27,7 @@
 <meta name="twitter:image" content="https://aidog.im/assets/icons/icon-512.png">
 <script>document.documentElement.classList.add("js");</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"I'm AiDog","alternateName":"aidog.im","url":"https://aidog.im/","description":"A personal embodied AI: a constitution for a personality, curated memory for a life, and a self-developed core that answers to you alone. Permanently free, local-first.","inLanguage":["en","zh-CN"],"dateModified":"2026-11-12","publisher":{"@type":"Organization","name":"I'm AiDog","url":"https://aidog.im/"}}</script>
-<link rel="stylesheet" href="assets/style.css?v=20261117-1">
+<link rel="stylesheet" href="assets/style.css?v=20261207-1">
 </head>
 <body>
 
@@ -68,14 +68,16 @@
     <p class="hero-slogan reveal" data-i18n="hero.slogan">Your loyal AI companion</p>
     <p class="hero-lead reveal" data-i18n="hero.lead">A personal AI that runs on your own machine: talk to it from a channel you choose — Telegram, Feishu, DingTalk — or the console, it remembers what matters, and it keeps the jobs you scheduled.</p>
     <p class="hero-sub reveal" data-i18n="hero.sub">Not a platform. Not an assistant farm. One companion grown for one person — a constitution for a personality, curated memory for a life, a self-developed core that answers to you alone.</p>
+    <!-- round 2: the CTA follows the promise, and the three fact badges sit
+         under it as the supporting row that hands off to the fact strip. -->
+    <div class="hero-cta reveal">
+      <a class="btn btn-primary" href="#start" data-i18n="hero.ctaStart">Get Started</a>
+      <a class="btn btn-ghost" href="https://github.com/AiDog-im/AiDog" target="_blank" rel="noopener" data-i18n="hero.ctaGithub">View on GitHub</a>
+    </div>
     <div class="hero-badges reveal">
       <span class="badge badge-free"><span class="pulse-dot" aria-hidden="true"></span><span data-i18n="hero.badgeFree">PERMANENTLY FREE — forever, no exceptions</span></span>
       <span class="badge badge-core" data-i18n="hero.badgeCore">Self-developed core · 60 modules · 3691/3691 tests</span>
       <span class="badge badge-local" data-i18n="hero.badgeLocal">Runs on your machine · loopback by default</span>
-    </div>
-    <div class="hero-cta reveal">
-      <a class="btn btn-primary" href="#start" data-i18n="hero.ctaStart">Get Started</a>
-      <a class="btn btn-ghost" href="https://github.com/AiDog-im/AiDog" target="_blank" rel="noopener" data-i18n="hero.ctaGithub">View on GitHub</a>
     </div>
     </div><!-- /hero-copy -->
 
@@ -109,7 +111,7 @@
       <span class="fact"><b>32</b> <span data-i18n="facts.tools">registered tools</span></span>
       <span class="fact"><a href="docs.html"><b>52</b> <span data-i18n="facts.docs">capability docs</span></a></span>
       <span class="fact"><b>≈39.7k</b> <span data-i18n="facts.loc">lines of core code</span></span>
-      <span class="fact"><b>2052</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
+      <span class="fact"><b>2055</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
     </div>
   </div>
 </section>

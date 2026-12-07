@@ -2050,5 +2050,8 @@
   "cmdk.alias.modelCard": "模型 密钥 供应商 端点 白名单 api key",
   "cmdk.alias.accessCard": "令牌 密码 解锁 登录 token",
   "cmdk.alias.backupCard": "备份 恢复 导出 导入 ckx",
-  "cmdk.alias.securityCard": "安全 加固 审计"
+  "cmdk.alias.securityCard": "安全 加固 审计",
+  "nbs.more": "另有 {n} 个未连接",
+  "prof.showMore": "再显示 {n} 条（还剩 {left} 条）",
+  "skl.showMore": "再显示 {n} 个（还剩 {left} 个）"
 }

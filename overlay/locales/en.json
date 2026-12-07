@@ -2050,5 +2050,8 @@
   "cmdk.alias.modelCard": "model api key apikey provider endpoint whitelist presets",
   "cmdk.alias.accessCard": "web token password unlock login",
   "cmdk.alias.backupCard": "backup restore export import ckx",
-  "cmdk.alias.securityCard": "security hardening audit"
+  "cmdk.alias.securityCard": "security hardening audit",
+  "nbs.more": "+{n} not connected",
+  "prof.showMore": "Show {n} more ({left} left)",
+  "skl.showMore": "Show {n} more ({left} left)"
 }

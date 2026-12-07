@@ -3837,6 +3837,8 @@ async function refreshSkills() {
    rendered verbatim (bridge-card posture; values are never echoed by the
    server, so nothing sensitive can land here). */
 let sklCat = "all";
+let sklShown = 12;           // catalog cards per page (0.5.128 density rule)
+const SKL_PAGE = 12;
 let skillsMounted = new Set();
 
 function sklMsg(text, err) {
@@ -3908,7 +3910,17 @@ function renderSkillCatalog() {
   const shown = rows.filter(r => sklCat === "all"
     || String(r.category || "") === sklCat);
   if (cnt) cnt.textContent = shown.length ? `×${shown.length}` : "";
-  grid.innerHTML = shown.map(r => {
+  // bounded first page: the trigger names exactly how many cards remain
+  const page = shown.slice(0, sklShown);
+  let sklMore = "";
+  if (shown.length > sklShown) {
+    const left = shown.length - sklShown;
+    sklMore = '<button class="btn more" type="button" id="sklMoreBtn">' +
+      escapeHtml(t("skl.showMore", "Show {n} more ({left} left)")
+        .replace("{n}", String(Math.min(SKL_PAGE, left)))
+        .replace("{left}", String(left))) + "</button>";
+  }
+  grid.innerHTML = page.map(r => {
     const slug = String(r.slug || "");
     const bundled = r.install_status === "bundled";
     const installed = skillsMounted.has(slug);
@@ -3933,7 +3945,14 @@ function renderSkillCatalog() {
       <div class="skl-reqs">${reqHtml}</div>
       <div class="skl-act">${action}</div>
     </div>`;
-  }).join("");
+  }).join("") + sklMore;
+  const moreBtn = document.getElementById("sklMoreBtn");
+  if (moreBtn) {
+    moreBtn.addEventListener("click", () => {
+      sklShown += SKL_PAGE;
+      renderSkillCatalog();
+    });
+  }
 }
 
 async function sklInstall(slug) {
@@ -3983,6 +4002,7 @@ function wireSkillsActions() {
     const chip = e.target.closest("[data-skl-cat]");
     if (chip) {
       sklCat = String(chip.getAttribute("data-skl-cat") || "all");
+      sklShown = SKL_PAGE;      // a new filter starts at its own first page
       renderSkillCatalog();
       return;
     }
@@ -4237,7 +4257,7 @@ function chatQueueBar() {
   bar.className = "chat-queue";
   bar.hidden = true;
   bar.style.cssText = "display:flex;flex-direction:column;gap:4px;" +
-    "margin:6px 0 0;padding:0;font-size:12.5px;";
+    "margin:6px 0 0;padding:0;font-size:var(--fs-sub);";
   form.parentNode.insertBefore(bar, form);
   return bar;
 }
@@ -4269,7 +4289,7 @@ function chatQueueRender() {
       b.type = "button";
       b.textContent = txt;
       b.style.cssText = "border:1px solid var(--line);background:#fff;" +
-        "border-radius:6px;padding:2px 8px;font-size:12.5px;cursor:pointer;" +
+        "border-radius:6px;padding:2px 8px;font-size:var(--fs-sub);cursor:pointer;" +
         "color:var(--text);";
       b.addEventListener("click", fn);
       return b;
@@ -4375,7 +4395,7 @@ function chatSteerNote(qid, text) {
   if (!row || row.querySelector('.chat-steer-note')) return;
   const el = document.createElement("div");
   el.className = "chat-steer-note";
-  el.style.cssText = "font-size:12px;color:var(--muted);padding:0 4px 2px;";
+  el.style.cssText = "font-size:var(--fs-meta);color:var(--muted);padding:0 4px 2px;";
   el.textContent = text;
   row.appendChild(el);
 }
@@ -4413,7 +4433,7 @@ function chatProgress(data) {
     document.getElementById("chatEmpty")?.remove();
     chatProgEl = document.createElement("div");
     chatProgEl.className = "chat-progress";
-    chatProgEl.style.cssText = "font-size:12.5px;color:var(--muted);" +
+    chatProgEl.style.cssText = "font-size:var(--fs-sub);color:var(--muted);" +
       "font-family:Consolas,monospace;padding:2px 4px;" +
       "transition:opacity .35s ease;";
     log.insertBefore(chatProgEl, log.lastElementChild);
@@ -5775,7 +5795,7 @@ function renderCreds(body) {
   buckets.filter(b => b[1].length).forEach(([g, items]) => {
     const head = document.createElement("div");
     head.style.cssText =
-      "font-size:12.5px;letter-spacing:.14em;color:var(--blue-ink);" +
+      "font-size:var(--fs-sub);letter-spacing:.14em;color:var(--blue-ink);" +
       "margin-top:14px;text-transform:uppercase;";
     if (CRED_GROUPS.includes(g)) {
       head.dataset.i18n = "cred.group." + g;
@@ -6594,7 +6614,7 @@ function renderChannels() {
     const nm = document.createElement("span");
     nm.textContent = route;           // server route id: data, never translated
     nm.style.cssText =
-      "font-family:var(--mono);font-size:12.5px;letter-spacing:.06em;color:var(--navy);";
+      "font-family:var(--mono);font-size:var(--fs-sub);letter-spacing:.06em;color:var(--navy);";
     const chip = document.createElement("span");
     chip.className = "chat-badge";
     chip.dataset.chanChip = route;
@@ -6890,7 +6910,7 @@ function renderHooks() {
     const nm = document.createElement("span");
     nm.textContent = ev;              // server event id: data, never translated
     nm.style.cssText =
-      "font-family:var(--mono);font-size:12.5px;letter-spacing:.06em;color:var(--navy);";
+      "font-family:var(--mono);font-size:var(--fs-sub);letter-spacing:.06em;color:var(--navy);";
     const chip = document.createElement("span");
     chip.className = "chat-badge";
     chip.dataset.hookCount = ev;
@@ -6972,7 +6992,7 @@ function renderToolsOff() {
   known.forEach(name => {
     const lab = document.createElement("label");
     lab.style.cssText =
-      "display:flex;gap:6px;align-items:center;font-family:var(--mono);font-size:12.5px;";
+      "display:flex;gap:6px;align-items:center;font-family:var(--mono);font-size:var(--fs-sub);";
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.className = "tool-off";
@@ -8469,7 +8489,7 @@ function renderCronList() {
       `<button class="btn" type="button" data-cron-action="${action}" ` +
       `data-job="${escapeHtml(jid)}"${value ? ` data-value="${value}"` : ""} ` +
       `title="${escapeHtml(hint)}" ` +
-      `style="padding:2px 7px;font-size:12.5px;">${escapeHtml(label)}</button>`;
+      `style="padding:2px 7px;font-size:var(--fs-sub);">${escapeHtml(label)}</button>`;
     const ctrls = jid ? [
       job.paused
         ? btn("resume", t("cron.btnResume", "▶ resume"),
@@ -8488,7 +8508,7 @@ function renderCronList() {
       ? `<button class="btn" id="cronDelBtn" type="button" data-job="${escapeHtml(jid)}" ` +
         `title="${escapeHtml(t("cron.delConfirm", "Delete cron job {id}?"))
           .replace("{id}", escapeHtml(jid))}" ` +
-        `style="padding:2px 9px;font-size:12.5px;" aria-label="delete">×</button>`
+        `style="padding:2px 9px;font-size:var(--fs-sub);" aria-label="delete">×</button>`
       : "";
     return `<div class="ctl-row" data-cron="${escapeHtml(jid)}">` +
       `<label style="flex:1;min-width:0;overflow-wrap:anywhere;">${escapeHtml(title)}</label>` +
@@ -8664,7 +8684,7 @@ function renderCheckpoints() {
       `data-ckpt-restore="${id}" ` +
       `title="${escapeHtml(t("ckpt.restoreTip",
         "Restore this checkpoint — the current file is snapshotted first, so the restore is itself undoable"))}" ` +
-      `style="padding:2px 9px;font-size:12.5px;" ` +
+      `style="padding:2px 9px;font-size:var(--fs-sub);" ` +
       `aria-label="restore checkpoint ${id}">` +
       `${escapeHtml(t("ckpt.restoreBtn", "RESTORE"))}</button>`;
     return `<div class="ctl-row" data-ckpt="${id}">` +
@@ -8762,7 +8782,7 @@ function renderProfiles() {
     const del = p.default ? "" :
       `<button class="btn" type="button" data-prof-rm="${escapeHtml(name)}" ` +
       `title="${escapeHtml(t("prof.rmTip", "Remove this profile (only when its state dir is empty)"))}" ` +
-      `style="padding:2px 9px;font-size:12.5px;" ` +
+      `style="padding:2px 9px;font-size:var(--fs-sub);" ` +
       `aria-label="remove profile ${escapeHtml(name)}">×</button>`;
     return `<div class="ctl-row" data-prof="${escapeHtml(name)}">` +
       `<label style="flex:1;min-width:0;overflow-wrap:anywhere;">` +
@@ -8989,7 +9009,7 @@ function renderSetup() {
           : "Welcome — 3 steps to activate: 1) set the console access token, " +
             "2) connect a chat channel — bot token and owner allowlist, " +
             "3) point the model endpoint. Fix each row below, or run in a terminal:")) + " " +
-        `<code style="font-family:Consolas,monospace;font-size:12.5px;` +
+        `<code style="font-family:Consolas,monospace;font-size:var(--fs-sub);` +
         `color:var(--blue-ink);border:1px dashed var(--line);` +
         `padding:1px 6px;border-radius:6px;">aidog setup</code>` +
         // car B (mass-market 4.1): point step 3 at the one-click presets —
@@ -12127,13 +12147,13 @@ function renderSessions(q) {
       const exp = fmt => `<button class="btn" type="button" ` +
         `data-sess-exp="${escapeHtml(sid)}" data-sess-fmt="${fmt}" ` +
         `aria-label="${escapeHtml("export session " + sid + " as " + fmt)}" ` +
-        `style="padding:2px 9px;font-size:12.5px;">${fmt.toUpperCase()}</button>`;
+        `style="padding:2px 9px;font-size:var(--fs-sub);">${fmt.toUpperCase()}</button>`;
       // X20: make THIS row the live chat session (the server answers an
       // honest no-op when it already is one).
       const open = `<button class="btn" type="button" ` +
         `data-sess-open="${escapeHtml(sid)}" ` +
         `aria-label="${escapeHtml("open session " + sid + " as the live chat session")}" ` +
-        `style="padding:2px 9px;font-size:12.5px;">${t("sess.openBtn", "OPEN")}</button>`;
+        `style="padding:2px 9px;font-size:var(--fs-sub);">${t("sess.openBtn", "OPEN")}</button>`;
       return `<div class="sess-row"><div class="ctl-row">` +
         `<label style="flex:1;min-width:0;overflow-wrap:anywhere;">` +
         `${escapeHtml(bits.filter(Boolean).join(" · "))}` +
@@ -12733,6 +12753,8 @@ async function sniffCfgWrite(mutate, okText) {
    of evidence with the row, so a claim is never shown without its source:
    the row expands to the dated excerpts the analysis actually saw. */
 let ownProfileData = null;   // GET /api/profiling payload (null = never loaded)
+const PROF_PAGE = 20;        // rows per page in the bounded keyword list
+let profShown = PROF_PAGE;   // grows only when the owner asks for more
 
 function profNote(kind, text) {
   const el = document.getElementById("profNote");
@@ -12803,7 +12825,20 @@ function renderProfiling() {
         why ? t("prof.noData", "no owner messages since {d}").replace("{d}", why)
             : t("prof.noKeywords", "no keywords yet — press ANALYZE NOW"))}</div>`;
     } else {
-      box.innerHTML = rows.map(r => {
+      // Round 2 (0.5.128): 100 retained keywords painted 9301px. Render a
+      // bounded first page; the trigger states exactly how many remain, so
+      // nothing is silently truncated.
+      const pageRows = rows.slice(0, profShown);
+      let more = "";
+      if (rows.length > profShown) {
+        const left = rows.length - profShown;
+        const n = Math.min(PROF_PAGE, left);
+        more = '<button class="btn more" type="button" id="profMoreBtn">' +
+          escapeHtml(t("prof.showMore", "Show {n} more ({left} left)")
+            .replace("{n}", String(n)).replace("{left}", String(left))) +
+          "</button>";
+      }
+      box.innerHTML = pageRows.map(r => {
         const trait = String(r.trait || "");
         const topic = String(r.topic || "");
         const tier = String(r.tier || "");
@@ -12831,7 +12866,14 @@ function renderProfiling() {
               t("prof.weak", "weak"))}</span>` : ""}
           ${profForgetActionHtml(r)}
           ${evidence}</div>`;
-      }).join("");
+      }).join("") + more;
+      const moreBtn = document.getElementById("profMoreBtn");
+      if (moreBtn) {
+        moreBtn.addEventListener("click", () => {
+          profShown += PROF_PAGE;
+          renderProfiling();
+        });
+      }
     }
   }
   // --- GAPS: the retrieval gaps the loop still has to fill -------------
@@ -12926,6 +12968,7 @@ async function refreshProfiling() {
     const d = res.ok ? await res.json() : null;
     if (!d || typeof d !== "object") return false;   // keep the last render
     ownProfileData = d;
+    profShown = PROF_PAGE;      // a fresh read starts from the first page
   } catch (e) { return false; }     // keep the last render
   renderProfiling();
   return true;
@@ -12981,7 +13024,9 @@ async function profWholePartition(change) {
 async function profSearchRun() {
   const body = await profPost({ action: "search" });
   if (!body) return;
-  if (body.profiling) { ownProfileData = body.profiling; renderProfiling(); }
+  if (body.profiling) {
+    ownProfileData = body.profiling; profShown = PROF_PAGE; renderProfiling();
+  }
   const rep = body.report || {};
   profNote("ok", t("prof.cardCount", "{n} card(s)")
     .replace("{n}", String(Number(rep.cards_total) || 0)));
@@ -13024,7 +13069,9 @@ async function profAnalyze() {
   profNote("ok", t("prof.analyzing", "analyzing…"));
   const body = await profPost({ action: "analyze" });
   if (!body) return;
-  if (body.profiling) { ownProfileData = body.profiling; renderProfiling(); }
+  if (body.profiling) {
+    ownProfileData = body.profiling; profShown = PROF_PAGE; renderProfiling();
+  }
   const rep = body.report || {};
   profNote("ok", t("prof.corpus", "{msgs} owner message(s) · {days} day(s)")
     .replace("{msgs}", String(Number(rep.messages_used) || 0))
@@ -16484,8 +16531,31 @@ function nbsRoutesPaint() {
   } else if (nbsChanRows === null) {
     push("", t("nbs.unknown", "couldn't check"), "st-off");
   }
-  box.innerHTML = chips.join("");
+  // Round 2 (0.5.128): nine channel chips painted three rows before any
+  // content. Connected channels keep their own chip; the rest fold behind one
+  // counting toggle whose hidden list stays in the DOM, so the honest
+  // per-channel state is still readable (and testable) while collapsed.
+  const live = chips.filter(c => c.indexOf("st-ok") !== -1);
+  const rest = chips.filter(c => c.indexOf("st-ok") === -1);
+  let html = live.join("");
+  if (rest.length) {
+    const name = t("nbs.more", "+{n} not connected").replace("{n}", String(rest.length));
+    html += '<button class="chip nbs-more" type="button" aria-expanded="false">' +
+      escapeHtml(name) + "</button>" +
+      '<span class="nbs-off" hidden>' + rest.join("") + "</span>";
+  }
+  box.innerHTML = html;
   box.hidden = chips.length === 0;
+  const more = box.querySelector(".nbs-more");
+  if (more) {
+    more.addEventListener("click", () => {
+      const off = box.querySelector(".nbs-off");
+      if (!off) return;
+      const open = off.hidden;
+      off.hidden = !open;
+      more.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
 }
 
 function nbsPaint() {
