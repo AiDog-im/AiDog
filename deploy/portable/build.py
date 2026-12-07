@@ -69,6 +69,10 @@ def _skip(item: Path) -> bool:
 
 
 def _copy_tree(src: Path, dst: Path) -> None:
+    # the destination may not exist yet (a bundled runtime is copied into
+    # runtime/, which the build creates here) — Windows raises WinError 3 on
+    # the first copy2 otherwise
+    dst.mkdir(parents=True, exist_ok=True)
     for item in sorted(src.iterdir()):
         if _skip(item):
             continue

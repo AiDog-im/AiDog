@@ -99,6 +99,22 @@ def main() -> int:
         # the launcher's health probe really answered (its own --check shape)
         check("portable: check exits after proving /api/health",
               "check: ok" in proc.stdout, proc.stdout[-120:])
+        # green-build first run (0.5.133): an untouched folder reports itself
+        # as a first run and hands the browser to the one real step; the
+        # marker lives inside the folder and makes it strictly once.
+        check("portable: a brand-new folder takes the first-run hand-off",
+              "wizard: on" in proc.stdout and "?firstrun=1" in proc.stdout,
+              proc.stdout[-200:])
+        mark = base / "state" / "firstrun"
+        check("portable: the first-run marker stays inside the folder",
+              mark.is_file(), str(mark))
+        second = subprocess.run(
+            [sys.executable, "launch.py", "--check", "--no-browser"],
+            cwd=str(base), capture_output=True, text=True, timeout=180)
+        check("portable: the second start never re-enters the hand-off",
+              second.returncode == 0 and "wizard: off" in second.stdout
+              and "?firstrun=1" not in second.stdout,
+              second.stdout[-200:] + second.stderr[-200:])
 
     if fails:
         print(f"\n{checks - len(fails)}/{checks} checks passed; FAILED: "

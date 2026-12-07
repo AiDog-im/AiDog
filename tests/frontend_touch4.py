@@ -429,7 +429,7 @@ class Api:
 
 def open_console(browser, api: Api, *, lang: str = "en", width: int = 1280,
                  view: str = "chat", status: dict | None = None,
-                 standalone: bool = False):
+                 standalone: bool = False, extra: str = ""):
     if status is not None:
         api.status = dict(status)
     page = browser.new_page(viewport={"width": width, "height": 900},
@@ -454,7 +454,7 @@ def open_console(browser, api: Api, *, lang: str = "en", width: int = 1280,
             })();
         """)
     page.route("**/*", api.route)
-    page.goto(f"{ORIGIN}/?view={view}&lang={lang}&skipboot=1")
+    page.goto(f"{ORIGIN}/?view={view}&lang={lang}&skipboot=1{extra}")
     return page, errors
 
 
@@ -2438,6 +2438,156 @@ def test_provider_presets(browser) -> list[str]:
     return errors
 
 
+# ------------- 15b. green-build first run (0.5.133) -------------------
+# deploy/portable/launch.py appends ?firstrun=1 exactly once per folder, and
+# only when that folder's GET /api/setup is not ready. The console decides the
+# rest — which is exactly what these legs pin: a not-ready folder lands on
+# Settings with the hand-off strip, a READY folder is never sent there, and a
+# plain deep link (no query) never grows the strip.
+SETUP_NOT_READY = {
+    "ready": False, "service": "stopped",
+    "model": {"endpoint": "", "reachable": False},
+    "items": [
+        {"id": "web_token", "required": True, "ok": True, "fmt": True,
+         "state": "set", "hint": "act.hint.web_token",
+         "hint_en": "console access token"},
+        {"id": "model_endpoint", "required": True, "ok": False,
+         "fmt": False, "state": "empty",
+         "hint": "act.hint.model_endpoint",
+         "hint_en": "any http(s) OpenAI-compatible base_url"},
+        {"id": "service", "required": False, "ok": False, "fmt": None,
+         "state": "stopped", "hint": "act.hint.service",
+         "hint_en": "chat service state"},
+    ],
+}
+SETUP_READY = {
+    "ready": True, "service": "running",
+    "model": {"endpoint": "http://127.0.0.1:3460/v1", "reachable": True},
+    "items": [dict(it, ok=True,
+                   state=("set" if it["id"] != "service" else "running"))
+              for it in SETUP_NOT_READY["items"]],
+}
+
+FR_SNAP = """() => ({
+  view: (document.querySelector('.view.is-active') || {}).id || '',
+  strip: !!(document.getElementById('frStrip')
+            && !document.getElementById('frStrip').hidden),
+  search: location.search,
+  title: (document.getElementById('frStrip') || {}).textContent || '',
+})"""
+
+
+def test_first_run_landing(browser) -> list[str]:
+    """Green-build first run — the console decides, on real state.
+
+    Legs: the strip exists; a not-ready folder opens Settings with it; the
+    hand-off drops ?firstrun from the address bar (refresh stays put); the
+    primary button reveals the Model card and puts the caret in the endpoint
+    field; the escape button returns to Overview; a folder that already
+    reports ready is left alone; no query means no strip; and both packs
+    carry the four keys (zh really translates).
+    """
+    errors: list[str] = []
+    api = Api()
+    api.setup_doc = SETUP_NOT_READY
+    page, errs = open_console(browser, api, view="overview",
+                              extra="&firstrun=1")
+    errors += errs
+    if not _wait_attached(page, "#frStrip", 6000):
+        check("FR1 the first-run strip exists", False, "#frStrip missing")
+        page.close()
+        return errors
+    page.wait_for_timeout(400)          # readSetup -> frLand
+    s = page.evaluate(FR_SNAP)
+    check("FR1 a not-ready folder opens Settings with the hand-off strip",
+          s["view"] == "view-settings" and s["strip"] is True, str(s))
+    check("FR2 the hand-off drops ?firstrun so a refresh stays on Settings",
+          "firstrun" not in s["search"] and "view=settings" in s["search"],
+          s["search"])
+    page.click("#frGo")
+    page.wait_for_timeout(600)
+    focus = page.evaluate("""() => ({
+      card: !!document.getElementById('modelCard'),
+      filtered: !!document.getElementById('modelCard')
+                && document.getElementById('modelCard')
+                     .classList.contains('is-filtered'),
+      active: (document.activeElement || {}).id || '' })""")
+    check("FR3 SHOW ME THE MODEL CARD reveals the card and focuses the endpoint",
+          focus["card"] and not focus["filtered"]
+          and focus["active"] == "mycUrl", str(focus))
+    page.close()
+
+    # the escape hatch returns to Overview and hides the strip
+    api2 = Api()
+    api2.setup_doc = SETUP_NOT_READY
+    page2, errs = open_console(browser, api2, view="overview",
+                               extra="&firstrun=1")
+    errors += errs
+    _wait_attached(page2, "#frSkip", 6000)
+    page2.wait_for_timeout(400)
+    page2.click("#frSkip")
+    page2.wait_for_timeout(300)
+    s2 = page2.evaluate(FR_SNAP)
+    check("FR4 the escape button hides the strip and returns to Overview",
+          s2["view"] == "view-overview" and s2["strip"] is False, str(s2))
+    page2.close()
+
+    # a folder that already reports ready is never sent to the hand-off
+    api3 = Api()
+    api3.setup_doc = SETUP_READY
+    page3, errs = open_console(browser, api3, view="overview",
+                               extra="&firstrun=1")
+    errors += errs
+    _wait_attached(page3, "#frStrip", 6000)
+    page3.wait_for_timeout(400)
+    s3 = page3.evaluate(FR_SNAP)
+    check("FR5 a folder that already reports ready keeps its own landing",
+          s3["view"] == "view-overview" and s3["strip"] is False, str(s3))
+    page3.close()
+
+    # no query -> no strip, whatever setup says
+    api4 = Api()
+    api4.setup_doc = SETUP_NOT_READY
+    page4, errs = open_console(browser, api4, view="settings")
+    errors += errs
+    _wait_attached(page4, "#frStrip", 6000)
+    page4.wait_for_timeout(400)
+    s4 = page4.evaluate(FR_SNAP)
+    check("FR6 a plain deep link never grows the strip",
+          s4["strip"] is False, str(s4))
+    page4.close()
+
+    # both packs carry the four keys, and zh really translates the title
+    keys = ("fr.title", "fr.lead", "fr.go", "fr.skip")
+    packs = {}
+    for lang in ("en", "zh"):
+        doc = json.loads((ROOT / f"overlay/locales/{lang}.json")
+                         .read_text(encoding="utf-8"))
+        packs[lang] = doc
+    missing = [f"{lang}:{k}" for lang in packs for k in keys
+               if not isinstance(packs[lang].get(k), str)
+               or not packs[lang][k].strip()]
+    check("FR7 both packs carry every first-run key", not missing, str(missing))
+
+    api5 = Api()
+    api5.setup_doc = SETUP_NOT_READY
+    page5, errs = open_console(browser, api5, view="overview", lang="zh",
+                               extra="&firstrun=1")
+    errors += errs
+    _wait_attached(page5, "#frStrip", 6000)
+    page5.wait_for_timeout(400)
+    title = page5.evaluate(
+        "() => (document.querySelector('#frStrip .fr-title') || {})"
+        ".textContent || ''")
+    check("FR8 the zh pack translates the strip title",
+          title.strip() == packs["zh"]["fr.title"], title[:60])
+    page5.close()
+
+    check("FR9 zero page errors across the first-run run", not errors,
+          str(errors[:3]))
+    return errors
+
+
 # --------------- 16. HUB finish card + Overview runtime config (UX car) ---
 # Part 1 (HUB): the desktop shell's own finish surfaces must carry the SAME
 #   four lines the shell card prints at the end of every install path -
@@ -2916,6 +3066,7 @@ def main() -> int:
             errors += test_endpoint_caps_ui(browser)
             errors += test_novice_checklist(browser)
             errors += test_provider_presets(browser)
+            errors += test_first_run_landing(browser)
             errors += test_overview_runtime_config(browser)
             errors += test_ledger_contrast(browser)
             errors += test_cred_placeholder(browser)

@@ -1,9 +1,10 @@
 # Portable ("green") build
 
-Status: shipped in v0.5.132. Owner decree 2026-12-07: the product must be
-usable as **one folder you unzip and double-click**, with no installer, no
-administrator rights and no paid signing, on Windows and macOS — the same
-promise AIBOX makes, but with the product itself inside the folder.
+Status: shipped in v0.5.132; first-run hand-off added in v0.5.133. Owner
+decree 2026-12-07: the product must be usable as **one folder you unzip and
+double-click**, with no installer, no administrator rights and no paid signing,
+on Windows and macOS — the same promise AIBOX makes, but with the product
+itself inside the folder.
 
 ## 1. What the folder is
 
@@ -29,6 +30,30 @@ tmux, no daemon, no service, no network beyond loopback.
 `--check` is the CI/acceptance shape: start, prove `/api/health` answers with
 **this folder's** `VERSION`, exit 0. That is what the build gate runs.
 
+### 1.1 First run lands on the one real step (v0.5.133)
+
+A brand-new folder used to open on an Overview that had nothing configured —
+honest, but a dead end for the person the green build exists for. The launcher
+now prints `wizard: on|off` and, when this folder has **never been opened**,
+asks the console's own `GET /api/setup` (loopback read, no auth) and appends
+`?firstrun=1` to the URL it opens. The console decides the rest, on real
+state, never on a guess:
+
+| `GET /api/setup` | What opens |
+|---|---|
+| not ready | **Settings** with the hand-off strip (`#frStrip`): one sentence, `SHOW ME THE MODEL CARD` (reveals the Model card and puts the caret in the endpoint field through the existing `actFix` path) and an escape that returns to Overview |
+| ready | untouched — the folder is already configured, so the hand-off would be a lie |
+| unreadable / absent | untouched — the Overview, its normal face |
+
+The strip reuses the existing activation machinery: the same `GET /api/setup`
+read, the same deep-link helper, the same one-click presets. There is no second
+wizard state machine, and nothing is written until the person presses SAVE.
+The hand-off is **strictly once per folder**: `state/firstrun` is written before
+the browser opens, stays inside the folder, and a second start opens the plain
+URL even if that person still has not added a model. `--check` keeps its
+headless meaning (it reports the same `wizard:` line and never opens a
+browser).
+
 ## 2. What ships in the bundle (and what must not)
 
 Bundled: the console, the body layer (`overlay/`), the runtime seams
@@ -44,8 +69,9 @@ Deliberately **never** bundled — the build refuses to copy them:
 | `deploy/ckx`, `deploy/bridge`, `deploy/d1_migrations`, `deploy/githooks` | maintainer/Cloudflare pieces |
 | `__pycache__`, `*.pyc`, `*.log`, `.git`, `data/`, `tmp/` | build noise and state |
 
-`tests/portable_build.py` proves all of that (21 checks) plus the boot, the
-version match and that state lands inside the folder.
+`tests/portable_build.py` proves all of that (24 checks) plus the boot, the
+version match, the first-run hand-off and marker, and that state lands inside
+the folder.
 
 ## 3. Where the runtime comes from
 
@@ -63,10 +89,15 @@ always bundles.
 
 `.github/workflows/portable-build.yml` builds all three folders on a hosted
 runner, runs the gate against each, and uploads them as workflow artifacts. A
-human naming a release tag (`workflow_dispatch` → `attach_tag`) attaches the
-zips to that GitHub Release; a tag push alone only builds, so nothing is
-published by accident. Publishing binaries is an owner decision, and the
-checksums are visible in the release asset list.
+tag push alone only builds, so nothing is published by accident.
+
+**Shipped with v0.5.132**: the three zips are attached to the public release
+(`aidog-portable-windows-x64.zip` 14 MB, `aidog-portable-macos-arm64.zip`
+21 MB, `aidog-portable-linux-x64.zip` 132 MB) — that is the download the site
+now names. The public release lives in a different repository, so the private
+repo's own token cannot write it: the workflow's `attach` job uses an optional
+`AIDOG_PUBLIC_PAT` secret and otherwise skips honestly, leaving the zips as
+artifacts. Publishing binaries stays an owner decision.
 
 Nothing is code-signed: Windows shows the ordinary SmartScreen "more info →
 run anyway" for an unsigned zip, and macOS needs right-click → Open (or
@@ -78,7 +109,7 @@ itself is free and stays free.
 
 | Suite | Result |
 |---|---|
-| `python3 tests/portable_build.py` | **21/21** (build, boot, version, isolation, exclusions, launcher text) |
+| `python3 tests/portable_build.py` | **24/24** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker) |
 | CI `Portable builds (green)` | macOS + Windows + Linux folders build and pass their own `--check` |
 | the rest of the gate table | unchanged (the bundle adds no runtime code to the console) |
 

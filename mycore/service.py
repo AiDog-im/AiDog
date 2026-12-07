@@ -839,6 +839,16 @@ class ChatService:
         self._in_flight: int | None = None   # uid the MAIN loop is handling
         # (only it may not be acked by a probe: it carries no durable
         # record yet, so a crash mid-turn must still redeliver it)
+        # The producer probe's gate, ONE meaning: the run is live once it has
+        # taken the batch queued BEFORE it started (`_pipeline_body`'s start
+        # take), and is cleared in that run's finally. Set that late on
+        # purpose: build_system_stack sits between the turn beginning and the
+        # take, so a probe allowed any earlier could fetch an update inside
+        # that window and have it merged at turn start instead of mid-run —
+        # the same update under two different contracts (measured: the
+        # 0.05 s test beat won that race on this host and lost it on CI).
+        # Flipped under the offset lock and read under it, so the ordering is
+        # decided, never assumed.
         self._turn_live = False
         self._steer_on = False
         self._steer_poll_err = 0
@@ -3918,7 +3928,7 @@ class ChatService:
             return
         with self._offset_lock:
             if not self._turn_live:
-                return                 # the turn ended: leave them to the loop
+                return                 # not yet live, or the turn ended
             # NEVER ack the update the main loop is handling right now: it
             # has no durable record yet, so a crash mid-turn must still
             # redeliver it (the pre-producer contract). Everything below
@@ -4094,13 +4104,12 @@ class ChatService:
                                   else f"{int(ctx.get('limit') or 0):,}"))
         stop_base = leash.stop_baseline()   # car 7: STOP kills THIS turn
         # Queueing steering (batch 4-2): the producer probe rides the
-        # typing heartbeat for THIS session, and `_turn_live` (set before
-        # the beat thread can start, cleared in the finally under the same
-        # lock) stops a late probe claiming an update after the turn ended
-        # — such an update stays with the main loop and runs normally.
+        # typing heartbeat for THIS session, and `_turn_live` (set by the
+        # run's own start take, cleared in the finally under the same lock)
+        # keeps the probe off the turn-start window AND off the moment after
+        # the turn ended — either way such an update stays with the main
+        # loop and runs normally.
         steer_key = session_key if session_key is not None else chat_id
-        with self._offset_lock:
-            self._turn_live = True
         stop_beat = self._typing_heartbeat(chat_id, session_key=steer_key)
         scheduler.set_origin(chat_id)   # cron tool remembers where it was asked
         self._fire_hooks("turn_start", chat_id)
@@ -4184,6 +4193,10 @@ class ChatService:
         if decided:
             self.log.write("STEER", "phase=start", f"merged={len(live)}",
                            f"dropped={len(decided) - len(live)}")
+        # The run is live from HERE on: the start batch is taken, so whatever
+        # the producer probe claims from now on can only merge mid-run.
+        with self._offset_lock:
+            self._turn_live = True
 
         messages.append({"role": "user", "content": text})
 

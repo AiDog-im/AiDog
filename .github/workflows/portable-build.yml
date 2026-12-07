@@ -94,8 +94,10 @@ jobs:
           retention-days: 14
 
   # The download a novice actually needs: the folder attached to the release.
-  # Runs only when a human names the tag (workflow_dispatch) — a tag push
-  # alone builds and keeps artifacts, so nothing is published by accident.
+  # The public release lives in a DIFFERENT repository (AiDog-im/AiDog), so the
+  # private repo's own GITHUB_TOKEN cannot write it: this job uses an optional
+  # `AIDOG_PUBLIC_PAT` secret, and skips honestly (artifacts remain) when the
+  # secret is absent. Attaching binaries stays an owner decision either way.
   attach:
     if: github.repository == 'AiDog-im/aidog-internal' && github.event.inputs.attach_tag != ''
     needs: package
@@ -105,16 +107,19 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          merge-multiple: true
-      - name: Upload the portable zips to the release
+      - name: Upload the portable zips to the public release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.AIDOG_PUBLIC_PAT }}
           TAG: ${{ github.event.inputs.attach_tag }}
-          REPO: ${{ github.repository }}
+          REPO: AiDog-im/AiDog
         run: |
-          ls -la artifacts
+          find artifacts -name '*.zip' -printf '%p %s bytes\n'
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "no AIDOG_PUBLIC_PAT secret: the zips stay workflow artifacts"
+            exit 0
+          fi
           gh release view "$TAG" --repo "$REPO" >/dev/null
-          for f in artifacts/*.zip; do
+          find artifacts -name '*.zip' -print0 | while IFS= read -r -d '' f; do
             echo "attaching $f"
             gh release upload "$TAG" "$f" --repo "$REPO" --clobber
           done

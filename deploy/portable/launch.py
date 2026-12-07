@@ -13,6 +13,14 @@ What it does, in order:
   4. waits for /api/health, prints the URL and opens the browser;
   5. stays in the foreground as the parent: closing it stops the console.
 
+First run (a folder that has never been opened) lands the browser on the
+console's "connect a model" hand-off instead of an empty Overview: the
+launcher asks the console's own GET /api/setup (loopback read, no auth) and
+appends ?firstrun=1 when it is not ready. One marker file (`state/firstrun`)
+makes it strictly once per folder — the second start opens the plain URL even
+if that person still has not added a model, and a folder that already reports
+ready is never sent to the hand-off.
+
 Deliberately NOT done here: no tmux, no service/daemon, no Telegram bot, no
 network beyond loopback, no writes outside the folder. The console is the
 whole product for a desktop user; the bot legs are an operator concern and
@@ -38,6 +46,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 STATE = BASE / "state"
 LOG = STATE / "console.log"
+FIRSTRUN_MARK = STATE / "firstrun"
 HEALTH_TIMEOUT_S = 90.0
 
 
@@ -105,6 +114,25 @@ def _wait_health(port: int, expect_version: str | None) -> dict:
                      f"see {LOG}")
 
 
+def _setup_ready(port: int) -> bool | None:
+    """GET /api/setup — True / False / None when the answer is unknown.
+
+    The console repeats this judgement on its own (`/api/setup` is the one
+    source of activation truth); this probe only picks which page to open
+    first. Anything unexpected reads as None, and None never forces the
+    hand-off — an unreadable console opens the Overview, its normal face.
+    """
+    url = f"http://127.0.0.1:{port}/api/setup"
+    try:
+        with urllib.request.urlopen(url, timeout=5) as r:
+            doc = json.loads(r.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("ready"), bool):
+        return None
+    return doc["ready"]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="launch.py", add_help=True,
                                  description="Start the portable AiDog console")
@@ -138,7 +166,22 @@ def main(argv: list[str] | None = None) -> int:
         child.terminate()
         raise
     url = f"http://127.0.0.1:{port}/"
+    # First run = this folder has never been opened. The marker is written
+    # HERE, before the browser gets a URL, so a crash after this point still
+    # counts as "seen" and never traps a returning user in the hand-off.
+    wizard = False
+    if not FIRSTRUN_MARK.exists():
+        wizard = _setup_ready(port) is False
+        try:
+            FIRSTRUN_MARK.write_text(
+                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n",
+                encoding="utf-8")
+        except OSError:
+            wizard = False            # no marker, no promise: plain Overview
+    if wizard:
+        url += "?firstrun=1"
     print(f"ready: {url}")
+    print(f"wizard: {'on' if wizard else 'off'}")
     if args.check:
         child.terminate()
         try:

@@ -28149,17 +28149,33 @@ def test_tg_steering_producer() -> None:
             finally:
                 svc_mod.run_turn_bounded = orig_rt
             log = svc.log.read_text()
+
+            def _own_row(rows: list) -> bool:
+                """The steer text arrived as its OWN user row — never glued
+                into the owner's original sentence."""
+                return any(isinstance(c, str)
+                           and c.strip() == "add the second step"
+                           for c in rows)
+
+            # The merge point is the loop top of EVERY iteration, iteration 1
+            # included, so a probe that claims before the first model call
+            # legitimately merges a beat earlier than one that claims during
+            # it (the 0.05 s test beat makes that a coin flip on this host).
+            # The contract asserted here is therefore order-free: TWO model
+            # calls in ONE run, the steer text present as its own row by the
+            # last call, the owner's row never concatenated with it, and the
+            # producer's own `dest=steer` + the run's `phase=merge` records.
+            last = seen[-1] if seen else []
+            glued = any(isinstance(c, str) and "do the long task" in c
+                        and "add the second step" in c for c in last)
             check("tg-producer: a mid-run update is fetched by the probe, "
                   "queued under the tg: key and merged into the LIVE run",
                   len(seen) == 2
-                  and not any(isinstance(c, str) and "add the second step" in c
-                              for c in seen[0])
-                  and any(isinstance(c, str) and "add the second step" in c
-                          for c in seen[1])
+                  and _own_row(last) and not glued
                   and "dest=steer" in log and "phase=merge" in log,
-                  "lens=%s dest=%s merge=%s" % (
-                      [len(x) for x in seen], "dest=steer" in log,
-                      "phase=merge" in log))
+                  "lens=%s own=%s glued=%s dest=%s merge=%s" % (
+                      [len(x) for x in seen], _own_row(last), glued,
+                      "dest=steer" in log, "phase=merge" in log))
             sess_rows = (Path(td) / "sessions" / f"{CHAT}.jsonl").read_text(
                 encoding="utf-8")
             check("tg-producer: ONE run_turn, ONE reply, the merged "
@@ -28171,6 +28187,32 @@ def test_tg_steering_producer() -> None:
                   and "add the second step" in sess_rows
                   and svc._steer_q.pending(KEY) == [],
                   f"conc={conc} handles={len(handles)} sends={fake.sends}")
+
+        # ---------------------- 1b. the probe never races the start take --
+        # The gate the first leg relies on, proven directly: a probe fired
+        # while the run has not taken its start batch claims NOTHING (no
+        # fetch at all), and the moment the run is live the same probe
+        # claims. Without this, an update fetched inside the turn-start
+        # window could be merged into the batch the run already took —
+        # the same update, two different contracts.
+        with tempfile.TemporaryDirectory() as td:
+            fake = AckTg()                # counts getUpdates calls
+            fake.push(mk_update(651, OWNER, CHAT, "early bird"))
+            svc = ChatService(Path(td), frozenset({OWNER}), transport=fake,
+                              chat=ok_chat)
+            svc._steer_on = True                  # the run is NOT live yet
+            key = tg_turn_key(svc._session_path(CHAT))
+            svc._steer_tick(CHAT)
+            early = svc._steer_q.pending(key)
+            fetched_early = fake.gets
+            svc._turn_live = True                 # the start take ran
+            svc._steer_tick(CHAT)
+            after = svc._steer_q.pending(key)
+            check("tg-producer: the probe claims NOTHING before the run has "
+                  "taken its start batch, then claims immediately",
+                  early == [] and fetched_early == 0
+                  and [i.get("text") for i in after] == ["early bird"],
+                  f"early={early} gets={fetched_early} after={after}")
 
         # ------------------------------------------- 2. uid idempotency --
         with tempfile.TemporaryDirectory() as td:

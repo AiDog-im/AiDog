@@ -227,6 +227,25 @@ body {
   align-content: flex-start; }
 .nbs-routes .chip { font-size: var(--fs-meta); white-space: normal; }
 
+/* Green-build first run (0.5.133): the strip launch.py lands a brand-new
+   portable folder on. Same card family as the welcome banner (blue wash, one
+   accent edge) so a novice sees ONE kind of "here is the next step" box; it
+   sits above the settings rail and folds to a column on phones. */
+.fr-strip {
+  margin: 0 0 14px; padding: 14px 16px;
+  background: var(--blue-wash);
+  border: 1px solid var(--blue-dim);
+  border-left: 3px solid var(--blue-deep);
+  border-radius: var(--r-md);
+}
+.fr-strip[hidden] { display: none; }
+.fr-title { font-weight: 700; font-size: var(--fs-body); color: var(--navy);
+  margin-bottom: 4px; }
+.fr-lead { line-height: 1.5; font-size: var(--fs-sub); margin-bottom: 10px; }
+@media (max-width: 760px) {
+  .fr-strip .ctl-actions { flex-wrap: wrap; }
+}
+
 /* -------------------------------------------------------------- sidebar --- */
 .sidebar {
   grid-area: side;

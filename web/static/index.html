@@ -1658,6 +1658,18 @@
            the left rail of .set-wrap (search + tier + section chips stacked)
            and the tier hint + grid form the right pane — mechanism, ids and
            filter semantics untouched, only the container is new. -->
+      <!-- Green-build first run (0.5.133): deploy/portable/launch.py appends
+           ?firstrun=1 exactly ONCE per folder, and only when that folder's
+           GET /api/setup is not ready. app.js decides the rest: ready setup
+           means "not a first run any more" and the strip never appears. -->
+      <div class="fr-strip" id="frStrip" hidden role="status">
+        <div class="fr-title" data-i18n="fr.title">First start — one thing to do</div>
+        <div class="fr-lead" data-i18n="fr.lead">Connect a model and the console comes alive. Pick a preset in the Model card below, or paste any OpenAI-compatible endpoint — nothing is written until you press SAVE.</div>
+        <div class="ctl-actions">
+          <button class="btn primary" type="button" id="frGo" data-i18n="fr.go">SHOW ME THE MODEL CARD</button>
+          <button class="btn" type="button" id="frSkip" data-i18n="fr.skip">Not now, take me to the overview</button>
+        </div>
+      </div>
       <div class="set-wrap" id="setWrap">
         <div class="set-tools" id="setTools">
           <div class="set-chips" role="tablist" aria-label="settings groups">

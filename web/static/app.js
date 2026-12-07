@@ -9131,6 +9131,38 @@ async function readSetup() {
   renderOvState();             // round C (P4): ready / endpoint state follows
   renderOvTech();
   nbsOnSetup();                // novice car: checklist model/bot steps follow this read
+  frLand();                    // green-build first run: land on the one real step
+}
+
+/* --- green-build first run (0.5.133) ---------------------------------- *
+   deploy/portable/launch.py appends ?firstrun=1 exactly once per folder, and
+   only when that folder's /api/setup is not ready. The console still decides:
+     - setupData.ready true  -> this person already configured a model, so the
+       hand-off would be a lie: stay on Overview, never show the strip;
+     - setupData unavailable -> honest absence (no endpoint / network error):
+       Overview, its normal face;
+     - not ready             -> open Settings, show #frStrip, drop the query so
+       the address bar reads the truth (?view=settings) and a refresh stays put.
+   Runs from readSetup(), so the decision is made on REAL state, never a guess. */
+let firstRunPending = params.get("firstrun") === "1";
+
+function frLand() {
+  if (!firstRunPending) return;
+  firstRunPending = false;              // one landing per page load, ever
+  const strip = document.getElementById("frStrip");
+  if (!setupData || setupData.ready === true) {
+    if (strip) strip.hidden = true;
+    return;
+  }
+  if (strip) strip.hidden = false;
+  setView("settings", true);
+  const p = new URLSearchParams(location.search);
+  p.delete("firstrun");
+  p.set("view", "settings");
+  try {
+    history.replaceState(null, "", location.pathname + "?" + p.toString());
+  } catch (e) { /* file:// or a locked history: the landing stands anyway */ }
+  window.scrollTo(0, 0);
 }
 
 function actFocusEl(el) {
@@ -14186,6 +14218,15 @@ wireCredList();
        absent element is a no-op, never a page error --- */
 const actRecheckEl = document.getElementById("actRecheck");
 if (actRecheckEl) actRecheckEl.addEventListener("click", refreshSetup);
+/* green-build first run: two plain exits — to the Model card, or out of the way */
+const frGoEl = document.getElementById("frGo");
+if (frGoEl) frGoEl.addEventListener("click", () => actFix("model_endpoint"));
+const frSkipEl = document.getElementById("frSkip");
+if (frSkipEl) frSkipEl.addEventListener("click", () => {
+  const strip = document.getElementById("frStrip");
+  if (strip) strip.hidden = true;
+  setView("overview", true);
+});
 const actListEl = document.getElementById("actList");
 if (actListEl) actListEl.addEventListener("click", e => {
   const btn = e.target.closest("[data-act-fix]");
