@@ -265,7 +265,7 @@ the marketing site ships its own **424-key** bilingual pack.
 ## Documentation
 
 - [`docs/installation.md`](docs/installation.md) — install, slots, wizard
-- [`docs/features/`](docs/features/) — **52 capability documents**, one per
+- [`docs/features/`](docs/features/) — **53 capability documents**, one per
   feature (channels, memory, cron, subagents, MCP, voice, desktop,
   profiles, tool toggles, …), each with its honest boundaries
 - [`docs/manual_verification.md`](docs/manual_verification.md) — manual

@@ -14,6 +14,8 @@ __pycache__/
 *.log
 node_modules/
 desktop/dist/
+# portable build output (deploy/portable/build.py writes here)
+dist/
 
 # Memory bundles are transport artifacts — they belong in the PRIVATE memory
 # repo, never in the product repo (credential gate + publish gate still apply).

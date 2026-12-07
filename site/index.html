@@ -109,7 +109,7 @@
       <span class="fact"><b>63/63</b> <span data-i18n="facts.profiles">profile isolation</span></span>
       <span class="fact"><b>23/23</b> <span data-i18n="facts.desktop">desktop shell</span></span>
       <span class="fact"><b>32</b> <span data-i18n="facts.tools">registered tools</span></span>
-      <span class="fact"><a href="docs.html"><b>52</b> <span data-i18n="facts.docs">capability docs</span></a></span>
+      <span class="fact"><a href="docs.html"><b>53</b> <span data-i18n="facts.docs">capability docs</span></a></span>
       <span class="fact"><b>≈39.9k</b> <span data-i18n="facts.loc">lines of core code</span></span>
       <span class="fact"><b>2057</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
     </div>
@@ -272,11 +272,11 @@
     </div>
     <div class="feature">
       <h4>Windows</h4>
-      <p data-i18n="plat.windows">Run the console inside WSL2 with the same command. The portable Windows shell (zip, no installer) is built by the “Desktop shells” workflow (Actions → Desktop shells → Run workflow) or from source (`cd desktop && npm ci && npm run pack:win`); it attaches to your WSL2 console on localhost. Unsigned by design.</p>
+      <p data-i18n="plat.windows">Zero setup: download aidog-portable-windows.zip from the GitHub Release, unzip, double-click “Start AiDog.cmd” — Python is inside the folder, nothing to install. The desktop HUD shell (zip, no installer) attaches to the same console on localhost.</p>
     </div>
     <div class="feature">
       <h4>macOS</h4>
-      <p data-i18n="plat.macos">Python 3.10+, tmux and git — verified on macOS 26 (arm64), 2026-11-12: Miniconda supplies Python 3.10+ and `conda install -c conda-forge tmux` (no Homebrew, no sudo). GitHub blocked? take the codeload zip instead of cloning. The desktop shell builds on the same workflow; it is unsigned, so the first launch needs right-click → Open.</p>
+      <p data-i18n="plat.macos">Zero setup: download aidog-portable-macos.zip from the GitHub Release, unzip, double-click “Start AiDog.command” (first time: right-click → Open, unsigned by design). The console runs inside the folder; nothing is installed and nothing leaves it.</p>
     </div>
     <div class="feature">
       <h4>iOS / Android</h4>

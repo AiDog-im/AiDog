@@ -215,14 +215,19 @@ the stack itself) and is **unsigned** (§6, §8).
   `.github/workflows/desktop-build.yml` (Actions → *Desktop shells* → Run
   workflow, or automatically on a `v*` tag) packages `dmg` + `zip` for
   `macos-latest`, `zip` for Windows and `tar.gz` for Linux, and uploads them
-  as **workflow artifacts** (14-day retention). Artifacts are deliberately
+  as **workflow artifacts** (14-day retention). The macOS artifact is whatever
+  architecture the runner is — `macos-latest` is currently **arm64**, which
+  matches the macOS 26 arm64 console verification; an Intel Mac builds from
+  source with `npm run pack:mac`. Artifacts are deliberately
   *not* release assets: publishing a binary is an owner decision, and the
   macOS shell is still unverified on real hardware — this checklist is what
   closes that.
 - The workflow stamps `desktop/package.json`'s version from `VERSION` at build
   time (the hand-kept `0.5.73` had drifted 57 releases behind the product) and
   sets `CSC_IDENTITY_AUTO_DISCOVERY=false`, so it never pretends to sign.
-- Or build on the Mac yourself: `cd desktop && npm ci && npm run pack:mac`.
+- Or build on the Mac yourself: `cd desktop && npm ci && npm run pack:mac`
+  (run 47787651761: all three platforms green, artifacts
+  `aidog-desktop-macos` 239 MB / `-windows` 153 MB / `-linux` 120 MB).
 - The package is **unsigned and unnotarized** (§8): on first open,
   right-click → Open, or `xattr -dr com.apple.quarantine <app>`, or allow the
   locally built app in system settings.

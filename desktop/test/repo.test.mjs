@@ -84,7 +84,8 @@ test('priority 3: cwd then cwd parent', () => {
 
 test('priority 4: userData cache last', () => {
   const fsLike = fakeFs(new Set([SRV('/cached/repo')]));
-  fsLike.written.set('/cache/repo-cache.json', JSON.stringify({ repo: '/cached/repo' }));
+  fsLike.written.set(path.join('/cache', 'repo-cache.json'),
+                     JSON.stringify({ repo: '/cached/repo' }));
   const { repo: got } = repo.resolveRepo({
     env: {},
     devDir: '/dev/repo',
@@ -170,7 +171,7 @@ test('successful resolve refreshes the cache file (best-effort)', () => {
   });
   assert.equal(got, '/dev/repo');
   assert.equal(
-    fsLike.written.get('/cache/repo-cache.json'),
+    fsLike.written.get(path.join('/cache', 'repo-cache.json')),
     JSON.stringify({ repo: '/dev/repo' })
   );
 });

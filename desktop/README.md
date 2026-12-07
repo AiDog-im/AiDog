@@ -88,7 +88,8 @@ npm run pack:mac          # electron-builder --mac          -> dist/*.dmg + dist
 build path that needs no Mac in front of you — the hosted workflow
 `.github/workflows/desktop-build.yml` (Actions -> *Desktop shells* -> Run
 workflow, or automatically on a `v*` tag) packages `dmg` + `zip` on
-`macos-latest` and uploads them as workflow artifacts. It is **unsigned** (no
+`macos-latest` and uploads them as workflow artifacts. `macos-latest` is
+currently **arm64** (an Intel Mac builds from source). It is **unsigned** (no
 Apple Developer ID), so the first launch needs right-click -> Open, or
 `xattr -dr com.apple.quarantine <app>`. The shell is still **unverified on
 real macOS hardware** — `docs/features/desktop_client.md` §9.2 is the

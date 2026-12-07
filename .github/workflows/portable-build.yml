@@ -1,0 +1,121 @@
+name: Portable builds (green)
+
+# Owner decree 2026-12-07: ship a folder you unzip and double-click — no
+# installer, no administrator rights, no paid signing — on Windows and macOS.
+# The folder carries its own Python runtime, so a machine without Python still
+# runs: `deploy/portable/build.py` assembles it and `launch.py --check` proves
+# the console answers /api/health with THIS folder's version before the
+# artifact is uploaded.
+#
+# Artifacts are workflow artifacts, not release assets: publishing a binary is
+# an owner decision (same rule as the desktop shell build).
+on:
+  workflow_dispatch:
+    inputs:
+      attach_tag:
+        description: "Attach the built zips to this release tag (e.g. v0.5.132); empty = build only"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+permissions:
+  contents: write
+concurrency:
+  group: portable-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PBS_TAG: "20241206"
+  PBS_VERSION: "3.12.8"
+  WIN_RUNTIME: "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip"
+
+jobs:
+  package:
+    if: github.repository == 'AiDog-im/aidog-internal'
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: aidog-portable-windows
+          - os: macos-latest
+            artifact: aidog-portable-macos
+          - os: ubuntu-latest
+            artifact: aidog-portable-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # ---- bundle the interpreter (python.org embeddable on Windows) ----
+      - name: Fetch the Windows runtime (python.org embeddable)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "py-embed.zip"
+          Invoke-WebRequest -Uri $env:WIN_RUNTIME -OutFile $zip
+          $dir = Join-Path $env:RUNNER_TEMP "py-embed"
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          "RUNTIME_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Fetch the standalone runtime (macOS / Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          arch="x86_64-unknown-linux-gnu"
+          if [ "$RUNNER_OS" = "macOS" ]; then arch="aarch64-apple-darwin"; fi
+          url="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/cpython-${PBS_VERSION}%2B${PBS_TAG}-${arch}-install_only.tar.gz"
+          echo "runtime: $url"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/rt.tar.gz"
+          mkdir -p "$RUNNER_TEMP/rt"
+          tar -xzf "$RUNNER_TEMP/rt.tar.gz" -C "$RUNNER_TEMP/rt" --strip-components=1
+          echo "RUNTIME_DIR=$RUNNER_TEMP/rt" >> "$GITHUB_ENV"
+
+      # ---- assemble + prove it boots -----------------------------------
+      - name: Build the portable folder and smoke it
+        shell: bash
+        run: python deploy/portable/build.py --runtime "$RUNTIME_DIR" --check
+
+      - name: List the artifacts
+        shell: bash
+        run: ls -la dist/portable/*/ || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/portable/*/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  # The download a novice actually needs: the folder attached to the release.
+  # Runs only when a human names the tag (workflow_dispatch) — a tag push
+  # alone builds and keeps artifacts, so nothing is published by accident.
+  attach:
+    if: github.repository == 'AiDog-im/aidog-internal' && github.event.inputs.attach_tag != ''
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Upload the portable zips to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.attach_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -la artifacts
+          gh release view "$TAG" --repo "$REPO" >/dev/null
+          for f in artifacts/*.zip; do
+            echo "attaching $f"
+            gh release upload "$TAG" "$f" --repo "$REPO" --clobber
+          done
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name'

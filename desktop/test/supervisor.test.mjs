@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 
@@ -296,9 +297,12 @@ test('W4-02: no WEB_TOKEN configured (fresh install) skips the check', async () 
 test('W4-02: readWebToken parses the own-line slot (profile-aware)', () => {
   const fsFake = {
     readFileSync(p) {
-      if (String(p).endsWith('profiles/beta/secrets.env'))
+      // Windows hands us backslashes: normalise before matching, or every
+      // profile-aware case silently falls through to the base slot
+      const posix = String(p).split(path.sep).join('/');
+      if (posix.endsWith('profiles/beta/secrets.env'))
         return 'A=x\nWEB_TOKEN=abc123\nZ=y\n';
-      if (String(p).endsWith('secrets.env')) return 'WEB_TOKEN=base-token\n';
+      if (posix.endsWith('secrets.env')) return 'WEB_TOKEN=base-token\n';
       throw new Error('enoent');
     },
   };
