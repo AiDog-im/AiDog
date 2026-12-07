@@ -46,7 +46,16 @@ What this proves, with the cached Chromium and NO product process:
      address fields in the same payload never reach the table, the
      collapsed state keeps a chevron plus a one-line hint of what is
      inside (both packs), and the four advanced/secondary disclosures
-     (epAdv, endpointCooldown, tgSwapSteps, missionCsRow) stay collapsed.
+     (epAdv, endpointCooldown, tgSwapSteps, missionCsRow) stay collapsed;
+  9. the palette SEARCHES Settings (v0.5.125): an empty box is still the
+     historical views -> models -> actions list and clearing the box after
+     a query restores it byte-for-byte, "telegram" lists only the Telegram
+     cards/rows (a ROW first), Enter closes the palette and lands on the
+     card inside Settings with a 2.2s spotlight, a card the Guided tier
+     hides is revealed by the jump (tier flips to advanced and stays), a
+     row hit puts the caret in that row's own control, the zh alias finds
+     the card, the row-level list stops at eight while the cards stay
+     listed, and the run ends with zero page errors.
 
 The API calls are STUBBED here: nothing in the repository, the sessions or
 the production state dir is read or written.
@@ -588,6 +597,185 @@ def test_palette(browser, api: Api) -> list[str]:
           not errors, str(errors[:3]))
     page.close()
     return errors
+
+
+# --------------------------- 1b. the palette SEARCHES Settings (v0.5.125) ---
+# The owner's ask: type "telegram" in Ctrl+K and every Telegram setting is
+# listed; a hit lands on the CARD — or on the exact ROW — inside Settings,
+# even when the current tier hides that card. An empty box must keep the
+# historical palette byte-for-byte.
+CMD_OPTS_JS = r"""
+() => {
+  // A card-level entry is LABELLED with its card title (by construction);
+  // everything else in the group is a row, and carries the CARD TITLE as
+  // hint. Label-testing beats hint-testing because a group name can legally
+  // equal a card title (the modelCard is titled "Model" AND its group is
+  // "Model").
+  const titles = new Set([...document.querySelectorAll(
+      '#view-settings .set-grid > .card h2')].map(h =>
+      (h.textContent || '').trim()));
+  return [...document.querySelectorAll('#cmdkList [role="option"]')]
+    .map(o => {
+      const l = o.querySelector('.cmdk-label');
+      const h = o.querySelector('.cmdk-hint');
+      const label = l ? l.textContent : '';
+      const hint = h ? h.textContent : '';
+      const isCard = o.dataset.group === 'settings' && titles.has(label);
+      return { g: o.dataset.group, label, hint, card: isCard ? label : hint,
+               row: o.dataset.group === 'settings' && !isCard };
+    });
+}
+"""
+
+
+def test_cmdk_settings(browser, api: Api) -> list[str]:
+    """Car 0.5.125: the command palette reaches INSIDE Settings.
+
+    CP1  an empty box is still the historical palette (views/models/actions)
+         and clearing the box after a query restores it exactly;
+    CP2  "telegram" lists nothing but Telegram cards/rows, a ROW first;
+    CP3  Enter closes the palette, opens Settings and spotlights the CARD;
+    CP4  a Guided-hidden card (Orchestration) is REVEALED by the jump
+         (tier flips to advanced, remembered for this browser);
+    CP5  a row-level hit puts the caret on THAT row's control;
+    CP6  the zh alias works — "\u7535\u62a5" finds the Telegram card in the zh pack;
+    CP7  the row-level list is capped at eight (cards stay listed);
+    CP8  zero page errors across the whole run.
+    """
+    api.secrets_doc = SECRETS_FIXTURE     # so the TG card has real rows
+    page, errors = open_console(browser, api, view="settings")
+    page.wait_for_selector("#cmdkBtn")
+    page.wait_for_selector("#tgCard [data-slot='MYCORE_TG_TOKEN']")
+
+    def snapshot() -> list[dict]:
+        return page.evaluate(CMD_OPTS_JS)
+
+    def query(text: str) -> list[dict]:
+        page.fill("#cmdkInput", text)
+        page.wait_for_timeout(140)
+        return snapshot()
+
+    # --- CP1: the empty box is untouched -------------------------------
+    page.keyboard.press("Control+K")
+    page.wait_for_selector("#cmdkLayer", state="visible", timeout=4000)
+    base = snapshot()
+    groups = sorted({o["g"] for o in base})
+    nav = page.evaluate("""() => [...document.querySelectorAll(
+        '.nav-item[data-view]')].filter(b => !b.hidden &&
+        !b.classList.contains('is-hidden')).length""")
+    check("CP1a an empty box shows only views / models / actions",
+          groups == ["actions", "models", "views"], str(groups))
+    check("CP1b the empty list is exactly the historical one",
+          len([o for o in base if o["g"] == "views"]) == nav
+          and len([o for o in base if o["g"] == "models"]) == 2
+          and len([o for o in base if o["g"] == "actions"]) == 4,
+          str({g: len([o for o in base if o["g"] == g]) for g in groups})
+          + f" nav={nav}")
+
+    # --- CP2: "telegram" lists Telegram and nothing else ----------------
+    hits = query("telegram")
+    cards = sorted({o["card"] for o in hits})
+    check("CP2a every hit is a Settings entry",
+          hits and all(o["g"] == "settings" for o in hits),
+          str(sorted({o["g"] for o in hits})))
+    check("CP2b only the Telegram cards are listed",
+          cards == ["Bot & Service", "Telegram menu"], str(cards))
+    check("CP2c the first hit is a ROW, not just the card",
+          bool(hits) and hits[0]["row"],
+          str(hits[0] if hits else None))
+
+    # --- CP3 + CP5: Enter lands on the card, then on the exact row ------
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(400)
+    landed = page.evaluate("""() => {
+      const c = document.getElementById('tgCard');
+      const row = c.querySelector('[data-slot=\"MYCORE_TG_TOKEN\"] .ctl-row');
+      const a = document.activeElement;
+      return { closed: document.getElementById('cmdkLayer').hidden,
+               view: document.querySelector('.view.is-active').dataset.view,
+               spot: c.classList.contains('is-spot'),
+               rowSpot: !!row && row.classList.contains('is-spot-row'),
+               inRow: !!a && !!row && row.contains(a),
+               tag: a ? a.tagName : '' };
+    }""")
+    check("CP3 Enter closes the palette and opens Settings on the card",
+          landed["closed"] and landed["view"] == "settings"
+          and landed["spot"] and landed["rowSpot"], str(landed))
+    check("CP5 the caret lands on that row's own control",
+          landed["inRow"] and landed["tag"] == "INPUT", str(landed))
+
+    # the spotlight is a moment, not a permanent state
+    page.wait_for_timeout(2300)
+    check("CP3b the spotlight clears itself (2.2s, no sticky paint)",
+          not page.evaluate("() => document.getElementById('tgCard')"
+                            ".classList.contains('is-spot')"), "")
+
+    # --- CP4: a Guided-hidden card is revealed by the jump --------------
+    page.reload()
+    page.wait_for_selector("#cmdkBtn")
+    hidden_before = page.evaluate("""() => ({
+        tier: localStorage.getItem('aidog_settings_tier'),
+        filtered: document.getElementById('orchCard')
+            .classList.contains('is-filtered') })""")
+    check("CP4a Orchestration is hidden under the Guided tier",
+          hidden_before["tier"] != "advanced" and hidden_before["filtered"],
+          str(hidden_before))
+    page.keyboard.press("Control+K")
+    page.wait_for_selector("#cmdkLayer", state="visible", timeout=4000)
+    orch = query("orchestration")
+    check("CP4b an advanced-only card is still offered by search",
+          any(o["card"] == "Orchestration" for o in orch),
+          str([o["label"] for o in orch]))
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(400)
+    revealed = page.evaluate("""() => {
+      const c = document.getElementById('orchCard');
+      return { tier: localStorage.getItem('aidog_settings_tier'),
+               active: (document.querySelector('.set-tier-btn.is-active')
+                        || {dataset: {}}).dataset.tier,
+               filtered: c.classList.contains('is-filtered'),
+               spot: c.classList.contains('is-spot'),
+               closed: document.getElementById('cmdkLayer').hidden };
+    }""")
+    check("CP4c the jump flips the tier to advanced and reveals the card",
+          revealed["tier"] == "advanced" and revealed["active"] == "advanced"
+          and not revealed["filtered"] and revealed["spot"]
+          and revealed["closed"], str(revealed))
+
+    # --- CP7: the row-level list is capped ------------------------------
+    page.keyboard.press("Control+K")
+    page.wait_for_selector("#cmdkLayer", state="visible", timeout=4000)
+    wide = query("the")
+    rows = [o for o in wide if o["row"]]
+    cards_wide = [o for o in wide if o["g"] == "settings" and not o["row"]]
+    check("CP7 the row-level hits stop at eight, the cards stay listed",
+          len(rows) == 8 and len(cards_wide) >= 1,
+          f"rows={len(rows)} cards={len(cards_wide)}")
+
+    # clearing the box restores CP1 byte-for-byte (no latched state)
+    query("")
+    check("CP1c clearing the box restores the historical palette",
+          snapshot() == base, "")
+
+    # --- CP6: the zh alias, on a zh console ----------------------------
+    page2, errors2 = open_console(browser, api, lang="zh", view="settings")
+    page2.wait_for_selector("#cmdkBtn")
+    page2.keyboard.press("Control+K")
+    page2.wait_for_selector("#cmdkLayer", state="visible", timeout=4000)
+    page2.fill("#cmdkInput", "\u7535\u62a5")
+    page2.wait_for_timeout(160)
+    zh = page2.evaluate(CMD_OPTS_JS)
+    zh_cards = sorted({o["card"] for o in zh})
+    check("CP6 the zh alias "
+          "\u7535\u62a5 finds the Telegram card in the zh pack",
+          zh and zh_cards == ["\u673a\u5668\u4eba\u4e0e\u670d\u52a1"],
+          str(zh_cards))
+
+    check("CP8 zero page errors across the settings-search run",
+          not errors and not errors2, str((errors + errors2)[:3]))
+    page2.close()
+    page.close()
+    return errors + errors2
 
 
 # -------------------------------------------------- 2+3. stream rendering ---
@@ -2709,6 +2897,7 @@ def main() -> int:
         errors: list[str] = []
         try:
             errors += test_palette(browser, Api())
+            errors += test_cmdk_settings(browser, Api())
             errors += test_stream_render(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())

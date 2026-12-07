@@ -215,7 +215,7 @@
   "ctl.langBtn": "ZH",
   "cmdk.open": "open the command palette (Ctrl+K)",
   "cmdk.title": "Command palette",
-  "cmdk.ph": "jump to a view, model or action…",
+  "cmdk.ph": "jump to a view, setting, model or action…",
   "cmdk.hint": "↑ ↓ move · Enter run · Esc close",
   "cmdk.none": "no match",
   "cmdk.groupViews": "Views",
@@ -2043,5 +2043,12 @@
   "myc.epCapsLabel": "rate caps",
   "myc.epRpmPh": "req/min",
   "myc.epTpmPh": "tok/min",
-  "myc.epCapsHint": "This endpoint's own sliding-window caps. Empty = inherit the global caps above; 0 = no cap for this endpoint."
+  "myc.epCapsHint": "This endpoint's own sliding-window caps. Empty = inherit the global caps above; 0 = no cap for this endpoint.",
+  "cmdk.groupSettings": "Settings",
+  "cmdk.alias.tgCard": "telegram tg bot token service allowlist",
+  "cmdk.alias.botmenuCard": "telegram menu command commands start help",
+  "cmdk.alias.modelCard": "model api key apikey provider endpoint whitelist presets",
+  "cmdk.alias.accessCard": "web token password unlock login",
+  "cmdk.alias.backupCard": "backup restore export import ckx",
+  "cmdk.alias.securityCard": "security hardening audit"
 }

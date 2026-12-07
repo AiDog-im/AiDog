@@ -215,7 +215,7 @@
   "ctl.langBtn": "EN",
   "cmdk.open": "打开命令面板（Ctrl+K）",
   "cmdk.title": "命令面板",
-  "cmdk.ph": "跳转到视图、模型或操作…",
+  "cmdk.ph": "跳到视图、设置项、模型或动作…",
   "cmdk.hint": "↑ ↓ 选择 · Enter 执行 · Esc 关闭",
   "cmdk.none": "无匹配",
   "cmdk.groupViews": "视图",
@@ -2043,5 +2043,12 @@
   "myc.epCapsLabel": "速率上限",
   "myc.epRpmPh": "请求/分",
   "myc.epTpmPh": "token/分",
-  "myc.epCapsHint": "这个端点自己的滑动窗口上限。留空 = 继承上面的全局上限；填 0 = 此端点不限速。"
+  "myc.epCapsHint": "这个端点自己的滑动窗口上限。留空 = 继承上面的全局上限；填 0 = 此端点不限速。",
+  "cmdk.groupSettings": "设置",
+  "cmdk.alias.tgCard": "telegram tg 机器人 token 服务 电报",
+  "cmdk.alias.botmenuCard": "telegram 菜单 命令 start help",
+  "cmdk.alias.modelCard": "模型 密钥 供应商 端点 白名单 api key",
+  "cmdk.alias.accessCard": "令牌 密码 解锁 登录 token",
+  "cmdk.alias.backupCard": "备份 恢复 导出 导入 ckx",
+  "cmdk.alias.securityCard": "安全 加固 审计"
 }

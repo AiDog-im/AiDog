@@ -217,12 +217,91 @@ def scan_deploy_pins(g: dict[str, str]) -> None:
                  f"llms core pin {pin} != HANDOVER section 3 {g['core']}")
 
 
+# ------------------------------------------------------ i18n fallbacks
+# Every `data-i18n` node also carries a LITERAL fallback in the markup. That
+# literal is what a browser shows before the pack is applied — and it is what
+# the deploy probe and the CI arch probe read off the page. The
+# v0.5.124 car learned this the hard way: one fallback still said 39.6k
+# after the core grew to 39.7k, so both probes went red AFTER the tag.
+# This guard is narrow on purpose — only the four number shapes that name
+# a CURRENT gate figure, never a full-text equality (most fallbacks differ
+# from the pack on purpose: older copy, placeholders, legal router/memory
+# pairs such as 37/37 inside `caps.*`).
+I18N_NODE = re.compile(
+    r'<([a-zA-Z][\w-]*)\b[^>]*?\bdata-i18n="([^"]+)"[^>]*>([^<]{0,600})')
+
+FALLBACK_SHAPES = (
+    (r"(\d+\.\d+)k", "loc"),
+    (r"(\d+)\s+(?:self-developed\s+)?modules", "modules"),
+    (r"(\d+)\s+(?:\u4e2a\s*)?(?:self-developed\s+)?\u6a21\u5757", "modules"),
+    (r"(\d+)\s+locale\s+keys", "packs"),
+    (r"(\d+)\s*\u952e", "packs"),
+    (r"(\d+)\s+capability\s+doc(?:ument)?s", "docs"),
+    (r"(\d+)\s*\u4efd", "docs"),
+)
+
+
+def scan_i18n_fallbacks(m: dict[str, str]) -> None:
+    for rel in ("web/static/index.html", "site/index.html"):
+        path = REPO / rel
+        text = path.read_text(encoding="utf-8")
+        for node in I18N_NODE.finditer(text):
+            inner = node.group(3)
+            line_no = text.count("\n", 0, node.start()) + 1
+            for shape, what in FALLBACK_SHAPES:
+                for got in re.findall(shape, inner, re.I):
+                    if got != m[what]:
+                        fail(f"{rel}:{line_no}",
+                             f"data-i18n fallback {node.group(2)} states {what} "
+                             f"{got}, measured {m[what]}")
+
+
+def scan_fact_strip_docs(m: dict[str, str]) -> None:
+    """The fact strip's capability-docs figure has no other guard.
+
+    deploy/deploy_site.sh compares the ARCH BAND and the packs, and
+    docs_numbers compares the badge; the `docs.html` fact tile (`<b>N</b>`
+    next to `capability docs`) was the one copy that stayed at 51 after the
+    tree reached 52 — the page's own prose said 52, so the tile was simply
+    stale. Pin it to the measured count.
+    """
+    index = (REPO / "site/index.html").read_text(encoding="utf-8")
+    m2 = re.search(r"<b>(\d+)</b>\s*<span data-i18n=\"facts\.docs\">", index)
+    if not m2:
+        fail("site/index.html", "the capability-docs fact tile is gone")
+        return
+    check("site/index.html", "facts.docs tile", m2.group(1), m["docs"])
+
+
+def scan_product_handoff(g: dict[str, str], m: dict[str, str]) -> None:
+    """The one "current tree" row in the product handoff.
+
+    It states modules / LOC / core tests inline and had drifted a whole
+    release behind (3669 tests, 39.6k LOC while the tree measured 3691 /
+    39.7k) because nothing read it. The `(current tree)` marker is the
+    contract: those numbers describe THIS tree, so they are pinned; the
+    `(… at the v0.5.113 release baseline)` half right next to it is history
+    and is never touched.
+    """
+    rel = "docs/handover/PRODUCT_HANDOFF.md"
+    text = (REPO / rel).read_text(encoding="utf-8")
+    for got in re.findall(r"[≈~](\d+\.\d+)k LOC \(current tree", text):
+        check(rel, "current-tree LOC", got, m["loc"])
+    for got in re.findall(r"(\d{3,5}) tests \(current tree", text):
+        check(rel, "current-tree core tests", got, g["core"].split("/")[0])
+    for got in re.findall(r"(\d+) modules [≈~]", text):
+        check(rel, "current-tree modules", got, m["modules"])
+
+
 def main() -> int:
     g, m = truth()
     scan_standing_gates(g, m)
     scan_readme(g, m)
     scan_site(g, m)
     scan_deploy_pins(g)
+    scan_i18n_fallbacks(m)
+    scan_fact_strip_docs(m)
+    scan_product_handoff(g, m)
     if FAILURES:
         print(f"docs numbers: {len(FAILURES)} mismatch(es)")
         for item in FAILURES:

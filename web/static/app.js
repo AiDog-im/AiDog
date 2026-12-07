@@ -15852,7 +15852,133 @@ function cmdkPickModel(m) {
   sel.dispatchEvent(new Event("change"));
 }
 
+/* v0.5.125: the Settings view inside the command palette.
+
+   A novice types what they are looking for ("telegram", "api key", a
+   Chinese synonym from the zh pack) and lands on the CARD that owns it — or
+   on a single ROW inside that card.
+   The index is built from the live DOM at open time, so:
+     * it follows the active locale pack for free (no duplicated titles),
+     * it can never drift from the cards that actually exist,
+     * a card the tier/group/search fold hides is still offered — the jump
+       REVEALS it (tier flips to advanced when needed, filters clear), which
+       is exactly what a search result should do.
+   Empty query keeps the historical palette untouched: card entries appear
+   only once something is typed (see cmdkRecords), so Ctrl+K with no text
+   still shows views -> models -> actions, byte-for-byte. */
+let cmdkSpotTimer = null;
+
+function cmdkCardRows(card) {
+  // Row labels + field placeholders are the searchable surface of a card.
+  // Only REAL rows count (a .stat-note paragraph would match everything).
+  const out = [];
+  card.querySelectorAll(".ctl-row").forEach(row => {
+    const label = row.querySelector("label, .ctl-label");
+    const text = ((label && label.textContent) || "").trim();
+    const input = row.querySelector("input, select, textarea");
+    if (!text && !input) return;
+    out.push({ text: text || (input.placeholder || ""), row, input });
+  });
+  return out;
+}
+
+const CMDK_GROUPS = {
+  general: ["set.grp.general", "General"],
+  model: ["set.group.model", "Model"],
+  services: ["set.grp.services", "Services"],
+  creds: ["set.grp.creds", "Credentials & channels"],
+};
+
+function cmdkGroupName(card) {
+  const groups = ((card.dataset.setgroup || "general").split(/\s+/))
+    .filter(Boolean);
+  const hit = groups.find(g => CMDK_GROUPS[g]);
+  if (!hit) return t("cmdk.groupSettings", "Settings");
+  return t(CMDK_GROUPS[hit][0], CMDK_GROUPS[hit][1]);
+}
+
+function cmdkSpotlight(card, row) {
+  if (!card) return;
+  card.classList.add("is-spot");
+  if (row) row.classList.add("is-spot-row");
+  if (cmdkSpotTimer) clearTimeout(cmdkSpotTimer);
+  cmdkSpotTimer = setTimeout(() => {
+    card.classList.remove("is-spot");
+    if (row) row.classList.remove("is-spot-row");
+    cmdkSpotTimer = null;
+  }, 2200);
+  try { card.scrollIntoView({ block: "center",
+      behavior: reduced ? "auto" : "smooth" }); } catch (e) { card.scrollIntoView(); }
+}
+
+function cmdkGotoSettings(cardId, rowIndex) {
+  setView("settings", true);
+  // a Guided-hidden card must exist before it can be scrolled to: the tier
+  // is remembered per browser, and the operator just asked for this card.
+  if (setTier !== "advanced" && GUIDED_CARDS.indexOf(cardId) < 0) {
+    setTier = "advanced";
+    try { localStorage.setItem(SET_TIER_KEY, "advanced"); } catch (e) {}
+  }
+  setGroup = "all";
+  document.querySelectorAll(".set-chip").forEach(b =>
+    b.classList.toggle("is-active", b.dataset.setfilter === "all"));
+  const searchEl = document.getElementById("setSearch");
+  if (searchEl) searchEl.value = "";     // an old in-view filter would hide it
+  applyTier();
+  setApplyFilter();
+  const card = document.getElementById(cardId);
+  if (!card) return;
+  const rows = cmdkCardRows(card);
+  const hit = (typeof rowIndex === "number" && rowIndex >= 0)
+    ? rows[rowIndex] : null;
+  cmdkSpotlight(card, hit ? hit.row : null);
+  if (hit && hit.input) {
+    try { hit.input.focus({ preventScroll: true }); } catch (e) { hit.input.focus(); }
+  }
+}
+
+function cmdkSettingsEntries(q) {
+  /* Card entries when the box is empty? No — see cmdkRecords(). Here we build
+     the full record set once; the caller decides what an empty query shows. */
+  const grid = document.querySelector("#view-settings .set-grid");
+  const out = [];
+  if (!grid) return out;
+  grid.querySelectorAll(":scope > .card").forEach(card => {
+    if (!card.id) return;
+    const h2 = card.querySelector("h2");
+    const title = ((h2 && h2.textContent) || "").trim();
+    if (!title) return;
+    const rows = cmdkCardRows(card);
+    const alias = t("cmdk.alias." + card.id, "");
+    const rowWords = rows.map(r => r.text).join(" ");
+    const placeholders = rows.map(r => (r.input && r.input.placeholder) || "")
+      .join(" ");
+    out.push({
+      g: "settings", gk: "cmdk.groupSettings", gl: "Settings",
+      label: title, hint: cmdkGroupName(card),
+      keys: ["settings " + card.id, title, alias, rowWords, placeholders]
+        .join(" "),
+      settingsCard: card.id, rowIndex: -1,
+      run: () => cmdkGotoSettings(card.id, -1),
+    });
+    // one entry per row so "telegram bot token" can land INSIDE the card
+    rows.forEach((r, idx) => {
+      if (!r.text) return;
+      out.push({
+        g: "settings", gk: "cmdk.groupSettings", gl: "Settings",
+        label: r.text, hint: title,
+        keys: title + " " + r.text + " " + alias + " " +
+              ((r.input && r.input.placeholder) || ""),
+        settingsCard: card.id, rowIndex: idx,
+        run: () => cmdkGotoSettings(card.id, idx),
+      });
+    });
+  });
+  return out;
+}
+
 function cmdkItems() {
+
   const items = [];
   document.querySelectorAll(".nav-item[data-view]").forEach(b => {
     // a nav item the region gate hid must not be offered — the jump would
@@ -15916,6 +16042,25 @@ function cmdkScore(q, s) {
   return Math.max(1, sc - gaps);
 }
 
+/* Settings hits are matched literally, word by word: a novice typing
+   "telegram" wants the Telegram rows, not every card whose letters happen to
+   appear in that order (the fuzzy scorer is tuned for short curated keys like
+   "settings"/"chat"). Every typed word must appear as a substring, and the
+   whole phrase scores higher than the individual words so an exact title
+   still ranks first. */
+function cmdkSettingsScore(q, hay) {
+  const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return -1;
+  const h = String(hay || "").toLowerCase();
+  let total = 0;
+  for (const w of words) {
+    if (h.indexOf(w) < 0) return -1;
+    const one = cmdkScore(w, h);
+    total += one > 0 ? one : 1;
+  }
+  return total + (h.indexOf(words.join(" ")) >= 0 ? 500 : 0);
+}
+
 function cmdkPaint() {
   const input = document.getElementById("cmdkInput");
   const list = document.getElementById("cmdkList");
@@ -15947,10 +16092,28 @@ function cmdkRender() {
   const list = document.getElementById("cmdkList");
   if (!input || !list) return;
   const q = input.value.trim();
-  const rows = cmdkItems().map((it, i) => ({ it, i,
-      s: cmdkScore(q, it.label + " " + (it.hint || "") + " " + (it.keys || "")) }))
+  // Empty box = the historical palette (views -> models -> actions). Card and
+  // row entries only join once something is typed, which is what keeps a
+  // no-query Ctrl+K exactly as it was.
+  const items = q ? cmdkItems().concat(cmdkSettingsEntries(q)) : cmdkItems();
+  let rows = items.map((it, i) => {
+    const hay = it.label + " " + (it.hint || "") + " " + (it.keys || "");
+    const sc = it.g === "settings" ? cmdkSettingsScore(q, hay)
+                                   : cmdkScore(q, hay);
+    return { it, i, s: sc };
+  })
     .filter(x => x.s >= 0)
     .sort((a, b) => (b.s - a.s) || (a.i - b.i));
+  // A query like "chat" can match a hundred row labels; every CARD that
+  // matches stays listed (they are the answer to "where is it"), but the
+  // row-level duplicates are capped so the list stays scannable.
+  let rowBudget = 8;
+  rows = rows.filter(x => {
+    if (x.it.g !== "settings" || x.it.rowIndex < 0) return true;
+    if (rowBudget <= 0) return false;
+    rowBudget -= 1;
+    return true;
+  });
   cmdkFiltered = rows.map(x => x.it);
   list.textContent = "";
   if (!cmdkFiltered.length) {

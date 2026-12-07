@@ -385,3 +385,44 @@ filter too (`data-setgroup="general creds"`), carries the CKX
 verified-integrator badge chained to `https://cryptokey.im/registry`, and
 Overview has an OPEN pointer that reveals it. Proved by `tmp/ux2b_probe.js`
 (12/12).
+
+## 7. The command palette reaches inside Settings (0.5.125)
+
+The console's Ctrl/Cmd+K palette used to answer three questions: which VIEW,
+which MODEL, which ACTION. The owner's ask (2026-12-07) added a fourth: *where
+in Settings is the thing I am looking for* — type `telegram` and every
+Telegram setting is listed, press Enter and you are ON that control.
+
+**Shape.** `web/static/app.js:15855-16070` is the whole seam, and it owns no
+card list of its own:
+
+| Piece | What it does |
+|---|---|
+| `cmdkCardRows()` `app.js:15870` | the searchable surface of one card: `.ctl-row` labels plus their control placeholders only (a `.stat-note` sentence would match everything) |
+| `cmdkSettingsEntries()` `app.js:15939` | builds the index from the LIVE DOM at open time — one entry per `#view-settings .set-grid > .card`, one per row — so it follows the active locale pack for free and can never drift from the cards that actually exist |
+| `cmdkGroupName()` `app.js:15891` | the card entry's hint is the card's own settings GROUP (`set.grp.*` / `set.group.model`), no new wording to maintain |
+| `cmdkSettingsScore()` `app.js:16050` | Settings hits are matched LITERALLY, word by word (every typed word must be a substring, the whole phrase scores higher). The fuzzy subsequence scorer stays on views/models/actions, where short curated keys are the point — with it, `telegram` matched half the wall |
+| `cmdkGotoSettings()` `app.js:15913` | `setView("settings")` → a card the Guided tier hides FLIPS the tier to advanced (and remembers it) → group chip and in-view search cleared → `applyTier()` + `setApplyFilter()` → `scrollIntoView` + a 2.2 s `.is-spot` ring (`style.css:3060`) → a row-level hit focuses that row's own control |
+| `cmdkRender()` `app.js:16097,16109` | **an empty box runs `cmdkItems()` only** — the historical views → models → actions list, byte-for-byte — and Settings entries join only once something is typed. Row-level duplicates are capped at eight; the CARDS that match are never capped, because "where is it" is the answer |
+
+**Aliases.** Six cards carry a `cmdk.alias.<cardId>` key (en + zh, `overlay/locales/*.json`):
+`tgCard` `botmenuCard` `modelCard` `accessCard` `backupCard` `securityCard`.
+That is how `api key`, `apikey`, `ckx` or `令牌` reach a card whose own title
+uses different words. **The zh pack carries both vocabularies** (`telegram`
+AND `电报`, `backup` AND `备份`), so a zh console answers an English query too;
+the **en pack stays English-only** — `tests/source_lang_check.py` P11 fails the
+build when a CJK value appears in `en.json`, and a search vocabulary is no
+exception. Adding a seventh card is one key per pack, zero code.
+
+**Evidence.** `tests/frontend_touch4.py` legs **CP1–CP8** (15 checks, cached
+Chromium, API stubbed): the empty box is still views 9 / models 2 / actions 4
+and clearing the box restores it byte-for-byte; `telegram` lists only
+`Bot & Service` + `Telegram menu`, a ROW first; Enter closes the palette,
+opens Settings and spotlights the card, and a row hit puts the caret in that
+row's `input`; `orchestration` — hidden under Guided — is revealed by the
+jump (tier flips to advanced, remembered); the zh alias `电报` finds
+`机器人与服务`; the row list stops at eight; zero page errors.
+
+**Not a second switchboard.** The palette renders no control of its own: it
+navigates to the existing card and focuses the existing input, so every
+write still goes through the one Settings save path.

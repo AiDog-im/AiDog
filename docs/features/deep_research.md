@@ -128,5 +128,5 @@ the URL.
 - `mycore/acp.py`: `TOOL_KINDS["deep_research"] = "search"`.
 
 - **Standing gates**: `python3 -m mycore.tests.run` → **3691/3691** ·
-  `python3 tests/web_console_p3.py` → **762/762** · locale packs **2045**
+  `python3 tests/web_console_p3.py` → **762/762** · locale packs **2052**
   keys per pack.
