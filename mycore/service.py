@@ -170,7 +170,7 @@ from . import scheduler
 from . import sniff
 from .assembly import (build_system_stack, resolve_capability_path,
                          resolve_context_dirs, resolve_user_rules)
-from .loop import run_turn
+from .loop import run_turn, run_turn_bounded
 from .model import ChatClient
 from .session import Session, visible_session_messages
 from .steer import INBOUND_NAME, InboundJournal, SteerError, SteerQueue
@@ -4213,11 +4213,17 @@ class ChatService:
             # Car 7 (D11): STOP baseline captured by _pipeline — a console
             # STOP aborts this TG turn at its next checkpoint (iteration top
             # / pre-dispatch; this leg does not stream, so no delta check).
-            res = run_turn(messages, chat_fn, self.registry,
-                           on_event=on_event, budget_chars=self._budget(),
-                           on_delta=tw.push if tw else None,
-                           should_stop=lambda: leash.stop_requested(stop_base),
-                           steer=steer_take)
+            # 2026-12-07 (owner report): a long job used to end at the first
+            # segment's tool budget with a "budget exhausted" apology. Interactive
+            # turns now continue for up to SEGMENTS_PER_TURN segments on the
+            # same message list; STOP and the turn wall clock still bound it.
+            res = run_turn_bounded(messages, chat_fn, self.registry,
+                                   on_event=on_event,
+                                   budget_chars=self._budget(),
+                                   on_delta=tw.push if tw else None,
+                                   should_stop=lambda: leash.stop_requested(
+                                       stop_base),
+                                   steer=steer_take)
         except Exception as e:  # noqa: BLE001 — run_turn never raises; belt anyway
             self.log.write("TURN_CRASH", f"chat={redact_chat(chat_id)}",
                            f"err={type(e).__name__}")

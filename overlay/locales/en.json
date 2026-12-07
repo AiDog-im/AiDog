@@ -311,7 +311,7 @@
   "err.no_output": "(no output — see logs)",
   "err.model": "(the model could not answer this turn — try again; if it keeps happening, check the model endpoint and key in Settings → Model)",
   "err.internal": "(internal error — the turn stopped; see service logs)",
-  "err.max_iters": "(this turn used up its {n} tool calls without finishing — ask again, or ask something narrower)",
+  "err.max_iters": "This is a long task, so I stopped here for now. Send “continue” and I will pick it up from this point.",
   "evo.status": "cron daily {d} · weekly {w} · monthly day {m}",
   "evo.due": "due now: {p}",
   "evo.logEmpty": "no evolution entries yet",

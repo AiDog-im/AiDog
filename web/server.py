@@ -511,7 +511,7 @@ from mycore.assembly import (build_system_stack,  # noqa: E402
                               resolve_capability_path,
                               DEFAULT_OBEDIENCE, validate_obedience)
 from mycore.compact import measure  # noqa: E402  (X14 context usage: the loop's own payload metric)
-from mycore.loop import run_turn  # noqa: E402
+from mycore.loop import run_turn, run_turn_bounded  # noqa: E402
 from mycore.steer import SteerQueue, SteerError  # noqa: E402 (batch 4-2: queueing steering)
 from mycore.model import ChatClient, public_error_class  # noqa: E402
 from mycore.service import (read_lang_file,  # noqa: E402  (0.5.122 bridge)
@@ -12697,12 +12697,16 @@ class Handler(BaseHTTPRequestHandler):
         chain = 0
         try:
             while True:
-                res = run_turn(messages, chat_fn, registry,
-                               on_event=_busy_event if alive[0] else None,
-                               budget_chars=chat_budget(),
-                               on_delta=_busy_delta,
-                               should_stop=cancel.is_set,
-                               steer=steer_take)
+                # 2026-12-07: a long answer continues across segments
+                # instead of ending at the first tool budget (same rule as
+                # the Telegram path; STOP/cancel still wins, and the turn's
+                # wall clock is resolved inside run_turn).
+                res = run_turn_bounded(messages, chat_fn, registry,
+                                       on_event=_busy_event if alive[0] else None,
+                                       budget_chars=chat_budget(),
+                                       on_delta=_busy_delta,
+                                       should_stop=cancel.is_set,
+                                       steer=steer_take)
                 # Persist THIS chunk only (identity-based: compaction
                 # rewrites list slots, so an index slice would misalign).
                 chunk = [m for m in messages

@@ -25,7 +25,8 @@ os.environ["AIDOG_MC_STATE"] = _SUITE_STATE
 import atexit  # noqa: E402
 atexit.register(shutil.rmtree, _SUITE_STATE, True)
 
-from mycore import compact, measure, build_registry, run_turn  # noqa: E402
+from mycore import (compact, measure, build_registry, run_turn,  # noqa: E402
+                    run_turn_bounded)
 from mycore import subagent  # noqa: E402 — car 2-D6 assertions read its constants
 from mycore.model import (ChatClient, ModelConfig, ModelError,  # noqa: E402
                           first_choice_text, tool_calls)
@@ -465,9 +466,50 @@ def test_loop() -> None:
           wrap.seen_tools[-1] == set(), wrap.seen_tools)
     check("loop: iterations still report the budget, not the wrap",
           res.iterations == 3, res.iterations)
-    check("loop: wrap prompt persisted in history",
-          any("tool-call budget for this turn is exhausted"
-              in (m.get("content") or "") for m in msgs), True)
+    # 2026-12-07: the wrap prompt speaks about finishing the work and forbids
+    # narrating the machinery — users were reading "tool budget exhausted" as an answer.
+    wrapped = [m for m in msgs if "Stop using tools and finish this task"
+               in (m.get("content") or "")]
+    check("loop: wrap prompt persisted in history", bool(wrapped), True)
+    check("loop: wrap prompt no longer announces an exhausted budget",
+          bool(wrapped) and "exhausted" not in wrapped[0]["content"].lower()
+          and "tool-call budget" not in wrapped[0]["content"].lower(),
+          (wrapped[0]["content"][:80] if wrapped else ""))
+
+    # 4b2) a long job CONTINUES across segments instead of stopping
+    # (owner report 2026-12-07: the bot answered "tool budget exhausted" mid-job).
+    # Two segments of 3, the model still calling tools in the first one.
+    seg = ScriptedChat(
+        [fake_response(calls=[("read_file", {"path": "x"})])] * 3
+        + [fake_response(calls=[("read_file", {"path": "x"})])] * 1
+        + [fake_response(text="finished in the second segment")])
+    msgs = [{"role": "user", "content": "long job"}]
+    events: list[tuple[str, dict]] = []
+    res = run_turn_bounded(msgs, seg.chat, build_registry(allowed_roots=["/"]),
+                           max_iters=3, max_segments=2,
+                           on_event=lambda k, d: events.append((k, d)))
+    check("loop: a long turn continues into a second segment",
+          res.stop == "final" and res.text == "finished in the second segment",
+          (res.stop, res.text[:60]))
+    check("loop: merged iterations count both segments",
+          res.iterations == 5, res.iterations)   # 3 in the first + 2 in the second
+    check("loop: the segment boundary is announced",
+          any(k == "segment" for k, _ in events), events[:3])
+    check("loop: no wrap-up call is spent between segments",
+          not any("Stop using tools and finish" in (m.get("content") or "")
+                  for m in msgs),
+          [str(m.get("content") or "")[:40] for m in msgs][:4])
+
+    # 4b3) the ceiling still holds: with one segment the old contract stands
+    one = ScriptedChat(
+        [fake_response(calls=[("read_file", {"path": "x"})])] * 3
+        + [fake_response(text="wrapped once")])
+    res = run_turn_bounded([{"role": "user", "content": "x"}], one.chat,
+                           build_registry(allowed_roots=["/"]),
+                           max_iters=3, max_segments=1)
+    check("loop: max_segments=1 is the single-segment contract",
+          res.stop == "final" and res.text == "wrapped once"
+          and res.iterations == 3, (res.stop, res.iterations))
 
     # 4c) a wrap-up that yields no text keeps the honest notice (no fabrication)
     noans = ScriptedChat(
@@ -28054,8 +28096,11 @@ def test_tg_steering_producer() -> None:
                 return fake_response(text="done")
 
             svc.chat = long_chat
-            # the invariant: never two concurrent run_turn calls
-            orig_rt = svc_mod.run_turn
+            # the invariant: never two concurrent turn runs. The service
+            # enters through run_turn_bounded (0.5.129: a long job continues
+            # across segments), so the probe counts THAT entry — a second
+            # concurrent run would still show up here.
+            orig_rt = svc_mod.run_turn_bounded
             conc = {"cur": 0, "max": 0}
 
             def counting_rt(*a, **kw):
@@ -28066,12 +28111,12 @@ def test_tg_steering_producer() -> None:
                 finally:
                     conc["cur"] -= 1
 
-            svc_mod.run_turn = counting_rt
+            svc_mod.run_turn_bounded = counting_rt
             try:
                 svc.handle_update(mk_update(500, OWNER, CHAT,
                                             "do the long task"))
             finally:
-                svc_mod.run_turn = orig_rt
+                svc_mod.run_turn_bounded = orig_rt
             log = svc.log.read_text()
             check("tg-producer: a mid-run update is fetched by the probe, "
                   "queued under the tg: key and merged into the LIVE run",

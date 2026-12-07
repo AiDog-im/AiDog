@@ -57,6 +57,36 @@ unchanged. The kwarg is attached to *every* model call of the turn (each
 iteration streams); intermediate previews are superseded by the final
 authoritative text.
 
+### 2.1 Long jobs continue instead of apologising (v0.5.129)
+
+Owner report (2026-12-07): the bot kept answering long jobs with a mid-work
+line that read "tool budget exhausted — ask again", which the user rightly
+rejected: pi-style behaviour is to keep working, not to hand the job back with
+an excuse.
+
+Two changes, one contract:
+
+- **Segments.** `run_turn` still bounds ONE segment at `max_iters` (25) model
+  calls, but `run_turn_bounded` (used by the Telegram service and the console
+  chat) continues on the SAME message list for up to `SEGMENTS_PER_TURN = 3`
+  segments while the model is still calling tools. Context carries over
+  because the loop appends in place, and the loop's own char/token budget
+  folds it between segments — the same automatic compaction every other turn
+  gets. STOP, the turn wall clock (`mycore.run_deadline`, 30 min default) and
+  the segment ceiling remain the hard bounds; only the LAST segment runs the
+  tool-less wrap-up call, so a user can never receive a mid-way summary.
+- **Wording.** The wrap prompt no longer opens with "the tool-call budget for
+  this turn is exhausted" (models relayed that framing verbatim, in Chinese
+  too). It now asks the model to finish the work, answer directly, and never
+  narrate budgets or guardrails. The last-resort notice `err.max_iters` reads
+  "this is a long task, I stopped here for now — send 'continue' and I'll pick
+  it up", not "N tool calls used up".
+
+No console setting is required, and none was added on purpose: the default is
+the behaviour a novice expects, and the wall-clock ceiling already bounds cost.
+`max_segments` stays a function argument (default 1 for `run_turn`, so every
+existing caller and test keeps its single-segment contract).
+
 ## 3. Telegram typing heartbeat (`mycore/tg.py` + `mycore/service.py`)
 
 - `TgClient.send_chat_action(chat_id, action="typing")` → `sendChatAction`

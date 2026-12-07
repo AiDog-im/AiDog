@@ -20,16 +20,31 @@ from .tools import ToolRegistry
 
 ChatFn = Callable[..., dict]          # same shape as ChatClient.chat
 DEFAULT_MAX_ITERS = 25
-# One tool-less wrap-up call after the budget is spent (2026-12-06): the
-# model already did the work, so it gets one final chance to ANSWER instead
-# of the user being shown the guardrail notice. No tools key on that call
-# means no tool_calls can come back — the loop cannot re-enter, so this is
-# bounded to exactly one extra call.
+# One tool-less wrap-up call after a segment is spent (2026-12-06): the model
+# already did the work, so it gets one final chance to ANSWER instead of the
+# user being shown the guardrail notice. No tools key on that call means no
+# tool_calls can come back — the loop cannot re-enter, so this is bounded to
+# exactly one extra call.
+#
+# 2026-12-07 (owner report: the bot kept telling users "tool budget exhausted"): the old
+# prompt opened with "the tool-call budget for this turn is exhausted", and
+# models dutifully relayed that framing to the user as an apology instead of
+# an answer. The prompt now speaks about finishing the WORK and never about a
+# budget or a limit, and it forbids narrating internals.
 WRAPUP_PROMPT = (
-    "The tool-call budget for this turn is exhausted. WITHOUT calling any "
-    "more tools, answer the user NOW from what you have already learned: "
-    "give your best final answer, and where something is still missing, say "
-    "plainly what you could not finish and what you suggest doing next.")
+    "Stop using tools and finish this task now with what you already have. "
+    "Answer the user directly and completely: what you found, what you did, "
+    "and — only if something is genuinely unfinished — one short sentence "
+    "saying where it stands and what you would do next. Never mention tool "
+    "budgets, iteration limits or internal guardrails; the user asked a "
+    "question, not for a status report on the machinery.")
+
+# A long task can outgrow one segment: the loop hands control back to
+# `run_turn_bounded`, which continues on the SAME message list for another
+# segment. Three segments (75 model calls at the default 25) keeps a genuinely
+# long job alive while the turn wall clock (mycore.run_deadline, 30 min) and
+# the operator's STOP stay the hard bounds.
+SEGMENTS_PER_TURN = 3
 
 
 @dataclass
@@ -138,7 +153,8 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
              budget_tokens: int | None = None,
              should_stop: Callable[[], bool] | None = None,
              run_deadline: float | None = None,
-             steer: Callable[[], list] | None = None) -> TurnResult:
+             steer: Callable[[], list] | None = None,
+             wrap_up: bool = True) -> TurnResult:
     """Drive one user turn to completion. Mutates `messages` in place (the
     caller owns session state); never raises for model/tool failures.
 
@@ -377,6 +393,14 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
             emit("tool_result", {"name": call["name"], "ok": ok})
             messages.append(_tool_result_message(call["id"], call["name"], result))
 
+    # ---- segment spent: either continue, or wrap up once ------------------
+    # `wrap_up=False` is the continuation contract used by run_turn_bounded:
+    # a segment that ran out of iterations hands the turn back WITHOUT a
+    # wrap-up call and WITHOUT an assistant note, because the next segment
+    # continues from the same messages. Nothing is shown to the user.
+    if not wrap_up:
+        emit("segment_end", {"iters": iters, "tools": total_calls})
+        return stop("max_iters", "")
     # ---- budget exhausted: one tool-less wrap-up call ---------------------
     # (owner report 2026-12-06: TG users were shown the raw guardrail
     # notice). The model has already done the work in the iterations above;
@@ -456,3 +480,64 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
             f"answer; {total_calls} tool call(s) executed]")
     messages.append({"role": "assistant", "content": note})
     return stop("max_iters", note)
+
+
+def run_turn_bounded(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
+                     max_iters: int = DEFAULT_MAX_ITERS,
+                     max_segments: int = SEGMENTS_PER_TURN,
+                     **kwargs) -> TurnResult:
+    """Drive one user turn across several tool-budget segments.
+
+    Why this exists (owner report 2026-12-07): a single segment capped at 25
+    model calls ended long jobs with "tool calls for this turn are used up" — the user saw an
+    apology instead of the work. pi-style behaviour is to keep going: as long
+    as the model is still using tools, open another segment on the SAME
+    message list (run_turn appends in place, so context carries over) and let
+    the loop's own budget fold the context between segments.
+
+    Bounds stay honest and unchanged: the caller's STOP, the turn wall clock
+    (`run_deadline`, resolved inside run_turn) and `max_segments` all end the
+    turn exactly as before; only the last segment runs the tool-less wrap-up
+    call, so a user-visible answer can never be a mid-way summary. `max_iters`
+    keeps a single segment's meaning; the total is `max_iters * max_segments`.
+    """
+    segs = max(1, int(max_segments or 1))
+    total_iters = 0
+    total_calls = 0
+    total_in = 0
+    total_out = 0
+    complete = True
+    tool_log: list[dict] = []
+    result: TurnResult | None = None
+    for seg in range(1, segs + 1):
+        last = seg >= segs
+        result = run_turn(messages, chat, registry, max_iters=max_iters,
+                          wrap_up=last, **kwargs)
+        total_iters += result.iterations
+        total_calls += result.tool_calls
+        tool_log.extend(result.tool_log or [])
+        if result.in_tok is not None:
+            total_in += result.in_tok
+        else:
+            complete = False
+        if result.out_tok is not None:
+            total_out += result.out_tok
+        else:
+            complete = False
+        complete = complete and bool(result.usage_complete)
+        # Any verdict other than a spent segment ends the turn now.
+        if result.stop != "max_iters" or last:
+            break
+        emit = kwargs.get("on_event")
+        if callable(emit):
+            emit("segment", {"n": seg + 1, "iters": total_iters,
+                             "tools": total_calls})
+    assert result is not None
+    return TurnResult(text=result.text,
+                      iterations=total_iters,
+                      tool_calls=total_calls,
+                      stop=result.stop,
+                      tool_log=tool_log,
+                      in_tok=total_in if complete else None,
+                      out_tok=total_out if complete else None,
+                      usage_complete=complete)

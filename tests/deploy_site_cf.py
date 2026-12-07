@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -172,6 +173,11 @@ if [[ "$url" == "$BAD_URL" ]]; then echo '{}' > "$out"; echo "$BAD_STATUS"; else
         self.assertIn('name="robots" content="noindex"', notfound)
         self.assertNotIn("beacon.min.js", notfound)
         self.assertNotIn("assets/style.css", notfound)
+        # Round 2 (0.5.128): the stylesheet fingerprint is re-stamped whenever
+        # the sheet changes, so pin the SHAPE plus the agreement across pages,
+        # never a date — the old hard-coded ?v=20261117-1 turned a legitimate
+        # cache-bust into a CI failure on the release commit.
+        stamped = set()
         for page in pages:
             with self.subTest(page=page.name):
                 parser = BeaconParser()
@@ -180,7 +186,12 @@ if [[ "$url" == "$BAD_URL" ]]; then echo '{}' > "$out"; echo "$BAD_STATUS"; else
                 beacon = parser.beacons[0]
                 self.assertIn("defer", beacon)
                 self.assertEqual(json.loads(beacon["data-cf-beacon"]), {"token": "7ffe3f32bb65471e8685ac2cb88051cd"})
-                self.assertIn("assets/style.css?v=20261117-1", page.read_text())
+                found = re.search(r"assets/style\.css\?v=([A-Za-z0-9_.-]+)",
+                                  page.read_text())
+                self.assertIsNotNone(found, "no versioned stylesheet on " + page.name)
+                stamped.add(found.group(1))
+        self.assertEqual(len(stamped), 1,
+                         "pages disagree on the stylesheet fingerprint: %s" % stamped)
 
 
 if __name__ == "__main__":
