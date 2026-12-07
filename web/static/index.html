@@ -57,12 +57,15 @@
       <h1 id="pageTitle">Overview</h1>
       <span class="sub" id="pageSub">Services, usage and channel at a glance</span>
     </div>
+    <!-- Round 2 (0.5.127): the persistent bar keeps ONE status locus — the
+         advisory chip. BOOT/uptime and the wall clock moved into the Overview
+         status card (.ov-vitals), where reference data belongs; they used to
+         out-shout the product in every view. Ids are unchanged, so the
+         writers and their tests still find them. -->
     <div class="head-status">
-      <span class="chip" id="uptimeChip">BOOT --:-- · UP --</span>
       <span class="chip adv-info" id="advChip">INFO</span>
     </div>
     <div class="head-right">
-      <span class="clock" id="clock">--:--:--</span>
       <button class="btn cmdk-btn" id="cmdkBtn" type="button"
               data-i18n-t="cmdk.open" title="open the command palette">⌘K</button>
       <button class="btn" id="updateCheckBtn" type="button"
@@ -258,6 +261,13 @@
                from /api/status + /api/control + /api/setup — never a hardcoded
                "all good". technical rows live behind the toggle on the right. -->
           <p class="ov-state" id="ovState" role="status" data-i18n="ov.state.checking">Checking the console…</p>
+          <!-- reference data, not an action: boot/uptime + wall clock. A
+               sibling of the live region on purpose — a ticking clock inside
+               role=status would announce itself every second. -->
+          <p class="ov-vitals">
+            <span class="chip" id="uptimeChip">BOOT --:-- · UP --</span>
+            <span class="clock" id="clock">--:--:--</span>
+          </p>
         </div>
         <!-- Car 7 (D11 restraint): the leash controls + tail state, merged
              into the EXISTING Overview head (no second switchboard). STOP
@@ -375,7 +385,7 @@
               <span class="live-dot" id="usageLive" hidden></span></h2>
           <div class="ov-kpi">
             <div class="kpi hero">
-              <div class="metric-unit" id="costUnit" data-i18n="usage.unitCny">COST TODAY</div>
+              <div class="metric-unit" id="costUnit" data-i18n="usage.unitCny">Cost today</div>
               <div class="metric-val" id="costVal">–</div>
               <div class="stat-note" id="usageNote"></div>
             </div>
@@ -384,7 +394,7 @@
           <!-- v0.5.55: self-metered block (own log — works without the
                external metrics source; hidden when the meter is inactive) -->
           <div class="sub-head" id="selfHead" hidden>
-            <span data-i18n="usage.selfHead">SELF-METERED (7 DAYS)</span>
+            <span data-i18n="usage.selfHead">Self-metered (7 days)</span>
           </div>
           <!-- C2 B-1 (0.5.86): the window controls. Two UTC day inputs
                (apply on change) + quick windows + a JSON export of exactly
@@ -440,7 +450,7 @@
           <div id="ckptBlock" hidden>
             <div class="ctl-row token-row"
                  style="margin-top:14px;padding-top:10px;border-top:1px dashed var(--line);margin-bottom:6px;">
-              <label data-i18n="ckpt.head">CHECKPOINTS</label>
+              <label data-i18n="ckpt.head">Checkpoints</label>
               <span class="save-state" id="ckptMsg" role="status"></span>
             </div>
             <div id="ckptList"></div>
@@ -448,7 +458,7 @@
         </div>
 
         <div class="card span-2">
-          <h2 data-i18n="sec.advisory">ADVISORY</h2>
+          <h2 data-i18n="sec.advisory">Advisory</h2>
           <div class="voice-row">
             <button class="voice-orb locked" id="voiceOrb" data-i18n-t="voice.tip"
                     title="tap to arm voice" aria-pressed="false">
@@ -523,7 +533,7 @@
              (names and counts only); a field the server does not send shows
              "unavailable" instead of a guess, and nothing here can write. -->
         <div class="card span-4">
-          <h2 data-i18n="sec.system">SYSTEM CAPABILITIES</h2>
+          <h2 data-i18n="sec.system">System capabilities</h2>
           <table class="kv" id="capGrid"></table>
           <!-- activation & operations car: doctor self-check (POST
                /api/doctor/run) — verbatim output, monospace, scrollable;
@@ -536,7 +546,7 @@
           <pre class="vs-live" id="doctorOut" hidden
                style="max-height:280px;overflow:auto;font-family:Consolas,monospace;font-size:12px;"></pre>
           <div class="ctl-row token-row" style="margin-top:16px">
-            <label data-i18n="cron.title">CRON JOBS</label>
+            <label data-i18n="cron.title">Cron jobs</label>
             <span class="save-state" id="cronMsg" role="status"></span>
           </div>
           <div class="stat-note" data-i18n="cron.createHint" style="margin-top:0;">create a job by asking in chat or sending /cron from a connected channel</div>
@@ -739,7 +749,7 @@
            JSON/MD export downloads, and the opt-in auto-prune state +
            one-shot disk advisory (X12) on one line. -->
       <section class="card">
-        <h2><span data-i18n="sec.sessions">SESSIONS</span><span class="chat-badge" id="sessBadge">–</span></h2>
+        <h2><span data-i18n="sec.sessions">Sessions</span><span class="chat-badge" id="sessBadge">–</span></h2>
         <div class="ctl-row">
           <input type="search" id="sessSearch" maxlength="200" autocomplete="off"
                  data-i18n-ph="sess.searchPh"
@@ -756,7 +766,7 @@
            reply) and the image trial panel (prompt -> generated thumbnails) -->
       <div class="set-grid media-grid">
         <section class="card">
-          <h2><span data-i18n="sec.voice">VOICE SESSION</span>
+          <h2><span data-i18n="sec.voice">Voice session</span>
               <span class="chat-badge" id="vsBadge">–</span></h2>
           <div class="ctl-row">
             <label data-i18n="ctl.vsMic">Wake & command mic</label>
@@ -768,7 +778,7 @@
         </section>
 
         <section class="card">
-          <h2><span data-i18n="sec.image">IMAGE TRIAL</span>
+          <h2><span data-i18n="sec.image">Image trial</span>
               <span class="chat-badge" id="imgBadge">–</span></h2>
           <div class="ctl-row">
             <input type="text" id="imgPrompt" maxlength="2000" autocomplete="off"
@@ -791,7 +801,7 @@
         </div>
       </div>
       <section class="card" id="sklCatalogCard">
-        <h2><span data-i18n="skl.catalog">OFFICIAL CATALOG</span><span class="gal-count" id="sklCatCount"></span></h2>
+        <h2><span data-i18n="skl.catalog">Official catalog</span><span class="gal-count" id="sklCatCount"></span></h2>
         <div class="stat-note" data-i18n="skl.catalogNote">one source only: the reviewed catalog that shipped with this release — no third-party marketplaces. Installing copies files; it executes nothing.</div>
         <div class="skl-cats" id="sklCats"></div>
         <div class="skl-unavail stat-note" id="sklUnavail" hidden></div>
@@ -833,7 +843,7 @@
       <div class="sniff-howto is-open" id="pipeHowto">
         <button class="sniff-howto-head" id="pipeHowtoHead" type="button"
                 aria-expanded="true">
-          <span class="sniff-howto-title" data-i18n="pipe.howto.title">HOW IT WORKS</span>
+          <span class="sniff-howto-title" data-i18n="pipe.howto.title">How it works</span>
           <span class="sniff-howto-line" data-i18n="pipe.howto.line">turn it on → add leads (or read your forum) → approve what you would send yourself</span>
           <span class="sniff-howto-caret" aria-hidden="true"></span>
         </button>
@@ -845,14 +855,14 @@
       </div>
 
       <section class="card">
-        <h2><span data-i18n="sec.pipeStages">STAGES</span></h2>
+        <h2><span data-i18n="sec.pipeStages">Stages</span></h2>
         <div class="pipe-stages" id="pipeStages"></div>
         <div class="stat-note" id="pipeGate" hidden></div>
       </section>
 
       <div class="evo-cols">
         <section class="card">
-          <h2><span data-i18n="sec.pipeLeads">LEADS</span>
+          <h2><span data-i18n="sec.pipeLeads">Leads</span>
               <span class="chat-badge" id="pipeLeadCount">–</span></h2>
           <div id="pipeLeads"></div>
           <div class="pipe-form" id="pipeLeadForm" hidden>
@@ -906,7 +916,7 @@
         </section>
 
         <section class="card">
-          <h2><span data-i18n="sec.pipeQueue">APPROVAL QUEUE</span>
+          <h2><span data-i18n="sec.pipeQueue">Approval queue</span>
               <span class="chat-badge" id="pipeDraftCount">–</span></h2>
           <div class="stat-note" id="pipeBrainMeter" hidden></div>
           <div id="pipeDrafts"></div>
@@ -915,18 +925,18 @@
 
       <div class="evo-cols">
         <section class="card">
-          <h2><span data-i18n="sec.pipeReplies">REPLIES</span>
+          <h2><span data-i18n="sec.pipeReplies">Replies</span>
               <span class="chat-badge" id="pipeReplyCount">–</span></h2>
           <div id="pipeReplies"></div>
         </section>
         <section class="card">
-          <h2 data-i18n="sec.pipeEvents">LIVE FEED</h2>
+          <h2 data-i18n="sec.pipeEvents">Live feed</h2>
           <div id="pipeEvents"></div>
         </section>
       </div>
 
       <section class="card">
-        <h2><span data-i18n="sec.pipeControls">CONTROLS</span>
+        <h2><span data-i18n="sec.pipeControls">Controls</span>
             <span class="save-state" id="pipeCtlMsg" role="status"></span></h2>
         <div class="ctl-row">
           <label for="pipeEnabled" data-i18n="pipe.enabled">Pipeline on</label>
@@ -1038,7 +1048,7 @@
         </section>
 
         <section class="card span-2">
-          <h2><span data-i18n="ex.thr">AUTO-APPROVAL THRESHOLDS</span></h2>
+          <h2><span data-i18n="ex.thr">Auto-approval thresholds</span></h2>
           <div class="head-status" id="exThreshold"></div>
           <div class="stat-note" id="exThresholdHint" hidden></div>
           <!-- car B2: the cap editor — BOTH web3 keys always travel together
@@ -1061,7 +1071,7 @@
         </section>
 
         <section class="card span-4">
-          <h2><span data-i18n="ex.plans">ORDER APPROVAL</span>
+          <h2><span data-i18n="ex.plans">Order approval</span>
               <span class="gal-count" id="exPlansCount"></span></h2>
           <div class="stat-note" id="exGate" hidden></div>
           <!-- audit #11 candidate 2: a one-line local nudge when today's
@@ -1072,18 +1082,18 @@
         </section>
 
         <section class="card span-4">
-          <h2><span data-i18n="ex.venues">VENUES</span><span class="gal-count" id="exVenueCount"></span></h2>
+          <h2><span data-i18n="ex.venues">Venues</span><span class="gal-count" id="exVenueCount"></span></h2>
           <div class="gal-grid" id="exVenues"></div>
         </section>
 
         <section class="card span-2">
-          <h2 data-i18n="ex.tools">REGISTERED TOOLS</h2>
+          <h2 data-i18n="ex.tools">Registered tools</h2>
           <div class="stat-note" id="exTools">–</div>
           <div class="reason-list" id="exNote" hidden></div>
         </section>
 
         <section class="card span-2">
-          <h2 data-i18n="ex.probe">MARKET PROBE</h2>
+          <h2 data-i18n="ex.probe">Market probe</h2>
           <div class="ctl-row">
             <label data-i18n="ex.probe.venue">Venue</label>
             <select id="exVenueSel" aria-label="venue"></select>
@@ -1106,7 +1116,7 @@
              a dead upstream is reported as a dead upstream, never as a
              fabricated number. -->
         <section class="card span-2">
-          <h2><span data-i18n="ext.quotes.title">KEYLESS QUOTES</span>
+          <h2><span data-i18n="ext.quotes.title">Keyless quotes</span>
               <span class="chat-badge" data-i18n="ext.quotes.tag">no key</span></h2>
           <p class="stat-note" data-i18n="ext.quotes.lead">Public market data, no credentials: A-shares straight from Sina, US stocks from Yahoo Finance. Read-only and rate-limited; nothing here is investment advice.</p>
           <div class="ctl-row" style="margin-top:14px">
@@ -1133,7 +1143,7 @@
         <!-- Phase B (D scheme): srsi stays an EXTERNAL link — a third-party
              cockpit, opened in a new tab, no embedding and no data flow. -->
         <section class="card span-2">
-          <h2><span data-i18n="ext.srsi.title">TRADING COCKPIT (EXTERNAL)</span></h2>
+          <h2><span data-i18n="ext.srsi.title">Trading cockpit (external)</span></h2>
           <p class="stat-note" data-i18n="ext.srsi.body">srsi.openapi.im is a third-party trading cockpit that opens in a new tab. It is an outside site - not part of this product, and it receives nothing from it.</p>
           <div class="ctl-actions">
             <a class="btn ext-link" id="extSrsiLink" href="https://srsi.openapi.im"
@@ -1171,7 +1181,7 @@
         </div>
       </div>
       <section class="card evolution">
-        <h2><span data-i18n="sec.evolution">EVOLUTION</span><span class="evo-badge" id="evoBadge">–</span></h2>
+        <h2><span data-i18n="sec.evolution">Evolution</span><span class="evo-badge" id="evoBadge">–</span></h2>
         <div class="evo-cols">
           <div class="evo-left">
             <div class="evo-status" id="evoStatus">–</div>
@@ -1244,7 +1254,7 @@
         </div>
       </div>
       <section class="card stream">
-        <h2><span data-i18n="sec.stream">LIVE STREAM</span><span class="stream-caret" id="streamCaret"></span></h2>
+        <h2><span data-i18n="sec.stream">Live stream</span><span class="stream-caret" id="streamCaret"></span></h2>
         <div class="stream-body" id="stream"></div>
       </section>
 
@@ -1252,11 +1262,11 @@
            the media dir, newest first, each thumb opens the SAME single-image
            route (/api/media/<name>). Empty state is honest, never seeded. -->
       <section class="card">
-        <h2><span data-i18n="sec.artifacts">ARTIFACTS</span><span class="chat-badge" id="artBadge">–</span></h2>
+        <h2><span data-i18n="sec.artifacts">Artifacts</span><span class="chat-badge" id="artBadge">–</span></h2>
         <div class="art-grid" id="artList"></div>
       </section>
       <section class="card fleet-board">
-        <h2 data-i18n="sec.fleets">FLEETS</h2>
+        <h2 data-i18n="sec.fleets">Fleets</h2>
         <section class="fleet-section" aria-labelledby="fleetApprovalsHeading">
           <div class="fleet-task-head">
             <h3 id="fleetApprovalsHeading" data-i18n="fleet.approvalsHeading">Dispatch approvals</h3>
@@ -1336,7 +1346,7 @@
            VIEW ALL narrows the list to this category. Stays hidden until
            the first read lands (never a fake empty state). -->
       <section class="card" id="commHall" hidden>
-        <h2><span data-i18n="comm.hall.title">TASK HALL</span>
+        <h2><span data-i18n="comm.hall.title">Task hall</span>
             <span class="chat-badge" id="hallBadge">–</span></h2>
         <div class="stat-note" id="hallSummary" role="status"></div>
         <div class="comm-actions">
@@ -1347,7 +1357,7 @@
         </div>
       </section>
       <section class="card">
-        <h2><span data-i18n="sec.community">DISCUSSIONS</span>
+        <h2><span data-i18n="sec.community">Discussions</span>
             <span class="chat-badge" id="commBadge">–</span></h2>
         <div class="ctl-row">
           <label for="commCat" data-i18n="comm.catLabel">Category</label>
@@ -1380,7 +1390,7 @@
       <div class="sniff-howto is-open" id="sniffHowto">
         <button class="sniff-howto-head" id="sniffHowtoHead" type="button"
                 aria-expanded="true">
-          <span class="sniff-howto-title" data-i18n="sniff.howto.title">HOW TO USE</span>
+          <span class="sniff-howto-title" data-i18n="sniff.howto.title">How to use</span>
           <span class="sniff-howto-line" data-i18n="sniff.howto.line">source → rule → sweep — three steps to your first finding</span>
           <span class="sniff-howto-caret" aria-hidden="true"></span>
         </button>
@@ -1392,7 +1402,7 @@
       </div>
 
       <section class="card">
-        <h2><span data-i18n="sec.sniffSources">SOURCES</span>
+        <h2><span data-i18n="sec.sniffSources">Sources</span>
             <span class="chat-badge" id="sniffSrcCount">–</span></h2>
         <div id="sniffSources"></div>
         <div class="stat-note" id="sniffSweepNote" hidden></div>
@@ -1464,7 +1474,7 @@
 
       <div class="evo-cols">
         <section class="card">
-          <h2><span data-i18n="sec.sniffRules">RULES</span>
+          <h2><span data-i18n="sec.sniffRules">Rules</span>
               <span class="chat-badge" id="sniffRuleCount">–</span></h2>
           <div id="sniffRules"></div>
           <div class="sniff-add" id="sniffRuleForm" hidden>
@@ -1499,7 +1509,7 @@
         </section>
 
         <section class="card">
-          <h2><span data-i18n="sec.sniffFindings">FINDINGS</span>
+          <h2><span data-i18n="sec.sniffFindings">Findings</span>
               <span class="chat-badge" id="sniffFindCount">–</span></h2>
           <div id="sniffFindings"></div>
         </section>
@@ -1509,7 +1519,7 @@
            Every row carries its evidence; nothing here speaks and nothing
            leaves the machine. -->
       <section class="card">
-        <h2><span data-i18n="sec.sniffOwner">OWNER ANALYSIS</span>
+        <h2><span data-i18n="sec.sniffOwner">Owner analysis</span>
             <span class="chat-badge" id="profKeywordCount">–</span></h2>
         <div class="ctl-row">
           <button class="btn primary" id="profAnalyze" type="button"
@@ -1549,7 +1559,7 @@
       </section>
 
       <section class="card">
-        <h2 data-i18n="sec.sniffControls">CONTROLS</h2>
+        <h2 data-i18n="sec.sniffControls">Controls</h2>
         <div class="ctl-row">
           <label for="sniffDigest" data-i18n="sniff.digest">Digest cap</label>
           <input type="number" id="sniffDigest" min="1" max="50" step="1">
@@ -1869,7 +1879,7 @@
                  one and this pane never asks. Fail-soft: a 404/401 from the
                  endpoint leaves honest placeholders instead of a broken card. -->
             <div class="bk-sep" aria-hidden="true"></div>
-            <div class="sub-head"><span data-i18n="bk.agentHead">AGENT BACKUP</span></div>
+            <div class="sub-head"><span data-i18n="bk.agentHead">Agent backup</span></div>
             <div class="stat-note" data-i18n="bk.agentHint">a scheduled prompt runs the backup_run tool: the console exports over the local loopback, encrypts with the AIDOG_CKX_PASSWORD slot through the vendored CKX CLI, verifies the container and proves a round-trip digest. The passphrase reaches only the child process — never a command line, never this page.</div>
             <div class="stat-note" id="agNode" role="status">–</div>
             <div class="stat-note" id="agPw" role="status">–</div>
@@ -2718,7 +2728,7 @@
                      style="width:170px">
             </div>
             <div class="sub-head" style="margin-top:12px">
-              <span data-i18n="gr.today">TODAY (UTC)</span>
+              <span data-i18n="gr.today">Today (UTC)</span>
             </div>
             <div class="stat-grid" id="grStats">
               <div><div class="k" data-i18n="gr.usdDay">USD per day</div><div class="v" id="grUsdStat">–</div></div>

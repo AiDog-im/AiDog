@@ -1963,8 +1963,10 @@ def _self_tiles(page) -> dict:
     return page.evaluate("""() => {
       const tiles = {};
       document.querySelectorAll('#selfStats > div').forEach(d => {
+        // tile keys are uppercased for comparison: the KPI keys render
+        // uppercase (CSS text-transform) over sentence-case pack values
         const k = d.querySelector('.k'), v = d.querySelector('.v');
-        if (k && v) tiles[k.textContent.trim()] = v.textContent.trim();
+        if (k && v) tiles[k.textContent.trim().toUpperCase()] = v.textContent.trim();
       });
       const note = document.getElementById('selfNote');
       const grid = document.getElementById('selfStats');
