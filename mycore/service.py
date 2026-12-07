@@ -304,6 +304,10 @@ def parse_menu_callback(data: object) -> tuple[str, object] | None:
             return None
         kind = parts[1]
         if len(parts) == 2:
+            # 2026-12-07: the "continue" button rides the SAME grammar and
+            # carries no argument — the action is "carry on in this chat".
+            if kind == "go":
+                return ("go", None)
             return ("page", kind) if kind in MENU_PAGES else None
         arg = parts[2]
         if kind == "model" and arg.isascii() and arg.isdigit() \
@@ -1395,6 +1399,27 @@ class ChatService:
                 self._answer(cq_id, self._t("cmd.lang.set", lang=code))
                 self._menu_show(cid, mid, "lang")
                 return
+            if kind == "go":
+                # 2026-12-07: "continue" — the ordinary chat turn, run again
+                # in the same session so the model still has the work it had
+                # already done. Typed and tapped take the identical path.
+                self._answer(cq_id)
+                tid = msg.get("message_thread_id")
+                tid = tid if isinstance(tid, int) and not isinstance(tid, bool) \
+                    else None
+                skey = f"{cid}:{tid}" if tid is not None else cid
+                self._kb = None
+                reply = self._pipeline(cid, self._t("cont.text"),
+                                       session_key=skey, thread_id=tid,
+                                       stream=True)
+                kb = self._kb
+                self._kb = None
+                if reply:
+                    self._finish_reply(cid, reply, thread_id=tid,
+                                       reply_markup=kb)
+                self._drain_photos(cid, tid)
+                self._drain_files(cid, tid)
+                return
             if kind == "cmd":
                 name = str(arg)
                 self._answer(cq_id)
@@ -1507,9 +1532,14 @@ class ChatService:
                 self._kb = None
             else:
                 skey = f"{cid}:{tid}" if tid is not None else cid
-                kb = None
+                # a chat turn may attach the one-tap CONTINUE button (only
+                # when it ended at the segment ceiling) — same seam a
+                # command uses, so _finish_reply stays the single sender
+                self._kb = None
                 reply = self._pipeline(cid, text, session_key=skey,
                                        thread_id=tid, stream=True)
+                kb = self._kb
+                self._kb = None
         except Exception as e:  # noqa: BLE001 — one bad update must not kill the loop
             self.log.write("UPDATE_ERR", f"chat={redact_chat(cid)}",
                            f"err={type(e).__name__}")
@@ -4264,6 +4294,15 @@ class ChatService:
             text = res.text.strip() or self._t("err.no_output")
         elif res.stop == "max_iters":
             text = self._t("err.max_iters", n=res.iterations)
+            # 2026-12-07: a long job that ran out of segments offers ONE tap
+            # instead of asking the owner to type the word again. Telegram
+            # only (a non-TG channel has no button surface and keeps the
+            # plain text); the button is a REQUEST — handle_callback_query
+            # gates it through the same allowlist as a typed message.
+            if isinstance(chat_id, int) and not isinstance(chat_id, bool):
+                self._kb = {"inline_keyboard": [[{
+                    "text": self._t("cont.btn"),
+                    "callback_data": MENU_CB_PREFIX + ":go"}]]}
         elif res.stop == "aborted":           # car 7: operator STOP, honest line
             text = self._t("err.stopped")
         else:

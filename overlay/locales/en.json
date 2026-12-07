@@ -2053,5 +2053,7 @@
   "cmdk.alias.securityCard": "security hardening audit",
   "nbs.more": "+{n} not connected",
   "prof.showMore": "Show {n} more ({left} left)",
-  "skl.showMore": "Show {n} more ({left} left)"
+  "skl.showMore": "Show {n} more ({left} left)",
+  "cont.btn": "Continue ▸",
+  "cont.text": "continue"
 }

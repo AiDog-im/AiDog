@@ -500,6 +500,32 @@ def test_loop() -> None:
                   for m in msgs),
           [str(m.get("content") or "")[:40] for m in msgs][:4])
 
+    # 4b4) the ceiling offers ONE TAP: a Telegram chat that ends at the
+    # segment budget carries a "continue" inline button (2026-12-07), so a
+    # novice never has to retype the word. The button is an ordinary menu
+    # action: same grammar, same allowlist gate at press time.
+    with tempfile.TemporaryDirectory() as td:
+        from mycore.service import ChatService as _CS
+        fake_tg = FakeTgTransport()
+        _owner, _chat = 111, 123456789
+        # the HARD token gate needs a dedicated poll token even when the
+        # transport is a fake (a real send is never issued here)
+        os.environ.setdefault("MYCORE_TG_TOKEN", "123456:selftest-token")
+        svc_btn = _CS(Path(td), frozenset({_owner}), transport=fake_tg,
+                      chat=lambda messages=None, tools=None, **kw:
+                      fake_response(calls=[("read_file", {"path": "/no/x"})]))
+        svc_btn.handle_update(mk_update(900, _owner, _chat, "long job"))
+        markups = [m for m in fake_tg.markups if m]
+        flat = [b for m in markups for row in m.get("inline_keyboard", [])
+                for b in row]
+        check("menu/tg: the segment ceiling attaches a one-tap continue button",
+              any(b.get("callback_data") == "mm:go" for b in flat),
+              str(flat)[:160])
+        check("menu/tg: the continue button carries a real label",
+              any(b.get("callback_data") == "mm:go"
+                  and isinstance(b.get("text"), str) and b["text"].strip()
+                  for b in flat), str(flat)[:160])
+
     # 4b3) the ceiling still holds: with one segment the old contract stands
     one = ScriptedChat(
         [fake_response(calls=[("read_file", {"path": "x"})])] * 3
@@ -3178,7 +3204,10 @@ def test_bot_menu() -> None:
               and parse_menu_callback("mm:lang") == ("page", "lang")
               and parse_menu_callback("mm:model:2:1a2b") == ("model", (2, "1a2b"))
               and parse_menu_callback("mm:lang:zh") == ("lang", "zh")
-              and parse_menu_callback("mm:cmd:status") == ("cmd", "status"))
+              and parse_menu_callback("mm:cmd:status") == ("cmd", "status")
+              # 2026-12-07: the one-tap CONTINUE button (a long job that
+              # ran out of segments) is a menu action with no argument
+              and parse_menu_callback("mm:go") == ("go", None))
         check("menu: anything else is not a menu request",
               all(parse_menu_callback(x) is None for x in (
                   "", "mm", "mm:", "mm:reset", "mm:model:x", "mm:model:1234",
@@ -3188,7 +3217,9 @@ def test_bot_menu() -> None:
                   # an exotic Unicode digit is NOT a number (int() would raise)
                   "mm:model:\u00b2", "mm:model:\u0663",
                   # a malformed fingerprint is refused, never "kept anyway"
-                  "mm:model:2:zzzz", "mm:model:2:1a2b3c")))
+                  "mm:model:2:zzzz", "mm:model:2:1a2b3c",
+                  # the continue button never carries an argument
+                  "mm:go:1", "mm:go:x:y")))
 
         # ---------------- service side ----------------
         with tempfile.TemporaryDirectory() as td:
@@ -28126,7 +28157,9 @@ def test_tg_steering_producer() -> None:
                   and any(isinstance(c, str) and "add the second step" in c
                           for c in seen[1])
                   and "dest=steer" in log and "phase=merge" in log,
-                  str([len(s) for s in seen]))
+                  "lens=%s dest=%s merge=%s" % (
+                      [len(x) for x in seen], "dest=steer" in log,
+                      "phase=merge" in log))
             sess_rows = (Path(td) / "sessions" / f"{CHAT}.jsonl").read_text(
                 encoding="utf-8")
             check("tg-producer: ONE run_turn, ONE reply, the merged "

@@ -82,6 +82,12 @@ Two changes, one contract:
   "this is a long task, I stopped here for now — send 'continue' and I'll pick
   it up", not "N tool calls used up".
 
+When even those segments run out, the reply carries a **one-tap "Continue"
+button** (Telegram only — a non-TG channel keeps the plain sentence). The press
+is an ordinary menu action: the same `mm:go` grammar, the same allowlist gate
+at press time, and it re-runs the normal chat turn in the same session, so a
+novice never has to retype the word.
+
 No console setting is required, and none was added on purpose: the default is
 the behaviour a novice expects, and the wall-clock ceiling already bounds cost.
 `max_segments` stays a function argument (default 1 for `run_turn`, so every
