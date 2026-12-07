@@ -252,7 +252,7 @@ ADD/dedup/chips/bar, checkbox skip, 32 cap, zh/en repaint, reload restores).
   tests/frontend_touch4.py` → **250/250** (legs EC1–EC8: the per-endpoint cap
   pair renders, prefills a declared value, stays empty when inheriting, is
   read-only on the primary row, ships ONLY declared caps, and keeps an
-  explicit 0 distinct from a cleared field) · locale packs **2061** keys per
+  explicit 0 distinct from a cleared field) · locale packs **2069** keys per
   pack.
 
 ## Deliberately not in this car

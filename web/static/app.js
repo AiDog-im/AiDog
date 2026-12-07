@@ -9165,8 +9165,25 @@ function frLand() {
   window.scrollTo(0, 0);
 }
 
+/* Novice car 0.5.134: a deep link must never land on a control it cannot
+   show. An element inside a CLOSED <details> is not rendered, so focus()
+   and scrollIntoView() are silent no-ops — the "I pressed SHOW ME THE
+   FIELD and nothing happened" class of bug this repo keeps finding. Open
+   every enclosing fold first, then let the caller scroll/focus normally. */
+function openFolds(el) {
+  if (!el || typeof el.closest !== "function") return el;
+  let d = el.closest("details");
+  while (d) {
+    if (!d.open) d.open = true;
+    d = (d.parentElement && d.parentElement.closest)
+      ? d.parentElement.closest("details") : null;
+  }
+  return el;
+}
+
 function actFocusEl(el) {
   if (!el) return;
+  openFolds(el);
   try { el.scrollIntoView({ block: "center", behavior: "smooth" }); }
   catch (e) { el.scrollIntoView(); }
   const input = (el.querySelector && el.querySelector("input, textarea")) || el;
@@ -15018,6 +15035,19 @@ function setApplyFilter() {
     // reset any child-level marks from the previous pass first
     card.querySelectorAll(".is-filtered").forEach(el =>
       el.classList.remove("is-filtered"));
+    // A hit INSIDE a collapsed fold would be an invisible result — the card
+    // shows, the row does not (novice car 0.5.134; same silent-lie class as
+    // the hidden-card deep links). While a query is up every fold in this
+    // card is open; clearing the box returns each one to the state the
+    // operator left it in.
+    card.querySelectorAll("details.set-fold").forEach(d => {
+      if (q) {
+        if (!d.open) { d.dataset.openedBySearch = "1"; d.open = true; }
+      } else if (d.dataset.openedBySearch) {
+        d.open = false;
+        delete d.dataset.openedBySearch;
+      }
+    });
     // Search runs for EVERY card, not only the selected group, so the rail
     // counts stay honest while a query is typed. Marks only survive when the
     // card ends up shown — same end state as before (group+search+tier).
@@ -16021,6 +16051,7 @@ function cmdkGotoSettings(cardId, rowIndex) {
     ? rows[rowIndex] : null;
   cmdkSpotlight(card, hit ? hit.row : null);
   if (hit && hit.input) {
+    openFolds(hit.input);      // the row may live in a closed fold
     try { hit.input.focus({ preventScroll: true }); } catch (e) { hit.input.focus(); }
   }
 }

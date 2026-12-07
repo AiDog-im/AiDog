@@ -2484,6 +2484,37 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   outline-offset: 3px; border-radius: var(--r-sm); }
 .ov-disc > .kv { margin-top: 12px; }
 
+/* --- Settings deep-folds (novice car 0.5.134) ---------------------------
+   THE ONLY authority for a collapsed group INSIDE a Settings card (the
+   four #foldModel* blocks today). It replaces nothing: .ep-adv above still
+   owns #epAdv / #endpointCooldown's quieter voice, unchanged.
+   Same posture as .ov-disc one screen up — a fold announces what is inside
+   while it is closed (so it never looks disabled) and hides the hint the
+   moment it opens. One hairline above each fold instead of a nested card:
+   the card stays one card, its edges stay quiet. */
+.set-fold { margin-top: 12px; padding-top: 10px;
+  border-top: 1px solid var(--line); }
+.set-fold > summary { cursor: pointer; list-style: none;
+  display: flex; align-items: baseline; gap: 8px; overflow: hidden;
+  font-size: var(--fs-sub); font-weight: 600; color: var(--ink); }
+.set-fold > summary::-webkit-details-marker { display: none; }
+.set-fold > summary::after { content: ""; flex: none; margin-left: auto;
+  align-self: center; width: 0; height: 0;
+  border-left: 5px solid var(--muted); border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent; transition: transform .15s ease; }
+.set-fold[open] > summary::after { transform: rotate(90deg); }
+.set-fold[open] > summary { margin-bottom: 8px; }
+.set-fold > summary:focus-visible { outline: 2px solid var(--blue);
+  outline-offset: 3px; border-radius: var(--r-sm); }
+.set-fold-hint { flex: 0 1 auto; min-width: 0; margin-left: 2px;
+  font-size: var(--fs-meta); font-weight: 500; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-fold[open] > summary .set-fold-hint { display: none; }
+@media (max-width: 760px) {
+  /* the hint is the first thing to go on a phone: the title already says it */
+  .set-fold-hint { display: none; }
+}
+
 /* --- Discoverability car: Help view rows + the botmenu command picker --- */
 .help-list { margin-top: 4px; }
 .help-row { display: flex; gap: 14px; align-items: baseline; padding: 8px 0;

@@ -118,7 +118,7 @@ settings key, not a separate store.
   `display` block and the CNY native path intact.
 - **Standing gates**: `python3 -m mycore.tests.run` → **3700/3700** ·
   `python3 tests/web_console_p3.py` → **762/762** · locale packs
-  **2061** keys per pack.
+  **2069** keys per pack.
 
 ## Honest limits
 

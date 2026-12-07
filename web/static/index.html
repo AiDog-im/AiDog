@@ -2034,198 +2034,231 @@
                 </div>
               </div>
             </div>
-            <!-- D1 (round D car 1): one-click model discovery. The hidden
-                 #mycModels field above is still the source of truth and ADD
-                 writes back into it — so the normal dirty -> SAVE path remains
-                 the one writer. #discPanel is in SAVE_BAR_SKIP: its key field
-                 and result checkboxes are not settings fields and must never
-                 promise a save they cannot do. -->
-            <div id="discPanel" class="disc-panel">
+            <!-- Novice car 0.5.134: the four advanced blocks below are
+                 folded, CLOSED by default — the card is now "pick a model,
+                 paste a key, whitelist" and one screen tall. Every id,
+                 class and attribute inside is untouched, so a reader who
+                 opens one gets today's markup byte-for-byte (the SAVE bar,
+                 dirty blocks and the click paths all read the same DOM).
+                 Deep links (actFix/orchGo/the palette) open the fold that
+                 holds their target first — see openFolds in app.js. -->
+            <details class="set-fold" id="foldModelLimits">
+              <summary><span data-i18n="myc.foldLimits">Model discovery &amp; runtime limits</span>
+                <span class="set-fold-hint" data-i18n="myc.foldLimitsHint">discovery probe, compaction, timeouts, sub-agents</span>
+              </summary>
+              <!-- D1 (round D car 1): one-click model discovery. The hidden
+                   #mycModels field above is still the source of truth and ADD
+                   writes back into it — so the normal dirty -> SAVE path remains
+                   the one writer. #discPanel is in SAVE_BAR_SKIP: its key field
+                   and result checkboxes are not settings fields and must never
+                   promise a save they cannot do. -->
+              <div id="discPanel" class="disc-panel">
+                <div class="ctl-row">
+                  <label data-i18n="myc.discoverKey">API key (leave empty = use the saved key above; fill it = this probe only, never stored)</label>
+                  <input type="password" id="discKey" maxlength="512"
+                         autocomplete="new-password" spellcheck="false">
+                </div>
+                <div class="ctl-actions">
+                  <button class="btn" id="discBtn" type="button"
+                          data-i18n="myc.discover">DISCOVER MODELS</button>
+                  <button class="btn" id="discAddBtn" type="button" hidden>ADD 0 SELECTED</button>
+                  <span class="save-state" id="discMsg" role="status"></span>
+                </div>
+                <div id="discBar" class="disc-bar" hidden>
+                  <button type="button" class="disc-toggle" id="discToggle">&#8722;</button>
+                  <span class="disc-srcs" id="discSrcs" hidden></span>
+                  <span class="disc-pager" id="discPager" hidden>
+                    <button type="button" id="discPrev">&#8249;</button>
+                    <span id="discPageNo">1/1</span>
+                    <button type="button" id="discNext">&#8250;</button>
+                  </span>
+                </div>
+                <div id="discOut" class="test-out" hidden></div>
+                <div class="stat-note" data-i18n="myc.discoverHint">Reads the endpoint's model directory (GET /models) — a directory read, so it never spends a token. Empty key: the saved Model API key above is used, for any endpoint you type. Filled key: only this probe uses it, never stored. Picked models are appended to the whitelist above — nothing is written until you press SAVE.</div>
+              </div>
               <div class="ctl-row">
-                <label data-i18n="myc.discoverKey">API key (leave empty = use the saved key above; fill it = this probe only, never stored)</label>
-                <input type="password" id="discKey" maxlength="512"
-                       autocomplete="new-password" spellcheck="false">
+                <label data-i18n="ctl.mycBudget">Compaction budget (chars)</label>
+                <input type="number" id="mycBudget" min="4000" max="1000000" step="1"
+                       data-i18n-ph="ctl.mycBudgetPh" placeholder="24000 = default">
               </div>
+              <!-- backlog (owner 2026-11-02): per-request model timeout — the
+                   slow-upstream wait knob (5..600s; absent = DEFAULT_TIMEOUT).
+                   Dirty-block like budget: untouched never rides along. -->
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycTimeout">Model timeout (s)</label>
+                <input type="number" id="mycTimeout" min="5" max="600" step="1"
+                       data-i18n-ph="ctl.mycTimeoutPh" placeholder="120 = default (5..600)">
+              </div>
+              <!-- console fix car (owner 2026-11-05): per-request OUTPUT cap —
+                   the hardcoded 4096 clipped long replies mid-sentence.
+                   Dirty-block like timeout: untouched never rides along. -->
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycMaxTokens">Max output tokens</label>
+                <input type="number" id="mycMaxTokens" min="128" max="65536" step="1"
+                       data-i18n-ph="ctl.mycMaxTokensPh" placeholder="4096 = default (128..65536)">
+              </div>
+              <!-- Wave 6 delta2 (X12/X15): OPT-IN switches — an untouched form
+                   changes nothing (0 days = off; effort off = the default wire
+                   byte-for-byte). Prune age is applied on save, at most hourly
+                   afterwards; the disk advisory shows once in Sessions. -->
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycPrune" data-i18n-t="ctl.mycPruneT"
+                       title="Delete console/TG session files older than N days (0 = off). The live console session is never pruned.">Session auto-prune (days, 0 = off)</label>
+                <input type="number" id="mycPrune" min="0" max="3650" step="1"
+                       data-i18n-ph="ctl.mycPrunePh" placeholder="0 = off" spellcheck="false">
+              </div>
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycEffort" data-i18n-t="ctl.mycEffortT"
+                       title="Sends reasoning_effort with each chat request when set (OpenAI-style param). Off = never sent — endpoints that reject unknown params stay safe.">Reasoning effort (extra request param)</label>
+                <select id="mycEffort">
+                  <option value="" data-i18n="ctl.effortOff">off — endpoint default</option>
+                  <option value="low" data-i18n="ctl.effortLow">low</option>
+                  <option value="medium" data-i18n="ctl.effortMedium">medium</option>
+                  <option value="high" data-i18n="ctl.effortHigh">high</option>
+                </select>
+              </div>
+              <!-- car C (agent foundation): owner-configurable sub-agent bounds
+                   (live — mycore.subagent reads them per delegate call). The
+                   shipped safety range IS the product promise: never unbounded
+                   parallelism, never an unbounded sub-turn. -->
+              <div class="ctl-row">
+                <label data-i18n="ctl.subPar" data-i18n-t="ctl.subParT"
+                       title="mycore.subagent.max_parallel — parallel sub-agent slots per delegate call (1–5)">Sub-agent parallel tasks (1–5)</label>
+                <input type="number" id="subParInput" min="1" max="5" step="1"
+                       placeholder="3 = default" data-i18n-ph="ctl.subDefPh">
+              </div>
+              <div class="ctl-row">
+                <label data-i18n="ctl.subIters" data-i18n-t="ctl.subItersT"
+                       title="mycore.subagent.max_iters — max model turns per sub-agent (1–25)">Sub-agent max iterations (1–25)</label>
+                <input type="number" id="subItersInput" min="1" max="25" step="1"
+                       placeholder="12 = default" data-i18n-ph="ctl.subDefPh2">
+              </div>
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycContextDirs">Context dirs (":" separated)</label>
+                <input type="text" id="mycContextDirs" maxlength="256" autocomplete="off"
+                       spellcheck="false" data-i18n-ph="ctl.emptyOff" placeholder="empty = off">
+              </div>
+            </details>
+
+            <details class="set-fold" id="foldModelRoutes">
+              <summary><span data-i18n="myc.foldRoutes">Failover routes &amp; key slots</span>
+                <span class="set-fold-hint" data-i18n="myc.foldRoutesHint">source routes, rotation, rate caps, cooldowns</span>
+              </summary>
+              <!-- v0.5.55 gateway car: structured endpoint manager ---------- -->
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycEndpoints">Model source routes</label>
+                <span class="save-state" id="epSourceChip" role="status" hidden></span>
+              </div>
+              <div id="epList" class="ep-list"></div>
               <div class="ctl-actions">
-                <button class="btn" id="discBtn" type="button"
-                        data-i18n="myc.discover">DISCOVER MODELS</button>
-                <button class="btn" id="discAddBtn" type="button" hidden>ADD 0 SELECTED</button>
-                <span class="save-state" id="discMsg" role="status"></span>
+                <button class="btn" id="epAddBtn" type="button"
+                        data-i18n="myc.epAdd">+ ADD ENDPOINT</button>
+                <button class="btn" id="epSaveChk" type="button"
+                        data-i18n="myc.epKeys">KEY SLOTS</button>
+                <span class="save-state" id="epMsg" role="status"></span>
               </div>
-              <div id="discBar" class="disc-bar" hidden>
-                <button type="button" class="disc-toggle" id="discToggle">&#8722;</button>
-                <span class="disc-srcs" id="discSrcs" hidden></span>
-                <span class="disc-pager" id="discPager" hidden>
-                  <button type="button" id="discPrev">&#8249;</button>
-                  <span id="discPageNo">1/1</span>
-                  <button type="button" id="discNext">&#8250;</button>
+              <div id="epKeyPool" class="ep-pool" hidden></div>
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycRotation" data-i18n-t="ctl.mycRotationT"
+                       title="ordered = primary first (historical behavior). round_robin = each call starts at the next endpoint/key in the chain.">Rotation</label>
+                <select id="mycRotation">
+                  <option value="" data-i18n="myc.rotOrdered">ordered — primary first (default)</option>
+                  <option value="round_robin" data-i18n="myc.rotRR">round_robin — walk the chain</option>
+                </select>
+              </div>
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycRate" data-i18n-t="ctl.mycRateT"
+                       title="Global sliding-window caps per endpoint+key. 0 = off.">Rate caps (req/min · tok/min, 0 = off)</label>
+                <span class="ep-rate">
+                  <input type="number" id="mycMaxRpm" min="0" max="1000" step="1"
+                         inputmode="numeric" aria-label="max requests per minute">
+                  <input type="number" id="mycMaxTpm" min="0" max="10000000" step="1"
+                         inputmode="numeric" aria-label="max tokens per minute">
                 </span>
               </div>
-              <div id="discOut" class="test-out" hidden></div>
-              <div class="stat-note" data-i18n="myc.discoverHint">Reads the endpoint's model directory (GET /models) — a directory read, so it never spends a token. Empty key: the saved Model API key above is used, for any endpoint you type. Filled key: only this probe uses it, never stored. Picked models are appended to the whitelist above — nothing is written until you press SAVE.</div>
-            </div>
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycBudget">Compaction budget (chars)</label>
-              <input type="number" id="mycBudget" min="4000" max="1000000" step="1"
-                     data-i18n-ph="ctl.mycBudgetPh" placeholder="24000 = default">
-            </div>
-            <!-- backlog (owner 2026-11-02): per-request model timeout — the
-                 slow-upstream wait knob (5..600s; absent = DEFAULT_TIMEOUT).
-                 Dirty-block like budget: untouched never rides along. -->
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycTimeout">Model timeout (s)</label>
-              <input type="number" id="mycTimeout" min="5" max="600" step="1"
-                     data-i18n-ph="ctl.mycTimeoutPh" placeholder="120 = default (5..600)">
-            </div>
-            <!-- console fix car (owner 2026-11-05): per-request OUTPUT cap —
-                 the hardcoded 4096 clipped long replies mid-sentence.
-                 Dirty-block like timeout: untouched never rides along. -->
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycMaxTokens">Max output tokens</label>
-              <input type="number" id="mycMaxTokens" min="128" max="65536" step="1"
-                     data-i18n-ph="ctl.mycMaxTokensPh" placeholder="4096 = default (128..65536)">
-            </div>
-            <!-- Wave 6 delta2 (X12/X15): OPT-IN switches — an untouched form
-                 changes nothing (0 days = off; effort off = the default wire
-                 byte-for-byte). Prune age is applied on save, at most hourly
-                 afterwards; the disk advisory shows once in Sessions. -->
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycPrune" data-i18n-t="ctl.mycPruneT"
-                     title="Delete console/TG session files older than N days (0 = off). The live console session is never pruned.">Session auto-prune (days, 0 = off)</label>
-              <input type="number" id="mycPrune" min="0" max="3650" step="1"
-                     data-i18n-ph="ctl.mycPrunePh" placeholder="0 = off" spellcheck="false">
-            </div>
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycEffort" data-i18n-t="ctl.mycEffortT"
-                     title="Sends reasoning_effort with each chat request when set (OpenAI-style param). Off = never sent — endpoints that reject unknown params stay safe.">Reasoning effort (extra request param)</label>
-              <select id="mycEffort">
-                <option value="" data-i18n="ctl.effortOff">off — endpoint default</option>
-                <option value="low" data-i18n="ctl.effortLow">low</option>
-                <option value="medium" data-i18n="ctl.effortMedium">medium</option>
-                <option value="high" data-i18n="ctl.effortHigh">high</option>
-              </select>
-            </div>
-            <!-- car C (agent foundation): owner-configurable sub-agent bounds
-                 (live — mycore.subagent reads them per delegate call). The
-                 shipped safety range IS the product promise: never unbounded
-                 parallelism, never an unbounded sub-turn. -->
-            <div class="ctl-row">
-              <label data-i18n="ctl.subPar" data-i18n-t="ctl.subParT"
-                     title="mycore.subagent.max_parallel — parallel sub-agent slots per delegate call (1–5)">Sub-agent parallel tasks (1–5)</label>
-              <input type="number" id="subParInput" min="1" max="5" step="1"
-                     placeholder="3 = default" data-i18n-ph="ctl.subDefPh">
-            </div>
-            <div class="ctl-row">
-              <label data-i18n="ctl.subIters" data-i18n-t="ctl.subItersT"
-                     title="mycore.subagent.max_iters — max model turns per sub-agent (1–25)">Sub-agent max iterations (1–25)</label>
-              <input type="number" id="subItersInput" min="1" max="25" step="1"
-                     placeholder="12 = default" data-i18n-ph="ctl.subDefPh2">
-            </div>
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycContextDirs">Context dirs (":" separated)</label>
-              <input type="text" id="mycContextDirs" maxlength="256" autocomplete="off"
-                     spellcheck="false" data-i18n-ph="ctl.emptyOff" placeholder="empty = off">
-            </div>
-            <!-- v0.5.55 gateway car: structured endpoint manager ---------- -->
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycEndpoints">Model source routes</label>
-              <span class="save-state" id="epSourceChip" role="status" hidden></span>
-            </div>
-            <div id="epList" class="ep-list"></div>
-            <div class="ctl-actions">
-              <button class="btn" id="epAddBtn" type="button"
-                      data-i18n="myc.epAdd">+ ADD ENDPOINT</button>
-              <button class="btn" id="epSaveChk" type="button"
-                      data-i18n="myc.epKeys">KEY SLOTS</button>
-              <span class="save-state" id="epMsg" role="status"></span>
-            </div>
-            <div id="epKeyPool" class="ep-pool" hidden></div>
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycRotation" data-i18n-t="ctl.mycRotationT"
-                     title="ordered = primary first (historical behavior). round_robin = each call starts at the next endpoint/key in the chain.">Rotation</label>
-              <select id="mycRotation">
-                <option value="" data-i18n="myc.rotOrdered">ordered — primary first (default)</option>
-                <option value="round_robin" data-i18n="myc.rotRR">round_robin — walk the chain</option>
-              </select>
-            </div>
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycRate" data-i18n-t="ctl.mycRateT"
-                     title="Global sliding-window caps per endpoint+key. 0 = off.">Rate caps (req/min · tok/min, 0 = off)</label>
-              <span class="ep-rate">
-                <input type="number" id="mycMaxRpm" min="0" max="1000" step="1"
-                       inputmode="numeric" aria-label="max requests per minute">
-                <input type="number" id="mycMaxTpm" min="0" max="10000000" step="1"
-                       inputmode="numeric" aria-label="max tokens per minute">
-              </span>
-            </div>
-            <details id="epAdv" class="ep-adv">
-              <summary data-i18n="myc.epAdv">Advanced — one-line upstreams spec</summary>
-              <div class="ctl-row">
-                <label data-i18n="ctl.mycUpstreams">Failover upstreams</label>
-                <input type="text" id="mycUpstreams" maxlength="1024" autocomplete="off"
-                       spellcheck="false" placeholder="url[|key_env[|model]], …">
+              <details id="epAdv" class="ep-adv">
+                <summary data-i18n="myc.epAdv">Advanced — one-line upstreams spec</summary>
+                <div class="ctl-row">
+                  <label data-i18n="ctl.mycUpstreams">Failover upstreams</label>
+                  <input type="text" id="mycUpstreams" maxlength="1024" autocomplete="off"
+                         spellcheck="false" placeholder="url[|key_env[|model]], …">
+                </div>
+              </details>
+              <!-- Explicit connectivity test; cooldown reads below are passive. -->
+              <div class="ctl-actions">
+                <button class="btn" id="upTestBtn" type="button"
+                        data-i18n="myc.testBtn">TEST ENDPOINTS</button>
+                <span class="save-state" id="upTestMsg" role="status"></span>
               </div>
+              <div id="upTestOut" class="test-out" hidden></div>
+              <details id="endpointCooldown" class="ep-adv">
+                <summary data-i18n="myc.cooldownHead">Key slot cooldowns</summary>
+                <div class="stat-note" data-i18n="myc.cooldownScope">Snapshot of configured routes in this console process only (unsaved edits are not included). Telegram and other service processes are not shown. This does not test connectivity.</div>
+                <button class="btn" id="endpointCooldownRefresh" type="button"
+                        data-i18n="myc.cooldownRefresh">REFRESH SNAPSHOT</button>
+                <div id="modeltierBox" class="stat-note mt-box" role="status"></div>
+              </details>
             </details>
-            <!-- Explicit connectivity test; cooldown reads below are passive. -->
-            <div class="ctl-actions">
-              <button class="btn" id="upTestBtn" type="button"
-                      data-i18n="myc.testBtn">TEST ENDPOINTS</button>
-              <span class="save-state" id="upTestMsg" role="status"></span>
-            </div>
-            <div id="upTestOut" class="test-out" hidden></div>
-            <details id="endpointCooldown" class="ep-adv">
-              <summary data-i18n="myc.cooldownHead">Key slot cooldowns</summary>
-              <div class="stat-note" data-i18n="myc.cooldownScope">Snapshot of configured routes in this console process only (unsaved edits are not included). Telegram and other service processes are not shown. This does not test connectivity.</div>
-              <button class="btn" id="endpointCooldownRefresh" type="button"
-                      data-i18n="myc.cooldownRefresh">REFRESH SNAPSHOT</button>
-              <div id="modeltierBox" class="stat-note mt-box" role="status"></div>
+
+            <details class="set-fold" id="foldModelTools">
+              <summary><span data-i18n="myc.foldTools">Tools, MCP &amp; terminal</span>
+                <span class="set-fold-hint" data-i18n="myc.foldToolsHint">terminal backend, MCP servers, disabled tools</span>
+              </summary>
+              <div class="ctl-row">
+                <label data-i18n="ctl.mycShell">Terminal backend</label>
+                <input type="text" id="mycShell" maxlength="256" autocomplete="off"
+                       spellcheck="false" data-i18n-ph="ctl.emptyOff" placeholder="empty = off">
+              </div>
+              <div class="ctl-row token-row">
+                <label data-i18n="ctl.mycMcp">MCP servers (JSON array)</label>
+              </div>
+              <textarea id="mycMcp" class="evo-input evo-body" rows="3" maxlength="4000"
+                        spellcheck="false" data-i18n-ph="ctl.mycMcpPh"
+                        placeholder="JSON array — reference secrets as $SLOT"></textarea>
+              <div class="ctl-row" id="toolsOffRow">
+                <label data-i18n="ctl.toolsOff">Disabled tools (checked = off)</label>
+              </div>
+              <div id="toolsOffList" hidden></div>
+              <div class="stat-note" id="envOverrideChip" hidden></div>
             </details>
-            <div class="ctl-row">
-              <label data-i18n="ctl.mycShell">Terminal backend</label>
-              <input type="text" id="mycShell" maxlength="256" autocomplete="off"
-                     spellcheck="false" data-i18n-ph="ctl.emptyOff" placeholder="empty = off">
-            </div>
-            <div class="ctl-row token-row">
-              <label data-i18n="ctl.mycMcp">MCP servers (JSON array)</label>
-            </div>
-            <textarea id="mycMcp" class="evo-input evo-body" rows="3" maxlength="4000"
-                      spellcheck="false" data-i18n-ph="ctl.mycMcpPh"
-                      placeholder="JSON array — reference secrets as $SLOT"></textarea>
-            <div class="ctl-row" id="toolsOffRow">
-              <label data-i18n="ctl.toolsOff">Disabled tools (checked = off)</label>
-            </div>
-            <div id="toolsOffList" hidden></div>
-            <div class="stat-note" id="envOverrideChip" hidden></div>
-            <!-- Car 4 (D6): the decision endpoint row lives in the SAME Model
-                 panel (no new view). OFF by default = every decision call site
-                 keeps its current behavior; the credential is the
-                 DECISION_API_KEY slot and shows as presence only. -->
-            <div class="ctl-row" style="margin-top:14px;padding-top:10px;border-top:1px dashed var(--line);">
-              <label data-i18n="myc.decision" data-i18n-t="myc.decisionT"
-                     title="Typed questions to a discriminative decision model (it never generates text)">Decision endpoint (Jev)</label>
-              <button class="toggle" id="decToggle" type="button" aria-pressed="false"><span></span></button>
-            </div>
-            <div class="ctl-row">
-              <label data-i18n="myc.decUrl">Decision base URL</label>
-              <input type="text" id="decUrl" maxlength="200" autocomplete="off"
-                     spellcheck="false" data-i18n-ph="myc.decUrlPh"
-                     placeholder="https://jevmodel.org">
-            </div>
-            <div class="ctl-row">
-              <label data-i18n="myc.decModel">Decision model</label>
-              <input type="text" id="decModel" maxlength="120" autocomplete="off"
-                     spellcheck="false" data-i18n-ph="myc.decModelPh"
-                     placeholder="jev-latest">
-            </div>
-            <div class="ctl-row">
-              <label data-i18n="myc.decRouter" data-i18n-t="myc.decRouterT"
-                     title="Model id this turn's router may switch to (empty = router off)">Cheap model (router)</label>
-              <input type="text" id="decRouter" maxlength="120" autocomplete="off"
-                     spellcheck="false" data-i18n-ph="myc.decRouterPh"
-                     placeholder="empty = router off">
-            </div>
-            <div class="stat-note" id="decStatus" role="status"></div>
-            <div class="stat-note" data-i18n="myc.decPriv">enabling sends bounded facts — your routed request text, order-plan numbers, SNIFF finding summaries — to this endpoint; the key stays in the DECISION_API_KEY slot on this machine and is never echoed anywhere</div>
+
+            <details class="set-fold" id="foldModelDecision">
+              <summary><span data-i18n="myc.foldDecision">Decision endpoint (Jev)</span>
+                <span class="set-fold-hint" data-i18n="myc.foldDecisionHint">typed questions to a decision model — off by default</span>
+              </summary>
+              <!-- Car 4 (D6): the decision endpoint row lives in the SAME Model
+                   panel (no new view — one fold, not a card). OFF by default =
+                   every decision call site keeps its current behavior; the
+                   credential is the DECISION_API_KEY slot and shows as
+                   presence only. -->
+              <div class="ctl-row" style="padding-top:4px;">
+                <label data-i18n="myc.decision" data-i18n-t="myc.decisionT"
+                       title="Typed questions to a discriminative decision model (it never generates text)">Decision endpoint (Jev)</label>
+                <button class="toggle" id="decToggle" type="button" aria-pressed="false"><span></span></button>
+              </div>
+              <div class="ctl-row">
+                <label data-i18n="myc.decUrl">Decision base URL</label>
+                <input type="text" id="decUrl" maxlength="200" autocomplete="off"
+                       spellcheck="false" data-i18n-ph="myc.decUrlPh"
+                       placeholder="https://jevmodel.org">
+              </div>
+              <div class="ctl-row">
+                <label data-i18n="myc.decModel">Decision model</label>
+                <input type="text" id="decModel" maxlength="120" autocomplete="off"
+                       spellcheck="false" data-i18n-ph="myc.decModelPh"
+                       placeholder="jev-latest">
+              </div>
+              <div class="ctl-row">
+                <label data-i18n="myc.decRouter" data-i18n-t="myc.decRouterT"
+                       title="Model id this turn's router may switch to (empty = router off)">Cheap model (router)</label>
+                <input type="text" id="decRouter" maxlength="120" autocomplete="off"
+                       spellcheck="false" data-i18n-ph="myc.decRouterPh"
+                       placeholder="empty = router off">
+              </div>
+              <div class="stat-note" id="decStatus" role="status"></div>
+              <div class="stat-note" data-i18n="myc.decPriv">enabling sends bounded facts — your routed request text, order-plan numbers, SNIFF finding summaries — to this endpoint; the key stays in the DECISION_API_KEY slot on this machine and is never echoed anywhere</div>
+            </details>
+
           </div>
 
           <div class="card" data-setgroup="model">

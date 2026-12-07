@@ -1238,6 +1238,25 @@ def test_settings_tier(browser, api: Api) -> list[str]:
 
 
 # --------------------- 7. first-visit welcome (novice pass 2) -----------
+MODEL_FOLDS = ("foldModelLimits", "foldModelRoutes", "foldModelTools",
+               "foldModelDecision")
+
+
+def open_model_folds(page) -> None:
+    """Open the Model card's four advanced folds.
+
+    Novice car 0.5.134 folds the endpoint manager, the runtime limits, the
+    tool block and the decision endpoint into <details> that ship CLOSED, so
+    the card is one screen of "pick a model + whitelist". Any leg that
+    fills or clicks a control inside one has to open it first — exactly what
+    a reader does, and what openFolds() in app.js does for a deep link
+    (otherwise Playwright waits on a control nobody can see).
+    """
+    page.evaluate(
+        "(ids) => ids.forEach(id => { const d = document.getElementById(id);"
+        " if (d) d.open = true; })", list(MODEL_FOLDS))
+
+
 def _wait_attached(page, sel: str, timeout: int = 3000) -> bool:
     """True when the node exists. A missing node must fail ONE check with a
     clear reason, not blow up the whole suite with a Playwright timeout —
@@ -1774,6 +1793,7 @@ def test_endpoint_caps_ui(browser) -> list[str]:
     api.endpoints_doc = dict(ENDPOINTS_DOC)
     page, errs = open_console(browser, api, view="settings")
     errors += errs
+    open_model_folds(page)          # the routes fold ships closed
     page.wait_for_selector("#epList .ep-row", timeout=6000)
 
     rows = page.evaluate("""() => Array.from(
@@ -2713,6 +2733,7 @@ def test_model_chip_switch(browser) -> list[str]:
 
     # --- MC6: a pending edit elsewhere is never written by the click -----
     api.settings_posts.clear()
+    open_model_folds(page)                  # the limits fold ships closed
     page.fill("#mycBudget", "7000")          # a real saveSettings field
     page.wait_for_timeout(200)
     page.click('#mycModelChips .chip[data-model-id="local-beta"] '
@@ -2738,6 +2759,136 @@ def test_model_chip_switch(browser) -> list[str]:
           "local-alpha" not in x["ids"] and x["model"] == "local-beta",
           str(x))
     check("MC9 zero page errors across the chip run", not errors, str(errors[:3]))
+    page.close()
+    return errors
+
+
+def test_model_card_folds(browser) -> list[str]:
+    """Novice car 0.5.134: the Model card is one screen, not two and a half.
+
+    Measured before this car: #modelCard stood 2297px tall at 1280px — the
+    last wall left in Settings once the Guided tier hid the other 25 cards.
+    Now the essentials stay in the open (model, endpoint, its key slot, the
+    presets, the whitelist) and the four advanced blocks fold into <details>
+    that ship CLOSED: discovery/runtime limits, failover routes & key slots,
+    tools/MCP/terminal, the decision endpoint.
+
+    Nothing is deleted and nothing forks: every id stays in the DOM, so a
+    folded field still dirties and still ships on SAVE, the in-view search
+    opens the fold that holds the hit (a hit hidden inside a collapsed block
+    would be an invisible result), and every deep link - actFix, orchGo, the
+    palette - opens its enclosing folds first, because a closed <details>
+    renders nothing and focusing into one is a silent no-op.
+    """
+    errors: list[str] = []
+    api = Api()
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    page.wait_for_selector("#modelCard", timeout=6000)
+    page.wait_for_timeout(300)
+
+    folded_ids = ["mycBudget", "mycTimeout", "mycMaxTokens", "mycPrune",
+                  "mycEffort", "subParInput", "subItersInput",
+                  "mycContextDirs", "discKey", "discBtn",
+                  "epList", "epAddBtn", "epSaveChk", "epKeyPool",
+                  "mycRotation", "mycMaxRpm", "mycUpstreams",
+                  "upTestBtn", "endpointCooldown", "mycShell", "mycMcp",
+                  "toolsOffRow", "decToggle", "decUrl", "decModel",
+                  "decRouter"]
+    snap = page.evaluate("""(ids) => {
+      const card = document.getElementById('modelCard');
+      const folds = [...card.querySelectorAll('details.set-fold')];
+      return {
+        height: card.getBoundingClientRect().height,
+        folds: folds.map(d => ({ id: d.id, open: d.open,
+          kids: d.querySelectorAll('input, select, textarea, button')
+                  .length })),
+        present: ids.filter(id => !!document.getElementById(id)).length,
+        hintShown: folds.map(d => {
+          const h = d.querySelector('.set-fold-hint');
+          return !!h && getComputedStyle(h).display !== 'none';
+        })
+      };
+    }""", folded_ids)
+
+    check("MF1 the four advanced blocks ship COLLAPSED",
+          len(snap["folds"]) == 4
+          and all(f["open"] is False for f in snap["folds"]),
+          str(snap["folds"]))
+    check("MF2 every folded control is still in the DOM (nothing deleted)",
+          snap["present"] == len(folded_ids),
+          f"{snap['present']}/{len(folded_ids)}")
+    check("MF3 the card is one screen: under 1000px (was 2297px measured)",
+          380 < snap["height"] < 1000, f"{snap['height']:.0f}px")
+    check("MF4 a collapsed fold announces what is inside (hint visible)",
+          snap["hintShown"] == [True, True, True, True],
+          str(snap["hintShown"]))
+
+    # --- MF5: a folded field still dirties and still ships on SAVE -------
+    open_model_folds(page)
+    page.fill("#mycBudget", "7000")
+    page.evaluate("(ids) => ids.forEach(id => {"
+                  " document.getElementById(id).open = false; })",
+                  list(MODEL_FOLDS))
+    api.settings_posts.clear()
+    page.click("#saveBtn")
+    page.wait_for_timeout(500)
+    sent = api.settings_posts[-1] if api.settings_posts else {}
+    check("MF5 a field edited while folded away still ships on SAVE",
+          (sent.get("mycore") or {}).get("budget") == 7000,
+          str((sent.get("mycore") or {}).get("compaction_budget")))
+
+    # --- MF6: the in-view search opens the fold that holds the hit ------
+    page.fill("#setSearch", "compaction budget")
+    page.wait_for_timeout(250)
+    searched = page.evaluate("""() => ({
+      open: document.getElementById('foldModelLimits').open,
+      budgetVisible: !!document.getElementById('mycBudget').offsetParent,
+      hidden: ['foldModelRoutes', 'foldModelTools', 'foldModelDecision']
+        .map(id => document.getElementById(id)
+          .classList.contains('is-filtered')) })""")
+    check("MF6 a search hit inside a fold opens it (never an invisible hit)",
+          searched["open"] and searched["budgetVisible"]
+          and all(searched["hidden"]), str(searched))
+    page.fill("#setSearch", "")
+    page.wait_for_timeout(250)
+    closed_again = page.evaluate(
+        "() => document.getElementById('foldModelLimits').open")
+    check("MF7 clearing the box returns the fold to its collapsed state",
+          closed_again is False, str(closed_again))
+
+    # --- MF8: a deep link opens the fold it lands in (nested epAdv too) --
+    page.keyboard.press("Control+K")
+    page.wait_for_selector("#cmdkLayer", state="visible", timeout=4000)
+    page.fill("#cmdkInput", "failover upstreams")
+    page.wait_for_timeout(160)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(400)
+    landed = page.evaluate("""() => {
+      const a = document.activeElement;
+      return { active: a ? a.id : '',
+               routes: document.getElementById('foldModelRoutes').open,
+               inner: document.getElementById('epAdv').open,
+               shown: !!a && !!a.offsetParent,
+               closed: document.getElementById('cmdkLayer').hidden };
+    }""")
+    check("MF8 the palette jump into a folded row opens BOTH folds it is in",
+          landed["closed"] and landed["routes"] and landed["inner"],
+          str(landed))
+    check("MF9 the caret lands on a control the reader can actually see",
+          landed["active"] == "mycUpstreams" and landed["shown"], str(landed))
+
+    packs = {code: json.loads(
+        (ROOT / f"overlay/locales/{code}.json").read_text(encoding="utf-8"))
+        for code in ("en", "zh")}
+    keys = [k + suffix for k in ("myc.foldLimits", "myc.foldRoutes",
+                                "myc.foldTools", "myc.foldDecision")
+            for suffix in ("", "Hint")]
+    missing = [k for k in keys for code in packs if not packs[code].get(k)]
+    check("MF10 both packs carry all eight fold strings", not missing,
+          str(missing))
+    check("MF11 zero page errors across the fold run", not errors,
+          str(errors[:3]))
     page.close()
     return errors
 
@@ -3071,6 +3222,7 @@ def main() -> int:
             errors += test_ledger_contrast(browser)
             errors += test_cred_placeholder(browser)
             errors += test_model_chip_switch(browser)
+            errors += test_model_card_folds(browser)
             errors += test_hub_next_steps()
         finally:
             browser.close()
