@@ -272,11 +272,11 @@
     </div>
     <div class="feature">
       <h4>Windows</h4>
-      <p data-i18n="plat.windows">Run the console inside WSL2 with the same command, then grab the portable Windows shell (zip, no installer) from the GitHub Release — it attaches to your WSL2 console on localhost; the shell itself is verified on Windows and Linux.</p>
+      <p data-i18n="plat.windows">Run the console inside WSL2 with the same command. The portable Windows shell (zip, no installer) is built by the “Desktop shells” workflow (Actions → Desktop shells → Run workflow) or from source (`cd desktop && npm ci && npm run pack:win`); it attaches to your WSL2 console on localhost. Unsigned by design.</p>
     </div>
     <div class="feature">
       <h4>macOS</h4>
-      <p data-i18n="plat.macos">Python 3.10+, tmux and git — verified on macOS 26 (arm64), 2026-11-12: Miniconda supplies Python 3.10+ and `conda install -c conda-forge tmux` (no Homebrew, no sudo). GitHub blocked? take the codeload zip instead of cloning.</p>
+      <p data-i18n="plat.macos">Python 3.10+, tmux and git — verified on macOS 26 (arm64), 2026-11-12: Miniconda supplies Python 3.10+ and `conda install -c conda-forge tmux` (no Homebrew, no sudo). GitHub blocked? take the codeload zip instead of cloning. The desktop shell builds on the same workflow; it is unsigned, so the first launch needs right-click → Open.</p>
     </div>
     <div class="feature">
       <h4>iOS / Android</h4>
@@ -416,7 +416,7 @@
     </div>
     <div class="feature">
       <h4 data-i18n="desk.f3T">Windows</h4>
-      <p data-i18n="desk.f3B">Portable zip on the GitHub Release: extract and run, then it attaches to your WSL2 console over localhost. Selftest-verified on Windows; unsigned by design.</p>
+      <p data-i18n="desk.f3B">Built by the “Desktop shells” workflow (unsigned) or from source: extract and run, then it attaches to your WSL2 console over localhost. Selftest-verified on Windows; unsigned by design.</p>
     </div>
     <div class="feature">
       <h4 data-i18n="desk.f4T">macOS</h4>

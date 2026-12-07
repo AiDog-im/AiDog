@@ -80,15 +80,28 @@ npm test                  # node --test test/*.test.mjs (pure fakes, no ports)
 ```sh
 npm run pack:dir          # electron-builder --linux --dir  -> dist/linux-unpacked/
 npm run pack:tar          # electron-builder --linux tar.gz -> dist/*.tar.gz
+npm run pack:win          # electron-builder --win zip      -> dist/*-win.zip (run on Windows)
+npm run pack:mac          # electron-builder --mac          -> dist/*.dmg + dist/*.zip (run on macOS)
 ```
+
+**macOS (0.5.131):** the mac target is real build configuration and now has a
+build path that needs no Mac in front of you — the hosted workflow
+`.github/workflows/desktop-build.yml` (Actions -> *Desktop shells* -> Run
+workflow, or automatically on a `v*` tag) packages `dmg` + `zip` on
+`macos-latest` and uploads them as workflow artifacts. It is **unsigned** (no
+Apple Developer ID), so the first launch needs right-click -> Open, or
+`xattr -dr com.apple.quarantine <app>`. The shell is still **unverified on
+real macOS hardware** — `docs/features/desktop_client.md` §9.2 is the
+checklist that closes that, vibrancy included.
 
 Packaged output is still a shell: set `AIDOG_REPO` (or start it from the
 install directory) so it can find the local console.
 
 ## Honest notes
 
-- **Linux is verified in this environment** (WSLg, Electron 45). Windows and
-  macOS were **not built or verified here**.
+- **Linux is verified in this environment** (WSLg, Electron 45). The Windows
+  shell was verified natively (2026-11-03); the macOS shell now *builds* on a
+  hosted runner but is **not verified on real Mac hardware yet**.
 - No `linux.icon`: the project favicon is 128px (too small for the 256px
   Linux icon requirement), so the packaged app uses the **default Electron
   icon**.

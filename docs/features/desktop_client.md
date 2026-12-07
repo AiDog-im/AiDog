@@ -207,13 +207,25 @@ the stack itself) and is **unsigned** (§6, §8).
 
 ### 9.2 macOS — build prerequisites, then manual checklist
 
-**Build prerequisites (must run on a real Mac):**
+**Build paths (0.5.131): hosted runner, or a real Mac):**
 
-- The macOS shell has **never been built** (§6: `desktop/package.json`
-  originally shipped only the `linux`/`win` targets; the `mac` target is
-  added as build configuration, but compiling and testing require a real
-  Mac — a Linux host cannot do it for you).
-- Build on the Mac: `cd desktop && npm ci && npm run pack:mac`.
+- The macOS shell was **never built** before 0.5.131 (§6: `desktop/package.json`
+  shipped only the `linux`/`win` targets; a Linux host cannot compile a mac
+  target). The build now runs on a **hosted macOS runner**:
+  `.github/workflows/desktop-build.yml` (Actions → *Desktop shells* → Run
+  workflow, or automatically on a `v*` tag) packages `dmg` + `zip` for
+  `macos-latest`, `zip` for Windows and `tar.gz` for Linux, and uploads them
+  as **workflow artifacts** (14-day retention). Artifacts are deliberately
+  *not* release assets: publishing a binary is an owner decision, and the
+  macOS shell is still unverified on real hardware — this checklist is what
+  closes that.
+- The workflow stamps `desktop/package.json`'s version from `VERSION` at build
+  time (the hand-kept `0.5.73` had drifted 57 releases behind the product) and
+  sets `CSC_IDENTITY_AUTO_DISCOVERY=false`, so it never pretends to sign.
+- Or build on the Mac yourself: `cd desktop && npm ci && npm run pack:mac`.
+- The package is **unsigned and unnotarized** (§8): on first open,
+  right-click → Open, or `xattr -dr com.apple.quarantine <app>`, or allow the
+  locally built app in system settings.
 - The package is **unsigned and unnotarized** (§8): on first open,
   right-click → Open, or allow the locally built app in system settings.
 - The product core (Python + tmux runtime) is already known to work on

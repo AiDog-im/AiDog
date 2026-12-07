@@ -1,0 +1,98 @@
+name: Desktop shells (unsigned)
+
+# Why this exists (owner question 2026-12-07: "is the macOS HUB unimplemented?"):
+# the Electron shell itself is cross-platform and `desktop/package.json` has
+# carried a `mac` target for months, but no macOS artifact had ever been
+# built — this machine has no Mac, so the build was never produced, and the
+# site promised a "portable zip on the GitHub Release" that no release ever
+# attached. A hosted macOS runner builds it without a Mac in the loop.
+#
+# What this workflow is NOT: a signed or notarized build. There is no Apple
+# Developer ID here (and no code-signing certificate for Windows), so the
+# artifacts are unsigned, and the macOS app needs the ordinary one-time
+# "right-click -> Open" (or `xattr -dr com.apple.quarantine`) before Gatekeeper
+# lets it run. The release notes and the site say exactly that.
+#
+# Artifacts are uploaded as WORKFLOW ARTIFACTS, not release assets: publishing
+# a binary is an owner decision (and the desktop shell is still unverified on
+# real macOS hardware — docs/features/desktop_client.md §9.2 is the checklist).
+on:
+  workflow_dispatch:
+    inputs:
+      attach_to_release:
+        description: "Describe the release this build belongs to (no upload)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+permissions:
+  contents: read
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    if: github.repository == 'AiDog-im/aidog-internal'
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            script: pack:mac
+            artifact: aidog-desktop-macos
+          - os: windows-latest
+            script: pack:win
+            artifact: aidog-desktop-windows
+          - os: ubuntu-latest
+            script: pack:tar
+            artifact: aidog-desktop-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # The shell used to carry a hand-kept version (0.5.73) that drifted far
+      # from the product. VERSION is the single truth, so stamp it at build
+      # time instead of asking a human to remember.
+      - name: Stamp the shell version from VERSION
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const version = fs.readFileSync("VERSION", "utf8").trim();
+            const p = "desktop/package.json";
+            const doc = JSON.parse(fs.readFileSync(p, "utf8"));
+            doc.version = version;
+            fs.writeFileSync(p, JSON.stringify(doc, null, 2) + "\n");
+            console.log("desktop version ->", version);
+          '
+      - name: Install shell dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Unit tests (shell)
+        working-directory: desktop
+        run: npm test
+      - name: Package (unsigned)
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"   # never try to sign
+        run: npm run ${{ matrix.script }}
+      - name: List what was produced
+        shell: bash
+        working-directory: desktop
+        run: ls -la dist || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+            desktop/dist/*.tar.gz
+          if-no-files-found: warn
+          retention-days: 14
