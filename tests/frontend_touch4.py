@@ -336,6 +336,11 @@ class Api:
         # v0.5.124: GET /api/mycore/endpoints fixture. None = the historical
         # {} face (the panel then paints its honest "unavailable" note).
         self.endpoints_doc: dict | None = None
+        # v0.5.135: GET /api/sessions paging fixture. None keeps the
+        # historical {} face (the list then says "unavailable"); an int is
+        # the TOTAL the paged face reports, so a leg can drive the pager.
+        self.sessions_total: int | None = None
+        self.session_queries: list[str] = []
 
     def route(self, route):
         url = urlsplit(route.request.url)
@@ -407,6 +412,22 @@ class Api:
             self.settings_posts.append(doc)
             return route.fulfill(
                 json={"ok": True, "changed": True, "settings": doc})
+        if method == "GET" and path == "/api/sessions":
+            self.session_queries.append(url.query)
+            if self.sessions_total is None:
+                return route.fulfill(json={})
+            query = urllib.parse.parse_qs(url.query)
+            offset = int((query.get("offset") or ["0"])[0] or 0)
+            limit = int((query.get("limit") or ["200"])[0] or 200)
+            total = int(self.sessions_total)
+            rows = [{"id": f"sess-{i:02d}", "when": 1700000000 + i * 60,
+                     "size": 1024 * (i + 1),
+                     "summary": f"session {i} summary"}
+                    for i in range(offset, min(offset + limit, total))]
+            return route.fulfill(json={
+                "sessions": rows, "count": total,
+                "truncated": offset + len(rows) < total,
+                "limit": limit, "offset": offset})
         if method == "GET" and path == "/api/mycore/endpoints":
             return route.fulfill(
                 json=dict(self.endpoints_doc)
@@ -3192,6 +3213,181 @@ def test_cred_placeholder(browser) -> list[str]:
     return errors
 
 
+# ------------------------- 18. sessions pager (v0.5.135) --------------
+def test_sessions_paging(browser) -> list[str]:
+    """v0.5.135 — the session list is ONE ordering sliced by the server.
+
+    The brief: page the Chat session list instead of dumping every row.
+    This leg stubs 45 sessions and drives the real pager: page 1 is
+    ?limit=20&offset=0 (20 rows, "1–20 of 45", PREV inert), NEXT asks for
+    offset=20 and the footer says so, the last page disables NEXT, PREV
+    walks back, a fresh SEARCH restarts at offset=0, and the footer neither
+    scrolls sideways at 390px nor loses either pack's wording.
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+
+    def info(lang, start: int, shown: int, total: int) -> str:
+        return (packs[lang]["sess.pager.info"]
+                .replace("{from}", str(start))
+                .replace("{to}", str(start + shown - 1))
+                .replace("{total}", str(total)))
+
+    api = Api()
+    api.sessions_total = 45
+    page, errs = open_console(browser, api, view="chat", width=1440)
+    errors += errs
+    page.wait_for_selector("#sessPager:not([hidden])")
+    rows = page.locator("#sessList .sess-row")
+    check("SP1 page 1 shows exactly the page size (20 of 45)",
+          rows.count() == 20, str(rows.count()))
+    check("SP2 the first request pages from zero with the page size",
+          bool(api.session_queries)
+          and "limit=20" in api.session_queries[0]
+          and "offset=0" in api.session_queries[0],
+          str(api.session_queries[:1]))
+    check("SP3 the footer states the slice it is showing",
+          page.locator("#sessPageInfo").inner_text().strip()
+          == info("en", 1, 20, 45),
+          page.locator("#sessPageInfo").inner_text())
+    check("SP4 PREV is inert on the first page, NEXT is live",
+          page.locator("#sessPrev").is_disabled()
+          and not page.locator("#sessNext").is_disabled())
+    check("SP5 both pager buttons carry the pack labels",
+          page.locator("#sessPrev").inner_text().strip()
+          == packs["en"]["sess.pager.prev"]
+          and page.locator("#sessNext").inner_text().strip()
+          == packs["en"]["sess.pager.next"])
+
+    page.click("#sessNext")
+    page.wait_for_function(
+        "t => document.getElementById('sessPageInfo').textContent.trim() === t",
+        arg=info("en", 21, 20, 45))
+    check("SP6 NEXT reads page 2 from the server (offset=20)",
+          any("offset=20" in q for q in api.session_queries),
+          str(api.session_queries))
+    check("SP7 page 2 shows 20 rows and both jumps are live",
+          rows.count() == 20 and not page.locator("#sessPrev").is_disabled()
+          and not page.locator("#sessNext").is_disabled(),
+          str(rows.count()))
+
+    page.click("#sessNext")
+    page.wait_for_function(
+        "t => document.getElementById('sessPageInfo').textContent.trim() === t",
+        arg=info("en", 41, 5, 45))
+    check("SP8 the last page is short and NEXT goes inert",
+          rows.count() == 5 and page.locator("#sessNext").is_disabled(),
+          f"{rows.count()} rows")
+
+    page.click("#sessPrev")
+    page.wait_for_function(
+        "t => document.getElementById('sessPageInfo').textContent.trim() === t",
+        arg=info("en", 21, 20, 45))
+    check("SP9 PREV walks back to the same slice",
+          rows.count() == 20, str(rows.count()))
+
+    # a fresh SEARCH restarts the ordering at page 1 (never a stale offset)
+    page.fill("#sessSearch", "alpha")
+    page.click("#sessGo")
+    page.wait_for_function(
+        "t => document.getElementById('sessPageInfo').textContent.trim() === t",
+        arg=info("en", 1, 20, 45))
+    check("SP10 a new search restarts at offset=0 (query carried verbatim)",
+          any("q=alpha" in q and "offset=0" in q
+              for q in api.session_queries), str(api.session_queries))
+    page.close()
+
+    # the phone viewport: the footer wraps instead of scrolling sideways
+    api_phone = Api()
+    api_phone.sessions_total = 45
+    page, errs = open_console(browser, api_phone, view="chat", width=390)
+    errors += errs
+    page.wait_for_selector("#sessPager:not([hidden])")
+    geo = page.evaluate("""() => {
+      const de = document.documentElement;
+      const pager = document.getElementById('sessPager');
+      const r = pager.getBoundingClientRect();
+      return { hscroll: de.scrollWidth > de.clientWidth,
+               dsw: de.scrollWidth, dcw: de.clientWidth,
+               right: Math.round(r.right) };
+    }""")
+    check("SP11 390px: the pager wraps inside the viewport (no hscroll)",
+          not geo["hscroll"] and geo["right"] <= 390, str(geo))
+    page.close()
+
+    # the zh pack re-labels the same pager (the footer is pack-driven)
+    api_zh = Api()
+    api_zh.sessions_total = 45
+    page, errs = open_console(browser, api_zh, view="chat", lang="zh")
+    errors += errs
+    page.wait_for_selector("#sessPager:not([hidden])")
+    check("SP12 zh: buttons + range follow the pack",
+          page.locator("#sessPrev").inner_text().strip()
+          == packs["zh"]["sess.pager.prev"]
+          and page.locator("#sessNext").inner_text().strip()
+          == packs["zh"]["sess.pager.next"]
+          and page.locator("#sessPageInfo").inner_text().strip()
+          == info("zh", 1, 20, 45),
+          page.locator("#sessPageInfo").inner_text())
+    page.close()
+    check("SP13 zero page errors across the pager run",
+          not errors, str(errors[:3]))
+    return errors
+
+
+# ------------------ 19. footer site link (2026-12-08 owner ask) --------
+def test_footer_site_link(browser, api: Api) -> list[str]:
+    """Owner ask 2026-12-08 — the console links back to the website.
+
+    The footer used to offer only Docs. "Website · Docs" now reads left to
+    right: the site link points at https://aidog.im, opens in a NEW tab
+    (target=_blank + rel noopener noreferrer), carries the pack's own word
+    (the zh pack says the Chinese word for website), clears WCAG AA as
+    rendered, and the dot between the two links is decorative (aria-hidden).
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    n = 0
+    for lang, width in (("en", 1440), ("zh", 1440), ("en", 390)):
+        n += 1
+        page, errs = open_console(browser, api, view="overview", lang=lang,
+                                  width=width)
+        errors += errs
+        page.wait_for_selector("#footSite")
+        site = page.locator("#footSite")
+        order = page.evaluate("""() => {
+          const site = document.getElementById('footSite');
+          const docs = document.getElementById('footDocs');
+          const sep = site.nextElementSibling;
+          return { before: !!(site.compareDocumentPosition(docs)
+                              & Node.DOCUMENT_POSITION_FOLLOWING),
+                   sep: sep ? sep.textContent.trim() : '',
+                   aria: sep ? sep.getAttribute('aria-hidden') : null };
+        }""")
+        c = contrast(page, "#footSite")
+        check(f"FS{n} {lang}@{width}: Website→aidog.im (new tab, noopener), "
+              f"before Docs, dot decorative, AA green",
+              site.get_attribute("href") == "https://aidog.im"
+              and site.get_attribute("target") == "_blank"
+              and "noopener" in (site.get_attribute("rel") or "")
+              and "noreferrer" in (site.get_attribute("rel") or "")
+              and site.inner_text().strip() == packs[lang]["app.site"]
+              and order["before"] and order["sep"] == "·"
+              and order["aria"] == "true"
+              and (not c.get("missing")) and c["ratio"] >= 4.5,
+              str({"href": site.get_attribute("href"),
+                   "text": site.inner_text().strip(),
+                   "order": order, "contrast": c}))
+        page.close()
+    check("FS4 zero page errors across the footer-link run",
+          not errors, str(errors[:3]))
+    return errors
+
+
 def main() -> int:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -3224,6 +3420,8 @@ def main() -> int:
             errors += test_model_chip_switch(browser)
             errors += test_model_card_folds(browser)
             errors += test_hub_next_steps()
+            errors += test_sessions_paging(browser)
+            errors += test_footer_site_link(browser, Api())
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"

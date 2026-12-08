@@ -13,3 +13,6 @@
 ## 2026-12-07T00:47:20+08:00 | reflect.weekly | overlay/evolution/reflect/2026-12-07.weekly.md
 ## 2026-12-07T00:47:20+08:00 | reflect.monthly | overlay/evolution/reflect/2026-12-07.monthly.md
 ## 2026-12-07T03:14:49+08:00 | reflect.daily | overlay/evolution/reflect/2026-12-07.daily.md
+## 2026-12-08T03:14:19+08:00 | reflect.daily | overlay/evolution/reflect/2026-12-08.daily.md
+## 2026-12-08T09:23:40+08:00 | reflect.weekly | overlay/evolution/reflect/2026-12-08.weekly.md
+## 2026-12-08T09:23:40+08:00 | reflect.monthly | overlay/evolution/reflect/2026-12-08.monthly.md

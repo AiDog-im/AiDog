@@ -15920,6 +15920,30 @@ def test_delta2() -> None:
         check("delta2 search: limit -> truncated flag keeps full count",
               len(lim["sessions"]) == 1 and lim["count"] == 3
               and lim["truncated"] is True, str(lim))
+        # v0.5.135: `offset` slices the SAME ordering — the total never
+        # changes, the page is [offset, offset+limit), and `truncated` says
+        # whether anything follows the page rather than whether the list was
+        # capped.
+        off = _sess.list_sessions(sdir, limit=1, offset=1)
+        check("delta2 sessions list: offset pages the same ordering",
+              [r_["id"] for r_ in off["sessions"]]
+              == ["archive/web.1700000123"] and off["count"] == 3
+              and off["offset"] == 1 and off["truncated"] is True,
+              str(off))
+        tail = _sess.list_sessions(sdir, limit=5, offset=2)
+        check("delta2 sessions list: the last page is short, not truncated",
+              [r_["id"] for r_ in tail["sessions"]] == ["alpha"]
+              and tail["count"] == 3 and tail["truncated"] is False
+              and tail["offset"] == 2, str(tail))
+        beyond = _sess.list_sessions(sdir, limit=2, offset=9)
+        check("delta2 sessions list: an offset past the end is an empty page",
+              beyond["sessions"] == [] and beyond["count"] == 3
+              and beyond["truncated"] is False, str(beyond))
+        soff = _sess.list_sessions(sdir, q="purple", limit=1, offset=1)
+        check("delta2 search: offset pages the ranked hits (count unchanged)",
+              len(soff["sessions"]) == 1 and soff["count"] == 2
+              and soff["truncated"] is False
+              and soff["search"]["method"] == "fts5", str(soff))
 
         text, mime = _sess.export_session(sdir, "alpha", "json")
         doc = json.loads(text)

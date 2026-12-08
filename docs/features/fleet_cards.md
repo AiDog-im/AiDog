@@ -111,10 +111,10 @@ The board says what it can see:
     (each card fits its container), the zh pack repaints both sections, the
     REVIEW deep link focuses the existing sign-off card, and the empty and
     failing states render their honest lines.
-- **Standing gates**: `python3 -m mycore.tests.run` → **3700/3700** (the
+- **Standing gates**: `python3 -m mycore.tests.run` → **3704/3704** (the
   fleet ledger's cross-process daily cap is covered by the core
   `test_fleet_daily_cap` leg) · `python3 tests/web_console_p3.py` →
-  **762/762** · locale packs **2069** keys per pack.
+  **768/768** · locale packs **2073** keys per pack.
 
 ## Honest limits
 

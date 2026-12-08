@@ -1095,11 +1095,18 @@ def _hit_sources(digests: list[str], repo=None) -> list[dict]:
 
 
 def list_sessions(directory: str | Path, *, q: str | None = None,
-                  limit: int = LIST_LIMIT_DEFAULT) -> dict:
+                  limit: int = LIST_LIMIT_DEFAULT,
+                  offset: int = 0) -> dict:
     """X13 read face: session rows.
 
     Without `q`: newest-first rows {id, when, size, summary[, partial]},
     `count` = all sessions and NO `search` key (contract unchanged).
+
+    `offset` pages the SAME ordered list: rows [offset, offset+limit) are
+    returned, `count` stays the full total, and `truncated` says whether
+    anything follows the page (`offset + len(rows) < count`). The page is a
+    slice of one ordering, never a second query — a session can appear on
+    exactly one page while its files do not change.
 
     With `q` (casefolded by the caller's contract): REAL FTS5 full-text
     search — rows in BM25 order, `hits` = matching messages, and an honest
@@ -1120,6 +1127,12 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
     except (TypeError, ValueError):
         limit = LIST_LIMIT_DEFAULT
     limit = max(1, min(limit, LIST_LIMIT_MAX))
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        offset = 0
+    offset = max(0, offset)
+    end = offset + limit          # one past the last row this page keeps
     qf = str(q).casefold() if q else None
     files = _session_files(directory)
     files.sort(key=lambda pair: _mtime(pair[0]), reverse=True)
@@ -1131,7 +1144,7 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
     if qf is None:
         rows: list[dict] = []
         for path, sid in files:
-            if len(rows) >= limit:
+            if len(rows) >= end:
                 break
             docs, partial = _scan_docs(path)
             row: dict = {"id": sid, "when": _mtime(path), "size": _size(path),
@@ -1139,8 +1152,10 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
             if partial:
                 row["partial"] = True
             rows.append(row)
-        return {"sessions": rows, "count": len(files),
-                "truncated": len(files) > len(rows), "limit": limit}
+        page = rows[offset:]
+        return {"sessions": page, "count": len(files),
+                "truncated": offset + len(page) < len(files),
+                "limit": limit, "offset": offset}
 
     matched, reason = _fts_lookup(directory, files, qf)
     rows = []
@@ -1154,7 +1169,7 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
             if not visible:
                 continue          # every hit of this session is silenced
             count += 1
-            if len(rows) >= limit:
+            if len(rows) >= end:
                 continue
             docs, partial = _scan_docs(path)
             row = {"id": sid, "when": when, "size": size,
@@ -1184,7 +1199,7 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
             if not visible:
                 continue
             count += 1
-            if len(rows) >= limit:
+            if len(rows) >= end:
                 continue
             row = {"id": sid, "when": _mtime(path), "size": _size(path),
                    "summary": _summary_of(docs, suppression)}
@@ -1195,9 +1210,10 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
             if len(visible) > MAX_HIT_SOURCES:
                 row["hit_sources_truncated"] = True
             rows.append(row)
-    return {"sessions": rows, "count": count,
-            "truncated": count > len(rows), "limit": limit,
-            "search": search}
+    page = rows[offset:]
+    return {"sessions": page, "count": count,
+            "truncated": offset + len(page) < count, "limit": limit,
+            "offset": offset, "search": search}
 
 
 def _mtime(path: Path) -> int:

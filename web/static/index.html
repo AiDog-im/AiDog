@@ -759,6 +759,17 @@
           <span class="save-state" id="sessMsg" role="status"></span>
         </div>
         <div id="sessList"></div>
+        <!-- Paging (owner ask 2026-12-08): the list is ONE ordering sliced
+             server-side (?limit=&offset=). The footer states the range
+             honestly and PREV/NEXT go inert at the boundaries — never a
+             second list, never a client-side guess at the total. -->
+        <div class="ctl-row sess-pager" id="sessPager" hidden>
+          <button class="btn sess-page-btn" id="sessPrev" type="button"
+                  data-i18n="sess.pager.prev">PREV</button>
+          <span class="stat-note sess-page-info" id="sessPageInfo"></span>
+          <button class="btn sess-page-btn" id="sessNext" type="button"
+                  data-i18n="sess.pager.next">NEXT</button>
+        </div>
         <div class="stat-note" id="sessPrune" hidden></div>
       </section>
 
@@ -2944,6 +2955,12 @@
            one honest deep link. Car A (owner feedback 2026-10-31): pointing
            \"Docs\" back at the marketing homepage was a circle — it now
            lands on the real documentation tree in the public repo. -->
+      <!-- Owner ask 2026-12-08: the console had no way back to the
+           marketing site. One honest deep link, opened in a new tab, ahead
+           of Docs ("Website · Docs" in the footer). -->
+      <a class="foot-docs" id="footSite" href="https://aidog.im"
+         target="_blank" rel="noopener noreferrer" data-i18n="app.site">Website</a>
+      <span class="foot-sep" aria-hidden="true">·</span>
       <a class="foot-docs" id="footDocs" href="https://github.com/AiDog-im/AiDog/tree/main/docs"
          target="_blank" rel="noopener noreferrer" data-i18n="app.docs">Docs</a>
       <span id="footnote">loopback · free forever</span>

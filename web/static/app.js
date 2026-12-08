@@ -10935,6 +10935,8 @@ let currentView = VIEWS.includes(QS_VIEW) ? QS_VIEW : "overview";
 let artData = null;      // X17 gallery payload (null = never loaded)
 let sessData = null;     // X13 sessions payload (null = never loaded)
 let sessQuery = "";      // the query the current session list was read with
+let sessOffset = 0;      // the page start the current list was read at
+const SESS_PAGE_SIZE = 20;   // rows per page (server slices the same order)
 let pendingImage = null; // X16 {name, dataUrl} waiting for the next turn
 
 function fmtBytes(n) {
@@ -11980,7 +11982,7 @@ function profKeywordListed(sourceId) {
    line stays on disk. If the re-read fails, or the message is still
    listed, the message says THAT instead. */
 async function sessForgetDone(st, already) {
-  const reread = await refreshSessions(sessQuery);
+  const reread = await refreshSessions(sessQuery, sessOffset);
   if (!reread) {
     sessForgetStatus(t("sess.forget.rereadFailed",
       "forgotten — but the session list could not be re-read: press "
@@ -12056,19 +12058,26 @@ if (memForgetDialogEl) {
 }
 
 /* --------------------------------------------------- X13 sessions panel --- */
-async function refreshSessions(q) {
+async function refreshSessions(q, offset) {
+  const start = Number(offset);
+  const at = Number.isFinite(start) && start > 0 ? Math.floor(start) : 0;
   const list = document.getElementById("sessList");
   if (list) {
     list.innerHTML = `<div class="stat-note">${escapeHtml(
       t("sess.loading", "loading…"))}</div>`;
   }
   sessQuery = String(q || "");
+  sessOffset = at;
   try {
-    const url = "/api/sessions" +
-      (q ? "?q=" + encodeURIComponent(q) : "");
+    // ONE ordering sliced server-side: count = the full total, offset = the
+    // page start the server actually used, truncated = anything follows.
+    const url = "/api/sessions?limit=" + SESS_PAGE_SIZE + "&offset=" + at +
+      (q ? "&q=" + encodeURIComponent(q) : "");
     const r = await fetch(url);
     const d = r.ok ? await r.json() : null;
     sessData = (d && Array.isArray(d.sessions)) ? d : null;
+    if (sessData && Number.isFinite(Number(sessData.offset)))
+      sessOffset = Number(sessData.offset);
   } catch (e) { sessData = null; }
   renderSessions(q);
   return sessData;      // the server's answer, or null when it failed
@@ -12160,16 +12169,46 @@ function sessRecallHtml() {
     + " (" + method + ", " + hits.length + ")")}</div>${rows}${more}</div>`;
 }
 
+/* The page footer: which slice of the ONE ordering this list is, plus the
+   two jumps that move it. Hidden when the whole list fits on one page, so a
+   short list carries no dead chrome; the total and the offset are the
+   server's own numbers — the client never guesses at either. */
+function renderSessPager(pager, rows) {
+  if (!pager) return;
+  const total = Number(sessData && sessData.count);
+  const shown = Array.isArray(rows) ? rows.length : 0;
+  const rawOff = Number(sessData && sessData.offset);
+  if (!Number.isFinite(total) || total <= SESS_PAGE_SIZE || !shown) {
+    pager.hidden = true;
+    return;
+  }
+  const start = Number.isFinite(rawOff) && rawOff > 0 ? rawOff : 0;
+  const info = document.getElementById("sessPageInfo");
+  const prev = document.getElementById("sessPrev");
+  const next = document.getElementById("sessNext");
+  if (info) {
+    info.textContent = t("sess.pager.info", "{from}–{to} of {total}")
+      .replace("{from}", String(start + 1))
+      .replace("{to}", String(start + shown))
+      .replace("{total}", String(total));
+  }
+  if (prev) prev.disabled = start <= 0;
+  if (next) next.disabled = start + shown >= total;
+  pager.hidden = false;
+}
+
 function renderSessions(q) {
   const list = document.getElementById("sessList");
   const badge = document.getElementById("sessBadge");
   const pruneEl = document.getElementById("sessPrune");
+  const pager = document.getElementById("sessPager");
   if (!list) return;
   if (!sessData) {
     if (badge) badge.textContent = "–";
     list.innerHTML = `<div class="stat-note">${escapeHtml(
       t("sess.unavailable", "sessions unavailable"))}</div>`;
     if (pruneEl) pruneEl.hidden = true;
+    if (pager) pager.hidden = true;
     return;
   }
   const rows = sessData.sessions || [];
@@ -12229,6 +12268,7 @@ function renderSessions(q) {
   // even when no session row matched (a memory-only hit still matters).
   const recallHtml = sessRecallHtml();
   if (recallHtml) list.innerHTML += recallHtml;
+  renderSessPager(pager, rows);
   // X12: prune state + the one-shot advisory, server-owned wording
   const pr = sessData.prune;
   if (pruneEl) {
@@ -12304,7 +12344,7 @@ async function sessionResume(id) {
     }
     await chatReload();
     const q = ((document.getElementById("sessSearch") || {}).value || "").trim();
-    refreshSessions(q);                     // the opened row is now live
+    refreshSessions(q, sessOffset);        // the opened row is now live
     say("", t("sess.opened", "session opened ✓"));
     chatNote("ok", t("sess.opened", "session opened ✓"));
   } catch (e) {
@@ -12461,7 +12501,22 @@ const sessAllEl = document.getElementById("sessAll");
 if (sessAllEl) sessAllEl.addEventListener("click", () => {
   const box = document.getElementById("sessSearch");
   if (box) box.value = "";
-  refreshSessions("");
+  refreshSessions("");          // LIST always restarts at page 1
+});
+// Paging: PREV/NEXT move the SAME query one page at a time (SESS_PAGE_SIZE
+// rows). Each guard reads the server's own total, so an out-of-range jump
+// is a no-op rather than an empty page.
+const sessPrevEl = document.getElementById("sessPrev");
+if (sessPrevEl) sessPrevEl.addEventListener("click", () => {
+  if (sessOffset <= 0) return;
+  refreshSessions(sessQuery, Math.max(0, sessOffset - SESS_PAGE_SIZE));
+});
+const sessNextEl = document.getElementById("sessNext");
+if (sessNextEl) sessNextEl.addEventListener("click", () => {
+  const total = Number(sessData && sessData.count) || 0;
+  const next = sessOffset + SESS_PAGE_SIZE;
+  if (next >= total) return;
+  refreshSessions(sessQuery, next);
 });
 const sessListEl = document.getElementById("sessList");
 if (sessListEl) sessListEl.addEventListener("click", e => {

@@ -848,6 +848,8 @@ footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wr
 footer .foot-docs { color: var(--blue-deep); text-decoration: none;
   white-space: nowrap; }
 footer .foot-docs:hover, footer .foot-docs:focus { text-decoration: underline; }
+/* the "Website · Docs" separator: a quiet dot, never a link itself */
+footer .foot-sep { color: var(--muted); }
 /* X3: the mycore service/watchdog readout under the Services panels. */
 #mycoreFacts { margin-top: 12px; }
 
@@ -2830,6 +2832,16 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   min-width: 0; margin-top: 7px; padding: 7px 9px;
   border: 1px solid var(--line); background: #fff;
 }
+
+/* ------------------------------------------- sessions pager (2026-12-08) -- *
+   The list is ONE server-side ordering sliced by ?limit=&offset=. The footer
+   reuses .btn and states the slice ("1–20 of 61"); it wraps instead of
+   scrolling sideways at 390px, and a boundary button goes inert rather than
+   fetching an empty page. */
+.sess-pager { gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.sess-pager .sess-page-btn { padding: 4px 12px; font-size: var(--fs-sub); }
+.sess-pager .sess-page-btn:disabled { opacity: .45; cursor: default; }
+.sess-pager .sess-page-info { margin-top: 0; }
 
 /* ============================ batch 4-5: front-end feel (2026-11-28) ====
    Four interaction-density surfaces on the EXISTING paper/ink language —

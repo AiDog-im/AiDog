@@ -4360,6 +4360,26 @@ def mutating_suite(*, report=True) -> int:
     check("GET /api/media encoded traversal -> 404", s == 404, f"got {s}")
     s, _b = get("/api/media/notes.txt")
     check("GET /api/media wrong suffix -> 404", s == 404, f"got {s}")
+
+    # --- v0.5.135: the session list pages via ?offset= — the read face
+    # keeps ?limit=, and a page start must be a non-negative integer inside
+    # the cap. The echoed offset is the server's own value, never a value
+    # it refused.
+    s, body = get("/api/sessions?limit=1&offset=0")
+    check("GET /api/sessions page 1 echoes offset=0",
+          s == 200 and isinstance(body, dict) and body.get("offset") == 0
+          and isinstance(body.get("sessions"), list),
+          f"got {s} {str(body)[:140]}")
+    s, body = get("/api/sessions?limit=1&offset=1")
+    check("GET /api/sessions offset=1 echoes the page start",
+          s == 200 and isinstance(body, dict) and body.get("offset") == 1,
+          f"got {s} {str(body)[:140]}")
+    for bad in ("abc", "-1", "1.5", "1000001"):
+        s, body = get(f"/api/sessions?offset={bad}")
+        check(f"GET /api/sessions offset={bad} -> 400 validation",
+              s == 400 and isinstance(body, dict)
+              and body.get("error") == "validation failed",
+              f"got {s} {str(body)[:140]}")
     caps_doc = Path(__file__).resolve().parent.parent / \
         "docs/features/capabilities.md"
     check("capabilities feature doc exists",

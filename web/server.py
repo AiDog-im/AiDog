@@ -596,6 +596,7 @@ CHAT_SESSION_NAME = "web"             # console session file stem (numeric
 # Wave 6 delta2 (X12/X13/X16/X17): caps for the session/gallery/vision faces.
 SESSION_LIST_LIMIT = 200          # GET /api/sessions default page size
 SESSION_LIST_MAX = 500            # hard cap on ?limit=
+SESSION_OFFSET_MAX = 1_000_000    # hard cap on ?offset= (bounds the slice)
 SESSIONS_Q_MAX = 200              # chars in ?q= (FTS5 search, honest
                                   # substring fallback — mycore.session)
 SESSION_RECALL_LIMIT = 20         # message-level cross-session hits returned
@@ -11671,8 +11672,9 @@ class Handler(BaseHTTPRequestHandler):
                            "truncated": offset + len(images) < total})
 
     def _handle_sessions_get(self) -> None:
-        """GET /api/sessions[?q=&limit=] | ?id=<sid>&format=json|md — the X13
-        read face (loopback, no bearer: same contract as every GET). Content
+        """GET /api/sessions[?q=&limit=&offset=] | ?id=<sid>&format=json|md —
+        the X13 read face (loopback, no bearer: same contract as every GET).
+        Content
         is the chat content /api/chat/history already renders — never a
         credential slot value; summaries strip control chars. ?id= answers
         ONE export with an attachment content-type (400 bad id/format, 404
@@ -11720,9 +11722,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "validation failed",
                                "details": [f"limit must be 1.."
                                            f"{SESSION_LIST_MAX}"]}, 400)
+        raw_offset = (query.get("offset") or [""])[0].strip()
+        if raw_offset and not (raw_offset.isascii() and raw_offset.isdigit()):
+            return self._json({"error": "validation failed",
+                               "details": ["offset must be a non-negative "
+                                           "integer"]}, 400)
+        try:
+            offset = int(raw_offset) if raw_offset else 0
+        except ValueError:
+            return self._json({"error": "validation failed",
+                               "details": ["offset must be a non-negative "
+                                           "integer"]}, 400)
+        if not 0 <= offset <= SESSION_OFFSET_MAX:
+            return self._json({"error": "validation failed",
+                               "details": [f"offset must be 0.."
+                                           f"{SESSION_OFFSET_MAX}"]}, 400)
         try:
             payload = list_sessions(chat_sessions_dir(), q=q or None,
-                                    limit=limit)
+                                    limit=limit, offset=offset)
         except Exception as e:  # noqa: BLE001 — fail-soft, class only
             sys.stderr.write(f"session list failed err={type(e).__name__}\n")
             return self._json({"error": "sessions unavailable"}, 503)
