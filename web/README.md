@@ -45,6 +45,7 @@ It does not read the secrets store or alter pause or history state.
 | `/api/voice` | voice engine capability (presence only) |
 | `POST /api/say` | speech synthesis → `audio/mpeg` (JSON-only, loopback Origin, rate-limited) |
 | `/api/proactive` | GET: the observation budget read model (parsed config + today's `used`/`cap`/`streak`/`quiet`/`next_eligible_s` + the two slug lists; loopback, no bearer) · POST: Bearer; `{action: more｜mute, tag}` edits `mycore.proactive.mute_tags` |
+| `/api/companion` | GET: the companion strip's ONE derived state (`thinking｜watching｜waiting｜asleep｜awake` + why + the facts it was derived from) — loopback, no bearer, counters/booleans/one age only, never a path, URL, chat id or message; never dials the model (the `brain` fact is the cached `brain_facts()` rule) |
 | `/static/i18n/{en,zh}.json` | locale packs — default **en**, switchable **zh** (localStorage) |
 
 ## Security posture

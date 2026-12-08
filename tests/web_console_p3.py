@@ -668,6 +668,32 @@ def mutating_suite(*, report=True) -> int:
         check("POST /api/chat turn persisted to the session",
               s == 200 and roles.count("user") >= 1
               and roles.count("assistant") >= 1, str(roles[-4:]))
+        # Car A-5 (token economy): a STATE question is answered from local
+        # facts. The fixture model answers "pong" to everything, so a roster
+        # in done.text with iterations=0 is the proof that no model call ran.
+        s, ct, evs = post_sse("/api/chat",
+                              {"text": "which tools do you have?"}, token)
+        done = next((d for e, d in evs if e == "done"), {})
+        ztext = str(done.get("text") or "")
+        check("POST /api/chat state question -> zero model calls",
+              s == 200 and done.get("iterations") == 0
+              and done.get("tool_calls") == 0
+              and "read_file" in ztext and "pong" not in ztext,
+              str(done)[:140])
+        s, hist = get("/api/chat/history")
+        zrows = [m for m in hist.get("messages", [])
+                 if "read_file" in str(m.get("content") or "")]
+        check("POST /api/chat zero-token answer is persisted",
+              s == 200 and len(zrows) == 1
+              and zrows[0].get("role") == "assistant",
+              str(hist.get("count")))
+        s, caps2 = get("/api/capabilities")
+        econ = caps2.get("economy") if isinstance(caps2, dict) else None
+        check("GET /api/capabilities reports the economy lane",
+              isinstance(econ, dict) and econ.get("enabled") is True
+              and isinstance(econ.get("stats"), dict)
+              and int(econ["stats"].get("answers") or 0) >= 1,
+              str(econ)[:140])
         s, body = post("/api/chat", {"action": "clear"}, token)
         check("POST /api/chat clear archives the session",
               s == 200 and isinstance(body, dict) and body.get("ok") is True
@@ -1187,6 +1213,84 @@ def mutating_suite(*, report=True) -> int:
     s, _ = post("/api/settings", {"guardrails": {"usd_day": 0,
                                                   "token_day": 0}}, token)
     check("guardrails restored to OFF", s == 200, f"got {s}")
+
+    # --- car B-3: the per-chat spend cap (mycore.leash.chat_caps) ---------
+    # Attribution first (the console turn below records into the `console`
+    # bucket), then the gate: a 1-token cap must refuse the NEXT turn with a
+    # 429 + the localized detail, and an exempt console must still answer.
+    s, ctl_cb = get("/api/control")
+    cc0 = ctl_cb.get("chat_caps") if isinstance(ctl_cb, dict) else None
+    check("GET /api/control chat_caps ships OFF with an empty table",
+          s == 200 and isinstance(cc0, dict) and cc0.get("enabled") is False
+          and cc0.get("state") == "off" and cc0.get("tokens_day") == 0
+          and cc0.get("usd_day") == 0.0 and cc0.get("exempt") == []
+          and isinstance(cc0.get("rows"), list), str(cc0)[:200])
+    for bad, needle in [
+            ({"enabled": "yes"}, "enabled"),
+            ({"tokens_day": 1.5}, "tokens_day"),
+            ({"tokens_day": -1}, "tokens_day"),
+            ({"usd_day": -1}, "usd_day"),
+            ({"exempt": ["nope"]}, "exempt"),
+            ({"exempt": [f"tg:{i}" for i in range(9)]}, "exempt"),
+            ({"nope": 1}, "nope")]:
+        s, body = post("/api/settings",
+                       {"mycore": {"leash": {"chat_caps": bad}}}, token)
+        det = str(body.get("details")) if isinstance(body, dict) else ""
+        check(f"chat_caps refused: {needle}",
+              s == 400 and "chat_caps" in det and needle in det,
+              f"got {s} {det[:120]}")
+    s, body = post("/api/settings", {"mycore": {"leash": {"chat_caps": {
+        "enabled": True, "tokens_day": 10_000_000, "usd_day": 0.0,
+        "exempt": []}}}}, token)
+    check("chat_caps valid write -> 200", s == 200, f"got {s} {body}")
+    s, st_cb = get("/api/settings")
+    check("chat_caps read back equal",
+          s == 200 and ((st_cb.get("mycore") or {}).get("leash") or {})
+          .get("chat_caps", {}).get("tokens_day") == 10_000_000,
+          str(st_cb.get("mycore"))[:160])
+    s, ct, evs = post_sse("/api/chat", {"text": "Reply with exactly: pong"},
+                          token)
+    check("chat cap: a turn under the cap completes and is counted",
+          s == 200 and ct.startswith("text/event-stream"),
+          f"got {s} ct={ct}")
+    s, ctl_cb2 = get("/api/control")
+    cc1 = (ctl_cb2.get("chat_caps") or {}) if isinstance(ctl_cb2, dict) else {}
+    rows1 = [r for r in cc1.get("rows") or [] if r.get("label") == "console"]
+    check("control table labels the console row (hashed, never an id)",
+          s == 200 and len(rows1) == 1 and rows1[0].get("tokens", 0) > 0
+          and rows1[0].get("calls", 0) >= 1, str(cc1.get("rows"))[:200])
+    s, _ = post("/api/settings", {"mycore": {"leash": {"chat_caps": {
+        "enabled": True, "tokens_day": 1, "usd_day": 0.0,
+        "exempt": []}}}}, token)
+    check("chat cap lowered to 1 token -> 200", s == 200, f"got {s}")
+    s, body = post("/api/chat", {"text": "Reply with exactly: pong"}, token)
+    check("chat cap over -> 429 with the gate code and honest numbers",
+          s == 429 and isinstance(body, dict)
+          and body.get("error") == "budget_chat"
+          and isinstance(body.get("params"), dict)
+          and body["params"].get("limit") == 1
+          and body["params"].get("unit") == "tokens"
+          and "Settings > Control" in str(body.get("details")),
+          f"got {s} {str(body)[:200]}")
+    s, ctl_cb3 = get("/api/control")
+    cc2 = (ctl_cb3.get("chat_caps") or {}) if isinstance(ctl_cb3, dict) else {}
+    over_rows = [r for r in cc2.get("rows") or [] if r.get("over")]
+    check("control table marks the over-cap row",
+          s == 200 and cc2.get("state") == "over" and len(over_rows) == 1,
+          str(cc2)[:200])
+    s, _ = post("/api/settings", {"mycore": {"leash": {"chat_caps": {
+        "enabled": True, "tokens_day": 1, "usd_day": 0.0,
+        "exempt": ["console"]}}}}, token)
+    check("chat cap exempt write -> 200", s == 200, f"got {s}")
+    s, ct, evs = post_sse("/api/chat", {"text": "Reply with exactly: pong"},
+                          token)
+    check("an exempt console still answers (never blocked)",
+          s == 200 and ct.startswith("text/event-stream"),
+          f"got {s} ct={ct}")
+    s, _ = post("/api/settings", {"mycore": {"leash": {"chat_caps": {
+        "enabled": False, "tokens_day": 0, "usd_day": 0.0,
+        "exempt": []}}}}, token)
+    check("chat_caps restored to OFF", s == 200, f"got {s}")
 
     # --- car 7: obedience settings block (grammar in mycore.assembly) -----
     s, body = post("/api/settings",
@@ -2081,6 +2185,70 @@ def mutating_suite(*, report=True) -> int:
           and _stored.get("tags") == ["chain"]
           and _stored.get("config_error") == "",
           str(_stored)[:240])
+
+    # --- Car A-6: GET /api/companion (the companion strip's ONE state) ---
+    # Loopback, no Bearer — the /api/status trust class, and presence only:
+    # counters and booleans, never a path, URL, chat id or message.
+    s, comp = get("/api/companion")
+    comp = comp if isinstance(comp, dict) else {}
+    _cf = comp.get("facts") if isinstance(comp.get("facts"), dict) else {}
+    check("GET /api/companion answers the read model without a token",
+          s == 200 and comp.get("state") in ("thinking", "watching",
+                                              "waiting", "asleep", "awake")
+          and comp.get("reason") in ("turn", "mission", "watch", "jobs",
+                                      "brain", "never-spoke", "idle")
+          and comp.get("read_only") is True,
+          f"got {s} {str(comp)[:200]}")
+    check("GET /api/companion facts are the documented closed set",
+          set(_cf) == {"console_turns", "service_turn", "mission_running",
+                       "watch_targets", "jobs", "brain", "channel",
+                       "last_turn_age_s"},
+          str(sorted(_cf)))
+    check("GET /api/companion fact types are counters/booleans/one age",
+          all(isinstance(_cf.get(k), int) and not isinstance(_cf.get(k), bool)
+              and _cf[k] >= 0
+              for k in ("console_turns", "watch_targets", "jobs"))
+          and all(isinstance(_cf.get(k), bool)
+                  for k in ("service_turn", "mission_running", "channel"))
+          and _cf.get("brain") in (True, False, None)
+          and (_cf.get("last_turn_age_s") is None
+               or isinstance(_cf["last_turn_age_s"], float)
+               and _cf["last_turn_age_s"] >= 0),
+          str(_cf))
+    check("GET /api/companion carries no path, URL or credential value",
+          "://" not in str(comp) and token not in str(comp)
+          and "MODEL_API_KEY" not in str(comp), str(comp)[:200])
+    # the fixture points mycore.base_url at the model fixture, so this
+    # install has a brain — the strip must never say "waiting" here
+    check("GET /api/companion brain fact agrees with the configured endpoint",
+          _cf.get("brain") is True
+          and comp.get("state") in ("asleep", "awake", "watching"),
+          str(_cf))
+    s, journey = get("/api/journey")
+    check("journey L1 and the companion share ONE brain rule",
+          isinstance(journey, dict)
+          and (journey.get("stages") or {}).get("l1") is True
+          and _cf.get("brain") is True,
+          str(journey)[:200])
+    # a turn in flight wins: the strip says "working" while one runs
+    _srv._active_turns[0] = 1
+    try:
+        _busy = _srv.collect_companion()
+    finally:
+        _srv._active_turns[0] = 0
+    check("collect_companion reports a live console turn as thinking",
+          _busy.get("state") == "thinking" and _busy.get("reason") == "turn",
+          str(_busy)[:200])
+    # every source failing at once still answers ONE honest state
+    with _patch.object(_srv, "brain_facts", return_value=False), \
+            _patch.object(_srv.sniff, "settings_block",
+                          side_effect=RuntimeError("fixture")), \
+            _patch.object(_srv.mission, "load",
+                          side_effect=RuntimeError("fixture")):
+        _bare = _srv.collect_companion()
+    check("collect_companion degrades to one honest state when sources fail",
+          _bare.get("state") == "waiting" and _bare.get("reason") == "brain"
+          and _bare.get("read_only") is True, str(_bare)[:200])
 
     # --- Car P-A2/P-B: POST /api/proactive (the two owner controls) -------
     # MUTE / UNMUTE rewrite the WHOLE mycore.proactive block through the same

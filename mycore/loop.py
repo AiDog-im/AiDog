@@ -150,6 +150,7 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
              on_event: Callable[[str, dict], None] | None = None,
              budget_chars: int | None = None,
              on_delta: Callable[[str], None] | None = None,
+             on_failover: Callable[[dict], None] | None = None,
              budget_tokens: int | None = None,
              should_stop: Callable[[], bool] | None = None,
              run_deadline: float | None = None,
@@ -173,6 +174,10 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
     per model call — it is attached ONLY when set, so a chat callable that
     does not know about streaming keeps working unchanged (and the final
     authoritative text always comes back through TurnResult).
+    `on_failover(facts)`, when set, is forwarded to chat() so a dead primary
+    endpoint is ANNOUNCED rather than silently retried (car B-5, D-04). The
+    facts carry hosts and an error class only — never a key, a path or a
+    query. Attached ONLY when set (test stubs see the same kwargs as before).
     `should_stop` (car 7, D11 STOP), when set, is polled at three points:
     the top of every iteration, between a tool-call answer and its dispatch,
     and on every streamed delta. Any hit aborts the turn with
@@ -206,7 +211,9 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
                           if run_deadline and t_start is not None else None)
     emit = on_event or (lambda kind, data: None)
     tool_log: list[dict] = []
-    tools = registry.schema()
+    # Car A-5: the schema list is rebuilt per iteration (below) so a lazy
+    # turn's `tool_search` expands what the NEXT call advertises. With lazy
+    # schemas off the payload is byte-identical to one built once here.
     iters = 0
     total_calls = 0
     total_in = 0
@@ -301,7 +308,13 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
                     # item 4: re-inject only what matches the live task
                     _recall_into(messages, dropped)
         emit("model_call", {"iteration": it})
+        tools = registry.schema()
         chat_kw: dict = {"messages": messages, "tools": tools}
+        if on_failover:
+            # Car B-5 (D-04): a failover is never silent. Attached ONLY
+            # when set, so a chat callable that knows nothing about it
+            # (every test stub) keeps working byte-for-byte.
+            chat_kw["on_failover"] = on_failover
         if on_delta:
             if should_stop is not None:
                 # Mid-stream abort: every delta re-polls the flag (the caller
@@ -419,6 +432,8 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
         messages.append({"role": "user", "content": WRAPUP_PROMPT})
         emit("model_call", {"iteration": max_iters + 1, "wrap_up": True})
         wrap_kw: dict = {"messages": messages}   # deliberately NO tools
+        if on_failover:
+            wrap_kw["on_failover"] = on_failover
         if on_delta:
             if should_stop is not None:
                 def _wrap_delta(piece: str) -> None:

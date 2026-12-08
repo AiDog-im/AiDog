@@ -36,6 +36,20 @@ five strategies).
 A single-endpoint config (the default) behaves byte-identically to pre-D4,
 including error messages.
 
+## A failover is announced, never silent (car B-5, D-04)
+
+Before car B-5 a dead primary meant up to ~30 s of silence followed by an
+answer from a backup — the mechanism worked and the owner was never told.
+`ChatClient.chat()` now calls an optional `on_failover(facts)` hook on every
+switch, with one fact set: `{from, to, attempt, units, reason}` — hostnames
+only (no scheme, path, query or userinfo), the attempt counter and an error
+CLASS ("HTTP 503", "transport failure"). The console renders it on the
+existing progress lane ("primary endpoint did not answer — retrying on a
+backup (HTTP 503)") and the Telegram service writes one `MODEL_FAILOVER`
+log line per switch (host, attempt, class). A hook that raises can never
+break the call, and no hook (every test stub, every other caller) keeps the
+pre-B-5 kwargs byte-for-byte.
+
 ## What v2 adds (car 4a-M1)
 
 1. **Credential pool (multi-slot `key_env`)** — `url|K1,K2,K3|model`: the

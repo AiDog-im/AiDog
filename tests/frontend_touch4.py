@@ -359,6 +359,15 @@ class Api:
         self.menu_posts: list[dict] = []        # recorded POST /api/menu
         self.menu_gets = 0                      # GET /api/menu count
         self.say_doc: dict | None = None        # POST /api/say failure shape
+        # Car A-6: GET /api/companion fixture (None keeps the historical {}
+        # face — the chip then stays hidden, exactly like an offline read).
+        self.companion_doc: dict | None = None
+        self.companion_gets = 0
+        self.chat_401 = False                   # A-6: the refused-token leg
+        # Car B-3: GET /api/control fixture (None keeps the historical {}
+        # face) and a POST /api/chat refusal body (the over-cap banner).
+        self.control_doc: dict | None = None
+        self.chat_429: dict | None = None
         self.settings_doc: dict | None = None   # GET /api/settings override
         self.settings_status = 200              # POST /api/settings verdict
         self.probe_posts: list[dict] = []       # recorded /api/voice/probe
@@ -376,6 +385,15 @@ class Api:
                 content_type=content_type)
         if method == "GET" and path == "/api/status":
             return route.fulfill(json=dict(self.status))
+        if method == "GET" and path == "/api/companion":
+            self.companion_gets += 1
+            return route.fulfill(
+                json=dict(self.companion_doc)
+                if self.companion_doc is not None else {})
+        if method == "GET" and path == "/api/control":
+            return route.fulfill(
+                json=dict(self.control_doc)
+                if self.control_doc is not None else {})
         if method == "GET" and path == "/api/settings":
             return route.fulfill(json=dict(self.settings_doc
                                            if self.settings_doc is not None
@@ -414,6 +432,10 @@ class Api:
             self.posts.append(doc)
             if doc.get("action") in ("clear", "rewind", "fork"):
                 return route.fulfill(json={"ok": True})
+            if self.chat_401:
+                return route.fulfill(status=401, json={"error": "unauthorized"})
+            if self.chat_429 is not None:
+                return route.fulfill(status=429, json=dict(self.chat_429))
             return route.fulfill(body=SSE, content_type="text/event-stream")
         if method == "GET" and path == "/api/profiles":
             # the write-target disclosure reads this face; two profiles so
@@ -529,16 +551,19 @@ class Api:
 
 def open_console(browser, api: Api, *, lang: str = "en", width: int = 1280,
                  view: str = "chat", status: dict | None = None,
-                 standalone: bool = False, extra: str = ""):
+                 standalone: bool = False, extra: str = "",
+                 token: str | None = TOKEN):
     if status is not None:
         api.status = dict(status)
     page = browser.new_page(viewport={"width": width, "height": 900},
                              service_workers="block")
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    # car A-6: `token=None` opens the console the way a FIRST-TIME visitor
+    # does — nothing in localStorage — so the token door can be proven.
     page.add_init_script(
         "window.localStorage.setItem('aidog_token', %s);"
-        % json.dumps(TOKEN))
+        % json.dumps(token if token is not None else ""))
     if standalone:
         # car S1: a standalone launch is what an installed home-screen app
         # reports. Only the display-mode query is faked (reduced-motion must
@@ -3393,6 +3418,28 @@ MENU_PREVIEW_EMPTY = {
     "page": "frequent", "title_key": "menu.page.frequent",
     "back_key": "menu.btn.back", "rows": [], "tappable": False,
 }
+# Car B-3: GET /api/control's per-chat read model. Two rows — one over the
+# cap (the table must say so), one under — labelled by the console's own
+# names, never by a chat id.
+CONTROL_CHAT = {
+    "paused": False, "reason": "", "since": 0.0, "stop_seq": 0,
+    "budget": {"limits": {"usd_day": 0.0, "token_day": 0},
+               "usd": {"state": "off", "used": None, "limit": 0.0},
+               "tokens": {"state": "off", "used": None, "limit": 0},
+               "day": "utc"},
+    "chat_caps": {
+        "enabled": True, "tokens_day": 5000, "usd_day": 2.5,
+        "exempt": ["console"], "available": True, "reason": "",
+        "state": "over", "day": "utc",
+        "rows": [
+            {"hashed": "0123456789abcdef", "label": "tg 3430",
+             "tokens": 12000, "calls": 8, "usd": 0.42, "over": True},
+            {"hashed": "fedcba9876543210", "label": "console",
+             "tokens": 3100, "calls": 3, "usd": None, "over": False},
+        ]},
+    "gate": {"allowed": True, "code": "", "detail": ""},
+    "tail_state": "idle", "day": "utc",
+}
 MENU_DOC = {
     "config": dict(MENU_BLOCK), "config_error": "",
     "top": [{"action": "cmd:image", "n": 7}, {"action": "tool:read_file", "n": 2}],
@@ -4358,6 +4405,340 @@ def test_footer_site_link(browser, api: Api) -> list[str]:
     return errors
 
 
+COMPANION_FACTS = {"console_turns": 0, "service_turn": False,
+                   "mission_running": False, "watch_targets": 0, "jobs": 0,
+                   "brain": True, "channel": False, "last_turn_age_s": 120.0}
+
+
+def companion(state: str, reason: str, **facts) -> dict:
+    merged = dict(COMPANION_FACTS)
+    merged.update(facts)
+    return {"state": state, "reason": reason, "facts": merged,
+            "read_only": True}
+
+
+CHIP_JS = """() => {
+  const c = document.getElementById('petChip');
+  if (!c) return {missing: true};
+  return {hidden: c.hidden, state: c.dataset.state || '',
+          text: (c.textContent || '').trim(), title: c.title || '',
+          cls: c.className};
+}"""
+
+
+def test_companion_strip(browser, api: Api) -> list[str]:
+    """Car A-6 — the companion chip: ONE derived state, in every state, in
+    both packs, readable and never a raw pack key."""
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    cases = [("thinking", "turn", {"console_turns": 1},
+              "pres.state.thinking"),
+             ("watching", "watch", {"watch_targets": 2},
+              "pres.state.watching"),
+             ("waiting", "brain", {"brain": False}, "pres.state.waiting"),
+             ("asleep", "never-spoke", {"last_turn_age_s": None},
+              "pres.state.asleep"),
+             ("awake", "idle", {}, "pres.state.awake")]
+    for lang in ("en", "zh"):
+        for state, reason, extra, key in cases:
+            api.companion_doc = companion(state, reason, **extra)
+            page, errors = open_console(browser, api, view="overview", lang=lang)
+            try:
+                page.wait_for_function(
+                    "() => {const c = document.getElementById('petChip');"
+                    " return !!c && !c.hidden && (c.textContent || '').trim() !== '';}",
+                    timeout=6000)
+                got = page.evaluate(CHIP_JS)
+                want = packs[lang][key]
+                if "{n}" in want:
+                    want = want.replace("{n}", "2")
+                check(f"A6 chip {lang}:{state} paints the pack's own words",
+                      got["state"] == state and got["text"] == want
+                      and "pres." not in got["title"],
+                      str({**got, "want": want}))
+                c = contrast(page, "#petChip")
+                check(f"A6 chip {lang}:{state} clears WCAG AA (4.5:1)",
+                      (not c.get("missing")) and c["ratio"] >= 4.5, str(c))
+                check(f"A6 chip {lang}:{state} zero page errors",
+                      not errors, str(errors[:3]))
+            finally:
+                page.close()
+
+    # an offline read ({}) must hide the chip, never paint an empty pill
+    api.companion_doc = None
+    page, errors = open_console(browser, api, view="overview")
+    try:
+        page.wait_for_timeout(800)
+        got = page.evaluate(CHIP_JS)
+        check("A6 chip hides itself when the read is unavailable",
+              got.get("hidden") is True, str(got))
+        check("A6 chip: zero page errors on the unavailable face",
+              not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # "waiting" is a DOOR: clicking the chip lands on the token/brain card
+    api.companion_doc = companion("waiting", "brain", brain=False)
+    page, errors = open_console(browser, api, view="overview")
+    try:
+        page.wait_for_function(
+            "() => {const c = document.getElementById('petChip');"
+            " return !!c && !c.hidden;}", timeout=6000)
+        page.click("#petChip")
+        page.wait_for_timeout(500)
+        landed = page.evaluate("""() => ({
+          view: (document.querySelector('.view.is-active') || {}).dataset,
+          id: (document.activeElement || {}).id || ''})""")
+        check("A6 the waiting chip opens the card that fixes it",
+              (landed.get("view") or {}).get("view") == "settings"
+              and landed.get("id") == "tokenInput", str(landed))
+        check("A6 waiting-chip jump: zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return []
+
+
+def test_token_door(browser, api: Api) -> list[str]:
+    """Car A-6 / D-11 — a console with no token paints a door on load, the
+    door lands on a visible focused #tokenInput, it can be dismissed, a 401
+    re-opens it, and with a token it never appears."""
+    api.companion_doc = companion("awake", "idle")
+    page, errors = open_console(browser, api, view="chat", token=None)
+    try:
+        page.wait_for_selector('.chat-row.door[data-door="token"]',
+                               timeout=6000)
+        door = page.evaluate("""() => {
+          const row = document.querySelector('.chat-row.door[data-door="token"]');
+          if (!row) return {missing: true};
+          return {text: (row.querySelector('.chat-door-text') || {}).textContent || '',
+                  go: (row.querySelector('.chat-door-go') || {}).textContent || '',
+                  x: !!row.querySelector('.chat-door-x')};
+        }""")
+        check("TD1 a token-less console paints the door BEFORE any send",
+              bool(door.get("text")) and bool(door.get("go")) and door.get("x"),
+              str(door))
+        check("TD2 the door speaks the pack, not a pack key",
+              "chat." not in door.get("text", "") and "chat." not in door.get("go", ""),
+              str(door))
+        c = contrast(page, ".chat-row.door .chat-door-text")
+        check("TD3 the door text clears WCAG AA",
+              (not c.get("missing")) and c["ratio"] >= 4.5, str(c))
+        page.click(".chat-row.door .chat-door-go")
+        page.wait_for_timeout(500)
+        landed = page.evaluate("""() => {
+          const view = document.querySelector('.view.is-active');
+          const input = document.getElementById('tokenInput');
+          const card = input && input.closest('.card');
+          return {view: view ? view.dataset.view : '',
+                  focused: (document.activeElement || {}).id || '',
+                  visible: !!input && input.offsetParent !== null,
+                  filtered: !!(card && card.classList.contains('is-filtered'))};
+        }""")
+        check("TD4 the door lands on a VISIBLE, focused access-token input",
+              landed.get("view") == "settings"
+              and landed.get("focused") == "tokenInput"
+              and landed.get("visible") is True
+              and landed.get("filtered") is False, str(landed))
+        check("TD5 the door jump: zero page errors", not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # a dismissable row, not permanent furniture
+    page, errors = open_console(browser, api, view="chat", token=None)
+    try:
+        page.wait_for_selector('.chat-row.door[data-door="token"]', timeout=6000)
+        page.click(".chat-row.door .chat-door-x")
+        page.wait_for_timeout(200)
+        left = page.evaluate("() => ({"
+                             "door: document.querySelectorAll('.chat-row.door').length,"
+                             " empty: !!document.getElementById('chatEmpty')})")
+        check("TD6 dismissing the door restores the plain empty state",
+              left["door"] == 0 and left["empty"] is True, str(left))
+        check("TD7 the dismiss: zero page errors", not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # a token this browser holds but the server refuses re-opens the door
+    api.chat_401 = True
+    page, errors = open_console(browser, api, view="chat", token=TOKEN)
+    try:
+        page.wait_for_timeout(700)
+        before = page.evaluate(
+            "() => document.querySelectorAll('.chat-row.door').length")
+        page.fill("#chatInput", "hello there")
+        page.click("#chatSend")
+        page.wait_for_selector('.chat-row.door[data-door="token"]', timeout=6000)
+        after = page.evaluate(
+            "() => (document.querySelector('.chat-door-text') || {}).textContent || ''")
+        check("TD8 a valid-looking token whose turn answers 401 re-opens the door",
+              before == 0 and "401" not in after and len(after) > 10,
+              f"before={before} after={after!r}")
+        check("TD9 the 401 door: zero page errors", not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # and with a token that works the door never appears
+    api.chat_401 = False
+    page, errors = open_console(browser, api, view="chat")
+    try:
+        page.wait_for_timeout(800)
+        rows = page.evaluate("() => document.querySelectorAll('.chat-row.door').length")
+        check("TD10 a tokened console paints no door", rows == 0, str(rows))
+        check("TD11 the tokened console: zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return []
+
+
+def test_chat_caps_card(browser) -> list[str]:
+    """Car B-3 · the CONTROL card's per-chat cap (design
+    chat_budget_design.md section 4).
+
+    The card is the existing Guardrails card (no new card): two inputs + the
+    exempt list prefill from the stored `mycore.leash` block, a save that
+    writes the WHOLE block, a read-only table that labels rows by the
+    console's own names (never an id), UNKNOWN — never a fabricated 0 — when
+    the counter is unreadable, and the over-cap banner on the chat surface in
+    both packs."""
+    api = p2_api()
+    api.settings_doc = dict(SETTINGS, mycore={
+        "models": ["local-alpha", "local-beta"],
+        "leash": {"chat_caps": {"enabled": True, "tokens_day": 5000,
+                                 "usd_day": 2.5,
+                                 "exempt": ["console", "tg:3430"]}}})
+    api.control_doc = CONTROL_CHAT
+    page, errors = open_console(browser, api, view="settings")
+    page.wait_for_selector("#grChatEnabled", state="attached")
+    page.wait_for_timeout(300)
+
+    # CB1 placement: inside the EXISTING leash card (never a new card)
+    place = page.evaluate("""() => {
+      const card = document.getElementById('guardCard');
+      return { inCard: !!card
+               && card.contains(document.getElementById('grChatTokensDay'))
+               && card.contains(document.getElementById('grChatTable')),
+               cards: document.querySelectorAll('.set-grid > .card').length,
+               head: (card.querySelector('[data-i18n="gr.chatHead"]') || {})
+                   .textContent || '' };
+    }""")
+    check("CB1 the per-chat fields live inside the existing Guardrails card",
+          place["inCard"] and place["head"].strip() != "", str(place))
+
+    # CB2 prefill from the stored block (raw values; the server's grammar is
+    # the honest signal)
+    pre = page.evaluate("""() => {
+      const g = id => document.getElementById(id);
+      return { on: g('grChatEnabled').checked,
+               tok: g('grChatTokensDay').value, usd: g('grChatUsdDay').value,
+               ex: g('grChatExempt').value };
+    }""")
+    check("CB2 the two inputs + exempt list prefill from the stored block",
+          pre["on"] is True and pre["tok"] == "5000" and pre["usd"] == "2.5"
+          and pre["ex"].splitlines() == ["console", "tg:3430"], str(pre))
+
+    # CB3 the table: one row per chat, labelled by the console's own names
+    rows = page.evaluate("""() => [...document.querySelectorAll(
+        '#grChatTable [data-chat-row]')].map(r => ({
+          hash: r.getAttribute('data-chat-row'), text: r.textContent }))""")
+    check("CB3 the table lists today's rows with labels, tokens and calls",
+          len(rows) == 2 and rows[0]["text"].startswith("tg 3430")
+          and "12,000" in rows[0]["text"] and "8 calls" in rows[0]["text"]
+          and rows[1]["text"].startswith("console"), str(rows)[:240])
+    check("CB4 the over-cap row says so (never silently OK)",
+          "OVER" in rows[0]["text"] and "OVER" not in rows[1]["text"],
+          str(rows)[:200])
+
+    # CB5 an unreadable counter renders UNKNOWN — never a fabricated 0
+    api.control_doc = dict(CONTROL_CHAT, chat_caps={
+        "enabled": True, "tokens_day": 5000, "usd_day": 2.5, "exempt": [],
+        "available": False, "reason": "absent", "state": "unknown",
+        "day": "utc", "rows": []})
+    page.evaluate("() => refreshControl()")
+    page.wait_for_timeout(300)
+    unknown = page.inner_text("#grChatTable")
+    check("CB5 an unreadable counter reads UNKNOWN, never 0 tokens",
+          "UNKNOWN" in unknown.upper() and "0 tokens" not in unknown,
+          unknown[:120])
+    api.control_doc = CONTROL_CHAT
+
+    # CB6 a save writes the WHOLE mycore.leash block (siblings survive)
+    page.evaluate("""() => {
+      const el = document.getElementById('grChatTokensDay');
+      el.value = '9000';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }""")
+    api.settings_posts.clear()
+    page.click("#saveBtn")
+    _await_write(page, api.settings_posts)
+    sent = ((api.settings_posts[-1] or {}).get("mycore") or {}).get(
+        "leash") or {}
+    caps = sent.get("chat_caps") or {}
+    check("CB6 a save writes the whole chat_caps block (siblings survive)",
+          caps.get("tokens_day") == 9000 and caps.get("usd_day") == 2.5
+          and caps.get("enabled") is True
+          and caps.get("exempt") == ["console", "tg:3430"], str(sent)[:240])
+
+    # CB7 the zh repaint: words translate, numbers stay exact
+    page_zh, errors_zh = open_console(browser, api, view="settings", lang="zh")
+    try:
+        page_zh.wait_for_selector("#grChatTable [data-chat-row]",
+                                  state="attached")
+        page_zh.wait_for_timeout(200)
+        zh = page_zh.evaluate("""() => {
+          const card = document.getElementById('guardCard');
+          const head = card.querySelector('[data-i18n="gr.chatHead"]');
+          return { head: head ? head.textContent.trim() : '',
+                   table: document.getElementById('grChatTable').textContent };
+        }""")
+        check("CB7 the zh repaint translates the card and keeps the numbers",
+              zh["head"] == "\u5355\u4f1a\u8bdd\u4e0a\u9650"
+              and "12,000" in zh["table"], str(zh)[:200])
+    finally:
+        page_zh.close()
+
+    # CB8/CB9 the over-cap banner on the chat surface (both packs)
+    api.chat_429 = {"error": "budget_chat",
+                    "details": ["this conversation has used its daily "
+                                "budget (120 / 100 tokens)"],
+                    "params": {"used": 120, "limit": 100,
+                               "unit": "tokens"}}
+    page2, errors2 = open_console(browser, api, view="chat")
+    try:
+        page2.wait_for_selector("#chatSend")
+        page2.wait_for_timeout(500)
+        page2.fill("#chatInput", "hello")
+        page2.click("#chatSend")
+        page2.wait_for_timeout(600)
+        note = page2.inner_text("#chatMsg")
+        check("CB8 over the cap -> the chat surface answers the localized line",
+              "daily cap" in note and "120/100" in note.replace(" ", "")
+              and "Settings > Control" in note, note[:160])
+    finally:
+        page2.close()
+    page3, errors3 = open_console(browser, api, view="chat", lang="zh")
+    try:
+        page3.wait_for_selector("#chatSend")
+        page3.wait_for_timeout(500)
+        page3.fill("#chatInput", "hello")
+        page3.click("#chatSend")
+        page3.wait_for_timeout(600)
+        note_zh = page3.inner_text("#chatMsg")
+        check("CB9 the zh banner is the same sentence (pack, not hardcoded)",
+              "\u4f1a\u8bdd" in note_zh and "120/100" in note_zh.replace(" ", ""),
+              note_zh[:160])
+        check("CB10 the per-chat legs raise zero page errors",
+              not errors and not errors2 and not errors3,
+              str((errors + errors2 + errors3)[:3]))
+    finally:
+        page3.close()
+        page.close()
+    return []
+
+
 def main() -> int:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -4396,6 +4777,9 @@ def main() -> int:
             errors += test_habits_card(browser)
             errors += test_sessions_paging(browser)
             errors += test_footer_site_link(browser, Api())
+            errors += test_companion_strip(browser, Api())
+            errors += test_chat_caps_card(browser)
+            errors += test_token_door(browser, Api())
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"

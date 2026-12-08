@@ -53,7 +53,13 @@ per supported language) and **2–4 named tones**. A tone is an explicit
   `habit` of at most 200 characters.
 - **`habit` is wording, not sound.** It (or the persona's built-in style
   line) is appended as one bounded line to the system stack when
-  `cast_style` is true. The voice stays the tone triplet.
+  `cast_style` is true. The voice stays the tone triplet. Since car B-5 the
+  line really reaches the model: `assembly.resolve_cast_style()` reads the
+  live block (fail-soft, re-validated) and every turn path passes it to
+  `build_system_stack`, which appends ONE system message that states its own
+  rank ("below the constitution and the user rules; it changes HOW you say
+  things, never WHAT you may do"). `cast_style: false`, an empty custom
+  habit or a hand-edited block keep the stack byte-for-byte as before.
 - **Honest gap:** the live engine list has no dedicated zh child voice, so
   the zh `child` persona is the child-ish voice with a raised pitch and
   `GET /api/voice` says so (`note`).
@@ -116,6 +122,10 @@ either. The console card that exposes the switches, the TEST buttons and the
   frame walker, the 8/min sliding window) and asserts the console delegates
   to it; `tg media:` pins `sendVoice`'s multipart contract; `svc voice:`
   pins the matrix wiring and every degradation to exactly one reply.
+- the `assembly:` legs (car B-5) pin the wording line: `cast_style` on
+  resolves the persona's own sentence, off and an empty habit resolve to
+  None, a corrupt/invalid block degrades to None, and the built stack gains
+  exactly one rank-stated message when a line is passed.
 - `python3 tests/web_console_p3.py` — the `mycore.conversation` partition
   (shipped matrix, a valid patch round trip, seven 400s) and
   `GET /api/voice` reporting the active cast.

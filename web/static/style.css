@@ -3421,3 +3421,36 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   .ctl-row input[type=password] { width: 100%; }
   #modelCard .ctl-row input[type="number"] { min-width: 0; }
 }
+
+/* ------------------------------------------------ car A-6 (0.5.137) ------
+ * Two surfaces, one intent: a beginner never faces a dead end.
+ *  1. .pet-chip — the companion's ONE derived state in the persistent top
+ *     bar. It reuses the audited status-pill family (dot + ink, never
+ *     colour alone) and needs ONE explicit rule: `.chip` sets
+ *     display:inline-flex, which beats the UA [hidden], so the hidden state
+ *     must be restated or the chip would paint as an empty pill.
+ *  2. .chat-door — the refusal a user can repair (no access token). A
+ *     bordered bubble in the transcript with the ONE button that fixes it,
+ *     plus a dismiss X. It is a row, not a toast: it waits for the user.
+ */
+.pet-chip { letter-spacing: .08em; cursor: pointer; }
+.pet-chip[hidden] { display: none; }
+.pet-chip:hover { border-color: var(--blue); }
+.pet-chip:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+/* a live turn breathes on the DOT only — the ink keeps full contrast
+   (the same rule the .chat-badge.live audit change established) */
+.pet-chip.is-thinking::before { animation: pet-breathe 1.5s ease-in-out infinite; }
+@keyframes pet-breathe { 50% { opacity: .2; } }
+@media (prefers-reduced-motion: reduce) {
+  .pet-chip.is-thinking::before { animation: none; }
+}
+.chat-bubble.chat-door {
+  max-width: min(92%, 720px);
+  border-color: rgba(40, 146, 255, .45);
+  background: var(--brand-soft, rgba(40, 146, 255, .08));
+  white-space: normal;
+}
+.chat-door-text { margin: 0 0 8px; }
+.chat-door-acts { display: flex; gap: 8px; align-items: center; }
+.chat-door-x { margin-left: auto; line-height: 1; }
+#imgState .btn, #vsState .btn { margin-left: 6px; vertical-align: middle; }

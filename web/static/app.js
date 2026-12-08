@@ -700,7 +700,8 @@ function vsFinishCmd() {
   const token = localStorage.getItem(TOKEN_KEY) || "";
   if (!token) {
     vsLive(cmd);
-    vsState(t("chat.needToken", "access token required (set it in Settings)"), true);
+    inlineDoor(document.getElementById("vsState"), t("chat.tokenNeeded",
+      "I cannot answer yet \u2014 this console needs its access token, and it is one click away."));
     return;
   }
   const input = document.getElementById("chatInput");
@@ -782,7 +783,10 @@ async function imgGenerate() {
   }
   const token = localStorage.getItem(TOKEN_KEY) || "";
   if (!token) {
-    imgState(t("chat.needToken", "access token required (set it in Settings)"), true);
+    const el = document.getElementById("imgState");
+    inlineDoor(el, t("chat.tokenNeeded",
+      "I cannot answer yet \u2014 this console needs its access token, and it is one click away."));
+    if (el) el.classList.add("err");
     return;
   }
   imgBusy = true;
@@ -796,7 +800,8 @@ async function imgGenerate() {
     });
     const body = await res.json().catch(() => ({}));
     if (res.status === 401) {
-      imgState(t("chat.badToken", "401 · unauthorized"), true);
+      inlineDoor(document.getElementById("imgState"), t("chat.tokenExpired",
+        "The token this browser holds was refused. Paste the current one and I will answer."));
       return;
     }
     if (!res.ok) {
@@ -2136,7 +2141,7 @@ function unsavedElsewhere() {
   // (decDirty) is NOT in this list — it has its own write path and never
   // enters saveSettings().
   return [mycDirty, mycRestartDirty, epDirty, usageDirty, chanDirty, toolsDirty,
-          guardDirty, obedDirty, ledDirty, regionDirty, bmDirty,
+          guardDirty, obedDirty, ledDirty, regionDirty, bmDirty, chatDirty,
           bridgeDirty, proxyDirty].some(Boolean)
     || (typeof hookDirty !== "undefined" && hookDirty.size > 0);
 }
@@ -4138,8 +4143,197 @@ function chatNote(kind, text) {
 
 function chatBadge(live) {
   const el = document.getElementById("chatBadge");
-  el.textContent = live ? t("chat.live", "streaming") : t("chat.idle", "idle");
+  /* car A-6: the badge speaks the companion's word, not a protocol word — a
+     novice reads "thinking…", never "streaming". Same element, same
+     writers, same test hooks. */
+  el.textContent = live ? t("pres.state.thinking", "thinking…")
+                        : t("chat.idle", "idle");
   el.className = "chat-badge" + (live ? " live" : "");
+}
+
+/* ------------------------------ car A-6: the companion (presence only) ----
+   One derived state from GET /api/companion — counters and booleans read
+   from local facts (a turn in flight, a running mission, armed watch
+   targets, cron jobs, whether a brain is configured, how long ago it last
+   spoke). Nothing here invents a mood: the chip says the state the server
+   could prove, and an unknown answer leaves the last honest reading up. */
+let presenceData = null;
+const PET_VIEW = { thinking: "chat", awake: "chat", asleep: "chat",
+                   watching: "sniff", waiting: "settings" };
+
+function petChipText(d) {
+  const f = (d && d.facts) || {};
+  const st = d && d.state;
+  if (st === "thinking") return t("pres.state.thinking", "thinking…");
+  if (st === "watching") {
+    const n = (parseInt(f.watch_targets, 10) || 0) + (parseInt(f.jobs, 10) || 0);
+    return t("pres.state.watching", "watching {n}")
+      .replace("{n}", String(Math.max(1, n)));
+  }
+  if (st === "waiting") return t("pres.state.waiting", "needs a brain");
+  if (st === "asleep") return t("pres.state.asleep", "say hi");
+  return t("pres.state.awake", "awake");
+}
+
+function petChipTip(d) {
+  const f = (d && d.facts) || {};
+  const st = d && d.state;
+  if (st === "thinking") return t("pres.tip.thinking",
+    "a turn is running right now — it is working, not frozen");
+  if (st === "watching") {
+    const w = parseInt(f.watch_targets, 10) || 0;
+    const j = parseInt(f.jobs, 10) || 0;
+    return t("pres.tip.watching",
+      "no conversation running; {w} watch targets and {j} scheduled jobs are armed")
+      .replace("{w}", String(w)).replace("{j}", String(j));
+  }
+  if (st === "waiting") return t("pres.tip.waiting",
+    "no model is configured yet, so it cannot answer — connect one and it starts talking");
+  if (st === "asleep") return t("pres.tip.asleep",
+    "installed and ready, but it has not spoken here yet — say hello");
+  const age = (typeof f.last_turn_age_s === "number") ? f.last_turn_age_s : null;
+  const base = t("pres.tip.awake", "awake and listening");
+  return typeof age === "number"
+    ? base + " \u00b7 " + t("pres.lastSpoke", "last spoke {s} ago")
+        .replace("{s}", petAge(age))
+    : base;
+}
+
+function petAge(sec) {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.round(s / 60) + "m";
+  if (s < 86400) return Math.round(s / 3600) + "h";
+  return Math.round(s / 86400) + "d";
+}
+
+function renderCompanion() {
+  const el = document.getElementById("petChip");
+  if (!el) return;
+  const d = presenceData;
+  if (!d || !d.state) { el.hidden = true; return; }
+  el.hidden = false;
+  el.dataset.state = String(d.state);
+  el.textContent = petChipText(d);
+  el.title = petChipTip(d);
+  el.classList.toggle("st-ok", d.state === "awake" || d.state === "thinking");
+  el.classList.toggle("st-warn", d.state === "watching");
+  el.classList.toggle("st-off", d.state === "waiting" || d.state === "asleep");
+  el.classList.toggle("is-thinking", d.state === "thinking");
+}
+
+async function refreshCompanion() {
+  try {
+    presenceData = await fetch("/api/companion").then(r => r.json());
+  } catch (e) { return; }          // keep the last honest reading
+  renderCompanion();
+}
+
+/* ------------------------- car A-6: every dead end gets a door (D-11) ----
+   The old behaviour was a one-line "access token required" shrug: the text
+   stayed in the input box, SEND did nothing a beginner could act on, and the
+   page looked broken. A refusal the user can repair locally now renders a
+   persistent, dismissible row with the ONE button that repairs it. The
+   recovery copy itself is not new — `onb.accessHint` in the Access card
+   already explains where WEB_TOKEN lives and that a whole
+   `export WEB_TOKEN=…` line can be pasted. */
+function focusTokenCard() {
+  setView("settings", true);
+  requestAnimationFrame(() => {
+    const input = document.getElementById("tokenInput");
+    const card = input && input.closest(".card");
+    if (card) card.classList.remove("is-filtered");   // Guided hides cards
+    const tier = document.getElementById("setTierHint");
+    if (tier) tier.hidden = false;
+    actFocusEl(input || card);
+  });
+}
+
+function chatDoor(kind, text, actionLabel, onGo) {
+  const log = document.getElementById("chatLog");
+  if (!log) return null;
+  document.getElementById("chatEmpty")?.remove();
+  log.querySelectorAll('.chat-row.door[data-door="' + kind + '"]')
+    .forEach(row => row.remove());
+  const row = document.createElement("div");
+  row.className = "chat-row assistant door";
+  row.dataset.door = kind;
+  const box = document.createElement("div");
+  box.className = "chat-bubble chat-door";
+  const p = document.createElement("p");
+  p.className = "chat-door-text";
+  p.textContent = text;
+  box.appendChild(p);
+  const acts = document.createElement("div");
+  acts.className = "chat-door-acts";
+  if (actionLabel) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn primary chat-door-go";
+    b.textContent = actionLabel;
+    b.addEventListener("click", () => { if (onGo) onGo(); });
+    acts.appendChild(b);
+  }
+  const x = document.createElement("button");
+  x.type = "button";
+  x.className = "btn-x chat-door-x";
+  x.setAttribute("aria-label", t("chat.doorDismiss", "dismiss"));
+  x.textContent = "\u00d7";
+  x.addEventListener("click", () => { row.remove(); chatEmptyRestore(); });
+  acts.appendChild(x);
+  box.appendChild(acts);
+  row.appendChild(box);
+  log.appendChild(row);
+  log.scrollTop = log.scrollHeight;
+  return row;
+}
+
+function chatEmptyRestore() {
+  const log = document.getElementById("chatLog");
+  if (!log || log.querySelector(".chat-row, #chatEmpty")) return;
+  const el = document.createElement("div");
+  el.className = "chat-empty";
+  el.id = "chatEmpty";
+  el.textContent = t("chat.empty", "no messages yet");
+  log.appendChild(el);
+}
+
+function tokenDoor(expired) {
+  return chatDoor("token",
+    expired
+      ? t("chat.tokenExpired",
+          "The token this browser holds was refused. Paste the current one and I will answer.")
+      : t("chat.tokenNeeded",
+          "I cannot answer yet \u2014 this console needs its access token, and it is one click away."),
+    t("chat.tokenDoorGo", "TAKE ME TO IT"),
+    focusTokenCard);
+}
+
+/* Paint the door BEFORE the first failed send, and take it away the moment a
+   token exists (a save here, a successful send elsewhere). */
+function chatTokenHint() {
+  const log = document.getElementById("chatLog");
+  if (!log) return;
+  const door = log.querySelector('.chat-row.door[data-door="token"]');
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (token) {
+    if (door) { door.remove(); chatEmptyRestore(); }
+    return;
+  }
+  if (!door) tokenDoor(false);
+}
+
+/* The same door inside a small status line (IMG / VOICE cards): the sentence
+   plus the one button, never a bare shrug. */
+function inlineDoor(el, text) {
+  if (!el) return;
+  el.textContent = text + " ";
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn chat-door-go";
+  b.textContent = t("chat.tokenDoorGo", "TAKE ME TO IT");
+  b.addEventListener("click", focusTokenCard);
+  el.appendChild(b);
 }
 
 function chatBubble(role, text, mid, ref) {
@@ -4539,13 +4733,18 @@ async function loadChatHistory() {
     chatHistHasMore = h.has_more === true;
     chatHistOldest = msgs.length ? msgs[0].id : null;
     chatMorePaint();
-    if (!msgs.length) return;
-    document.getElementById("chatEmpty")?.remove();
-    for (const m of msgs) chatBubble(m.role, m.content, m.id);
-    foldHistoryRows();          // batch 4-5: fold each turn's interim rows
+    if (msgs.length) {
+      document.getElementById("chatEmpty")?.remove();
+      for (const m of msgs) chatBubble(m.role, m.content, m.id);
+      foldHistoryRows();        // batch 4-5: fold each turn's interim rows
+    }
   } catch (e) {
     chatSkeleton(false);         /* empty state stays */
   }
+  /* car A-6: paint the token door AFTER the transcript, so a novice who has
+     never sent anything sees the door on load instead of a dead SEND. With
+     a token it removes any door left by an earlier 401. */
+  chatTokenHint();
 }
 
 /* The next older page, prepended in front of everything already drawn. The
@@ -4670,7 +4869,8 @@ function chatSend() {
   const text = input.value.trim();
   if (!text) return;
   const token = localStorage.getItem(TOKEN_KEY) || "";
-  if (!token) { chatNote("err", t("chat.needToken", "access token required (set it in Settings)")); return; }
+  if (!token) { tokenDoor(false); return; }
+  chatTokenHint();                    // a token exists: the door goes away
   if (pendingImage && chatBusy) {
     // X16: an attachment is a one-shot per turn — refuse instead of letting
     // the queue silently pair it with a different message.
@@ -4755,6 +4955,7 @@ async function chatTurn(text) {
       chatNote("err", res.status === 401
         ? t("chat.badToken", "401 · unauthorized")
         : gateDetail(body));
+      if (res.status === 401) tokenDoor(true);
       bubble.remove();
       return;
     }
@@ -4821,6 +5022,7 @@ async function chatTurn(text) {
     chatBusy = false;
     input.focus();
     chatBadge(false);
+    refreshCompanion();            // A-6: the chip follows the finished turn
     chatQueueRender();
     if (chatQueue.length) chatQueueNext(true);   // drain FIFO with a pending flash
   }
@@ -5284,6 +5486,7 @@ async function saveSettings() {
       pasted = pasted.slice(1, -1);
     }
     localStorage.setItem(TOKEN_KEY, pasted);
+    chatTokenHint();       // A-6: the door goes away the moment a token exists
   }
   const token = localStorage.getItem(TOKEN_KEY) || "";
   /* 0.5.122: the reply language is a SHARED choice (bot + console), so a save
@@ -5371,6 +5574,19 @@ async function saveSettings() {
     const lines = id => String((document.getElementById(id) || {}).value || "")
       .split("\n").map(s => s.trim()).filter(s => s.length > 0);
     payload.obedience = { rules: lines("obRules"), forbidden: lines("obForbidden") };
+  }
+  // Car B-3: the per-chat cap — the WHOLE mycore.leash block on every write,
+  // so a sibling field can never be emptied by a partial save.
+  if (chatDirty) {
+    const capOn = document.getElementById("grChatEnabled");
+    payload.mycore = payload.mycore || {};
+    payload.mycore.leash = { chat_caps: {
+      enabled: !!(capOn && capOn.checked),
+      tokens_day: parseInt((document.getElementById("grChatTokensDay") || {}).value, 10) || 0,
+      usd_day: parseFloat((document.getElementById("grChatUsdDay") || {}).value) || 0,
+      exempt: String((document.getElementById("grChatExempt") || {}).value || "")
+        .split("\n").map(s => s.trim()).filter(s => s.length > 0),
+    } };
   }
   // D2 ledger: partial block on purpose — {enabled} only, the endpoint
   // (advanced, operator-edited in the file) survives the deep merge.
@@ -5517,6 +5733,7 @@ async function saveSettings() {
     bridgeDirty = false;
     proxyDirty = false;
     guardDirty = false; obedDirty = false;
+    chatDirty = false;
     ledDirty = false;
     regionDirty = false;
     bmDirty = false;
@@ -5621,6 +5838,10 @@ let chanWebhookMeta = null;   // X8: top-level .webhook {url, secret_configured}
 let chanDirty = false, usageDirty = false, mycDirty = false, toolsDirty = false;
 // car 7 (D11): only the blocks the operator edited join the save payload.
 let guardDirty = false, obedDirty = false;
+// Car B-3: the per-chat cap block (mycore.leash) — same dirty-block contract,
+// and it always writes the WHOLE block (a partial write would empty the
+// siblings: the 2026-12-08 lesson).
+let chatDirty = false;
 // D2 ledger car: the opt-out switch follows the same dirty-block contract.
 let ledDirty = false, _ledgerWired = false;
 // Car I (owner #16): the region select rides the same dirty-block contract
@@ -7186,6 +7407,13 @@ function wireGuardObed() {
     const el = document.getElementById(id);
     if (el) el.addEventListener("input", () => { guardDirty = true; });
   });
+  // Car B-3: the per-chat cap fields ride the same contract (checkbox = change).
+  ["grChatTokensDay", "grChatUsdDay", "grChatExempt"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("input", () => { chatDirty = true; });
+  });
+  const chatOnEl = document.getElementById("grChatEnabled");
+  if (chatOnEl) chatOnEl.addEventListener("change", () => { chatDirty = true; });
   ["obRules", "obForbidden"].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener("input", () => { obedDirty = true; });
@@ -7660,6 +7888,36 @@ function renderControl() {
     gstat.textContent = (usd.state === "unknown" && (b.reason || ""))
       ? String(b.reason) : "";
   }
+  // --- car B-3: the per-chat table (hashes mapped to console names) ---
+  const cc = (doc.chat_caps && typeof doc.chat_caps === "object")
+    ? doc.chat_caps : {};
+  const chatTable = document.getElementById("grChatTable");
+  if (chatTable) {
+    const rows = Array.isArray(cc.rows) ? cc.rows : [];
+    chatTable.textContent = "";
+    if (!cc.available) {
+      // absent/unreadable store: UNKNOWN, never a fabricated 0
+      chatTable.textContent = t("gr.chatUnknown",
+        "UNKNOWN — the per-chat counter is not readable yet");
+      chatTable.style.color = "var(--muted)";
+    } else if (!rows.length) {
+      chatTable.textContent = t("gr.chatEmpty", "no spend recorded today");
+      chatTable.style.color = "";
+    } else {
+      chatTable.style.color = "";
+      rows.forEach(r => {
+        const el = document.createElement("div");
+        el.setAttribute("data-chat-row", String(r.hashed || ""));
+        el.textContent = `${r.label || "?"} · `
+          + `${Number(r.tokens || 0).toLocaleString("en-US")} tokens · `
+          + `${Number(r.calls || 0)} calls`
+          + (r.usd == null ? "" : ` · $${Number(r.usd).toFixed(2)}`)
+          + (r.over ? ` · ${t("gr.over", "OVER")}` : "");
+        if (r.over) el.style.color = "var(--urgent, #c0392b)";
+        chatTable.appendChild(el);
+      });
+    }
+  }
   // C2 B-1: the Overview rings read the SAME payload — repaint them here so
   // the budget view is never a snapshot behind the Guardrails card
   renderSelfBudget();
@@ -7809,6 +8067,18 @@ function initSettingsPanels() {
     ? settings.guardrails : {};
   setField("grUsdDay", guard.usd_day == null ? 0 : guard.usd_day);
   setField("grTokenDay", guard.token_day == null ? 0 : guard.token_day);
+  // Car B-3: the per-chat cap prefill — raw stored values; the server's
+  // grammar refusal on save is the honest signal.
+  const leashBlk = (myc.leash && typeof myc.leash === "object") ? myc.leash : {};
+  const capsBlk = (leashBlk.chat_caps && typeof leashBlk.chat_caps === "object")
+    ? leashBlk.chat_caps : {};
+  const chatOnPrefill = document.getElementById("grChatEnabled");
+  if (chatOnPrefill) chatOnPrefill.checked = capsBlk.enabled === true;
+  setField("grChatTokensDay", capsBlk.tokens_day == null ? 0 : capsBlk.tokens_day);
+  setField("grChatUsdDay", capsBlk.usd_day == null ? 0 : capsBlk.usd_day);
+  setField("grChatExempt", Array.isArray(capsBlk.exempt)
+    ? capsBlk.exempt.join("\n") : "");
+  chatDirty = false;
   const obed = (settings.obedience && typeof settings.obedience === "object")
     ? settings.obedience : {};
   setField("obRules", Array.isArray(obed.rules) ? obed.rules.join("\n") : "");
@@ -11196,8 +11466,10 @@ function escapeHtml(s) {
    error keeps the server's verbatim detail (the standing contract). */
 function gateDetail(body) {
   const code = body && body.error;
-  const key = code === "paused" || code === "budget_usd"
-    || code === "budget_tokens" ? "gate." + code : "";
+  const key = code === "paused" ? "gate.paused"
+    : code === "budget_usd" ? "gate.budgetUsd"
+    : code === "budget_tokens" ? "gate.budgetTokens"
+    : code === "budget_chat" ? "gate.budgetChat" : "";
   const fallback = (body && body.details && body.details[0])
     || (body && body.error) || "error";
   if (!key) return fallback + "";
@@ -11209,6 +11481,12 @@ function gateDetail(body) {
   } else if (code === "budget_tokens") {
     out = out.replace("{used}", Number(p.used || 0).toLocaleString("en-US"))
              .replace("{limit}", Number(p.limit || 0).toLocaleString("en-US"));
+  } else if (code === "budget_chat") {
+    const money = p.unit === "usd";
+    const n = v => money ? Number(v || 0).toFixed(2)
+                         : Number(v || 0).toLocaleString("en-US");
+    out = out.replace("{used}", n(p.used)).replace("{limit}", n(p.limit))
+             .replace("{unit}", money ? "USD" : "tokens");
   }
   return out;
 }
@@ -15938,6 +16216,14 @@ function jrnSceneStart(id) {
 const ovBackupOpenEl = document.getElementById("ovBackupOpen");
 if (ovBackupOpenEl) ovBackupOpenEl.addEventListener("click", () => openBackupCard());
 document.getElementById("chatSend").addEventListener("click", chatSend);
+/* car A-6: the companion chip is a door too — click lands where the state
+   says the next step is (talk, or connect a brain). */
+const petChipEl = document.getElementById("petChip");
+if (petChipEl) petChipEl.addEventListener("click", () => {
+  const st = (presenceData && presenceData.state) || "awake";
+  if (st === "waiting") { focusTokenCard(); return; }
+  setView(PET_VIEW[st] || "chat", true);
+});
 /* car C1 (A-2): delegated — bubbles are (re)built on every repaint, so the
    listener lives on the log element itself (its innerHTML changes, the
    element never does). */
@@ -17838,6 +18124,8 @@ refreshProfiles();       // X11: profile catalog (Settings, read-only)
 refreshMission();        // mission board: honest idle until the first probe
 refreshSetup();          // activation car: Overview checklist (hidden if 404)
 loadChatHistory();   // console session restored at boot (read-only route)
+refreshCompanion();  // A-6: the companion chip's first honest reading
+setInterval(refreshCompanion, 20000);   // presence follows the turn cadence
 refreshVoiceCap();   // engine status visible before the first orb tap (#4)
 refreshCaps();       // media face: stt/image presence for the chat cards
 renderExchange();    // exchange panel paints its honest fallback at once

@@ -316,6 +316,36 @@ def resolve_user_rules(settings_path: Path | None = None) -> dict | None:
     return {"rules": rules, "forbidden": forbidden}
 
 
+def resolve_cast_style(settings_path: Path | None = None) -> str | None:
+    """Car V-A (V7) / car B-5: the persona's speaking habit as ONE wording
+    line, or None.
+
+    Reads the RAW settings at call time and re-validates through
+    `mycore.conversation.parse_config`, so a hand-edited file can only
+    shrink what is injected. `cast_style: false` -> None (nothing appended,
+    the pre-V7 stack byte-for-byte); a persona with an empty habit (custom
+    with no text) -> None too — an empty line is never injected."""
+    try:
+        stored = json.loads(
+            (settings_path or pp.settings_path(REPO)).read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(stored, dict):
+        return None
+    from . import conversation, voicecast
+    mc = stored.get("mycore")
+    raw = mc.get("conversation") if isinstance(mc, dict) else None
+    try:
+        cfg = conversation.parse_config(raw)
+    except (conversation.ConversationError, voicecast.VoicecastError):
+        return None
+    if cfg.get("cast_style") is not True:
+        return None
+    line = voicecast.style_line(str(cfg.get("cast") or ""),
+                                cfg.get("custom")).strip()
+    return line or None
+
+
 def resolve_capability_path() -> Path | None:
     """Car C (agent foundation): the curated capability map under the active
     body root — the path when the file is present, None otherwise (absent =
@@ -361,7 +391,9 @@ def build_system_stack(constitution_path: Path | None = None,
                        context_dirs: tuple[Path, ...] = (),
                        user_rules: dict | None = None,
                        capability_path: Path | None = None,
-                       runtime_facts: str | None = None) -> list[dict]:
+                       runtime_facts: str | None = None,
+                       capability_digest: str | None = None,
+                       cast_style: str | None = None) -> list[dict]:
     """-> system messages ready for the loop. Absent files become notices
     (the optional learned slot and the configured context dirs are the silent
     exceptions — see module doc). context_dirs defaults to OFF so every
@@ -460,8 +492,26 @@ def build_system_stack(constitution_path: Path | None = None,
     # Hotfix 0.5.76: runtime facts (product version + effective model id)
     # sit right before the skill hint — last reference slot, so the stable
     # prefix above stays byte-identical when a per-chat /model flips.
+    # Car A-5 (token economy): the capability snapshot goes IMMEDIATELY
+    # before it — a fact block the model would otherwise spend tool calls
+    # discovering (which venues are configured, what today cost). None keeps
+    # every existing caller's stack byte-for-byte.
+    if capability_digest is not None:
+        stack.append({"role": "system", "content": capability_digest})
     if runtime_facts is not None:
         stack.append({"role": "system", "content": runtime_facts})
+
+    # Car V-A (V7) / car B-5: the persona's speaking habit is WORDING, one
+    # bounded line, appended only when the owner switched cast_style on and
+    # the persona has text. It states its own rank (below the constitution
+    # and the user rules) so it can never be read as permission. None keeps
+    # every pre-V7 caller's stack byte-for-byte.
+    if cast_style:
+        stack.append({"role": "system",
+                      "content": "[persona wording — below the constitution and "
+                                 "the user rules; it changes HOW you say things, "
+                                 "never WHAT you may do] "
+                                 + str(cast_style)[:200]})
 
     stack.append({"role": "system",
                   "content": "[body layer] Skills: call the skill_route tool BEFORE reading "

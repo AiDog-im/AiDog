@@ -44,6 +44,7 @@ from lib import profile_paths as pp  # noqa: E402  (car F: per-profile settings)
 from . import bridge as _bridge  # noqa: E402  (car 6: user-owned bridge)
 from . import envslots as _envslots  # noqa: E402  (car H: proxy auth slot reader)
 from . import menuusage as _menuusage  # noqa: E402  (car N-B: the usage counter)
+from . import tokenecon as _tokenecon  # noqa: E402  (car A-5: tool roster)
 
 DEFAULT_ALLOWED_ROOTS = (str(REPO), tempfile.gettempdir())
 MAX_RESULT_CHARS = 24000          # ABSOLUTE ceiling — never exceeded, ever
@@ -181,6 +182,13 @@ class ToolRegistry:
         # Progress sink (car 4a-M3): web binds an SSE emitter per turn;
         # MCP tool handlers read it during their own call window only.
         self._progress_sink: Callable[[dict], None] | None = None
+        # Car A-5 (token economy): two-stage schemas. `_active is None` =
+        # every tool is advertised (the pre-car behavior, byte for byte).
+        # `set_lazy()` narrows it for ONE turn; `enable()` widens it back as
+        # the model asks for tools. Only `schema()` is affected — dispatch
+        # always works, so a lazy turn can never dead-end on a guess.
+        self._lazy = False
+        self._active: set[str] | None = None
         # Car 5-D7 dedupe window: one entry per byte-identical result seen by
         # THIS registry (a registry is one session window for the service and
         # one turn for the console, which rebuilds it per request — honest and
@@ -204,6 +212,43 @@ class ToolRegistry:
             if n in self._tools:
                 out._tools[n] = self._tools[n]
         return out
+
+    # ------------------------------------------- lazy schemas (car A-5) ---
+    def set_lazy(self, enabled: bool, core=()) -> None:
+        """Advertise only `core` from now on (car A-5). Idempotent; a
+        disabled call restores the full schema exactly."""
+        if not enabled:
+            self.clear_lazy()
+            return
+        self._lazy = True
+        self._active = {n for n in core if n in self._tools}
+
+    def clear_lazy(self) -> None:
+        """Back to the full schema (turn teardown; never raises)."""
+        self._lazy = False
+        self._active = None
+
+    def lazy_armed(self) -> bool:
+        return bool(self._lazy and self._active is not None)
+
+    def active_names(self) -> list[str]:
+        """Names currently advertised (all of them unless lazy is armed)."""
+        if self._active is None:
+            return self.names()
+        return sorted(self._active)
+
+    def enable(self, names) -> list[str]:
+        """Widen a lazy schema set; returns the NEWLY advertised names.
+        Outside lazy mode nothing changes and [] is returned, so a caller can
+        never mistake a no-op for an expansion."""
+        if self._active is None:
+            return []
+        added: list[str] = []
+        for n in (names if isinstance(names, (list, tuple, set)) else [names]):
+            if isinstance(n, str) and n in self._tools and n not in self._active:
+                self._active.add(n)
+                added.append(n)
+        return sorted(added)
 
     def pin_fleet_shell(self, spec: str) -> None:
         """Use the reviewed backend, rather than hot-switching mid-fleet."""
@@ -257,17 +302,32 @@ class ToolRegistry:
         return sorted(self._tools)
 
     def schema(self) -> list[dict]:
-        """OpenAI `tools` payload for the model boundary."""
+        """OpenAI `tools` payload for the model boundary.
+
+        Car A-5: when the turn armed lazy schemas, only the active subset is
+        advertised (the loop recomputes this list every iteration, so a
+        `tool_search` expands what the NEXT call sees)."""
+        names = self.active_names()
         return [{"type": "function",
                  "function": {"name": t.name, "description": t.description,
                               "parameters": t.parameters}}
-                for t in (self._tools[n] for n in self.names())]
+                for t in (self._tools[n] for n in names)]
 
     def dispatch(self, name: str, arguments: dict) -> str:
         """Run one tool call. Never raises: failures return honest `ERROR:` text."""
         tool = self._tools.get(name)
         if tool is None:
             return f"ERROR: unknown tool '{name}'"
+        if self._active is not None and name not in self._active:
+            # Car A-5: the model called a KNOWN tool this turn did not
+            # advertise (it read the name off the capability digest). Advertise
+            # it from here on AND run it: a hidden schema is a token decision,
+            # never a gate.
+            self._active.add(name)
+        return self._dispatch_registered(tool, name, arguments)
+
+    def _dispatch_registered(self, tool: "Tool", name: str,
+                             arguments: dict) -> str:
         if not isinstance(arguments, dict):
             return f"ERROR: arguments for '{name}' must be a JSON object"
         try:
@@ -1985,6 +2045,21 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                {"type": "object", "properties": {"query": _STR, "topn": _INT},
                 "required": ["query"]},
                lambda query, topn=3: _skill_route(query, topn, state_dir))
+    # Car A-5 (token economy): the two-stage schema's front door. Always
+    # registered — in the common (non-lazy) turn it is simply one more small
+    # tool, and in a lazy turn it is how the rest become callable.
+    r.register(
+        "tool_search",
+        "Load tool schemas on demand (two-stage tools). Pass names=[...]; the "
+        "full schema of each named tool is returned and the tool becomes "
+        "callable right away. Use it when the capability snapshot lists a "
+        "tool whose schema is not loaded in this turn.",
+        {"type": "object",
+         "properties": {"names": {"type": "array", "items": _STR,
+                                  "minItems": 1,
+                                  "maxItems": _tokenecon.TOOL_SEARCH_MAX}},
+         "required": ["names"]},
+        lambda names: _tokenecon.tool_search_payload(r, names))
     r.register("cron", "Create, list, or delete scheduled jobs (natural-language cron). "
                "Translate the user's words into spec: 'remind me every day at 8' -> "
                "'daily 08:00'; 'every 30 minutes' -> 'every 30m'; 'next Monday 09:00' "

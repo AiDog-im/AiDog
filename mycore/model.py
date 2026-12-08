@@ -29,6 +29,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import chatbudget
 from . import meter
 from . import netguard  # P1-②: credential-bearing POSTs never leave their origin
 from .modeltier import (HealthRegistry, SHARED_HEALTH, Upstream,  # noqa: F401
@@ -191,6 +192,16 @@ def _is_loopback(url: str) -> bool:
     except ValueError:
         return False
     return parts.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def _host_of(url: str) -> str:
+    """Hostname only (no scheme, path, query or userinfo) — the one piece of
+    an endpoint URL that is safe to put in a progress line or a log."""
+    try:
+        import urllib.parse as _up
+        return _up.urlparse(str(url)).hostname or "?"
+    except (ValueError, AttributeError):
+        return "?"
 
 
 def _error_class(message: str) -> str:
@@ -494,8 +505,15 @@ class ChatClient:
                  stream_transport: StreamTransport | None = None,
                  health: HealthRegistry | None = None,
                  rate: RateRegistry | None = None,
-                 rotation: RotationState | None = None) -> None:
+                 rotation: RotationState | None = None,
+                 chat_key: str = "") -> None:
         self.cfg = cfg or ModelConfig()
+        # Car B-3: the per-chat attribution key, learned at CONSTRUCTION —
+        # each leg already knows who is talking there (tg:<id> / console /
+        # cron:<id> / bg). It is accounting metadata only: the request
+        # payload is built from an explicit key list (`_attempt`), so this
+        # field can never reach the wire (pinned by a test).
+        self.chat_key = str(chat_key or "")
         self.transport = transport or _urllib_transport
         self.stream_transport = stream_transport or _urllib_stream_transport
         # Health/cooldown state defaults to the process-shared registry so a
@@ -599,6 +617,7 @@ class ChatClient:
         enter the exception chain.
         """
         on_delta = opts.get("on_delta")
+        on_failover = opts.get("on_failover")
         units = self._candidates()
         emitted = [False]
 
@@ -633,6 +652,10 @@ class ChatClient:
                 meter.record(base_url, opts.get("model") or model, ok=False,
                              latency_ms=int((time.monotonic() - started) * 1000),
                              error_class=_error_class(str(e)))
+                if self.chat_key:
+                    # A failed attempt is still an attempt (calls +1); the
+                    # provider reported no tokens, so the row carries none.
+                    chatbudget.record(self.chat_key)
                 failover = is_failover_class(str(e))
                 if failover:
                     self.health.record_failure(ident)
@@ -651,6 +674,19 @@ class ChatClient:
                         raise ModelError(
                             f"{e} [failover: {failed_from} -> {base_url}]") from None
                     raise
+                # Car B-5 (D-04): a failover is never silent — the caller's
+                # hook (console progress frame / service log line) hears ONE
+                # fact set. Hosts only (never a key, a path or a query), plus
+                # the attempt counter and an error CLASS.
+                if callable(on_failover):
+                    try:
+                        on_failover({
+                            "from": _host_of(base_url),
+                            "to": _host_of(units[nxt][0]),
+                            "attempt": nxt + 1, "units": len(units),
+                            "reason": _error_class(str(e))})
+                    except Exception:  # noqa: BLE001 — reporting never breaks
+                        pass
                 if units[nxt][0] != base_url:
                     failed_from = base_url   # crossing to a different endpoint
                 i = nxt
@@ -677,6 +713,10 @@ class ChatClient:
         meter.record(base_url, model, ok=True,
                      latency_ms=int((time.monotonic() - started) * 1000),
                      in_tok=in_tok, out_tok=out_tok, cached=cached)
+        # Car B-3: the ONE per-chat accounting point — the same call the
+        # meter already saw, so attribution can never drift from usage.
+        if self.chat_key:
+            chatbudget.record(self.chat_key, in_tok, out_tok)
         _rpm, _tpm = self.cfg.caps_for(base_url)
         if _tpm > 0 and (in_tok or out_tok):
             self.rate.record_tokens(ident, (in_tok or 0) + (out_tok or 0))

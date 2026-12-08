@@ -27,6 +27,18 @@ Two surfaces, one module:
    pipeline, cron prompt turn, channel webhook, v1 gateway) and around the
    service loop's automatic legs; `gate()` answers (ok, code, ctx) with
    code in {"", "paused", "budget_usd", "budget_tokens"}.
+
+3. PER-CHAT CAP (car B-3) — settings block
+   `mycore.leash.chat_caps = {enabled, tokens_day, usd_day, exempt}`
+   (shipped OFF: enabled=false, both caps 0). The spend half is
+   `mycore.chatbudget` (hashed per-chat attribution); `chat_gate(settings,
+   chat_key)` answers (ok, code, ctx) with code "budget_chat" and ctx
+   {used, limit, unit, hashed, day} — the hash, never the chat id, so a log
+   line can point at the console row without printing who it is. Honest
+   bound: the gate runs BEFORE a turn and the counter is written AFTER each
+   model call, so a turn that starts under the cap may finish over it by
+   that one turn's own spend; the NEXT turn is refused. A zero-token leg
+   spends nothing and is never blocked.
    Data source: `mycore.meter` (today = UTC day) + `usage.model_pricing`
    (CNY per 1M). USD conversion resolves, in order: `settings.fx_rate` when
    the display currency is USD (manual, offline-safe) -> a shared
@@ -52,6 +64,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -247,6 +260,204 @@ def _guardrails(settings: dict | None) -> dict:
     return out
 
 
+# ---------------------------------------------------------- chat caps -----
+# Car B-3: per-chat spend caps. The attribution half lives in
+# `mycore.chatbudget` (hashed keys, UTC days, 64-row LRU); this half owns the
+# grammar and the gate. Shipped OFF: `enabled: false`, both caps 0 — a fresh
+# install behaves exactly as today (the same "constraint on, feature off"
+# posture the proactive budget uses).
+
+DEFAULT_CHAT_CAPS = {"enabled": False, "tokens_day": 0, "usd_day": 0.0,
+                     "exempt": []}
+CHAT_EXEMPT_MAX = 8
+# The closed set of chat keys (design section 1): the two shared buckets plus
+# a literal Telegram chat / scheduled job the owner names. No free text — an
+# exempt entry is either a documented bucket or an id shape.
+CHAT_KEY_RE = re.compile(r"^(?:console|bg|tg:[^\s\x00-\x1f]{1,64}"
+                         r"|cron:[^\s\x00-\x1f]{1,64})$")
+
+
+class LeashConfigError(Exception):
+    """Grammar violation; the message names the field, never a value."""
+
+
+def _parse_chat_caps(block: object) -> dict:
+    clean = {**DEFAULT_CHAT_CAPS, "exempt": []}
+    if block is None:
+        return clean
+    if not isinstance(block, dict):
+        raise LeashConfigError("mycore.leash.chat_caps must be an object")
+    for key, val in block.items():
+        if key not in DEFAULT_CHAT_CAPS:
+            raise LeashConfigError(
+                f"unknown mycore.leash.chat_caps key: {str(key)[:40]}")
+        if key == "enabled":
+            if not isinstance(val, bool):
+                raise LeashConfigError(
+                    "mycore.leash.chat_caps.enabled must be a boolean")
+            clean["enabled"] = val
+        elif key == "tokens_day":
+            if isinstance(val, bool) or not isinstance(val, int) \
+                    or not 0 <= val <= TOKEN_DAY_MAX:
+                raise LeashConfigError(
+                    "mycore.leash.chat_caps.tokens_day must be an integer "
+                    f"of 0..{TOKEN_DAY_MAX} (0 = off)")
+            clean["tokens_day"] = int(val)
+        elif key == "usd_day":
+            if isinstance(val, bool) or not isinstance(val, (int, float)) \
+                    or not 0 <= float(val) <= USDay_MAX:
+                raise LeashConfigError(
+                    "mycore.leash.chat_caps.usd_day must be a number of "
+                    f"0..{USDay_MAX:g} (0 = off)")
+            clean["usd_day"] = float(val)
+        else:                                  # exempt
+            if not isinstance(val, list) or len(val) > CHAT_EXEMPT_MAX:
+                raise LeashConfigError(
+                    "mycore.leash.chat_caps.exempt must be a list of at "
+                    f"most {CHAT_EXEMPT_MAX} keys (console | bg | tg:<id> "
+                    "| cron:<id>)")
+            entries: list[str] = []
+            for item in val:
+                if not isinstance(item, str) or not CHAT_KEY_RE.match(item):
+                    raise LeashConfigError(
+                        "mycore.leash.chat_caps.exempt entries must be "
+                        "console | bg | tg:<id> | cron:<id>")
+                if item not in entries:
+                    entries.append(item)
+            clean["exempt"] = entries
+    return clean
+
+
+def parse_config(block: object) -> dict:
+    """Validate one `mycore.leash` block; raise on the FIRST error.
+
+    Absent/None -> the documented defaults (shipped OFF). Unknown fields are
+    refused so a typo can never look like a switch that does nothing."""
+    clean = {"chat_caps": _parse_chat_caps(None)}
+    if block is None:
+        return clean
+    if not isinstance(block, dict):
+        raise LeashConfigError("mycore.leash must be an object")
+    for key, val in block.items():
+        if key != "chat_caps":
+            raise LeashConfigError(f"unknown mycore.leash key: {str(key)[:40]}")
+        clean["chat_caps"] = _parse_chat_caps(val)
+    return clean
+
+
+def _chat_caps(settings: dict | None) -> dict:
+    """Validated view of the block; anything unusable collapses to OFF (a
+    broken cap must never brick turns — it just stops capping, and
+    GET /api/control shows the shipped zeros)."""
+    raw = (settings or {}).get("mycore")
+    block = raw.get("leash") if isinstance(raw, dict) else None
+    try:
+        return parse_config(block)["chat_caps"]
+    except LeashConfigError:
+        return {**DEFAULT_CHAT_CAPS, "exempt": []}
+
+
+def _chat_usd(settings: dict | None, row: dict) -> float | None:
+    """USD cost of ONE chat row, priced through the EXISTING
+    `usage.model_pricing` table (no second pricing table) and the shared FX
+    cache. Per-chat rows carry the in/out split, not a model, so the price
+    is the table's `default` row — an install that prices per model gets
+    `default`; no default row -> honest None (the guard does not block)."""
+    usage = (settings or {}).get("usage")
+    table = usage.get("model_pricing") if isinstance(usage, dict) else None
+    price = table.get("default") if isinstance(table, dict) else None
+    if not isinstance(price, dict):
+        return None
+    try:
+        pin = float(price.get("in"))
+        pout = float(price.get("out"))
+    except (TypeError, ValueError):
+        return None
+    if pin < 0 or pout < 0:
+        return None
+    cny = (int(row.get("in") or 0) / 1e6 * pin
+           + int(row.get("out") or 0) / 1e6 * pout)
+    rate, _source = usd_rate(settings)
+    if not rate:
+        return None
+    return round(cny / rate, 6)
+
+
+def chat_gate(settings: dict | None, chat_key: str,
+              now: float | None = None) -> tuple[bool, str, dict]:
+    """The per-chat cap: (ok, code, ctx). code "" = allowed, else
+    "budget_chat" with ctx {used, limit, unit, hashed, day}.
+
+    * `enabled: false` (the shipped default) touches no file at all.
+    * an exempt key is never counted against.
+    * an unknown count (no file, corrupt store) NEVER blocks — the repo
+      doctrine — and the console row renders it as unknown, not OK.
+    * both caps 0 = off; either one over refuses the NEXT turn."""
+    from . import chatbudget
+
+    caps = _chat_caps(settings)
+    key = str(chat_key or "")
+    if not caps["enabled"] or not key or key in caps["exempt"]:
+        return True, "", {}
+    row = chatbudget.used(key, now=now)
+    if not row.get("available"):
+        return True, "", {}
+    ctx_base = {"hashed": row.get("hashed") or "", "day": "utc"}
+    tokens = int(row.get("tokens") or 0)
+    if caps["tokens_day"] > 0 and tokens > caps["tokens_day"]:
+        return False, "budget_chat", {**ctx_base, "used": tokens,
+                                      "limit": caps["tokens_day"],
+                                      "unit": "tokens"}
+    if caps["usd_day"] > 0:
+        cost = _chat_usd(settings, row)
+        if cost is not None and cost > caps["usd_day"]:
+            return False, "budget_chat", {**ctx_base, "used": cost,
+                                          "limit": caps["usd_day"],
+                                          "unit": "usd"}
+    return True, "", {}
+
+
+def chat_status(settings: dict | None, labels: dict | None = None,
+                now: float | None = None) -> dict:
+    """The CONTROL card's read model: the caps plus today's per-chat rows.
+
+    Row labels come from `labels` (hash -> the name the console already
+    shows: `tg 3430`, `console`, `cron <id>`, `bg`). An unmapped hash is
+    rendered as `chat <first 8 hex>` — never a fabricated id. Nothing here
+    is sent anywhere."""
+    from . import chatbudget
+
+    caps = _chat_caps(settings)
+    table = chatbudget.rows(now=now)
+    labels = labels or {}
+    rows: list[dict] = []
+    worst = "off"
+    for row in table.get("rows") or []:
+        hashed = str(row.get("hashed") or "")
+        usd = _chat_usd(settings, row) if caps["usd_day"] > 0 else None
+        over = ((caps["tokens_day"] > 0
+                 and int(row.get("tokens") or 0) > caps["tokens_day"])
+                or (usd is not None and caps["usd_day"] > 0
+                    and usd > caps["usd_day"]))
+        rows.append({"hashed": hashed,
+                     "label": str(labels.get(hashed) or f"chat {hashed[:8]}"),
+                     "tokens": int(row.get("tokens") or 0),
+                     "calls": int(row.get("calls") or 0),
+                     "usd": usd,
+                     "over": over})
+        if over:
+            worst = "over"
+    enabled = bool(caps["enabled"])
+    state = "off" if not enabled else (
+        worst if worst == "over" else
+        ("ok" if table.get("available") else "unknown"))
+    return {"enabled": enabled, "tokens_day": caps["tokens_day"],
+            "usd_day": caps["usd_day"], "exempt": list(caps["exempt"]),
+            "available": bool(table.get("available")),
+            "reason": str(table.get("reason") or ""),
+            "state": state, "day": "utc", "rows": rows}
+
+
 # --------------------------------------------------------------- fx (USD) --
 
 def _fx_path() -> Path:
@@ -420,4 +631,14 @@ def block_detail(code: str, ctx: dict) -> str:
         return (f"token guard reached: {int(ctx.get('used') or 0):,} / "
                 f"{int(ctx.get('limit') or 0):,} today (UTC) — new turns "
                 f"are refused until 00:00 UTC")
+    if code == "budget_chat":
+        if str(ctx.get("unit") or "tokens") == "usd":
+            return (f"this conversation has used its daily budget "
+                    f"(${float(ctx.get('used') or 0):.2f} / "
+                    f"${float(ctx.get('limit') or 0):.2f}) — raise the cap "
+                    f"under Settings > Control, or wait for tomorrow (UTC)")
+        return (f"this conversation has used its daily budget "
+                f"({int(ctx.get('used') or 0):,} / "
+                f"{int(ctx.get('limit') or 0):,} tokens) — raise the cap "
+                f"under Settings > Control, or wait for tomorrow (UTC)")
     return code

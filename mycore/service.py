@@ -151,6 +151,7 @@ import urllib.parse
 from pathlib import Path
 
 from . import channels as channels_mod
+from . import chatbudget
 from . import checkpoint
 from . import cli
 from . import checkin as checkin_mod
@@ -174,13 +175,15 @@ from . import prosearch as prosearch_mod
 from . import scheduler
 from . import sniff
 from .assembly import (build_system_stack, resolve_capability_path,
-                         resolve_context_dirs, resolve_user_rules)
+                         resolve_cast_style, resolve_context_dirs,
+                         resolve_user_rules)
 from .loop import run_turn, run_turn_bounded
 from .model import ChatClient, first_choice_text
 from .session import Session, visible_session_messages
 from . import session as session_mod
 from .steer import INBOUND_NAME, InboundJournal, SteerError, SteerQueue
 from .tg import POLL_BOT_ENV, TgClient, TgError
+from . import tokenecon
 from . import voicecast
 from .tools import build_registry, resolve_disabled_tools
 
@@ -256,10 +259,13 @@ BOT_MENU_MAX = 20                     # design N6: stays readable on a phone
 BOT_COMMAND_MAX_NAME = 32             # Telegram's own per-name cap
 # Answered, never published: each is a SUB-ACTION of a published entry
 # (`memory` owns learn/forget, `sessions` owns reset/rewind), so the
-# top-level list stays short without losing the ability to type them. The
-# menu lock test pins this difference as a closed set, so a new command can
+# top-level list stays short without losing the ability to type them, plus
+# `budget` (car B-3) — the read-only face of the guardrails / per-chat cap
+# (it gains no menu entry: the TG menu stays byte-identical, N2). The menu
+# lock test pins this difference as a closed set, so a new command can
 # never quietly go unpublished.
-BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind")
+BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind",
+                                   "budget")
 
 # Car N-B (docs/design/adaptive_menu_design.md 2.3): the CLOSED set of command
 # names the usage counter may record. It is the two tuples above — published
@@ -1036,6 +1042,9 @@ class ChatService:
         self._steer_q = SteerQueue(state=self.state, directory=self.sessions)
         self._inbound = InboundJournal(self.state / INBOUND_NAME)
         self.log = ServiceLog(self.state / LOG_NAME, now=now)
+        # Car B-3: the per-chat counter rides the service log (LRU drops and
+        # corrupt-file resets are one line each, never silent).
+        chatbudget.set_logger(self.log.write)
         self.lang = self._load_lang()
         # 0.5.122: the fingerprint of the lang.json we loaded — a console write
         # is picked up on the next inbound update without a restart.
@@ -1125,6 +1134,13 @@ class ChatService:
         today's budget (new-turn entries); `turns=False` = pause only (the
         pure automatic legs — sniff/reflect spend no model tokens)."""
         return leash.gate(self._settings_doc(), turns=turns)
+
+    def _chat_gate(self, chat_key: str) -> tuple[bool, str, dict]:
+        """Car B-3: the per-chat spend cap over the LIVE settings doc. The
+        spend half is `mycore.chatbudget` — the same attempts the meter
+        counts — so the gate can never read a counter usage did not write.
+        Shipped off (`enabled: false`): one dict read, no file touch."""
+        return leash.chat_gate(self._settings_doc(), chat_key)
 
     # -------------------------------------------------------------- loop ----
     def _warm_body_layer(self) -> None:
@@ -2772,6 +2788,41 @@ class ChatService:
             if not arg:
                 self._kb = self._menu_keyboard("lang", chat_id)
             return self._lang_command(chat_id, arg)
+        if name == "budget":
+            # Car B-3: the read-only budget face — the install guardrails plus
+            # THIS chat's row when a per-chat cap is set. Typed, never in the
+            # menu (N2 stands: `setMyCommands` is untouched). Writes nothing.
+            settings = self._settings_doc()
+            guard = leash.budget_status(settings)
+            hashed = chatbudget.hash_key(f"tg:{chat_id}")
+            caps = leash.chat_status(settings, {hashed: ""})
+            lines = [
+                self._t("cmd.budget.title"),
+                self._t("cmd.budget.guard",
+                       usd=self._t("gr." + (guard["usd"]["state"] or "off")),
+                       tokens=self._t("gr." + (guard["tokens"]["state"]
+                                                or "off"))),
+            ]
+            if not caps["enabled"]:
+                lines.append(self._t("cmd.budget.capOff"))
+            elif not caps["available"]:
+                lines.append(self._t("cmd.budget.unknown"))
+            else:
+                row = next((r for r in caps["rows"]
+                            if r.get("hashed") == hashed), None)
+                limit = int(caps["tokens_day"] or 0)
+                state = self._t("gr.over" if row and row.get("over")
+                                else "gr.ok")
+                lines.append(self._t(
+                    "cmd.budget.row",
+                    used=f"{int(row['tokens']) if row else 0:,}",
+                    limit=f"{limit:,}" if limit else "-",
+                    calls=int(row["calls"]) if row else 0,
+                    state=state))
+                if caps["exempt"]:
+                    lines.append(self._t("cmd.budget.exempt",
+                                         keys=", ".join(caps["exempt"])))
+            return "\n".join(lines)
         # Car N-A: the five new published entries. Each is a SECOND WAY TO
         # ASK an existing capability (design N10) — no new gate, no new
         # permission, no new budget.
@@ -3868,11 +3919,13 @@ class ChatService:
         reply — honest short lines on any stop, same mapping as _pipeline."""
         fleet_mod.begin_turn()
         cfg = cli.resolve_model_config()
-        chat_fn = self.chat or ChatClient(cfg).chat
+        chat_fn = self.chat or ChatClient(
+            cfg, chat_key=f"cron:{job.get('id', '?')}").chat
         messages = build_system_stack(
             context_dirs=resolve_context_dirs(),
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
+            cast_style=resolve_cast_style(),
             runtime_facts=cli.resolve_runtime_facts(cfg.model)) \
             + [{"role": "user",
                 "content": job.get("text", "")}]
@@ -3941,6 +3994,18 @@ class ChatService:
             if not ok:
                 return
             for job in due:
+                # Car B-3: a prompt job is its own consumer — the per-chat
+                # cap holds it BEFORE mark_fired, so a held job stays due and
+                # fires once the cap clears (never a consumed window).
+                if job.get("kind") == "prompt":
+                    okc, ccode, cctx = self._chat_gate(
+                        f"cron:{job.get('id', '?')}")
+                    if not okc:
+                        self._leash_hold("cron", ccode, cctx)
+                        self.log.write("CRON_HELD",
+                                       f"id={job.get('id', '?')}",
+                                       f"reason={ccode}")
+                        continue
                 scheduler.mark_fired(job, nowt)
                 scheduler.save_jobs(path, jobs)   # persist BEFORE execution
                 if job.get("kind") == "prompt":
@@ -3970,6 +4035,11 @@ class ChatService:
             if not ok:
                 self._leash_hold("cron_run", code, ctx)
                 self.log.write("CRON_RUN_HELD", f"id={jid}", f"reason={code}")
+                return                      # flag stays -> retried next tick
+            okc, ccode, cctx = self._chat_gate(f"cron:{jid}")
+            if not okc:
+                self._leash_hold("cron_run", ccode, cctx)
+                self.log.write("CRON_RUN_HELD", f"id={jid}", f"reason={ccode}")
                 return                      # flag stays -> retried next tick
         consume = scheduler.window_due(job, nowt)
         if consume:
@@ -4309,7 +4379,10 @@ class ChatService:
                 thread_tail=sources["thread_tail"],
                 lang_name=self._t("lang.name"))
             cfg = cli.resolve_model_config()
-            chat_fn = self.chat or ChatClient(cfg).chat
+            # Car B-3 completeness: a proactive check-in is a background leg,
+            # so its spend lands in the same `bg` bucket the mission tick
+            # uses — the owner caps "the machine", not each worker.
+            chat_fn = self.chat or ChatClient(cfg, chat_key="bg").chat
             # Model accounting is the CLIENT's (mycore.meter): this leg adds
             # no second usage path.
             res = chat_fn([{"role": "user", "content": prompt}], [],
@@ -4509,6 +4582,12 @@ class ChatService:
         self._leash_hold("mission", "" if ok else code, ctx)
         if not ok:
             return
+        # Car B-3: background legs share ONE bucket (the owner caps "the
+        # machine", not each worker) — same return-before-mutation rule.
+        okc, ccode, _cctx = self._chat_gate("bg")
+        self._leash_hold("mission_bg", "" if okc else ccode, _cctx)
+        if not okc:
+            return
         path = self.state / mission_mod.STATE_FILE_NAME
         try:
             doc = mission_mod.load(path)
@@ -4647,9 +4726,11 @@ class ChatService:
             context_dirs=resolve_context_dirs(),
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
+            cast_style=resolve_cast_style(),
             runtime_facts=cli.resolve_runtime_facts()) \
             + [{"role": "user", "content": prompt}]
-        chat_fn = self.chat or ChatClient(cli.resolve_model_config()).chat
+        chat_fn = self.chat or ChatClient(cli.resolve_model_config(),
+                                          chat_key="bg").chat
         try:
             res = run_turn(messages, chat_fn, self.registry,
                            max_iters=int(rec.get("slice_iters") or 25),
@@ -5273,6 +5354,22 @@ class ChatService:
                                   if code == "budget_usd"
                                   else f"{int(ctx.get('limit') or 0):,}"))
         stop_base = leash.stop_baseline()   # car 7: STOP kills THIS turn
+        # Car B-3: the per-chat cap — same entry point as the pause/budget
+        # gate, one honest message, never silence. Checked BEFORE the typing
+        # beat so a held turn costs no network call at all.
+        okc, ccode, cctx = self._chat_gate(f"tg:{chat_id}")
+        if not okc:
+            self.log.write("TURN_HELD", f"chat={redact_chat(chat_id)}",
+                           f"reason={ccode}")
+            return self._t("err.budgetChat",
+                           used=(f"{float(cctx.get('used') or 0):.2f}"
+                                 if cctx.get("unit") == "usd"
+                                 else f"{int(cctx.get('used') or 0):,}"),
+                           limit=(f"{float(cctx.get('limit') or 0):.2f}"
+                                  if cctx.get("unit") == "usd"
+                                  else f"{int(cctx.get('limit') or 0):,}"),
+                           unit="USD" if cctx.get("unit") == "usd"
+                           else "tokens")
         # Queueing steering (batch 4-2): the producer probe rides the
         # typing heartbeat for THIS session, and `_turn_live` (set by the
         # run's own start take, cleared in the finally under the same lock)
@@ -5318,6 +5415,32 @@ class ChatService:
         # the moment the tombstone exists (no restart, no tick).
         history = visible_session_messages(history, directory=self.sessions)
 
+        # Car A-5 (token economy): a STATE question — which tools exist, is a
+        # credential present, what version/model is running, what today cost —
+        # is answered from local directories: no model call, no tokens. The
+        # leash gate already ran in _pipeline, and the exchange is written to
+        # the SAME session file as an ordinary pair of rows, so the transcript
+        # stays honest; the ZERO_TOKEN line says why this turn was free.
+        te_settings = self._settings_doc()
+        te_block = tokenecon.settings_block(te_settings)
+        zero = tokenecon.try_answer(
+            text, registry=self.registry,
+            version=tokenecon.version_string(), model=cfg.model,
+            t=self._t, block=te_block)
+        if zero is not None:
+            self.log.write("ZERO_TOKEN", f"chat={redact_chat(chat_id)}",
+                           f"kind={zero['kind']}", "calls_saved=1",
+                           f"chars={len(text or '')}")
+            try:
+                sess.append_many([{"role": "user", "content": text},
+                                  {"role": "assistant",
+                                   "content": zero["text"]}])
+            except OSError as e:  # noqa: BLE001 — an answer still leaves
+                self.log.write("SESSION_APPEND_ERR",
+                               f"chat={redact_chat(chat_id)}",
+                               f"err={type(e).__name__}")
+            return zero["text"]
+
         # Car 4 (D6) call site 4 — the model router (TG interactive leg).
         # A stored /model override is the operator's explicit choice and
         # wins; every other non-success outcome leaves cfg untouched, so a
@@ -5329,11 +5452,28 @@ class ChatService:
             decision.apply_router(cfg, {"source": "telegram",
                                         "chars": len(text or "")})
 
+        # Car A-5 (token economy): two-stage tool schemas plus the capability
+        # snapshot. Both are TURN-scoped — `lazy_state` is handed back in the
+        # finally that closes this turn, and a turn that armed nothing behaves
+        # byte-for-byte as before (design §4/§5).
+        te_cfg = tokenecon.safe_config(te_block)[0]
+        lazy_state = tokenecon.arm_lazy(self.registry, te_block)
+        if lazy_state.get("armed"):
+            self.log.write("TOOL_LAZY", f"chat={redact_chat(chat_id)}",
+                           f"core={lazy_state.get('core', 0)}",
+                           f"total={lazy_state.get('total', 0)}")
+        digest_text = None
+        if te_cfg["digest"]:
+            digest_text = tokenecon.digest(
+                registry=self.registry, roster=bool(lazy_state.get("armed")),
+                version=tokenecon.version_string(), model=cfg.model)
         stack = build_system_stack(
             context_dirs=resolve_context_dirs(),
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
-            runtime_facts=cli.resolve_runtime_facts(cfg.model))
+            cast_style=resolve_cast_style(),
+            runtime_facts=cli.resolve_runtime_facts(cfg.model),
+            capability_digest=digest_text)
         messages = stack + history
         pre_ids = {id(m) for m in messages}
 
@@ -5395,7 +5535,7 @@ class ChatService:
                            f"dropped={len(items) - len(kept)}")
             return [i["text"] for i in kept]
 
-        chat_fn = self.chat or ChatClient(cfg).chat
+        chat_fn = self.chat or ChatClient(cfg, chat_key=f"tg:{chat_id}").chat
         self.log.write("TURN_START", f"chat={redact_chat(chat_id)}",
                        f"model={cfg.model}", f"history={len(history)}")
 
@@ -5425,6 +5565,16 @@ class ChatService:
                 self.log.write("COMPACT", f"folded={data.get('folded', 0)}")
                 self._fire_hooks("compact", chat_id)
 
+        def on_failover(facts: dict) -> None:
+            """Car B-5 (D-04): a dead primary is one honest log line, never
+            silence. Hosts + an error class only (a URL's path/query and every
+            key stay out of the log)."""
+            self.log.write("MODEL_FAILOVER",
+                           f"chat={redact_chat(chat_id)}",
+                           f"to={str(facts.get('to') or '?')[:64]}",
+                           f"attempt={facts.get('attempt', '?')}",
+                           f"reason={str(facts.get('reason') or 'error')[:40]}")
+
         try:
             # Car 7 (D11): STOP baseline captured by _pipeline — a console
             # STOP aborts this TG turn at its next checkpoint (iteration top
@@ -5437,6 +5587,7 @@ class ChatService:
                                    on_event=on_event,
                                    budget_chars=self._budget(),
                                    on_delta=tw.push if tw else None,
+                                   on_failover=on_failover,
                                    should_stop=lambda: leash.stop_requested(
                                        stop_base),
                                    steer=steer_take)
@@ -5445,6 +5596,11 @@ class ChatService:
                            f"err={type(e).__name__}")
             self._fire_hooks("error", chat_id)
             return self._t("err.internal")
+        finally:
+            # Car A-5: the lazy schema window closes with the turn, success
+            # or not — the shared registry must never leak a narrowed view
+            # into the next turn.
+            tokenecon.disarm_lazy(self.registry, lazy_state)
 
         # Persist only this turn's new messages (identity-based: compaction
         # rewrites list slots, so an index slice would misalign). System lines

@@ -178,6 +178,16 @@ Routes:
   GET  /api/exchange/quote      -> READ-ONLY public market probe: venue +
                                    optional symbol -> {venue, symbol, lines};
                                    own 10/60s sliding window -> 429
+  GET  /api/companion           -> the companion strip's ONE state (car
+                                   A-6): {state in thinking|watching|waiting|
+                                   asleep|awake, reason, facts{console_turns,
+                                   service_turn, mission_running,
+                                   watch_targets, jobs, brain, channel,
+                                   last_turn_age_s}, read_only}; loopback, no
+                                   auth (status parity), counters/booleans
+                                   only — never a path, URL, chat id or
+                                   message; never dials the model (the brain
+                                   fact is the cached `brain_facts()` rule)
   GET  /api/exchange/scope      -> the OBSERVED key scope (audit #11
                                    candidate 1): the venue is asked, with the
                                    owner's own key, what that key is granted ->
@@ -515,7 +525,7 @@ sys.path.insert(0, str(REPO))
 from lib import i18n  # noqa: E402
 from lib import profile_paths  # noqa: E402  (car F §13.1: per-profile path seams)
 from lib import skill_route  # noqa: E402  (car H §3.2: gallery roots follow the router's ladder)
-from mycore import (bridge, checkpoint, cli, decision, evolution, hooks, leash,  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ search + push grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check)
+from mycore import (bridge, chatbudget, checkpoint, cli, decision, evolution, hooks, leash,  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ search + push grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check; car B-3: per-chat attribution)
                     conversation, ledger, mission, mcp, modeltier, pipeline,
                     proactive, profiling, propush,
                     prosearch, security, sniff, terminal, tts, voicecast)  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check)
@@ -523,11 +533,13 @@ from mycore import meter as model_meter  # noqa: E402  (v0.5.55 self-metering)
 from mycore import netguard  # noqa: E402  (P1-2: credential redirects stay on-origin)
 from mycore import memforget  # noqa: E402  (memory suppression ledger, D5/D6)
 from mycore import menuusage  # noqa: E402  (car N-B: the local action counter)
+from mycore import tokenecon  # noqa: E402  (car A-5: zero-token facts + lazy tools)
+from mycore import presence  # noqa: E402  (car A-6: the companion's one state)
 from mycore import memorylog  # noqa: E402  (batch 4-3: the memory revision timeline)
 from mycore import secrets_store  # noqa: E402  (E2: secrets.env at-rest state)
 from mycore.assembly import (build_system_stack,  # noqa: E402
                               resolve_context_dirs, resolve_user_rules,
-                              resolve_capability_path,
+                              resolve_capability_path, resolve_cast_style,
                               DEFAULT_OBEDIENCE, validate_obedience)
 from mycore.compact import compact as _fold_context, measure  # noqa: E402  (X14: the loop's own payload metric + its own fold)
 from mycore.loop import run_turn, run_turn_bounded  # noqa: E402
@@ -798,6 +810,18 @@ DEFAULT_SETTINGS: dict = {
                # `auto_add` ships OFF (acting on a habit is the proactive
                # half and must be opted into). No lists to copy here.
                "menu": dict(menuusage.DEFAULT_SETTINGS),
+               # Car A-5: the token-economy switches. `zero_token` and
+               # `digest` ship ON (they only make the product answer state
+               # questions for free and stop the model probing local
+               # directories); `lazy_tools` ships ON above the threshold — a
+               # small registry is always fully advertised. No lists here.
+               "tokenecon": dict(tokenecon.DEFAULT_SETTINGS),
+               # Car B-3: the per-chat spend cap (docs/design/
+               # chat_budget_design.md). Shipped OFF — enabled=false, both
+               # caps 0 — so a fresh install spends exactly as today. Fresh
+               # lists: the module constant's own list is never shared.
+               "leash": {"chat_caps": {**leash.DEFAULT_CHAT_CAPS,
+                                        "exempt": []}},
                # Car 4 (D6) decision endpoint row: OFF by default = every
                # Jev call site keeps today's behavior byte-for-byte. The KEY
                # is deliberately NOT a settings field — it lives in the
@@ -947,7 +971,7 @@ MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp",
                "max_tpm", "sniff", "decision", "subagent", "timeout",
                "max_tokens", "run_deadline", "allowed_roots", "profiling",
                "search", "fleet", "update", "http_fetch", "proactive",
-               "conversation", "menu")
+               "conversation", "menu", "tokenecon", "leash")
 # Pipeline car: the six writable fields of the acquisition-pipeline controls
 # card (mycore.pipeline.py owns the bounds; this tuple owns the field set).
 PIPELINE_KEYS = ("enabled", "auto_source", "interval_min", "daily_cap",
@@ -2511,6 +2535,40 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                     try:
                         menuusage.parse_config(val)
                     except menuusage.MenuUsageError as e:
+                        errors.append(str(e))
+                        continue
+                    clean_mc[key] = val
+                    continue
+                if key == "tokenecon":
+                    # Car A-5: the token-economy switches. Grammar lives in
+                    # mycore.tokenecon.parse_config (first error, shape-only:
+                    # booleans plus two closed ranges — no credential, no
+                    # content, no list). The runtime legs read the SAME block
+                    # through safe_config, so a hand-edited file collapses to
+                    # the documented defaults instead of crashing a turn.
+                    if not isinstance(val, dict):
+                        errors.append("mycore.tokenecon must be an object")
+                        continue
+                    try:
+                        tokenecon.parse_config(val)
+                    except tokenecon.TokenEconError as e:
+                        errors.append(str(e))
+                        continue
+                    clean_mc[key] = val
+                    continue
+                if key == "leash":
+                    # Car B-3: the per-chat spend cap. Grammar lives in
+                    # mycore.leash.parse_config (first error, shape-only: one
+                    # boolean, two closed ranges and the closed exempt key
+                    # set — no credential, no chat id, no free text). The
+                    # runtime gate reads the SAME block fail-soft, so a
+                    # hand-edited file collapses to the shipped OFF state.
+                    if not isinstance(val, dict):
+                        errors.append("mycore.leash must be an object")
+                        continue
+                    try:
+                        leash.parse_config(val)
+                    except leash.LeashConfigError as e:
                         errors.append(str(e))
                         continue
                     clean_mc[key] = val
@@ -4671,6 +4729,46 @@ def _service_turn_working() -> bool:
     return bool(last_start) and last_start > last_end
 
 
+DEFAULT_MODEL_BASE = "http://127.0.0.1:3460/v1"
+BRAIN_PROBE_TTL = 60.0
+_presence_lock = threading.Lock()
+_brain_cache: dict = {"ts": 0.0, "value": None}
+
+
+def brain_facts() -> bool:
+    """True when a brain is pointed at — ONE rule, two readers.
+
+    Car A-6: `GET /api/journey` (stage L1) and `GET /api/companion` (the
+    `brain` fact) must never disagree about whether this install can talk,
+    so the rule lives here: a filled MODEL_API_KEY, a non-default endpoint,
+    or a 200 from the shipped KEYLESS loopback gateway (`/models`, 2 s cap,
+    loopback only). The probe result is cached for 60 s — presence polls
+    every 20 s and a status surface must not dial the model on every tick.
+    Never raises; an unreachable gateway is honestly "no brain yet".
+    """
+    now = time.time()
+    with _presence_lock:
+        cached = _brain_cache["value"]
+        if cached is not None and now - float(_brain_cache["ts"]) < BRAIN_PROBE_TTL:
+            return bool(cached)
+    try:
+        base = str((load_settings().get("mycore") or {}).get("base_url")
+                   or DEFAULT_MODEL_BASE)
+    except Exception:  # noqa: BLE001 — unreadable settings = nothing configured
+        base = DEFAULT_MODEL_BASE
+    ok = bool(read_env_slot("MODEL_API_KEY")) or base != DEFAULT_MODEL_BASE
+    if not ok:
+        try:
+            with urllib.request.urlopen(
+                    base.rstrip("/") + "/models", timeout=2) as _r:
+                ok = _r.status == 200
+        except Exception:  # noqa: BLE001 — unreachable = honestly pending
+            ok = False
+    with _presence_lock:
+        _brain_cache["ts"], _brain_cache["value"] = now, ok
+    return ok
+
+
 def tail_state() -> dict:
     """The tail row: state/reason/since + the honest working flags."""
     st = leash.read_state()
@@ -4707,6 +4805,35 @@ def _budget_code() -> tuple[str, dict]:
     return "", {}
 
 
+def _chat_cap_labels() -> dict:
+    """hash -> the console's OWN name for the object (car B-3).
+
+    The counter stores hashes only (zero-echo); the CONTROL table labels a
+    row solely when the console ALREADY shows that object — the session list
+    (tg chats), the scheduler (cron jobs) and the two shared buckets. An
+    unmapped hash renders as `chat <8 hex>` in `leash.chat_status`, never a
+    fabricated id."""
+    labels = {chatbudget.hash_key("console"): "console",
+              chatbudget.hash_key("bg"): "bg"}
+    try:
+        for path in chat_sessions_dir().glob("*.jsonl"):
+            sid = path.stem
+            if sid == CHAT_SESSION_NAME:
+                continue
+            labels[chatbudget.hash_key(f"tg:{sid}")] = f"tg {sid}"
+    except OSError:
+        pass
+    try:
+        from mycore import scheduler as _sched
+        for job in _sched.load_jobs(_sched.default_jobs_path()) or []:
+            jid = str(job.get("id") or "")
+            if jid:
+                labels[chatbudget.hash_key(f"cron:{jid}")] = f"cron {jid}"
+    except Exception:  # noqa: BLE001 — labels are cosmetic, never fatal
+        pass
+    return labels
+
+
 def collect_control() -> dict:
     """GET /api/control — the leash read face: pause state + budget status
     + what a NEW turn would answer right now. No secrets (numbers only)."""
@@ -4720,6 +4847,9 @@ def collect_control() -> dict:
         "since": float(st.get("since") or 0.0),
         "stop_seq": int(st.get("stop_seq") or 0),
         "budget": budget,
+        # Car B-3: the per-chat cap + today's rows (hashes mapped to the
+        # console's own names; nothing here leaves the machine).
+        "chat_caps": leash.chat_status(settings, _chat_cap_labels()),
         "gate": {"allowed": not code, "code": code,
                  "detail": leash.block_detail(code, ctx) if code else ""},
         "tail_state": tail_state().get("state", "idle"),
@@ -6811,6 +6941,7 @@ def chat_context_usage() -> dict:
             context_dirs=resolve_context_dirs(),
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
+            cast_style=resolve_cast_style(),
             runtime_facts=cli.resolve_runtime_facts())
         history = [m for m in Session(chat_session_path()).load()
                    if m.get("role") != "system"]
@@ -7389,12 +7520,14 @@ def _run_webhook_turn(text: str, sender: str):
         context_dirs=resolve_context_dirs(),
         user_rules=resolve_user_rules(),
         capability_path=resolve_capability_path(),
+            cast_style=resolve_cast_style(),
         runtime_facts=cli.resolve_runtime_facts(cfg.model))
     messages = stack + history
     pre_ids = {id(m) for m in messages}
     messages.append({"role": "user", "content": text})
 
-    res = run_turn(messages, ChatClient(cfg).chat, build_registry(disabled=resolve_disabled_tools()),
+    res = run_turn(messages, ChatClient(cfg, chat_key="console").chat,
+                   build_registry(disabled=resolve_disabled_tools()),
                    budget_chars=chat_budget())
     if res.stop == "model_error":
         return res  # nothing persisted: the session stays retry-clean
@@ -7844,6 +7977,8 @@ def collect_capabilities(*, refresh: bool = False) -> dict:
         sys.stderr.write(f"capabilities mission probe failed err={type(e).__name__}\n")
         mission_blk = {"active": 0, "running": False, "total": 0,
                        "reporting": mission.DEFAULT_REPORTING}
+    economy_cfg = tokenecon.safe_config(
+        tokenecon.settings_block(settings))[0]
     return {
         "version": VERSION,
         "mycore": {"model": model, "upstreams_configured": upstreams_ok,
@@ -7871,6 +8006,16 @@ def collect_capabilities(*, refresh: bool = False) -> dict:
         "web3": web3_blk,
         # 0.5.44: mission board summary (active count + reporting tier)
         "mission": mission_blk,
+        # Car A-5: the token-economy switches plus the process-local counters
+        # of what the zero-token lane answered (counts and kind names only —
+        # never the question, never the reply). Read-only: this block is a
+        # report of what happened, not a control surface. The switch is
+        # reported as `enabled` (its doc name contains a word the catalog's
+        # zero-credential rule refuses to see in ANY JSON key).
+        "economy": {"enabled": bool(economy_cfg["zero_token"]),
+                    **{k: v for k, v in economy_cfg.items()
+                       if k != "zero_token"},
+                    "stats": tokenecon.stats()},
     }
 
 
@@ -9050,6 +9195,97 @@ def collect_menu() -> dict:
     }
 
 
+_TURN_AGE_TTL = 10.0
+_turn_age_cache: dict = {"ts": 0.0, "value": None}
+
+
+def _last_turn_age(now: float) -> float | None:
+    """Seconds since the newest session file was written, or None.
+
+    Car A-6: "when did it last speak" is the one fact that separates a dog
+    that just moved in from one that is awake. The console's live session and
+    every TG/channel session live in ONE directory, so the newest mtime is the
+    last turn on ANY surface (honest about which surface is not claimed).
+    Bounded: a directory scan cached for 10 s (the strip polls every 20 s and
+    the store can hold hundreds of files); an unreadable store is None, never
+    a guess.
+    """
+    with _presence_lock:
+        cached = _turn_age_cache["value"]
+        if cached is not None and now - float(_turn_age_cache["ts"]) < _TURN_AGE_TTL:
+            return float(cached)
+    newest = 0.0
+    try:
+        for path in chat_sessions_dir().glob("*.jsonl"):
+            try:
+                newest = max(newest, path.stat().st_mtime)
+            except OSError:
+                continue
+    except OSError:
+        newest = 0.0
+    age = round(now - newest, 1) if newest > 0 else None
+    with _presence_lock:
+        _turn_age_cache["ts"], _turn_age_cache["value"] = now, age
+    return age
+
+
+def collect_companion() -> dict:
+    """GET /api/companion — the companion strip's ONE state (car A-6).
+
+    Design: docs/design/novice_pet_experience_design.md section 1. Every
+    fact is a counter, a boolean or one age, gathered from modules the
+    kernel already trusts; `mycore.presence.derive` turns them into exactly
+    one of its five states. Presence only, same trust class as
+    GET /api/status: loopback, no auth, and by construction unable to carry
+    a path, URL, chat id, message or credential — the module is handed
+    nothing else.
+
+    Each source degrades on its own: an unreadable mission registry says
+    "no mission running", an unreadable cron file says "no jobs". That is
+    the same conservative reading the status panels already use, and it
+    keeps the strip answering while a store is being rewritten.
+    """
+    from mycore import scheduler as _scheduler
+    now = time.time()
+    with _active_lock:
+        console_turns = _active_turns[0]
+    facts: dict = {
+        "console_turns": console_turns,
+        "service_turn": _service_turn_working(),
+        "mission_running": False,
+        "watch_targets": 0,
+        "jobs": 0,
+        "brain": brain_facts(),
+        "channel": False,
+        "last_turn_age_s": _last_turn_age(now),
+    }
+    try:
+        reg = mission.load(mission.default_path())
+        active = mission.active_mission(reg)
+        facts["mission_running"] = bool(active and active.get("state") == "running")
+    except Exception as e:  # noqa: BLE001 — the strip must always answer
+        sys.stderr.write(f"companion mission probe failed err={type(e).__name__}\n")
+    try:
+        cfg = sniff.parse_config(sniff.settings_block(), strict_rules=False)
+        if cfg.get("enabled") and not cfg.get("pause"):
+            facts["watch_targets"] = len(cfg.get("sources") or [])
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"companion watch probe failed err={type(e).__name__}\n")
+    try:
+        jobs = _scheduler.load_jobs(_scheduler.default_jobs_path())
+        facts["jobs"] = len([j for j in jobs if not j.get("paused")])
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"companion jobs probe failed err={type(e).__name__}\n")
+    try:
+        facts["channel"] = bool(read_env_slot("MYCORE_TG_TOKEN")
+                                and read_env_slot("AIDOG_TG_ALLOWED_USERS"))
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"companion channel probe failed err={type(e).__name__}\n")
+    out = presence.derive(facts)
+    out["read_only"] = True
+    return out
+
+
 def collect_pipeline() -> dict:
     """GET /api/pipeline — the acquisition pipeline read model (loopback, no
     auth, same contract as GET /api/sniff / /api/mission).
@@ -9869,22 +10105,9 @@ def collect_journey() -> dict:
     # ---- stages: L0 always; L1 = a brain is pointed at (key slot filled
     # or a non-default endpoint); L2 = a learned skill exists; L3 = TG
     # configured; L4 = always available (the advanced surfaces never left).
-    base_default = "http://127.0.0.1:3460/v1"
-    base = str((load_settings().get("mycore") or {}).get("base_url")
-               or base_default)
-    l1 = bool(read_env_slot("MODEL_API_KEY")) or base != base_default
-    if not l1:
-        # The shipped default is a KEYLESS local gateway — one bounded
-        # loopback probe decides whether a brain actually answers there
-        # (2s cap, no key, only ever the default loopback URL in this
-        # branch). A keyless local brain IS a brain: never report L1
-        # pending while chat works.
-        try:
-            with urllib.request.urlopen(
-                    base.rstrip("/") + "/models", timeout=2) as _r:
-                l1 = _r.status == 200
-        except Exception:  # noqa: BLE001 — unreachable = honestly pending
-            l1 = False
+    # Car A-6: the L1 rule (including the keyless loopback probe) lives in
+    # `brain_facts()` — one truth shared with GET /api/companion.
+    l1 = brain_facts()
     try:
         sdir = profile_paths.skills_dir(REPO)
         learned = [p for p in sdir.iterdir()] if sdir.is_dir() else []
@@ -10516,6 +10739,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(collect_proactive())
         if path == "/api/menu":
             return self._json(collect_menu())
+        if path == "/api/companion":
+            return self._json(collect_companion())
         if path == "/api/profiling":
             return self._json(collect_profiling())
         if path == "/api/profiling/forget/preview":
@@ -12706,6 +12931,15 @@ class Handler(BaseHTTPRequestHandler):
                                "details": [leash.block_detail(code, ctx)],
                                "params": ctx},
                               409 if code == "paused" else 429)
+        # Car B-3: the per-chat cap — the console session is ONE owner
+        # conversation (`console`), checked at the same entry point.
+        ok_chat, chat_code, chat_ctx = leash.chat_gate(load_settings(),
+                                                       "console")
+        if not ok_chat:
+            return self._json({"error": chat_code,
+                               "details": [leash.block_detail(chat_code,
+                                                              chat_ctx)],
+                               "params": chat_ctx}, 429)
 
         # Queueing steering (batch 4-2): a message for a session that is
         # already running goes into the bounded, durable queue and answers
@@ -12796,13 +13030,71 @@ class Handler(BaseHTTPRequestHandler):
         history = visible_session_messages(
             history, directory=chat_sessions_dir())
 
+        # Car A-5 (token economy), console leg: the zero-token lane answers a
+        # state question (tools / credential presence / runtime / usage) from
+        # local facts; the capability snapshot rides the stack so the model
+        # never probes for what is already known; and the tool schemas are
+        # advertised in two stages when the registry is big enough to make
+        # that worth it. Every piece is turn-scoped and switchable
+        # (mycore.tokenecon); all three at their pre-car state == today's
+        # behavior byte for byte.
+        te_settings = load_settings()
+        te_block = tokenecon.settings_block(te_settings)
+        te_cfg = tokenecon.safe_config(te_block)[0]
+        te_lang = str(te_settings.get("language") or i18n.DEFAULT_LANG)
+        registry = build_registry(disabled=resolve_disabled_tools())
+        zero = None
+        if image is None:
+            zero = tokenecon.try_answer(
+                text, registry=registry,
+                version=tokenecon.version_string(), model=cfg.model,
+                t=lambda key, **kw: i18n.fmt(te_lang, key, None, **kw),
+                block=te_block)
+        lazy_state = ({"armed": False}
+                      if zero is not None
+                      else tokenecon.arm_lazy(registry, te_block))
+        digest_text = None
+        if te_cfg["digest"]:
+            digest_text = tokenecon.digest(
+                registry=registry, roster=bool(lazy_state.get("armed")),
+                version=tokenecon.version_string(), model=cfg.model)
+
         stack = build_system_stack(
             context_dirs=resolve_context_dirs(),
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
-            runtime_facts=cli.resolve_runtime_facts(cfg.model))
+            cast_style=resolve_cast_style(),
+            runtime_facts=cli.resolve_runtime_facts(cfg.model),
+            capability_digest=digest_text)
         messages = stack + history
         pre_ids = {id(m) for m in messages}
+
+        # Car A-5: the zero-token lane answered this turn from local facts —
+        # no model call, no tokens, no queue consumption. The exchange is
+        # persisted as an ordinary row pair so the transcript stays honest,
+        # and the client gets the same delta/done frames the model path sends.
+        if zero is not None:
+            if not self._sse("meta", {"model": cfg.model}):
+                return False
+            persisted = True
+            try:
+                sess.append_many([{"role": "user", "content": text},
+                                  {"role": "assistant",
+                                   "content": zero["text"]}])
+            except OSError as e:  # noqa: BLE001 — the answer still leaves
+                persisted = False
+                sys.stderr.write("chat session append failed "
+                                 f"err={type(e).__name__}\n")
+            sys.stderr.write(f"ZERO_TOKEN kind={zero['kind']} "
+                             "calls_saved=1 origin=console\n")
+            if not self._sse("delta", {"text": zero["text"]}):
+                return False
+            ids = ({"user": base_len, "assistant": base_len + 1}
+                   if persisted else None)
+            return self._sse("done", {"text": zero["text"],
+                                       "stop": "final", "iterations": 0,
+                                       "tool_calls": 0, "ids": ids,
+                                       "queued": None})
 
         # Queueing steering (batch 4-2). Two reads, both fail-closed:
         # `recover` decides the items a PREVIOUS run took but never
@@ -12883,15 +13175,19 @@ class Handler(BaseHTTPRequestHandler):
                 messages, pre_ids, cfg, image, content, sess, alive,
                 cancel, turn_id, base_len, queue=queue, key=key,
                 taken=taken, owner_row=owner_row, steer_take=steer_take,
-                steer_gate_open=steer_gate_open)
+                steer_gate_open=steer_gate_open, registry=registry)
         finally:
+            # Car A-5: the lazy schema window closes with the turn — success,
+            # error or an early zero-token answer. The registry is built per
+            # request here, so this is belt-and-braces for a future reuse.
+            tokenecon.disarm_lazy(registry, lazy_state)
             finish_console_turn(turn_id)
             _bump_active_turn(-1)
 
     def _drive_chat_turn(self, messages, pre_ids, cfg, image, content, sess,
                          alive, cancel, turn_id, base_len=0, *, queue=None,
                          key="", taken=None, owner_row=None, steer_take=None,
-                         steer_gate_open=None) -> bool:
+                         steer_gate_open=None, registry=None) -> bool:
         """The model/observer half of _run_chat_turn (split so the
         active-turn counter in the caller covers the whole turn in a
         finally — a crash must not leave the tail stuck at "working")."""
@@ -12928,7 +13224,7 @@ class Handler(BaseHTTPRequestHandler):
                 "progress": (prog if isinstance(prog, (int, float))
                              and not isinstance(prog, bool) else None)})
 
-        registry = build_registry(disabled=resolve_disabled_tools())
+        registry = registry or build_registry(disabled=resolve_disabled_tools())
         # L4 (owner2026-11-07): while the model stays silent >=20s the
         # stream shows a "thinking" progress line instead of dead air
         # (prior art typed-progress parity; TG typing already covers its
@@ -12958,7 +13254,24 @@ class Handler(BaseHTTPRequestHandler):
                 orig_prog(payload)
 
         registry.bind_progress(_busy_progress)
-        chat_fn = ChatClient(cfg).chat
+        chat_fn = ChatClient(cfg, chat_key="console").chat
+
+        def _on_failover(facts: dict) -> None:
+            """Car B-5 (D-04): a dead primary is announced, never silent.
+            Hosts and an error class only (no key, no path, no query); the
+            frame rides the existing progress lane the composer already
+            renders, and a dead socket drops it like any other frame."""
+            msg = ("primary endpoint did not answer — retrying on a backup "
+                   f"({facts.get('reason') or 'error'})")
+            try:
+                sys.stderr.write("chat failover "
+                                 f"reason={facts.get('reason') or 'error'}\n")
+            except Exception:  # noqa: BLE001
+                pass
+            if alive[0]:
+                send_frame("progress", {"server": "", "tool": "model",
+                                         "message": msg, "progress": None})
+
         hb_stop = threading.Event()
 
         def _heartbeat() -> None:
@@ -12989,6 +13302,7 @@ class Handler(BaseHTTPRequestHandler):
                                        on_event=_busy_event if alive[0] else None,
                                        budget_chars=chat_budget(),
                                        on_delta=_busy_delta,
+                                       on_failover=_on_failover,
                                        should_stop=cancel.is_set,
                                        steer=steer_take)
                 # Persist THIS chunk only (identity-based: compaction
@@ -13183,6 +13497,7 @@ class Handler(BaseHTTPRequestHandler):
             context_dirs=resolve_context_dirs(),
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
+            cast_style=resolve_cast_style(),
             runtime_facts=cli.resolve_runtime_facts(cfg.model))
         if client_system:
             messages.append({"role": "system", "content": client_system})
@@ -13196,7 +13511,8 @@ class Handler(BaseHTTPRequestHandler):
         """One turn over the shared agent loop — same ChatClient, same tool
         registry, same compaction budget as /api/chat. run_turn never raises
         for model/tool failures (model_error arrives via TurnResult.stop)."""
-        return run_turn(messages, ChatClient(cfg).chat, build_registry(disabled=resolve_disabled_tools()),
+        return run_turn(messages, ChatClient(cfg, chat_key="console").chat,
+                        build_registry(disabled=resolve_disabled_tools()),
                         budget_chars=chat_budget(), on_delta=on_delta)
 
     def _handle_openai_models(self) -> None:
@@ -13245,6 +13561,13 @@ class Handler(BaseHTTPRequestHandler):
         allowed, code, ctx = leash.gate(load_settings())
         if not allowed:
             return self._openai_error(429, leash.block_detail(code, ctx),
+                                      "rate_limit_error")
+        # Car B-3: the per-chat cap rides the same entry point.
+        ok_chat, chat_code, chat_ctx = leash.chat_gate(load_settings(),
+                                                       "console")
+        if not ok_chat:
+            return self._openai_error(429,
+                                      leash.block_detail(chat_code, chat_ctx),
                                       "rate_limit_error")
         try:
             cfg, messages, prompt_chars = self._openai_prepare(client_system,
@@ -13409,6 +13732,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": code,
                                "details": [leash.block_detail(code, ctx)]},
                               409 if code == "paused" else 429)
+        # Car B-3: the webhook session is the console's own conversation.
+        ok_chat, chat_code, chat_ctx = leash.chat_gate(load_settings(),
+                                                       "console")
+        if not ok_chat:
+            return self._json({"error": chat_code,
+                               "details": [leash.block_detail(chat_code,
+                                                              chat_ctx)]}, 429)
         try:
             res = _run_webhook_turn(text, sender)
         except Exception as e:  # noqa: BLE001 — internals never reach the caller

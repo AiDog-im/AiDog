@@ -60,7 +60,10 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 CORE_TOOLS = frozenset({
     "read_file", "write_file", "edit_file", "run_bash",
     "grep", "glob", "http_fetch", "skill_route", "cron",
-    "delegate", "execute_code"})
+    "delegate", "execute_code",
+    # Car A-5: the two-stage schema's front door — always registered, so the
+    # baseline grows by exactly this one name.
+    "tool_search"})
 BROWSER_TOOLS = frozenset({
     "browser_open", "browser_snapshot", "browser_click",
     "browser_type", "browser_screenshot", "browser_close"})
@@ -1204,6 +1207,71 @@ def test_modeltier() -> None:
               calls[0][2]["model"] == "m-primary"
               and calls[1][2]["model"] == "model-b"
               and calls[1][1].get("Authorization") == "Bearer sk-BACKUP-secret")
+
+        # Car B-5 (D-04): a failover is ANNOUNCED, never silent. The hook
+        # hears one fact set per switch: hosts only, an attempt counter and
+        # an error CLASS — never a key, a path or a query.
+        # Own hosts + own health registry: the shared one is process-wide,
+        # and a 503 cooldown here would silently change a LATER suite's
+        # candidate list (the d6 order-interaction lesson).
+        calls.clear()
+        seen_failover: list[dict] = []
+        b5_cfg = ModelConfig(base_url="http://b5-primary/v1", model="m-primary",
+                             api_key_env="TIER_KEY_P",
+                             upstreams=mt.parse_upstreams(
+                                 "http://b5-backup/v1|TIER_KEY_B|model-b"))
+        b5_health = mt.HealthRegistry()
+
+        def b5_transport(url, headers, payload, timeout):
+            if url.startswith("http://b5-primary"):
+                raise ModelError("HTTP 503 unavailable")
+            return json.dumps(fake_response(text="ok from backup"))
+
+        doc = ChatClient(b5_cfg, transport=b5_transport,
+                        health=b5_health).chat(
+            [{"role": "user", "content": "hi"}],
+            on_failover=seen_failover.append)
+        check("model: a failover calls the on_failover hook exactly once",
+              first_choice_text(doc) == "ok from backup"
+              and len(seen_failover) == 1, str(seen_failover))
+        facts = seen_failover[0] if seen_failover else {}
+        check("model: the failover facts are hosts + class (never a secret)",
+              facts.get("to") == "b5-backup" and facts.get("attempt") == 2
+              and facts.get("units") == 2
+              and str(facts.get("reason")).startswith("HTTP")
+              and "sk-" not in json.dumps(facts)
+              and "/v1" not in json.dumps(facts), str(facts))
+        # a hook that raises never breaks a call that already succeeded
+        def boom(_facts):
+            raise RuntimeError("hook exploded")
+        doc = ChatClient(b5_cfg, transport=b5_transport,
+                         health=mt.HealthRegistry()).chat(
+            [{"role": "user", "content": "hi"}], on_failover=boom)
+        check("model: a raising failover hook never breaks the call",
+              first_choice_text(doc) == "ok from backup")
+        # the loop forwards it (only when set), so the turn surfaces can hear
+        from mycore.loop import run_turn as _rt2
+        from mycore.tools import build_registry as _br2
+        _seen: list[dict] = []
+
+        def _chat_with_failover(**kw):
+            hook = kw.get("on_failover")
+            if callable(hook):
+                hook({"from": "primary", "to": "backup", "attempt": 2,
+                      "units": 2, "reason": "HTTP 502"})
+            return {"choices": [{"message": {"role": "assistant",
+                                              "content": "fine"}}]}
+
+        _res = _rt2([{"role": "user", "content": "hi"}],
+                    _chat_with_failover, _br2(), on_failover=_seen.append)
+        check("loop: run_turn forwards on_failover to the chat callable",
+              _res.stop == "final" and len(_seen) == 1
+              and _seen[0].get("to") == "backup", str(_seen))
+        _seen.clear()
+        _rt2([{"role": "user", "content": "hi"}], _chat_with_failover,
+             _br2())
+        check("loop: no on_failover -> the chat kwargs stay as before",
+              _seen == [], str(_seen))
 
         # payload-class error: no failover, message untouched
         calls.clear()
@@ -3651,9 +3719,9 @@ def test_adaptive_menu() -> None:
           len(BOT_COMMANDS) <= svc_am.BOT_MENU_MAX == 20
           and all(len(n) <= svc_am.BOT_COMMAND_MAX_NAME for n in BOT_COMMANDS)
           and all(len(n) <= 32 for n in BOT_COMMANDS), str(BOT_COMMANDS))
-    check("n-a menu: the four sub-action commands stay answered, unpublished",
+    check("n-a menu: the sub-action commands stay answered, unpublished",
           tuple(BOT_COMMANDS_UNPUBLISHED) == ("reset", "learn", "forget",
-                                             "rewind")
+                                             "rewind", "budget")
           and not set(BOT_COMMANDS_UNPUBLISHED) & set(BOT_COMMANDS),
           str(BOT_COMMANDS_UNPUBLISHED))
     check("n-a menu: both packs describe every published name (<=120 chars)",
@@ -6208,7 +6276,7 @@ def test_compact_semantics() -> None:
                        + "\nkeep the raw backup untouched until I say so."
                        + "\n" + "trailing chatter. " * 20)}
     zh = {"role": "assistant",
-          "content": "filler. " * 30 + "\n必须保留备份文件，不得删除。"}  # i18n-allow
+          "content": "filler. " * 30 + "\n\u5fc5\u987b\u4fdd\u7559\u5907\u4efd\u6587\u4ef6\uff0c\u4e0d\u5f97\u5220\u9664\u3002"}  # i18n-allow
 
     m1 = C._fold_turn(old, 1)
     check("fold: provenance survives (role + source position)",
@@ -6222,7 +6290,7 @@ def test_compact_semantics() -> None:
     check("fold: the snippet stays the primary content",
           m1["content"].index("warm-up filler") < m1["content"].index(" | keep: "))
     m2 = C._fold_turn(zh, 2)
-    check("fold: zh constraint line survives", "不得删除" in m2["content"])  # i18n-allow
+    check("fold: zh constraint line survives", "\u4e0d\u5f97\u5220\u9664" in m2["content"])  # i18n-allow
 
     # consolidation: merged markers keep every constraint clause verbatim
     fill = [{"role": "user", "content": f"filler {i} " + "p" * 80}
@@ -6238,7 +6306,7 @@ def test_compact_semantics() -> None:
     check("fold: merged marker keeps every constraint",
           "Never push to origin" in joined
           and "TODO: re-run the publish gate" in joined
-          and "不得删除" in joined)   # i18n-allow
+          and "\u4e0d\u5f97\u5220\u9664" in joined)   # i18n-allow
     check("fold: merged marker carries the keep label",
           any("keep:" in x["content"] for x in merged))
     check("fold: system constitution untouched by the fold",
@@ -20516,6 +20584,314 @@ def test_leash() -> None:
         leash._cache.update(saved_cache)
 
 
+def test_chatbudget() -> None:
+    """Car B-3 — mycore.chatbudget + leash.chat_gate: hashed per-chat
+    attribution (zero echo), UTC days, the 64-row LRU, corrupt/oversized
+    reset, unknown-never-blocks, the cap grammar and the gate's codes/ctx,
+    plus the no-payload-leak assertion (chat_key never reaches the wire)."""
+    from mycore import chatbudget as cb
+    from mycore import leash as lsh
+
+    saved_env = os.environ.get("AIDOG_MC_STATE")
+    root = Path(tempfile.mkdtemp(prefix="chatbudget_"))
+    os.environ["AIDOG_MC_STATE"] = str(root)
+    logs: list[str] = []
+    cb.set_logger(lambda event, *fields: logs.append(" ".join((event, *fields))))
+    try:
+        path = cb.state_path()
+        check("chatbudget: state file lives under the state dir",
+              path == root / cb.STATE_FILE_NAME, str(path))
+
+        # ---------------------------------------------------- hashing -----
+        h = cb.hash_key("tg:3430")
+        check("chatbudget: keys hash to 16 hex (stable, no id)",
+              h == cb.hash_key("tg:3430") and len(h) == 16
+              and all(c in "0123456789abcdef" for c in h),
+              h)
+        check("chatbudget: different chats hash differently",
+              cb.hash_key("tg:1") != cb.hash_key("tg:2"))
+
+        # ------------------------------------------- absent = unknown -----
+        u = cb.used("tg:3430")
+        check("chatbudget: absent file answers available=False (never a 0)",
+              u["available"] is False and u["tokens"] == 0, str(u))
+        check("chatbudget: an absent store never blocks the gate",
+              lsh.chat_gate({"mycore": {"leash": {"chat_caps": {
+                  "enabled": True, "tokens_day": 1}}}}, "tg:3430")[:2]
+              == (True, ""))
+
+        # ------------------------------------------------- record/used ----
+        check("chatbudget: record accepts a reported count",
+              cb.record("tg:3430", 10, 5) is True)
+        u = cb.used("tg:3430")
+        check("chatbudget: used() sums in+out and counts the call",
+              u == {"tokens": 15, "in": 10, "out": 5, "calls": 1,
+                    "available": True, "hashed": cb.hash_key("tg:3430")},
+              str(u))
+        raw = path.read_text(encoding="utf-8")
+        check("chatbudget: the file never carries the chat id",
+              "3430" not in raw and cb.hash_key("tg:3430") in raw,
+              raw[:120])
+        check("chatbudget: absent token counts are not fabricated",
+              cb.record("tg:9") is True
+              and cb.used("tg:9")["tokens"] == 0
+              and cb.used("tg:9")["calls"] == 1)
+        bad_numbers = ((True, None), (-1, None), ("7", None), (1.5, None),
+                       (None, True), (None, -2))
+        for it, ot in bad_numbers:
+            check(f"chatbudget: records refuse bad numbers {it!r}/{ot!r}",
+                  cb.record("tg:badnum", it, ot) is False)
+        check("chatbudget: a refused record wrote nothing",
+              cb.used("tg:badnum")["calls"] == 0)
+        for key in ("", "   ", 3430, None, "x" * 200, "tg:1\n2"):
+            check(f"chatbudget: bad key {key!r} refused",
+                  cb.record(key, 1, 1) is False)
+
+        # -------------------------------------------------- day rollover --
+        path.write_text(json.dumps({"day": "2001-01-01", "chats": {
+            cb.hash_key("tg:3430"): {"in": 99, "out": 99, "calls": 9}}}),
+            encoding="utf-8")
+        u = cb.used("tg:3430")
+        check("chatbudget: a stale day reads as an empty today (readable)",
+              u["available"] is True and u["tokens"] == 0, str(u))
+        cb.record("tg:3430", 1, 1)
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        check("chatbudget: the next write rolls the day over",
+              doc["day"] != "2001-01-01"
+              and cb.used("tg:3430")["tokens"] == 2, str(doc)[:120])
+
+        # ------------------------------------------------ LRU bound ------
+        cb.reset()
+        logs.clear()
+        for i in range(cb.MAX_CHATS):
+            cb.record(f"tg:{i}", 1, 0)
+        check("chatbudget: exactly MAX_CHATS rows fit",
+              cb.rows()["count"] == cb.MAX_CHATS)
+        cb.record("tg:0", 1, 0)          # tg:0 becomes most recent
+        cb.record("tg:new", 1, 0)        # one over -> the LRU (tg:1) goes
+        r = cb.rows()
+        check("chatbudget: the 65th chat drops the least recently used",
+              r["count"] == cb.MAX_CHATS
+              and cb.used("tg:1")["calls"] == 0
+              and cb.used("tg:0")["calls"] == 2
+              and cb.used("tg:new")["calls"] == 1, str(r["count"]))
+        check("chatbudget: a dropped row logs one CHATBUDGET_DROP line",
+              any("CHATBUDGET_DROP reason=lru" in line for line in logs),
+              str(logs[:2]))
+
+        # --------------------------------------- corrupt / oversized ------
+        path.write_text("{{{ not json", encoding="utf-8")
+        logs.clear()
+        u = cb.used("tg:0")
+        check("chatbudget: a corrupt file answers available=False",
+              u["available"] is False and u["reason"] == "reset", str(u))
+        check("chatbudget: the corrupt read logs one RESET line",
+              any("CHATBUDGET_RESET" in line for line in logs), str(logs))
+        cb.record("tg:0", 2, 0)
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        check("chatbudget: record rewrites a corrupt file (self-heals)",
+              isinstance(doc.get("chats"), dict)
+              and cb.used("tg:0")["tokens"] == 2, str(doc)[:120])
+        path.write_text("x" * (cb.MAX_FILE_BYTES + 10), encoding="utf-8")
+        logs.clear()
+        u = cb.used("tg:0")
+        check("chatbudget: an oversized file is reset, never read",
+              u["available"] is False
+              and any("oversized" in line for line in logs), str(u))
+        check("chatbudget: no tmp file is left behind",
+              not path.with_suffix(".tmp").exists())
+
+        # -------------------------------------------------- read model ----
+        cb.reset()
+        cb.record("console", 100, 0)
+        cb.record("bg", 300, 0)
+        cb.record("bg", 1, 0)
+        rows = cb.rows()
+        check("chatbudget: rows() lists busiest first",
+              [r["hashed"] for r in rows["rows"]]
+              == [cb.hash_key("bg"), cb.hash_key("console")], str(rows))
+        check("chatbudget: rows() carries tokens and calls",
+              rows["rows"][0]["tokens"] == 301
+              and rows["rows"][0]["calls"] == 2, str(rows["rows"][0]))
+
+        # ---------------------------------------------------- grammar ----
+        check("leash: an absent chat cap block ships OFF",
+              lsh.parse_config(None)["chat_caps"]
+              == {**lsh.DEFAULT_CHAT_CAPS, "exempt": []})
+        good = {"enabled": True, "tokens_day": 5000, "usd_day": 2.5,
+                "exempt": ["console", "bg", "tg:3430", "cron:daily"]}
+        check("leash: a valid chat cap block round-trips",
+              lsh.parse_config({"chat_caps": good})["chat_caps"] == good,
+              str(lsh.parse_config({"chat_caps": good})))
+        bad_blocks = ({"chat_caps": {"enabled": "yes"}},
+                      {"chat_caps": {"tokens_day": 1.5}},
+                      {"chat_caps": {"tokens_day": -1}},
+                      {"chat_caps": {"tokens_day": True}},
+                      {"chat_caps": {"usd_day": -0.5}},
+                      {"chat_caps": {"usd_day": True}},
+                      {"chat_caps": {"exempt": "console"}},
+                      {"chat_caps": {"exempt": ["nope"]}},
+                      {"chat_caps": {"exempt": [f"tg:{i}" for i in range(9)]}},
+                      {"chat_caps": {"unknown": 1}},
+                      {"chat_caps": []},
+                      {"nope": 1},
+                      [1])
+        for block in bad_blocks:
+            try:
+                lsh.parse_config(block)
+                refused = False
+            except lsh.LeashConfigError:
+                refused = True
+            check(f"leash: chat cap refuses {str(block)[:40]}", refused)
+        try:
+            lsh.parse_config({"chat_caps": {"exempt": ["value-must-not-echo"]}})
+            echoed = True
+        except lsh.LeashConfigError as e:
+            echoed = "value-must-not-echo" in str(e)
+        check("leash: a chat cap rejection never echoes the value", not echoed)
+        check("leash: a hand-edited cap block collapses to OFF",
+              lsh.chat_gate({"mycore": {"leash": {"chat_caps": {
+                  "enabled": "yes"}}}}, "console")[:2] == (True, ""))
+
+        # ------------------------------------------------------- gate ----
+        cb.reset()
+        caps = {"enabled": True, "tokens_day": 100, "usd_day": 0.0,
+                "exempt": []}
+        settings = {"mycore": {"leash": {"chat_caps": caps}}}
+        check("leash: disabled cap touches no file",
+              not path.exists()
+              or lsh.chat_gate({"mycore": {"leash": {"chat_caps": {
+                  **caps, "enabled": False}}}}, "console")[0])
+        cb.record("console", 40, 0)
+        check("leash: under the cap -> allowed with an empty ctx",
+              lsh.chat_gate(settings, "console") == (True, "", {}))
+        cb.record("console", 80, 0)       # 120 > 100
+        ok, code, ctx = lsh.chat_gate(settings, "console")
+        check("leash: over the cap -> budget_chat with real numbers",
+              not ok and code == "budget_chat" and ctx["used"] == 120
+              and ctx["limit"] == 100 and ctx["unit"] == "tokens"
+              and ctx["hashed"] == cb.hash_key("console")
+              and ctx["day"] == "utc", str(ctx))
+        check("leash: the ctx never carries the raw chat id",
+              "console" not in json.dumps(ctx))
+        check("leash: an exempt key is never counted against",
+              lsh.chat_gate({**settings, "mycore": {"leash": {
+                  "chat_caps": {**caps, "exempt": ["console"]}}}},
+                  "console")[:2] == (True, ""))
+        detail = lsh.block_detail("budget_chat", ctx)
+        check("leash: the chat cap detail is localized and actionable",
+              "Settings > Control" in detail and "120" in detail, detail)
+
+        # ------------------------------------------ USD cap (shared fx) ---
+        cb.reset()
+        cb.record("bg", 1_000_000, 0)      # 1M input tokens
+        usd_settings = {
+            "currency": "USD", "fx_rate": 7.0,
+            "usage": {"model_pricing": {"default": {"in": 1.0,
+                                                     "out": 1.0}}},
+            "mycore": {"leash": {"chat_caps": {
+                "enabled": True, "tokens_day": 0, "usd_day": 0.01,
+                "exempt": []}}}}
+        ok, code, ctx = lsh.chat_gate(usd_settings, "bg")
+        check("leash: a USD cap over -> budget_chat in USD (shared fx)",
+              not ok and code == "budget_chat" and ctx["unit"] == "usd"
+              and abs(float(ctx["used"]) - 1.0 / 7.0) < 1e-4, str(ctx))
+        check("leash: an unpriced install reports UNKNOWN (no block)",
+              lsh.chat_gate({"mycore": {"leash": {"chat_caps": {
+                  "enabled": True, "tokens_day": 0, "usd_day": 0.01,
+                  "exempt": []}}}}, "bg")[:2] == (True, ""))
+
+        # ------------------------------------------------- read model ----
+        cb.reset()
+        cb.record("console", 300, 0)
+        cb.record("bg", 10, 0)
+        st = lsh.chat_status(settings, {cb.hash_key("console"): "console",
+                                         cb.hash_key("bg"): "bg"})
+        check("leash: chat_status exposes the caps + labelled rows",
+              st["enabled"] is True and st["tokens_day"] == 100
+              and [r["label"] for r in st["rows"]] == ["console", "bg"],
+              str(st)[:200])
+        check("leash: chat_status marks the over row and the state",
+              st["state"] == "over" and st["rows"][0]["over"] is True
+              and st["rows"][1]["over"] is False, str(st["state"]))
+        st2 = lsh.chat_status({"mycore": {"leash": {"chat_caps": {
+            "enabled": False}}}}, {})
+        check("leash: chat_status with the cap off reports off",
+              st2["state"] == "off", str(st2["state"]))
+
+        # --------------------------------- no-payload-leak (ChatClient) ---
+        cb.reset()
+        seen: dict = {}
+
+        def capture(url, headers, payload, timeout):
+            seen["body"] = payload.decode("utf-8")
+            return json.dumps({"choices": [{"message": {
+                "role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 3}})
+
+        from mycore.model import ChatClient, ModelConfig
+        client = ChatClient(ModelConfig(), transport=capture,
+                            chat_key="tg:secret-chat")
+        client.chat([{"role": "user", "content": "hi"}])
+        check("chatbudget: the chat key never enters the request payload",
+              "chat_key" not in seen["body"]
+              and "secret-chat" not in seen["body"], seen["body"][:200])
+        u = cb.used("tg:secret-chat")
+        check("chatbudget: a successful call is attributed",
+              u["tokens"] == 10 and u["calls"] == 1, str(u))
+        check("chatbudget: no chat key -> no attribution row",
+              ChatClient(ModelConfig(), transport=capture).chat_key == "")
+
+        # -------------------------------------------- /budget (TG, read) ---
+        # Car B-3: the typed read face — answered, never published (the menu
+        # stays byte-identical), and it writes nothing. A minimal stub keeps
+        # the leg hermetic (no service loop, no network).
+        import types as _types
+        from mycore import service as _svc_mod
+
+        class _BudgetStub:
+            log = _types.SimpleNamespace(write=lambda *a, **k: None)
+
+            def _t(self, key, **kw):
+                from lib import i18n as _i18n
+                return _i18n.fmt("en", key, **kw)
+
+            def _settings_doc(self):
+                return self._doc
+
+            def _usage(self, *a, **k):
+                return None
+
+        stub = _BudgetStub()
+        cb.reset()
+        stub._doc = {"mycore": {"leash": {"chat_caps": {
+            "enabled": False, "tokens_day": 0, "usd_day": 0.0,
+            "exempt": []}}}}
+        out = _svc_mod.ChatService._command(stub, 111, "/budget")
+        check("chatbudget: /budget is answered (never an unknown command)",
+              "Daily budget" in out
+              and out != stub._t("cmd.unknown"), out[:160])
+        check("chatbudget: /budget with the cap off says so (read-only)",
+              "per-chat cap: off" in out, out[:200])
+        cb.record("tg:111", 40, 0)
+        stub._doc = {"mycore": {"leash": {"chat_caps": {
+            "enabled": True, "tokens_day": 100, "usd_day": 0.0,
+            "exempt": []}}}}
+        out = _svc_mod.ChatService._command(stub, 111, "/budget")
+        check("chatbudget: /budget reports this chat's row and its state",
+              "40 / 100 tokens" in out and "1 calls" in out
+              and "OK" in out, out[:200])
+        check("chatbudget: /budget writes nothing (one read-only reply)",
+              cb.used("tg:111")["tokens"] == 40, str(cb.used("tg:111")))
+    finally:
+        cb.set_logger(None)
+        if saved_env is None:
+            os.environ.pop("AIDOG_MC_STATE", None)
+        else:
+            os.environ["AIDOG_MC_STATE"] = saved_env
+        shutil.rmtree(root, True)
+
+
 def test_obedience() -> None:
     """Car 7 (D11 constitution_over_rules): grammar + the injected priority
     block — default OFF keeps every existing stack shape, and a configured
@@ -29917,7 +30293,7 @@ def test_beginner_onboarding() -> None:
               "/help" in _body, _body[-80:])
         check(f"beginner: {_lang} welcome says NO commands are needed",
               ("command" in _body.lower() and "type" in _body.lower())
-              or "命令" in _body, _body[:80])  # i18n-allow — the zh welcome wording
+              or "\u547d\u4ee4" in _body, _body[:80])  # i18n-allow — the zh welcome wording
         check(f"beginner: {_lang} welcome offers >=3 try-me examples",
               _body.count("·") >= 3, str(_body.count("·")))
     _saved_poll = os.environ.get(_POLL)
@@ -31871,7 +32247,7 @@ def test_checkin() -> None:
 
     # ---------------- B. the NOTHING contract ----------------------------
     nothing_spellings = ("", "   ", "\n\n", "NOTHING", "nothing", "Nothing.",
-                         "NOTHING!", "ＮＯＴＨＩＮＧ", "nOtHiNg\u3002",
+                         "NOTHING!", "\uff2e\uff2f\uff34\uff28\uff29\uff2e\uff27", "nOtHiNg\u3002",
                          "\n NOTHING \n", "NOTHING\n\n")
     check("checkin: every NOTHING spelling is a skip",
           all(ck.is_nothing(s) for s in nothing_spellings),
@@ -32281,6 +32657,62 @@ def test_conversation() -> None:
           and all(set(r) >= {"id", "gender", "voices", "tones", "style"}
                   for r in vc.describe()))
 
+    # ---------------- D2. the style line reaches the stack --------------
+    # Car V-A (V7) / car B-5: `cast_style` was a stored switch whose line
+    # never reached the model. Now: resolve_cast_style reads it, and
+    # build_system_stack appends ONE bounded, rank-stated line; off = the
+    # pre-V7 stack byte-for-byte.
+    from mycore import assembly as _asm
+    import json as _json
+    _st_root = tempfile.mkdtemp(prefix="caststyle_")
+    try:
+        _st = _Path(_st_root) / "settings.json"
+
+        def _st_write(block):
+            _st.write_text(_json.dumps({"mycore": {"conversation": block}}),
+                           encoding="utf-8")
+
+        _st_write({"cast": "warm-female", "tone": "warm"})
+        line = _asm.resolve_cast_style(_st)
+        check("assembly: cast_style on resolves the persona's wording line",
+              line == vc.style_line("warm-female"), str(line))
+        _st_write({"cast": "warm-female", "cast_style": False})
+        check("assembly: cast_style off appends nothing (None)",
+              _asm.resolve_cast_style(_st) is None)
+        _st_write({"cast": "custom", "tone": "warm",
+                   "custom": {"habit": "be terse, lead with the answer"}})
+        check("assembly: the custom persona's habit is the line, verbatim",
+              _asm.resolve_cast_style(_st) == "be terse, lead with the answer")
+        _st_write({"cast": "custom", "tone": "warm",
+                   "custom": {"habit": ""}})
+        check("assembly: an empty habit injects nothing (never a blank line)",
+              _asm.resolve_cast_style(_st) is None)
+        _st.write_text("{not json", encoding="utf-8")
+        check("assembly: a corrupt settings file degrades to no line",
+              _asm.resolve_cast_style(_st) is None)
+        _st.write_text(_json.dumps({"mycore": {"conversation":
+                                                {"cast_style": "yes"}}}),
+                       encoding="utf-8")
+        check("assembly: a hand-edited block that fails the grammar is None",
+              _asm.resolve_cast_style(_st) is None)
+        # the stack itself: one extra system message, rank stated, bounded
+        base = len(_asm.build_system_stack())
+        with_style = _asm.build_system_stack(cast_style="be terse")
+        tail = with_style[-2] if len(with_style) == base + 1 else {}
+        check("assembly: cast_style adds exactly ONE system message",
+              len(with_style) == base + 1, str(len(with_style) - base))
+        check("assembly: the style line states its rank and its bounds",
+              "be terse" in str(tail.get("content"))
+              and "below the constitution" in str(tail.get("content"))
+              and len(str(tail.get("content"))) <= 300,
+              str(tail.get("content"))[:160])
+        check("assembly: no cast_style -> the pre-V7 stack, byte-for-byte",
+              _asm.build_system_stack() == _asm.build_system_stack(
+                  cast_style=None) and base == len(_asm.build_system_stack()))
+    finally:
+        import shutil as _sh
+        _sh.rmtree(_st_root, True)
+
     # ---------------- E. probe (injected, hermetic) ----------------------
     root = tempfile.mkdtemp(prefix="voicecast_va_")
     try:
@@ -32460,6 +32892,405 @@ def test_tts() -> None:
           str(src.count('"--write-media"')))
 
 
+def test_presence() -> None:
+    """Car A-6 — mycore.presence: the companion's one derived state
+    (design: novice_pet_experience_design.md section 1)."""
+    from mycore import presence as pr
+
+    # ------------------------------------------------------------ constants --
+    check("presence: five states, five reasons, no free text",
+          pr.STATES == ("thinking", "watching", "waiting", "asleep", "awake")
+          and all(isinstance(r, str) for r in pr.REASONS)
+          and set(pr.REASONS) == {"turn", "mission", "watch", "jobs", "brain",
+                                  "never-spoke", "idle"})
+    check("presence: the fact set is the documented closed set",
+          set(pr.FACT_KEYS) == {"console_turns", "service_turn", "mission_running",
+                                "watch_targets", "jobs", "brain", "channel",
+                                "last_turn_age_s"})
+
+    def state(**facts):
+        return pr.derive(facts)
+
+    # ------------------------------------------------------------ totality --
+    empty = state()
+    check("presence: no facts at all resolves to waiting (never a claim)",
+          empty["state"] == "waiting" and empty["reason"] == "brain", str(empty))
+    for raw in (None, [], "facts", 7, object()):
+        out = pr.derive(raw)
+        check(f"presence: non-dict input {type(raw).__name__} still resolves",
+              out["state"] in pr.STATES and out["reason"] in pr.REASONS)
+    check("presence: the output carries exactly state/reason/facts",
+          set(empty) == {"state", "reason", "facts"}, str(set(empty)))
+    check("presence: facts are normalized to the documented keys",
+          set(empty["facts"]) == set(pr.FACT_KEYS))
+
+    # --------------------------------------------------------- normalisation --
+    norm = pr.normalize({"console_turns": -4, "jobs": True, "brain": "yes",
+                         "watch_targets": 2.7, "last_turn_age_s": float("nan"),
+                         "service_turn": 1, "mission_running": None,
+                         "channel": False, "note": "must not survive"})
+    check("presence: a negative count reads as 0", norm["console_turns"] == 0)
+    check("presence: a bool is not a count", norm["jobs"] == 0)
+    check("presence: a non-bool flag is unknown, not True",
+          norm["brain"] is None and norm["mission_running"] is False
+          and norm["service_turn"] is False, str(norm))
+    check("presence: a float count floors to an int", norm["watch_targets"] == 2)
+    check("presence: a NaN age is unknown, never 0", norm["last_turn_age_s"] is None)
+    check("presence: a negative age is unknown",
+          pr.normalize({"last_turn_age_s": -5})["last_turn_age_s"] is None)
+    check("presence: unknown extras are dropped, not echoed",
+          "note" not in norm)
+
+    # --------------------------------------------------------- the five states --
+    check("presence: a console turn in flight is thinking",
+          state(brain=True, console_turns=1)["state"] == "thinking")
+    check("presence: a service turn in flight is thinking",
+          state(brain=True, service_turn=True)["state"] == "thinking")
+    check("presence: a running mission is watching",
+          state(brain=True, mission_running=True)["reason"] == "mission"
+          and state(brain=True, mission_running=True)["state"] == "watching")
+    check("presence: armed watch targets are watching",
+          state(brain=True, watch_targets=2)["reason"] == "watch")
+    check("presence: scheduled jobs are watching",
+          state(brain=True, jobs=3)["reason"] == "jobs")
+    check("presence: a brain with no history is asleep",
+          state(brain=True)["state"] == "asleep"
+          and state(brain=True)["reason"] == "never-spoke")
+    check("presence: a brain with history is awake",
+          state(brain=True, last_turn_age_s=90)["state"] == "awake"
+          and state(brain=True, last_turn_age_s=90)["reason"] == "idle")
+    check("presence: no brain and nothing armed waits for a brain",
+          state(brain=False, last_turn_age_s=5)["state"] == "waiting")
+    check("presence: an unknown brain never claims capability",
+          state(last_turn_age_s=5)["state"] == "waiting")
+
+    # --------------------------------------------------------------- precedence --
+    both = state(brain=False, console_turns=1, watch_targets=4)
+    check("presence: a live turn outranks everything",
+          both["state"] == "thinking" and both["reason"] == "turn", str(both))
+    watch = state(brain=False, mission_running=True, watch_targets=4, jobs=9)
+    check("presence: mission outranks watch targets and jobs",
+          watch["reason"] == "mission", str(watch))
+    check("presence: watch targets outrank jobs",
+          state(brain=True, watch_targets=1, jobs=9)["reason"] == "watch")
+    check("presence: real watching work outranks a missing brain",
+          state(brain=False, watch_targets=1)["state"] == "watching")
+
+    # ------------------------------------------------------------ purity ----
+    facts = {"brain": True, "jobs": 2}
+    snapshot = dict(facts)
+    out = pr.derive(facts)
+    check("presence: derive never mutates the caller's facts", facts == snapshot)
+    check("presence: derive is deterministic",
+          pr.derive(facts) == out and pr.derive(dict(facts)) == out)
+    strs = {v for v in out.values() if isinstance(v, str)}
+    check("presence: a state name and a reason name are the ONLY strings",
+          strs == {out["state"], out["reason"]}
+          and out["state"] in pr.STATES and out["reason"] in pr.REASONS,
+          str(strs))
+    blob = json.dumps(out)
+    check("presence: no path, URL or credential shape can reach the payload",
+          "://" not in blob and "/" not in blob and "=" not in blob, blob)
+    check("presence: a secret-looking extra fact is not copied through",
+          "sk-live" not in json.dumps(pr.derive({"api_key": "sk-live-123"})))
+
+
+def test_tokenecon() -> None:
+    """Car A-5 — mycore.tokenecon: the zero-token lane, the capability
+    digest and the two-stage tool schemas (design: token_economy_design.md)."""
+    from mycore import exchanges
+    from mycore import tokenecon as te
+    from mycore import tools as tools_mod
+
+    # ------------------------------------------------------------ grammar --
+    check("tokenecon: an absent block resolves to the documented defaults",
+          te.parse_config(None) == te.DEFAULT_SETTINGS)
+    good = {"zero_token": False, "digest": False, "lazy_tools": False,
+            "lazy_min_tools": 12, "max_chars": 200}
+    cfg = te.parse_config(good)
+    check("tokenecon: a valid block round-trips", cfg == good, str(cfg))
+    bad_blocks = ({"zero_token": "yes"}, {"digest": 1}, {"lazy_tools": None},
+                  {"lazy_min_tools": 0}, {"lazy_min_tools": 500},
+                  {"lazy_min_tools": True}, {"max_chars": 5},
+                  {"max_chars": 401}, {"unknown_field": 1})
+    for block in bad_blocks:
+        try:
+            te.parse_config(block)
+            refused = False
+        except te.TokenEconError:
+            refused = True
+        check(f"tokenecon: invalid shape refused {list(block)[0]}", refused)
+    try:
+        te.parse_config({"max_chars": "value-that-must-not-echo"})
+        echoed = True
+    except te.TokenEconError as e:
+        echoed = "value-that-must-not-echo" in str(e)
+    check("tokenecon: a rejection never echoes the offending value", not echoed)
+    clean, why = te.safe_config({"lazy_min_tools": -1})
+    check("tokenecon: safe_config degrades and names the field",
+          clean == te.DEFAULT_SETTINGS and "lazy_min_tools" in why, why)
+    check("tokenecon: settings_block reads mycore.tokenecon",
+          te.settings_block({"mycore": {"tokenecon": {"digest": False}}})
+          == {"digest": False})
+
+    # --------------------------------------------------------- classifier --
+    on = {"zero_token": True}
+    positives = (("which tools do you have?", "tools"),
+                 ("what tools are available", "tools"),
+                 ("\u4f60\u6709\u54ea\u4e9b\u5de5\u5177", "tools"),
+                 ("what version are you?", "runtime"),
+                 ("which model are you running?", "runtime"),
+                 ("\u7248\u672c\u662f\u591a\u5c11", "runtime"),
+                 ("how much have you spent today?", "usage"),
+                 ("\u4eca\u5929\u82b1\u4e86\u591a\u5c11 token", "usage"),
+                 ("which exchanges do you support", "slots"),
+                 ("check my OKX balance", "slots"),
+                 ("\u67e5\u4e00\u4e0b\u6211\u7684 OKX \u4f59\u989d", "slots"))
+    for text, kind in positives:
+        req = te.classify(text, block=on)
+        check(f"tokenecon: classifies {text!r} as {kind}",
+              bool(req) and req["kind"] == kind, str(req))
+    negatives = ("place an order for 1 BTC", "\u5e2e\u6211\u4e70\u70b9 BTC",
+                 "set my OKX key to something", "send the file to me",
+                 "/status", "\u5199\u4e00\u4efd\u53d1\u5e03\u8bf4\u660e", "x" * 200,
+                 "what tools do you have and then send a file",
+                 "install the browser tools")
+    for text in negatives:
+        check(f"tokenecon: refuses {text[:26]!r}",
+              te.classify(text, block=on) is None)
+    check("tokenecon: the switch turns the lane off",
+          te.classify("which tools do you have?",
+                      block={"zero_token": False}) is None)
+    check("tokenecon: a non-string message is refused",
+          te.classify(None, block=on) is None
+          and te.classify(12, block=on) is None)
+
+    # ------------------------------------------- answers from local facts --
+    with tempfile.TemporaryDirectory() as td:
+        reg = tools_mod.build_registry(allowed_roots=[td],
+                                       state_dir=Path(td) / "state",
+                                       deliver_files=True)
+        ans = te.try_answer("which tools do you have?", registry=reg, t=None)
+        names = reg.names()
+        check("tokenecon: the roster answer lists every tool name",
+              bool(ans) and all(n in ans["text"] for n in names),
+              str(ans)[:120])
+        check("tokenecon: the roster answer says it was free",
+              bool(ans) and "no model call" in ans["text"])
+        check("tokenecon: a work request is never answered here",
+              te.try_answer("make me a backup now", registry=reg, t=None)
+              is None)
+
+        # Presence-only slot answers: the reader is stubbed so the leg is
+        # hermetic on a host that HAS the credentials.
+        real_slot = exchanges._slot
+        fake_secret = "okx-slot-value-must-never-appear"
+        saved_env = {k: os.environ.get(k)
+                     for k in ("OKX_API_KEY", "OKX_API_SECRET",
+                               "OKX_API_PASSPHRASE")}
+        for k in saved_env:
+            os.environ.pop(k, None)
+        try:
+            exchanges._slot = lambda name: ""       # nothing configured
+            miss = te.try_answer("check my OKX balance", registry=reg, t=None)
+            check("tokenecon: an unconfigured venue is answered for free",
+                  bool(miss) and "OKX" in miss["text"]
+                  and "OKX_API_KEY" in miss["text"], str(miss)[:160])
+            exchanges._slot = lambda name: fake_secret   # everything ready
+            ready = te.try_answer("are you connected to OKX?", registry=reg,
+                                  t=None)
+            check("tokenecon: a configured venue answers the readiness ping",
+                  bool(ready) and "ready" in ready["text"])
+            check("tokenecon: a slot VALUE never appears in the answer",
+                  fake_secret not in (ready or {}).get("text", ""))
+            # A LIVE read (balance) on a configured venue needs the real API:
+            # the lane must fall through, never invent a number.
+            check("tokenecon: a live read of a configured venue falls through",
+                  te.try_answer("check my OKX balance", registry=reg,
+                                t=None) is None)
+            rows = te.slot_rows()
+            check("tokenecon: slot rows carry presence and slot NAMES only",
+                  all(isinstance(r.get("missing"), list) for r in rows)
+                  and fake_secret not in json.dumps(rows))
+        finally:
+            exchanges._slot = real_slot
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        rt = te.try_answer("what version are you?", version="9.9.9",
+                           model="test-model", t=None)
+        check("tokenecon: the runtime answer carries version and model",
+              bool(rt) and "9.9.9" in rt["text"]
+              and "test-model" in rt["text"])
+        check("tokenecon: no facts -> no runtime answer",
+              te.try_answer("what version are you?", t=None) is None)
+        body = te.render_usage({"available": True, "requests": 3,
+                                "in_tokens": 1234, "out_tokens": 56,
+                                "day": "2026-12-08"}, lambda k, **kw: None)
+        check("tokenecon: the usage answer renders counts, never content",
+              "3" in body and "1k" in body and "2026-12-08" in body)
+        quiet = te.render_usage({"available": False, "reason": "inactive"},
+                                lambda k, **kw: None)
+        check("tokenecon: an inactive meter is reported, never guessed",
+              "inactive" in quiet and "guess" in quiet.lower())
+
+        # ------------------------------------------------------- digest ---
+        exchanges._slot = lambda name: ""
+        try:
+            dg = te.digest(registry=reg, roster=False, version="0.5.136",
+                           model="mimo")
+            check("tokenecon: the digest names the unconfigured venue",
+                  "OKX" in dg and "NOT configured" in dg, dg[:160])
+            check("tokenecon: the digest carries the no-probe rule",
+                  te.RULE_LINE in dg)
+            check("tokenecon: no roster when the schemas carry it",
+                  "read_file:" not in dg)
+            full_dg = te.digest(registry=reg, roster=True, version="0.5.136",
+                                model="mimo")
+            check("tokenecon: lazy mode lists the roster",
+                  "read_file: " in full_dg and "tool_search" in full_dg)
+        finally:
+            exchanges._slot = real_slot
+
+        # ------------------------------------------------- two-stage tools ---
+        reg2 = tools_mod.build_registry(allowed_roots=[td],
+                                        state_dir=Path(td) / "state2",
+                                        deliver_files=True)
+        full_chars = len(json.dumps(reg2.schema()))
+        state = te.arm_lazy(reg2)
+        check("tokenecon: a big registry arms two-stage schemas",
+              bool(state.get("armed")), str(state))
+        core_chars = len(json.dumps(reg2.schema()))
+        check("tokenecon: the advertised payload shrinks by more than half",
+              core_chars < full_chars // 2, f"{core_chars} vs {full_chars}")
+        advertised = {t["function"]["name"] for t in reg2.schema()}
+        check("tokenecon: the discovery tool is always advertised",
+              "tool_search" in advertised)
+        out = reg2.dispatch("tool_search", {"names": ["exchange_markets"]})
+        check("tokenecon: tool_search returns and enables a schema",
+              '"exchange_markets"' in out
+              and "exchange_markets" in {t["function"]["name"]
+                                         for t in reg2.schema()})
+        out = reg2.dispatch("community_post", {"action": "timeline"})
+        check("tokenecon: a hidden tool still dispatches (never a gate)",
+              not out.startswith("ERROR: unknown"), out[:80])
+        check("tokenecon: a direct call re-advertises the tool",
+              "community_post" in {t["function"]["name"]
+                                   for t in reg2.schema()})
+        search = reg2.dispatch("tool_search", {"names": ["no_such_tool"]})
+        check("tokenecon: an unknown name is reported, not invented",
+              "unknown tool" in search, search[:120])
+        te.disarm_lazy(reg2, state)
+        check("tokenecon: disarm restores the full schema",
+              len(reg2.schema()) == len(reg2.names())
+              and not reg2.lazy_armed())
+        small = reg2.select(["read_file", "write_file"])
+        small_state = te.arm_lazy(small)
+        check("tokenecon: a small registry is never narrowed",
+              not small_state.get("armed")
+              and small_state.get("why") == "small", str(small_state))
+        check("tokenecon: the switch disarms everything",
+              not te.arm_lazy(reg2, {"lazy_tools": False}).get("armed"))
+
+        # --------------------------------------- the loop sees the expansion ---
+        scripted = ScriptedChat([
+            fake_response(calls=[("tool_search", {"names": ["exchange_markets"]})]),
+            fake_response(text="done"),
+        ])
+        reg3 = tools_mod.build_registry(allowed_roots=[td],
+                                        state_dir=Path(td) / "state3",
+                                        deliver_files=True)
+        st3 = te.arm_lazy(reg3)
+        try:
+            res = run_turn([{"role": "user", "content": "hi"}],
+                           scripted.chat, reg3, max_iters=4)
+            check("tokenecon: the turn finishes after the expansion",
+                  res.stop == "final" and res.text == "done", res.stop)
+            check("tokenecon: call 1 does not advertise the hidden tool",
+                  "exchange_markets" not in scripted.seen_tools[0])
+            check("tokenecon: call 2 advertises what tool_search loaded",
+                  "exchange_markets" in scripted.seen_tools[1],
+                  str(sorted(scripted.seen_tools[1]))[:120])
+        finally:
+            te.disarm_lazy(reg3, st3)
+
+    # ---------------------------------- the seam is wired into the turns ---
+    svc_src = (REPO / "mycore" / "service.py").read_text(encoding="utf-8")
+    web_src = (REPO / "web" / "server.py").read_text(encoding="utf-8")
+    asm_src = (REPO / "mycore" / "assembly.py").read_text(encoding="utf-8")
+    check("tokenecon: the Telegram turn runs the zero-token lane",
+          "tokenecon.try_answer(" in svc_src
+          and '"ZERO_TOKEN"' in svc_src)
+    check("tokenecon: the console turn runs the zero-token lane",
+          "tokenecon.try_answer(" in web_src
+          and "ZERO_TOKEN kind=" in web_src)
+    check("tokenecon: both turns arm and disarm the lazy window",
+          svc_src.count("tokenecon.arm_lazy(") == 1
+          and svc_src.count("tokenecon.disarm_lazy(") == 1
+          and web_src.count("tokenecon.arm_lazy(") == 1
+          and web_src.count("tokenecon.disarm_lazy(") == 1)
+    check("tokenecon: the digest is a real assembly slot",
+          "capability_digest" in asm_src
+          and "tokenecon.DEFAULT_SETTINGS" in web_src
+          and '"tokenecon"' in web_src)
+
+    # ---------------------------------- Telegram turn: zero vs paid calls ---
+    import contextlib
+    import io
+    from mycore.service import ChatService, POLL_BOT_ENV, STATE_ENV
+
+    env_keys = (POLL_BOT_ENV, STATE_ENV, "MYCORE_MODEL", "MYCORE_BASE_URL")
+    saved = {k: os.environ.get(k) for k in env_keys}
+    for k in env_keys:
+        os.environ.pop(k, None)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            os.environ[STATE_ENV] = str(tdp / "state")
+            os.environ[POLL_BOT_ENV] = "second-bot-TEST-token"
+            calls: list[list[dict]] = []
+
+            def counted_chat(messages=None, tools=None, on_delta=None, **kw):
+                calls.append(list(messages or []))
+                return fake_response(text="pong")
+
+            fake = FakeTgTransport()
+            svc = ChatService(tdp / "st_te", frozenset({111}), transport=fake,
+                              chat=counted_chat, now=lambda: 1000.0,
+                              repo=en_repo(tdp))
+            svc.handle_update(mk_update(1, 111, 123456789,
+                                        "which tools do you have?"))
+            text = fake.sends[-1][1] if fake.sends else ""
+            check("tokenecon: a state question answers with the roster",
+                  "read_file" in text and "tool_search" in text, text[:80])
+            check("tokenecon: that turn spent no model call",
+                  calls == [], str(len(calls)))
+            log = svc.log.read_text()
+            check("tokenecon: the free turn is logged as ZERO_TOKEN",
+                  "ZERO_TOKEN" in log and "kind=tools" in log
+                  and "calls_saved=1" in log, log[-200:])
+            check("tokenecon: the answered exchange is persisted",
+                  "which tools do you have?" in
+                  "".join(p.read_text(encoding="utf-8")
+                          for p in (tdp / "st_te").rglob("*.jsonl"))
+                  if list((tdp / "st_te").rglob("*.jsonl")) else False)
+
+            svc.handle_update(mk_update(2, 111, 123456789,
+                                        "summarize what you just listed"))
+            check("tokenecon: a real question still reaches the model",
+                  len(calls) == 1 and fake.sends[-1][1] == "pong",
+                  str(len(calls)))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def main() -> int:
     # Car A (P8): per-suite accounting — every suite reports its own
     # pass/fail delta so a regression names its suite, not just a total.
@@ -32475,6 +33306,7 @@ def main() -> int:
         test_decision_wiring,
         test_bridge,
         test_leash,
+        test_chatbudget,
         test_obedience,
         test_watchdog_escalation,
         test_ckxbackup,
@@ -32494,6 +33326,8 @@ def main() -> int:
         test_prosearch,
         test_proactive,
         test_menuusage,
+        test_presence,
+        test_tokenecon,
         test_checkin,
         test_conversation,
         test_tts,
