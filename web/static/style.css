@@ -850,6 +850,13 @@ footer .foot-docs { color: var(--blue-deep); text-decoration: none;
 footer .foot-docs:hover, footer .foot-docs:focus { text-decoration: underline; }
 /* the "Website · Docs" separator: a quiet dot, never a link itself */
 footer .foot-sep { color: var(--muted); }
+/* Owner feedback 2026-12-08: the two links and their dot are ONE inline
+   group. As three separate footer flex items, space-between spread them
+   across the whole row and the dot ended up far from both words; inside the
+   group they keep the single-space rhythm of the "loopback - free forever"
+   line beside them, so the pair reads as one phrase. nowrap keeps the three
+   together when the footer wraps on a narrow viewport. */
+footer .foot-links { white-space: nowrap; }
 /* X3: the mycore service/watchdog readout under the Services panels. */
 #mycoreFacts { margin-top: 12px; }
 

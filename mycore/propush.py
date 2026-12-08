@@ -65,16 +65,38 @@ def parse_push_mode(value: object) -> str:
     return value
 
 
-def wants_push(profile: dict, *, mode: str, limit: int = 20) -> list[dict]:
+def muted_slugs(cfg: dict | None) -> set[str]:
+    """The owner's MUTE set for this call, as a lowercase slug set.
+
+    One reading of `mycore.proactive.mute_tags` for BOTH call sites (the
+    raise gate here and the delivery filter in `sniff.delivery_take`): the
+    set is compared case-insensitively because the profile's tokens are
+    lowercased while a tag is a slug the owner typed."""
+    tags = cfg.get("mute_tags") if isinstance(cfg, dict) else None
+    if not isinstance(tags, list):
+        return set()
+    return {str(t).strip().lower() for t in tags if str(t).strip()}
+
+
+def wants_push(profile: dict, *, mode: str, limit: int = 20,
+               muted=()) -> list[dict]:
     """The rows that deserve to be spoken: tier L1 AND trait keen (the
-    owner's own mapping), by score. Everything else stays passive."""
+    owner's own mapping), by score. Everything else stays passive.
+
+    `muted` is the owner's MUTE tag set (design §3.3): a muted tag is never
+    raised. This is call site ONE of the one tag rule — the other is
+    `sniff.delivery_take`, which keeps an ALREADY raised row from being
+    spoken. Skipping here never deletes anything: the profile row is
+    untouched, so unmuting lets it speak on the next run."""
     if mode != "auto":
         return []
+    mute = {str(m).strip().lower() for m in (muted or ()) if str(m).strip()}
     rows = profile.get("keywords") if isinstance(profile.get("keywords"), list) \
         else []
     out = [r for r in rows
            if isinstance(r, dict) and r.get("tier") == "L1"
-           and r.get("trait") == "keen"]
+           and r.get("trait") == "keen"
+           and str(r.get("token") or "").lower() not in mute]
     out.sort(key=lambda r: (-float(r.get("score") or 0.0),
                              str(r.get("token") or "")))
     return out[:limit]
@@ -113,18 +135,22 @@ def finding_row(keyword: dict, *, now: float) -> dict:
 
 
 def raise_findings(profile: dict, *, mode: str, now: float | None = None,
-                   findings: list[dict] | None = None) -> dict:
+                   findings: list[dict] | None = None, muted=()) -> dict:
     """Raise the L1+keen rows as SNIFF findings.
 
     `findings` passed = hermetic (nothing is read, nothing is written);
     passing None loads the log and persists it (the ownership rule every
-    engine here follows). Returns {raised, total, findings}."""
+    engine here follows). Returns {raised, total, findings}.
+
+    `muted` = the owner's MUTE tag set (`proactive.mute_tags`); a muted tag
+    never reaches the log. Nothing is deleted: the profile row is the source
+    of truth and the next run after an UNMUTE raises it normally."""
     t = float(now if now is not None else time.time())
     own = findings is None
     rows = sniff.load_findings() if findings is None else findings
     if not isinstance(rows, list):
         rows = []
-    wanted = wants_push(profile, mode=mode)
+    wanted = wants_push(profile, mode=mode, muted=muted)
     raised = 0
     for kw in wanted:
         row = finding_row(kw, now=t)

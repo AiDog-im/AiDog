@@ -44,6 +44,7 @@ It does not read the secrets store or alter pause or history state.
 | `/api/skills` | skill-armory gallery records (real SKILL.md frontmatter) |
 | `/api/voice` | voice engine capability (presence only) |
 | `POST /api/say` | speech synthesis → `audio/mpeg` (JSON-only, loopback Origin, rate-limited) |
+| `/api/proactive` | GET: the observation budget read model (parsed config + today's `used`/`cap`/`streak`/`quiet`/`next_eligible_s` + the two slug lists; loopback, no bearer) · POST: Bearer; `{action: more｜mute, tag}` edits `mycore.proactive.mute_tags` |
 | `/static/i18n/{en,zh}.json` | locale packs — default **en**, switchable **zh** (localStorage) |
 
 ## Security posture

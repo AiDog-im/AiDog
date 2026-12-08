@@ -28,6 +28,12 @@ const evNodes = new Map();
 
 function t(key, fallback) { return dict[key] !== undefined ? dict[key] : (fallback || key); }
 
+/* Strict lookup for the derived-shortcut surface: a template the loaded pack
+   has no word for does not exist for this build, so it is NOT rendered (the
+   closed vocabulary is enforced on the client too). `t(k, "")` cannot serve
+   that purpose: it falls back to the key itself by design. */
+function tHas(key) { return dict[key] !== undefined && String(dict[key]) !== ""; }
+
 /* --- discoverability car: the Help view's Telegram command table -------- *
    Rendered from the SAME cmd.help.body pack key the /help command answers
    with, so the console table and the bot can never drift apart: each pack
@@ -5014,8 +5020,15 @@ function refreshTools() {
   const today = usageData && usageData.today;
   const el = document.getElementById("toolToday");
   if (today) {
+    // D-09 (car A-2 stress): the figures come from the configured model
+    // gateway, which on a shared machine also serves other clients. The
+    // number stays the gateway's own truth; the SCOPE is now stated instead
+    // of implied, so "today" can never read as this product's whole bill.
+    const gw = usageData && usageData.scope && usageData.scope.scope === "gateway";
     el.textContent = t("tool.today", "TODAY") + ` ${today.requests} ` +
-      t("tool.req", "req") + " · " + fmtCost(today.cost);
+      t("tool.req", "req") + " · " + fmtCost(today.cost) +
+      (gw ? " · " + t("tool.gwScope", "gateway · all clients") : "");
+    if (gw && usageData.scope.note) el.title = usageData.scope.note;
     el.classList.remove("idle");
   }
 }
@@ -7873,6 +7886,9 @@ function initSettingsPanels() {
   evoPrefill();                // B2: evolution schedule form <- settings
   exCapPrefill();              // B2: exchange caps form <- settings.web3
   missionPrefillCfg();         // car 3: quiet hours + min_interval <- settings
+  convPrefill();               // P-A2: reply matrix + cast <- settings (+ catalog)
+  proPrefill();                // P-A2: the observation budget <- settings
+  habPrefill();                // N-B: the usage counter switches <- settings
   bridgePrefill();             // car 6: bridge fields <- settings.bridge
   wireBridge();                // car 6: switch, save, kill, test, template
   proxyPrefill();              // car H: outbound proxy <- settings.outbound_proxy
@@ -10098,6 +10114,847 @@ function missionPrefillCfg() {
   }
 }
 
+/* ============================ Car P-A2: CONVERSATION card ================
+   Which way the dog answers (text / voice / both) per channel and input
+   kind, plus the persona that sounds (docs/design/conversation_mode_design.md
+   §2.5 + voice_cast_design.md). The whole matrix is ONE settings block
+   (`mycore.conversation`), so every control writes the block on `change`
+   through the SAME Bearer POST /api/settings path the mission card uses:
+   the server's 400 detail renders verbatim in #convMsg (it names the field
+   and the shape, never a value), and the write response re-prefills the form
+   so it can never drift from what the server holds.
+
+   The cast and tone OPTION lists are filled from GET /api/voice (`casts`),
+   so the persona table lives in exactly one place (mycore.voicecast). Before
+   that fetch lands, a stored value that has no option yet is APPENDED rather
+   than silently dropped — the form shows the truth, not an empty select. */
+let voiceInfo = null;     // GET /api/voice payload (null = never loaded)
+let convCasts = [];       // [{id, gender, tones}] — the persona catalog
+
+function convSetSelect(id, value) {
+  const el = document.getElementById(id);
+  if (!el || document.activeElement === el) return;
+  if (value === undefined || value === null || value === "") return;
+  const want = String(value);
+  if (!Array.prototype.some.call(el.options, o => o.value === want)) {
+    const opt = document.createElement("option");
+    opt.value = want;
+    opt.textContent = want;
+    el.appendChild(opt);
+  }
+  el.value = want;
+}
+
+function convSetNumber(id, value, fallback) {
+  const el = document.getElementById(id);
+  if (!el || document.activeElement === el) return;
+  const n = Number(value);
+  el.value = Number.isFinite(n) ? String(n) : String(fallback);
+}
+
+/* tone options follow the SELECTED cast (a persona only offers its own
+   tones); the catalog is the only source, and the current value is kept when
+   the list has not arrived yet. */
+function convToneOptions() {
+  const castEl = document.getElementById("convCast");
+  const toneEl = document.getElementById("convTone");
+  if (!toneEl) return;
+  const cast = castEl ? String(castEl.value || "") : "";
+  const row = convCasts.find(c => c.id === cast);
+  let tones = (row && Array.isArray(row.tones)) ? row.tones.slice() : [];
+  if (!tones.length && cast === "custom" && voiceInfo
+      && Array.isArray(voiceInfo.custom_tones)) {
+    tones = voiceInfo.custom_tones.slice();   // the union the grammar accepts
+  }
+  if (!tones.length && voiceInfo && voiceInfo.cast === cast
+      && Array.isArray(voiceInfo.tones)) {
+    tones = voiceInfo.tones.slice();
+  }
+  const keep = String(toneEl.value || "");
+  if (!tones.length && keep) tones = [keep];
+  if (!tones.length) return;              // nothing honest to offer yet
+  toneEl.textContent = "";
+  tones.forEach(tn => {
+    const opt = document.createElement("option");
+    opt.value = String(tn);
+    opt.textContent = String(tn);
+    toneEl.appendChild(opt);
+  });
+  toneEl.value = tones.indexOf(keep) >= 0 ? keep : tones[0];
+}
+
+function renderConvEngine() {
+  const el = document.getElementById("convEngine");
+  if (!el) return;
+  const v = (voiceInfo && typeof voiceInfo === "object") ? voiceInfo : null;
+  if (!v) { el.textContent = ""; return; }
+  const probed = (v.probe && Number(v.probe.voices)) || 0;
+  el.textContent = v.available
+    ? t("conv.engineOk", "engine: edge-tts present · {n} voices probed")
+        .replace("{n}", String(probed))
+    : t("conv.engineAbsent",
+        "engine: edge-tts is not installed on this machine — PREVIEW will "
+        + "answer with the server's honest error class");
+}
+
+async function loadVoiceInfo() {
+  try {
+    const res = await fetch("/api/voice");
+    const d = res.ok ? await res.json() : null;
+    if (!d || typeof d !== "object") return false;
+    voiceInfo = d;
+    if (Array.isArray(d.casts) && d.casts.length) convCasts = d.casts;
+  } catch (e) {
+    return false;            // keep the last render
+  }
+  convToneOptions();
+  renderConvEngine();
+  return true;
+}
+
+function convPrefill() {
+  const mc = (settings && settings.mycore && typeof settings.mycore === "object")
+    ? settings.mycore : {};
+  const cv = (mc.conversation && typeof mc.conversation === "object")
+    ? mc.conversation : {};
+  const chan = name => ((cv[name] && typeof cv[name] === "object") ? cv[name] : {});
+  // The shipped matrix (mycore.conversation.DEFAULT_SETTINGS): typed stays
+  // text, voice gets a voice note back, 300 chars, auto language. A server
+  // whose read model omitted a field must not silently flip a select to its
+  // first <option> — that would display a policy nobody chose.
+  convSetSelect("convConsoleTyped", chan("console").typed || "text");
+  convSetSelect("convConsoleVoice", chan("console").voice || "voice");
+  convSetSelect("convTgTyped", chan("tg").typed || "text");
+  convSetSelect("convTgVoice", chan("tg").voice || "voice");
+  convSetNumber("convMaxChars", cv.max_voice_chars, 300);
+  convSetSelect("convVoiceLang", cv.voice_lang || "auto");
+  convSetSelect("convCast", cv.cast || "warm-female");
+  convToneOptions();
+  convSetSelect("convTone", cv.tone || "warm");
+  renderConvEngine();
+  loadVoiceInfo();           // idempotent: fills the catalog + the badge
+}
+
+function convNote(kind, text) {
+  const el = document.getElementById("convMsg");
+  if (!el) return;
+  el.className = kind === "err" ? "save-state err" : "save-state";
+  el.textContent = String(text || "");
+}
+
+async function convWrite() {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    convNote("err", t("save.needToken", "token required"));
+    return;
+  }
+  const val = id => {
+    const el = document.getElementById(id);
+    return el ? String(el.value || "").trim() : "";
+  };
+  const rawMax = val("convMaxChars");
+  // a non-number still travels: the server refuses it 400, honestly
+  const maxChars = rawMax === "" ? 300 : Number(rawMax);
+  // Car P-A2: the partition is written WHOLE (parse_config applies only the
+  // keys it is sent), so the stored block is the base — a card that cannot
+  // show `custom`/`cast_style` must never reset them to their defaults.
+  const cur = (settings && settings.mycore
+    && settings.mycore.conversation
+    && typeof settings.mycore.conversation === "object")
+    ? settings.mycore.conversation : {};
+  const conv = Object.assign({}, cur, {
+    console: { typed: val("convConsoleTyped"), voice: val("convConsoleVoice") },
+    tg: { typed: val("convTgTyped"), voice: val("convTgVoice") },
+    max_voice_chars: maxChars,
+    voice_lang: val("convVoiceLang"),
+    cast: val("convCast")
+  });
+  const tone = val("convTone");
+  if (tone) conv.tone = tone;     // an empty tone is refused by the server;
+  convNote("ok", "…");            // never send a lie the form does not hold
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ mycore: { conversation: conv } }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) { convNote("err", badTokenText()); return; }
+    if (!res.ok) {
+      const details = Array.isArray(body.details) ? body.details : [];
+      convNote("err", details.length ? details.join("; ")
+        : (body.error || "error"));
+      return;
+    }
+    if (body.settings && typeof body.settings === "object") {
+      settings.mycore = Object.assign({}, settings.mycore || {},
+        body.settings.mycore || {});
+      convPrefill();
+    }
+    convNote("ok", t("save.ok", "saved ✓"));
+    beep(880, 0.06);
+  } catch (e) {
+    convNote("err", String(e).slice(0, 120));
+  }
+}
+
+/* PREVIEW speaks a fixed sample through the SAME synthesis path a reply
+   uses (POST /api/say, which resolves the cast/tone from the settings this
+   card just wrote), and plays the returned mp3. A failure shows the
+   server's own `class` verbatim — never a cheerful substitute. */
+async function convPreview() {
+  const audio = document.getElementById("convAudio");
+  const langSel = document.getElementById("convVoiceLang");
+  const want = langSel ? String(langSel.value || "auto") : "auto";
+  const lang = want === "auto"
+    ? (String((settings && settings.language) || "en") === "zh" ? "zh" : "en")
+    : want;
+  convNote("ok", "…");
+  try {
+    const res = await fetch("/api/say", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: t("conv.sample",
+        "This is how I sound. I can answer out loud when you ask me to."),
+        lang }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      convNote("err", String(body.class || body.error
+        || ("synthesis failed (" + res.status + ")")).slice(0, 160));
+      return;
+    }
+    const blob = await res.blob();
+    if (!audio || !blob.size) {
+      convNote("err", "empty audio");
+      return;
+    }
+    audio.src = URL.createObjectURL(blob);
+    audio.hidden = false;
+    try { await audio.play(); } catch (e) { /* autoplay policy: the player stays */ }
+    convNote("ok", t("conv.played", "preview played ✓"));
+    beep(880, 0.06);
+  } catch (e) {
+    convNote("err", String(e).slice(0, 120));
+  }
+}
+
+/* REFRESH re-probes the engine's voice list (the only part of the cast that
+   touches the network) and repaints the honest badge. */
+async function convProbe() {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { convNote("err", t("save.needToken", "token required")); return; }
+  convNote("ok", "…");
+  try {
+    const res = await fetch("/api/voice/probe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: "{}",
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401) { convNote("err", badTokenText()); return; }
+    if (!res.ok) {
+      convNote("err", String(body.error || "probe failed").slice(0, 160));
+      return;
+    }
+    await loadVoiceInfo();
+    convNote("ok", t("conv.probed", "voice list refreshed ✓"));
+  } catch (e) {
+    convNote("err", String(e).slice(0, 120));
+  }
+}
+
+/* ============================= Car P-A2: PROACTIVE card =================
+   The one observation budget (docs/design/proactive_service_design.md §3.7).
+   The form writes `mycore.proactive` on `change` (the server owns every
+   bound, its 400 detail renders verbatim in #proMsg); the read-only counters
+   and the tag board come from GET /api/proactive, i.e. the SAME module the
+   gate uses — never a second computation of the cap. */
+let proData = null;       // GET /api/proactive payload (null = never loaded)
+
+function proNote(kind, text) {
+  const el = document.getElementById("proMsg");
+  if (!el) return;
+  el.className = kind === "err" ? "save-state err" : "save-state";
+  el.textContent = String(text || "");
+}
+
+function proPrefill() {
+  const mc = (settings && settings.mycore && typeof settings.mycore === "object")
+    ? settings.mycore : {};
+  const pa = (mc.proactive && typeof mc.proactive === "object")
+    ? mc.proactive : {};
+  const tog = document.getElementById("proEnabled");
+  if (tog) tog.setAttribute("aria-pressed",
+                            pa.enabled === true ? "true" : "false");
+  convSetNumber("proDailyCap", pa.daily_cap, 12);
+  convSetNumber("proMinInterval", pa.min_interval_s, 0);
+  convSetSelect("proMode", pa.mode || "digest");
+  convSetSelect("proChannel", pa.channel || "tg");
+  const q = document.getElementById("proQuietHours");
+  if (q && document.activeElement !== q) {
+    q.value = pa.quiet_hours == null ? "" : String(pa.quiet_hours);
+  }
+}
+
+async function proWrite() {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { proNote("err", t("save.needToken", "token required")); return; }
+  const val = id => {
+    const el = document.getElementById(id);
+    return el ? String(el.value || "").trim() : "";
+  };
+  const num = (id, fallback) => {
+    const raw = val(id);
+    if (raw === "") return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : raw;   // a non-number travels: 400
+  };
+  const tog = document.getElementById("proEnabled");
+  // Car P-A2: a settings partition is written WHOLE — mycore.proactive.parse
+  // config starts from the shipped defaults and applies only the keys it is
+  // sent, so a block that omits `tags`/`mute_tags` would silently EMPTY the
+  // tag board (owner intent, not a default). The stored block is therefore
+  // the base and the card overrides exactly the fields it owns; an unknown
+  // key the server refuses stays a refusal, never a silent drop.
+  const cur = (settings && settings.mycore
+    && settings.mycore.proactive
+    && typeof settings.mycore.proactive === "object")
+    ? settings.mycore.proactive : {};
+  const block = Object.assign({}, cur, {
+    enabled: !!(tog && tog.getAttribute("aria-pressed") === "true"),
+    quiet_hours: val("proQuietHours"),
+    daily_cap: num("proDailyCap", 12),
+    min_interval_s: num("proMinInterval", 0),
+    mode: val("proMode"),
+    channel: val("proChannel")
+  });
+  proNote("ok", "…");
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ mycore: { proactive: block } }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) { proNote("err", badTokenText()); return; }
+    if (!res.ok) {
+      const details = Array.isArray(body.details) ? body.details : [];
+      proNote("err", details.length ? details.join("; ")
+        : (body.error || "error"));
+      return;
+    }
+    if (body.settings && typeof body.settings === "object") {
+      settings.mycore = Object.assign({}, settings.mycore || {},
+        body.settings.mycore || {});
+      proPrefill();
+    }
+    await refreshProactive();
+    proNote("ok", t("save.ok", "saved ✓"));
+    beep(880, 0.06);
+  } catch (e) {
+    proNote("err", String(e).slice(0, 120));
+  }
+}
+
+/* MUTE / UNMUTE one tag. The server owns the two lists (dedup + order) and
+   answers with the latest muted set, so the board is repainted from the
+   WRITE, never from a local guess. */
+async function proTagAction(tag, action) {
+  const slug = String(tag || "").trim();
+  if (!slug) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { proNote("err", t("save.needToken", "token required")); return; }
+  proNote("ok", "…");
+  try {
+    const res = await fetch("/api/proactive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ action, tag: slug }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401) { proNote("err", badTokenText()); return; }
+    if (!res.ok) {
+      const details = Array.isArray(body.details) ? body.details : [];
+      proNote("err", details.length ? details.join("; ")
+        : (body.error || "error"));
+      return;
+    }
+    await refreshProactive();
+    proNote("ok", t("pro.savedTag", "tag list updated ✓"));
+    beep(880, 0.06);
+  } catch (e) {
+    proNote("err", String(e).slice(0, 120));
+  }
+}
+
+function renderProactiveBoard() {
+  const box = document.getElementById("proTagBoard");
+  if (!box) return;
+  const cfg = (proData && proData.config && typeof proData.config === "object")
+    ? proData.config : {};
+  const allowed = Array.isArray(cfg.tags) ? cfg.tags.map(String) : [];
+  const muted = Array.isArray(cfg.mute_tags) ? cfg.mute_tags.map(String) : [];
+  const rows = [];
+  allowed.forEach(t => rows.push({ tag: t, muted: false }));
+  muted.forEach(t => {
+    const hit = rows.find(r => r.tag === t);
+    if (hit) hit.muted = true;
+    else rows.push({ tag: t, muted: true });
+  });
+  if (!rows.length) {
+    box.textContent = "";
+    const empty = document.createElement("div");
+    empty.className = "stat-note";
+    empty.textContent = t("pro.noTags",
+      "no interest tag yet — add one below to keep it out of the push");
+    box.appendChild(empty);
+    return;
+  }
+  box.textContent = "";
+  rows.forEach(row => {
+    const line = document.createElement("div");
+    line.className = "ctl-row";
+    const label = document.createElement("span");
+    label.className = "sniff-ro";
+    label.textContent = row.tag;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn";
+    btn.dataset.proTag = row.tag;
+    btn.dataset.proAction = row.muted ? "more" : "mute";
+    btn.setAttribute("aria-pressed", row.muted ? "true" : "false");
+    btn.setAttribute("aria-label",
+      (row.muted ? t("pro.unmute", "UNMUTE") : t("pro.mute", "MUTE"))
+      + " " + row.tag);
+    btn.textContent = row.muted ? t("pro.unmute", "UNMUTE")
+                               : t("pro.mute", "MUTE");
+    line.appendChild(label);
+    line.appendChild(btn);
+    box.appendChild(line);
+  });
+}
+
+function renderProactive() {
+  const d = proData;
+  if (!d || typeof d !== "object") return;
+  const budget = (d.budget && typeof d.budget === "object") ? d.budget : null;
+  // No budget block = the read model could not be computed. Dash, never 0/0:
+  // a zero the gate does not enforce would read as "the dog is out of budget".
+  if (!budget || budget.cap === undefined) {
+    ["proBudget", "proBudgetToday", "proStreak", "proNext"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = "–";
+    });
+    return;
+  }
+  const used = Number(budget.used) || 0;
+  const cap = Number(budget.cap) || 0;
+  const badge = document.getElementById("proBudget");
+  if (badge) badge.textContent = used + "/" + cap;
+  const today = document.getElementById("proBudgetToday");
+  if (today) {
+    today.textContent = t("pro.todayVal", "{used} of {cap} used · {day}")
+      .replace("{used}", String(used)).replace("{cap}", String(cap))
+      .replace("{day}", String(budget.day || "–"));
+  }
+  const streak = document.getElementById("proStreak");
+  if (streak) {
+    streak.textContent = t("pro.streakVal",
+      "{n} unacknowledged · effective cap {cap}")
+      .replace("{n}", String(Number(budget.streak) || 0))
+      .replace("{cap}", String(cap));
+  }
+  const next = document.getElementById("proNext");
+  if (next) {
+    const s = budget.next_eligible_s;
+    if (budget.quiet) next.textContent = t("pro.nextQuiet", "quiet window");
+    else if (s === 0) next.textContent = t("pro.nextNow", "open now");
+    else if (typeof s === "number" && s > 0) {
+      next.textContent = t("pro.nextIn", "in {m}m")
+        .replace("{m}", String(Math.max(1, Math.round(s / 60))));
+    } else next.textContent = t("pro.nextNone",
+      "no slot left in this window");
+  }
+  renderProactiveBoard();
+}
+
+async function refreshProactive() {
+  try {
+    const res = await fetch("/api/proactive");
+    const d = res.ok ? await res.json() : null;
+    if (!d || typeof d !== "object") return false;
+    proData = d;
+  } catch (e) {
+    return false;            // keep the last render
+  }
+  renderProactive();
+  return true;
+}
+
+/* ================================= HABITS card (car N-B) ==================
+   The local action counter behind the adaptive menu (design
+   docs/design/adaptive_menu_design.md 2.3/2.7). Two halves, deliberately
+   split exactly like the PROACTIVE card:
+
+     READ   `top (7d)` + the counted-id badge come from GET /api/menu, which
+            is the SAME module the dispatcher counts through, so the card can
+            never print a habit the file does not hold;
+     WRITE  the three switches and the three bounds go through the ONE
+            settings route (`mycore.menu`), the whole block at a time, so a
+            sibling field can never be dropped by a partial patch.
+
+   CLEAR HISTORY is the only destructive verb: POST /api/menu {action:clear},
+   Bearer-gated, and it deletes the counter file (design N12). The card then
+   repaints from the read model — never from a local guess. Nothing here can
+   display what the owner said: the payload has ids and counts only. */
+let habData = null;          // GET /api/menu payload (null = never loaded)
+
+function habNote(kind, text) {
+  const el = document.getElementById("habMsg");
+  if (!el) return;
+  el.className = kind === "err" ? "save-state err" : "save-state";
+  el.textContent = String(text || "");
+}
+
+function habSetToggle(id, on) {
+  const el = document.getElementById(id);
+  if (el) el.setAttribute("aria-pressed", on === true ? "true" : "false");
+}
+
+/* Prefill from the STORED block (settings), never from the read model: the
+   read model's `config` is the same object after a round trip, but the form
+   must keep what the owner typed while a write is in flight. */
+function habPrefill() {
+  const mc = (settings && settings.mycore && typeof settings.mycore === "object")
+    ? settings.mycore : {};
+  const cfg = (mc.menu && typeof mc.menu === "object") ? mc.menu : {};
+  habSetToggle("habRecord", cfg.record !== false);
+  habSetToggle("habAutoAdd", cfg.auto_add === true);
+  habSetToggle("habAutoRank", cfg.auto_rank !== false);
+  convSetNumber("habThreshold", cfg.threshold, 5);
+  convSetNumber("habMax", cfg.max_shortcuts, 6);
+  convSetNumber("habIdle", cfg.idle_days, 30);
+}
+
+async function habWrite() {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { habNote("err", t("save.needToken", "token required")); return; }
+  const val = id => {
+    const el = document.getElementById(id);
+    return el ? String(el.value || "").trim() : "";
+  };
+  const num = (id, fallback) => {
+    const raw = val(id);
+    if (raw === "") return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : raw;   // a non-number travels: 400
+  };
+  const pressed = id => {
+    const el = document.getElementById(id);
+    return !!(el && el.getAttribute("aria-pressed") === "true");
+  };
+  // A settings partition is written WHOLE (mycore.menu.parse_config starts
+  // from the shipped defaults), so the stored block is the base and this
+  // card overrides exactly the six fields it owns.
+  const cur = (settings && settings.mycore && settings.mycore.menu
+    && typeof settings.mycore.menu === "object") ? settings.mycore.menu : {};
+  const block = Object.assign({}, cur, {
+    record: pressed("habRecord"),
+    auto_add: pressed("habAutoAdd"),
+    auto_rank: pressed("habAutoRank"),
+    threshold: num("habThreshold", 5),
+    max_shortcuts: num("habMax", 6),
+    idle_days: num("habIdle", 30)
+  });
+  habNote("ok", "…");
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ mycore: { menu: block } }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) { habNote("err", badTokenText()); return; }
+    if (!res.ok) {
+      const details = Array.isArray(body.details) ? body.details : [];
+      habNote("err", details.length ? details.join("; ")
+        : (body.error || "error"));
+      return;
+    }
+    if (body.settings && typeof body.settings === "object") {
+      settings.mycore = Object.assign({}, settings.mycore || {},
+        body.settings.mycore || {});
+      habPrefill();
+    }
+    await refreshMenu();
+    habNote("ok", t("save.ok", "saved ✓"));
+    beep(880, 0.06);
+  } catch (e) {
+    habNote("err", String(e).slice(0, 120));
+  }
+}
+
+/* The `top (7d)` list: ids and counts, in the module's own ranking (count
+   descending, ties by the most recent use). An empty history says so in the
+   pack's own words rather than rendering a blank box. */
+function renderHabits() {
+  const d = habData;
+  if (!d || typeof d !== "object") return;
+  const badge = document.getElementById("habCount");
+  if (badge) {
+    const n = Number(d.counted);
+    badge.textContent = Number.isFinite(n) ? String(n) : "–";
+  }
+  const box = document.getElementById("habTop");
+  if (!box) return;
+  box.textContent = "";
+  const rows = Array.isArray(d.top) ? d.top : [];
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "stat-note";
+    empty.textContent = t("habits.topEmpty", "nothing counted yet");
+    box.appendChild(empty);
+  } else {
+    rows.forEach(row => {
+      if (!row || typeof row !== "object") return;
+      const line = document.createElement("div");
+      line.className = "ctl-row";
+      line.setAttribute("data-hab-top", String(row.action || ""));
+      const label = document.createElement("span");
+      label.className = "sniff-ro";
+      label.textContent = String(row.action || "");
+      const count = document.createElement("span");
+      count.className = "chat-badge";
+      count.textContent = String(Number(row.n) || 0);
+      line.appendChild(label);
+      line.appendChild(count);
+      box.appendChild(line);
+    });
+  }
+  const note = document.getElementById("habShort");
+  if (note) {
+    const n = Array.isArray(d.shortcuts) ? d.shortcuts.length : 0;
+    note.textContent = n
+      ? t("habits.shortcutsN", "{n} shortcut(s) derived")
+        .replace("{n}", String(n))
+      : t("habits.shortcutsNone", "no shortcut yet");
+  }
+  renderHabShortcuts(d);
+  renderHabPropose(d);
+  renderHabPreview(d);
+}
+
+/* Car N-C: the derived shortcuts, one row each — `Image ×12 [DELETE]`.
+   Every row is a button-ized name that RUNS nothing here (the bot owns the
+   running); DELETE is the only verb and it posts, then repaints from the
+   answer's own read model. Templates are a closed set, so a payload that
+   names anything else is simply not rendered. */
+function renderHabShortcuts(d) {
+  const box = document.getElementById("habShortcuts");
+  if (!box) return;
+  box.textContent = "";
+  const rows = Array.isArray(d.shortcuts) ? d.shortcuts : [];
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "stat-note";
+    empty.textContent = t("habits.shortcutsEmpty", "none yet");
+    box.appendChild(empty);
+    return;
+  }
+  rows.forEach(row => {
+    if (!row || typeof row !== "object") return;
+    const tpl = String(row.template || "");
+    if (!tpl) return;
+    /* The closed vocabulary is enforced on BOTH sides: a template with no
+       pack label does not exist for this build, so it is not rendered. */
+    const name = tHas("menu.btn." + tpl) ? t("menu.btn." + tpl) : "";
+    if (!name) return;
+    const line = document.createElement("div");
+    line.className = "ctl-row";
+    line.setAttribute("data-hab-short", tpl);
+    const label = document.createElement("span");
+    label.className = "sniff-ro";
+    label.textContent = name;
+    const count = document.createElement("span");
+    count.className = "chat-badge";
+    count.textContent = "\u00d7" + String(Number(row.n) || 0);
+    const del = document.createElement("button");
+    del.className = "btn";
+    del.type = "button";
+    del.setAttribute("data-hab-del", tpl);
+    del.setAttribute("aria-label",
+      t("habits.delete", "DELETE") + " " + label.textContent);
+    del.textContent = t("habits.delete", "DELETE");
+    line.appendChild(label);
+    line.appendChild(count);
+    line.appendChild(del);
+    box.appendChild(line);
+  });
+}
+
+/* The propose line exists only while the acting switch is OFF (design 2.5:
+   propose-don't-act). With it on, the shortcuts are real and the line would
+   be noise. */
+function renderHabPropose(d) {
+  const el = document.getElementById("habPropose");
+  if (!el) return;
+  const cfg = (d && typeof d.config === "object" && d.config) || {};
+  const props = Array.isArray(d.proposals) ? d.proposals : [];
+  if (cfg.auto_add === true || !props.length) {
+    el.textContent = "";
+    el.removeAttribute("data-hab-propose");
+    return;
+  }
+  const top = props[0] || {};
+  const name = tHas("menu.btn." + String(top.template || ""))
+    ? t("menu.btn." + String(top.template || "")) : "";
+  if (!name) {
+    el.textContent = "";
+    el.removeAttribute("data-hab-propose");
+    return;
+  }
+  el.setAttribute("data-hab-propose", String(top.template || ""));
+  el.textContent = t("habits.propose",
+    "You reach for {name} a lot ({n} in 7 days) — add it as a shortcut?")
+    .replace("{name}", name).replace("{n}", String(Number(top.n) || 0))
+    + " \u00b7 " + t("habits.proposeHint",
+                     "turn on `auto shortcuts` and the dog adds it by itself");
+}
+
+/* PREVIEW MENU: the inline FREQUENT page, drawn read-only from the read
+   model — pack keys only, no callback_data, nothing tappable. It is a
+   picture of what the bot would send, which is why it cannot drift: both
+   sides read `menu.btn.<template>`. */
+function renderHabPreview(d) {
+  const box = document.getElementById("habPreviewBox");
+  if (!box || box.hidden) return;
+  box.textContent = "";
+  const prev = (d && typeof d.preview === "object" && d.preview) || {};
+  const rows = Array.isArray(prev.rows) ? prev.rows : [];
+  const title = document.createElement("div");
+  title.className = "stat-note";
+  title.textContent = t("habits.previewTitle",
+                        "Inline menu preview (read-only)");
+  box.appendChild(title);
+  const page = document.createElement("div");
+  page.className = "stat-note";
+  page.setAttribute("data-hab-preview-title", String(prev.title_key || ""));
+  page.textContent = tHas(String(prev.title_key || ""))
+    ? t(String(prev.title_key)) : "";
+  box.appendChild(page);
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "stat-note";
+    empty.textContent = t("habits.previewEmpty", "nothing to preview yet");
+    box.appendChild(empty);
+    return;
+  }
+  rows.forEach(row => {
+    const key = String((row || {}).text_key || "");
+    if (!key) return;
+    const text = tHas(key) ? t(key) : "";
+    if (!text) return;
+    const line = document.createElement("div");
+    line.className = "ctl-row";
+    line.setAttribute("data-hab-preview-row", String(row.template || ""));
+    const chip = document.createElement("span");
+    chip.className = "sniff-ro";
+    chip.textContent = text;
+    line.appendChild(chip);
+    box.appendChild(line);
+  });
+  const back = document.createElement("div");
+  back.className = "stat-note";
+  back.textContent = tHas(String(prev.back_key || ""))
+    ? t(String(prev.back_key)) : "";
+  box.appendChild(back);
+}
+
+async function habDelete(template) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { habNote("err", t("save.needToken", "token required")); return; }
+  habNote("ok", "\u2026");
+  try {
+    const res = await fetch("/api/menu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ action: "delete", shortcut: template }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401) { habNote("err", badTokenText()); return; }
+    if (!res.ok) {
+      habNote("err", String(body.error || "error").slice(0, 120));
+      return;
+    }
+    await refreshMenu();
+    habNote("ok", t("habits.deleted", "shortcut removed") + " \u00b7 "
+      + t("habits.suppressed", "held back until you reach for it twice as often"));
+    beep(660, 0.06);
+  } catch (e) {
+    habNote("err", String(e).slice(0, 120));
+  }
+}
+
+function habPreviewToggle() {
+  const box = document.getElementById("habPreviewBox");
+  const btn = document.getElementById("habPreview");
+  if (!box) return;
+  box.hidden = !box.hidden;
+  if (btn) btn.setAttribute("aria-expanded", box.hidden ? "false" : "true");
+  if (!box.hidden) renderHabPreview(habData || {});
+}
+
+async function refreshMenu() {
+  try {
+    const res = await fetch("/api/menu");
+    const d = res.ok ? await res.json() : null;
+    if (!d || typeof d !== "object") return false;
+    habData = d;
+  } catch (e) {
+    return false;            // keep the last render
+  }
+  renderHabits();
+  return true;
+}
+
+/* CLEAR HISTORY: the one destructive verb on the card. Bearer-gated, and
+   the answer is the new (empty) truth — the board is repainted from the
+   read model, never blanked locally-first. */
+async function habClear() {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { habNote("err", t("save.needToken", "token required")); return; }
+  habNote("ok", "…");
+  try {
+    const res = await fetch("/api/menu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ action: "clear" }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401) { habNote("err", badTokenText()); return; }
+    if (!res.ok) {
+      habNote("err", String(body.error || "error").slice(0, 120));
+      return;
+    }
+    await refreshMenu();
+    habNote("ok", t("habits.cleared", "history deleted"));
+    beep(660, 0.06);
+  } catch (e) {
+    habNote("err", String(e).slice(0, 120));
+  }
+}
+
 /* ------------------------------------------- orchestration card (0.5.45) --
    READ-ONLY summary of what a mission can draw on (Lane I / design C):
    tools / enabled channels / web3 surface / credential slots / skills.
@@ -10255,6 +11112,8 @@ function orchGo(kind) {
 
 /* --------------------------------------------------------------- polling -- */
 let statusTimer = null, usageTimer = null, missionTimer = null, controlTimer = null;
+let proTimer = null;         // P-A2: the PROACTIVE card's own cadence
+let habTimer = null;         // N-B: the HABITS board's own cadence
 
 async function refreshStatus() {
   try {
@@ -10303,6 +11162,19 @@ function scheduleRefresh() {
   // car 7 (D11): the leash row (tail + guardrails) follows the same cadence
   clearInterval(controlTimer);
   controlTimer = setInterval(refreshControl, ms);
+  // P-A2: the proactive budget rides the same cadence as the sense board it
+  // belongs to (one local read; the counters change server-side)
+  clearInterval(proTimer);
+  proTimer = setInterval(() => {
+    const view = document.querySelector(".view.is-active");
+    if (view && view.dataset.view === "sniff") refreshProactive();
+  }, ms);
+  // N-B: the HABITS counters ride the same cadence (the dispatcher writes
+  // the file server-side, so a poll is what keeps the board honest)
+  habTimer = setInterval(() => {
+    const view = document.querySelector(".view.is-active");
+    if (view && view.dataset.view === "sniff") refreshMenu();
+  }, ms);
 }
 
 function tickClock() {
@@ -13534,6 +14406,12 @@ function setView(name, fromUser) {
   // Need-A: the OWNER ANALYSIS section rides the SENSE board's own lazy-load
   // rule (same view, same refresh cycle).
   if (name === "sniff" && (fromUser || !ownProfileData)) refreshProfiling();
+  // P-A2: the PROACTIVE card's counters/tag board ride the same lazy rule
+  // (the gate writes the state file server-side, so a poll keeps it honest)
+  if (name === "sniff" && (fromUser || !proData)) refreshProactive();
+  // N-B: the HABITS board follows the same lazy rule (first open, then on a
+  // user nav click; the timer above keeps it fresh while the view is open)
+  if (name === "sniff" && (fromUser || !habData)) refreshMenu();
   // PIPELINE car: the acquisition board lazy-loads on the same rule — first
   // open, then only on a user nav click (the stages change server-side).
   if (name === "pipeline" && (fromUser || !pipeData)) refreshPipeline();
@@ -14608,6 +15486,92 @@ if (missionReportingEl) missionReportingEl.addEventListener("change",
   const el = document.getElementById(id);
   if (el) el.addEventListener("change", () => missionCfgWrite());
 });
+/* P-A2 CONVERSATION card: every control writes the ONE matrix block on
+   `change` (commit/blur) — a half-typed value never fires a 400. Tone options
+   follow the cast (a persona offers only its own tones), so the cast select
+   repaints them BEFORE the write. */
+["convConsoleTyped", "convConsoleVoice", "convTgTyped", "convTgVoice",
+ "convMaxChars", "convVoiceLang"].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("change", () => convWrite());
+});
+const convCastEl = document.getElementById("convCast");
+if (convCastEl) convCastEl.addEventListener("change", () => {
+  convToneOptions();
+  convWrite();
+});
+const convToneEl = document.getElementById("convTone");
+if (convToneEl) convToneEl.addEventListener("change", () => convWrite());
+const convPreviewEl = document.getElementById("convPreview");
+if (convPreviewEl) convPreviewEl.addEventListener("click", () => convPreview());
+const convRefreshEl = document.getElementById("convRefresh");
+if (convRefreshEl) convRefreshEl.addEventListener("click", () => convProbe());
+/* P-A2 PROACTIVE card: the switch, the five fields and the tag board. The
+   switch flips its own aria-pressed first (the prefill reads that state)
+   and then writes, exactly like the evolution card. */
+const proEnabledEl = document.getElementById("proEnabled");
+if (proEnabledEl) proEnabledEl.addEventListener("click", () => {
+  proEnabledEl.setAttribute("aria-pressed",
+    proEnabledEl.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  proWrite();
+});
+["proDailyCap", "proMinInterval", "proMode", "proChannel",
+ "proQuietHours"].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("change", () => proWrite());
+});
+const proTagBtnEl = document.getElementById("proTagBtn");
+if (proTagBtnEl) proTagBtnEl.addEventListener("click", () => {
+  const input = document.getElementById("proTagInput");
+  if (!input) return;
+  const slug = String(input.value || "").trim();
+  if (!slug) return;
+  proTagAction(slug, "mute").then(() => { input.value = ""; });
+});
+const proTagInputEl = document.getElementById("proTagInput");
+if (proTagInputEl) proTagInputEl.addEventListener("keydown", e => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  if (proTagBtnEl) proTagBtnEl.click();
+});
+const proTagBoardEl = document.getElementById("proTagBoard");
+if (proTagBoardEl) proTagBoardEl.addEventListener("click", e => {
+  const btn = e.target && e.target.closest
+    ? e.target.closest("[data-pro-tag]") : null;
+  if (!btn) return;
+  proTagAction(btn.getAttribute("data-pro-tag"),
+               btn.getAttribute("data-pro-action") || "mute");
+});
+/* N-B HABITS card: three switches + three bounds write `mycore.menu`; each
+   toggle flips its own aria-pressed FIRST (the prefill reads that state) and
+   then writes, and CLEAR HISTORY asks once before deleting the counter. */
+["habRecord", "habAutoAdd", "habAutoRank"].forEach(id => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener("click", () => {
+    el.setAttribute("aria-pressed",
+      el.getAttribute("aria-pressed") === "true" ? "false" : "true");
+    habWrite();
+  });
+});
+["habThreshold", "habMax", "habIdle"].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("change", () => habWrite());
+});
+const habClearEl = document.getElementById("habClear");
+if (habClearEl) habClearEl.addEventListener("click", () => habClear());
+/* Car N-C: the derived shortcut rows are DYNAMIC, so the card listens once on
+   the container (delegation) instead of binding a handler per repaint. */
+const habShortcutsEl = document.getElementById("habShortcuts");
+if (habShortcutsEl) habShortcutsEl.addEventListener("click", ev => {
+  const btn = ev.target && ev.target.closest
+    ? ev.target.closest("[data-hab-del]") : null;
+  if (!btn) return;
+  const tpl = btn.getAttribute("data-hab-del") || "";
+  if (tpl) habDelete(tpl);
+});
+const habPreviewEl = document.getElementById("habPreview");
+if (habPreviewEl) habPreviewEl.addEventListener("click", habPreviewToggle);
 /* car 3 redlines: honest live character count (the server cap is 500) */
 const missionRlEl = document.getElementById("missionRedlines");
 if (missionRlEl) missionRlEl.addEventListener("input", () => {
@@ -15037,7 +16001,7 @@ let setGroup = "all";
 /* --- round C (P3): two-tier Settings ---------------------------------- */
 /* Guided is the SHIPPED DEFAULT (novice-usability directive, 2026-12-01):
    a first-time visitor opens Settings on the six cards most people touch,
-   not on the 25-card wall, and the group chips are folded away (they would
+   not on the 26-card wall, and the group chips are folded away (they would
    filter a six-card set into nonsense). Round C had shipped Advanced as the
    default so the view stayed byte-for-byte for existing users; the owner's
    later "make configuration novice-usable" ruling supersedes that — the

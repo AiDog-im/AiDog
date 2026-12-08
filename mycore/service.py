@@ -153,6 +153,8 @@ from pathlib import Path
 from . import channels as channels_mod
 from . import checkpoint
 from . import cli
+from . import checkin as checkin_mod
+from . import conversation as conversation_mod
 from . import decision
 from . import envslots
 from . import evolution
@@ -161,8 +163,11 @@ from . import ledger as ledger_mod
 from . import fleet as fleet_mod
 from . import forgetcmd
 from . import leash
+from . import menuusage
+from . import memoryview as memoryview_mod
 from . import mission as mission_mod
 from . import pipeline as pipeline_mod
+from . import proactive as proactive_mod
 from . import profiling as profiling_mod
 from . import propush as propush_mod
 from . import prosearch as prosearch_mod
@@ -171,13 +176,22 @@ from . import sniff
 from .assembly import (build_system_stack, resolve_capability_path,
                          resolve_context_dirs, resolve_user_rules)
 from .loop import run_turn, run_turn_bounded
-from .model import ChatClient
+from .model import ChatClient, first_choice_text
 from .session import Session, visible_session_messages
+from . import session as session_mod
 from .steer import INBOUND_NAME, InboundJournal, SteerError, SteerQueue
 from .tg import POLL_BOT_ENV, TgClient, TgError
+from . import voicecast
 from .tools import build_registry, resolve_disabled_tools
 
 REPO = Path(__file__).resolve().parent.parent
+
+# Car N-A: `/research` writes the mission registry that the console's
+# `POST /api/mission` and this service's own mission leg share. One lock for
+# the in-process writers in THIS process; the console has its own (the same
+# cross-process window the registry has always had — the file write is atomic
+# via mission.save).
+_MISSION_WRITE_LOCK = threading.Lock()
 
 # Locale loader: stdlib-only sibling module under lib/. The repo root is put
 # at the FRONT of sys.path (never merely appended) so this vendored copy
@@ -203,6 +217,8 @@ MAX_POLL_ERRORS = 20                   # bounded backoff, then give up (tg.py pa
 DEFAULT_POLL_TIMEOUT = 30              # long-poll seconds (0 in --once mode)
 REFLECT_CHECK_SEC = 60.0               # evolution cron evaluation cadence
 SNIFF_CHECK_SEC = 60.0                 # SENSE leg cadence (sweep + delivery)
+CHECKIN_CHECK_SEC = 60.0               # daily check-in leg cadence (car P-C)
+CHECKIN_MAX_TOKENS = 400               # one short message: a small, hard cap
 PROFILING_CHECK_SEC = 300.0            # owner-profiling leg cadence (local only)
 PROSEARCH_CHECK_SEC = 1800.0           # outer-web search leg cadence (the one egress)
 MISSION_TICK_SEC = 5.0                 # mission leg cadence (design 3.2: ~5s)
@@ -216,19 +232,43 @@ VOICE_MAX_BYTES = 5_000_000             # download cap before STT (5MB, car 4c)
 INBOX_MAX_BYTES = 5_000_000             # document download cap before save
                                         # (file car; mirrors tg.MAX_FILE_BYTES)
 
-# The 15 commands the TG bot answers — the single source of truth for#   * the `_command` dispatcher below (locked by tests: the branches must
-#     equal this tuple),
+# The 17 commands the TG bot PUBLISHES — the single source of truth for
+#   * the `_command` dispatcher below (locked by tests: every name here has
+#     a branch, and the four answered-but-unpublished names are a CLOSED
+#     set — see BOT_COMMANDS_UNPUBLISHED),
 #   * the BotFather-style menu published at poll-loop start (menu.<cmd> in
 #     the locale packs), and
 #   * web/server.py's botmenu.commands allow-list (imported from here, so
 #     the console can never offer a command the service does not answer).
 # The published menu order IS the /help body order (menu lock test): a
 # beginner reads /help top-down, so `/start` leads and the groups below
-# (everyday -> memory -> automation -> advanced) follow that same order.
-BOT_COMMANDS: tuple = ("start", "help", "status", "reset", "model", "lang",
-                       "learn", "forget", "rewind", "cron", "reflect",
-                       "evolution", "checkpoint", "sniff", "fleet",
-                       "version")
+# (everyday -> automation -> settings -> watching -> advanced) follow it.
+# Car N-A (docs/design/adaptive_menu_design.md 2.2): beginner-first order,
+# with five entries that are a SECOND WAY TO ASK an existing capability —
+# `image` -> the generate_image tool, `research` -> a mission start,
+# `memory` -> /learn + /forget, `sessions` -> /reset + /rewind, `voice` ->
+# the voice page (car N-D). None of them is a new gate (decision N10).
+BOT_COMMANDS: tuple = ("start", "help", "status", "image", "research",
+                       "memory", "sessions", "cron", "voice", "model",
+                       "lang", "sniff", "fleet", "checkpoint", "reflect",
+                       "evolution", "version")
+BOT_MENU_MAX = 20                     # design N6: stays readable on a phone
+BOT_COMMAND_MAX_NAME = 32             # Telegram's own per-name cap
+# Answered, never published: each is a SUB-ACTION of a published entry
+# (`memory` owns learn/forget, `sessions` owns reset/rewind), so the
+# top-level list stays short without losing the ability to type them. The
+# menu lock test pins this difference as a closed set, so a new command can
+# never quietly go unpublished.
+BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind")
+
+# Car N-B (docs/design/adaptive_menu_design.md 2.3): the CLOSED set of command
+# names the usage counter may record. It is the two tuples above — published
+# plus answered-but-unpublished — so every name a user can type has an id and
+# nothing else can ever become one. An unknown `/...` is answered by the
+# "unknown command" branch and records NOTHING (a made-up action id would
+# pollute the very menu N-C derives).
+USAGE_COMMANDS: frozenset = frozenset(BOT_COMMANDS) \
+    | frozenset(BOT_COMMANDS_UNPUBLISHED)
 
 # 0.5.122 inline menu (owner ask: multi-level menu, language switch, model
 # switch from the bot). The callback_data grammar is deliberately tiny and
@@ -239,21 +279,62 @@ BOT_COMMANDS: tuple = ("start", "help", "status", "reset", "model", "lang",
 #   mm:lang:<code>       switch reply language (must be a discovered pack)
 #   mm:cmd:<name>        run one read-only command (status | help | version)
 MENU_CB_PREFIX = "mm"
-MENU_PAGES = ("top", "model", "lang")
-MENU_CMDS = ("status", "help", "version")
+# Car N-A: two more pages. `voice` (car N-D) is the static persona/tone
+# picker; `more` holds the read-only commands that would otherwise push the
+# top page past Telegram's 12-row bound. Car N-C adds `frequent`: the
+# derived shortcut page (one row per shortcut), reachable only while the
+# owner allows the dog to create shortcuts (design N12).
+MENU_PAGES = ("top", "model", "lang", "voice", "more", "frequent")
+# Read-only commands a BUTTON may run. Every name here answers with NO side
+# effect when it is sent bare (a button always sends the bare name): status,
+# help, version, the sniff/fleet/evolution status boards, the checkpoint and
+# cron LISTS, the memory view and the sessions view. A name that writes on
+# its own (`reset`, `rewind`, `forget`, `reflect`, `image`, `research`) is
+# deliberately absent, so no button can reach a destructive branch.
+MENU_CMDS = ("status", "help", "version", "sniff", "fleet", "evolution",
+             "checkpoint", "cron", "memory", "sessions")
+MENU_TOP_CMDS = ("status", "help", "version")     # the top page's own row
+MENU_MORE_CMDS = tuple(n for n in MENU_CMDS if n not in MENU_TOP_CMDS)
 MENU_MAX_MODEL_BTN = 60                # Telegram caps button text at 64 chars
 MENU_MODEL_ROWS = 10                   # choices per model page (+ Back = 11)
+MENU_VOICE_TONES = 4                   # tone rows: 7 personas + 4 + Back = 12
+# Car N-C: the FREQUENT page is one row per shortcut plus Back, so the
+# keyboard bound (<=12 rows) and the counter's own bound must agree.
+MENU_FREQUENT_ROWS = menuusage.MAX_SHORTCUTS      # 6 + Back = 7 rows
 
 def menu_model_fp(model_id: str) -> str:
-    """Short fingerprint of a model id for callback_data (4 hex chars).
+    """Short fingerprint of a menu ITEM id for callback_data (4 hex chars).
 
-    Telegram stores callback_data in plain text, so the id itself never rides
-    in a button — the button carries its POSITION plus this fingerprint. A
-    whitelist edited between render and press then answers "that item is
-    stale" instead of quietly switching to whatever moved into that slot.
+    Used for every set that can change under a rendered button: the model
+    whitelist (0.5.122) and — car N-A/N-D — the persona list and the tone
+    list. Telegram stores callback_data in plain text, so the id itself
+    never rides in a button — the button carries its POSITION plus this
+    fingerprint. A set edited between render and press then answers "that
+    item is stale" instead of quietly switching to whatever moved into
+    that slot.
     """
     import hashlib
     return hashlib.sha256(str(model_id).encode("utf-8")).hexdigest()[:4]
+
+
+def menu_preview(shortcuts: object) -> dict:
+    """A READ-ONLY picture of the FREQUENT page (car N-C, console PREVIEW).
+
+    The console must be able to show the owner what the inline menu looks
+    like without sending anything, so this returns the page name, the pack
+    key of the title, one pack key per row and the Back key — never a
+    `callback_data`, never a token. The labels come from the SAME
+    `menu.btn.<template>` keys `_menu_keyboard("frequent")` uses, and the
+    core suite asserts the two lists are equal, so a preview cannot drift
+    into a picture of a menu that does not exist.
+
+    Pure and total: anything that is not a known template is skipped."""
+    rows = [{"template": t, "text_key": "menu.btn." + t}
+            for t in (shortcuts if isinstance(shortcuts, list) else [])
+            if menuusage.valid_shortcut(t)][:MENU_FREQUENT_ROWS]
+    return {"page": "frequent", "title_key": "menu.page.frequent",
+            "back_key": "menu.btn.back", "rows": rows,
+            "tappable": False}
 
 
 LANG_FILE_MAX = 4096          # lang.json is a two-key file, never bigger
@@ -293,7 +374,8 @@ def parse_menu_callback(data: object) -> tuple[str, object] | None:
     Pure and total: no I/O, no settings read, and it never raises (an exotic
     Unicode digit would otherwise blow up `int()` on a hostile update). A
     button is only a REQUEST — the caller re-checks the live whitelist / pack
-    list / command tuple, so a stale menu can never widen what the bot does.
+    list / command tuple / persona table, so a stale menu can never widen
+    what the bot does.
     """
     try:
         if not isinstance(data, str) or not data.startswith(
@@ -322,9 +404,95 @@ def parse_menu_callback(data: object) -> tuple[str, object] | None:
             return ("lang", arg)
         if kind == "cmd" and arg in MENU_CMDS and len(parts) == 3:
             return ("cmd", arg)
+        if kind == "shortcut" and arg.isascii() and arg.isdigit() \
+                and len(arg) <= 2 and len(parts) == 4:
+            # Car N-C: a FREQUENT row. Like `cast`, it ALWAYS carries the
+            # template's fingerprint — a stale row refuses, never runs "the
+            # shortcut that slid into this slot".
+            fp = parts[3]
+            if len(fp) != 4 or not all(c in "0123456789abcdef" for c in fp):
+                return None
+            return ("shortcut", (int(arg), fp))
+        if kind == "cast" and arg.isascii() and arg.isdigit() \
+                and len(arg) <= 2 and len(parts) == 4:
+            # a persona button ALWAYS carries its fingerprint (the table can
+            # grow under a rendered page); the index is positional, the id
+            # itself never rides in callback_data.
+            fp = parts[3]
+            if len(fp) != 4 or not all(c in "0123456789abcdef" for c in fp):
+                return None
+            return ("cast", (int(arg), fp))
+        if kind == "tone" and arg.isascii() and arg.isdigit() \
+                and len(arg) <= 2:
+            idx = int(arg)
+            if len(parts) == 3:
+                return ("tone", (idx, ""))   # a pre-N-A render (no fp yet)
+            if len(parts) == 4:
+                fp = parts[3]
+                if len(fp) != 4 or not all(c in "0123456789abcdef"
+                                           for c in fp):
+                    return None
+                return ("tone", (idx, fp))
+            return None
     except (ValueError, TypeError, UnicodeError):
         return None
     return None
+
+
+# Car N-B: a VALIDATED menu callback -> the usage-vocabulary id, or "" when
+# the id would be a guess. Pure and total (no I/O, never raises), so the
+# counter can never receive free text and the recording point stays one line.
+#   page  -> menu:<page>            (the page name is a closed MENU_PAGES value)
+#   cmd   -> menu:cmd:<name>        (a closed MENU_CMDS value)
+#   lang  -> menu:lang:<code>       (only a discovered pack; no pack = lang)
+#   other -> menu:<kind>            (model / cast / tone / go / shortcut carry a
+#                                    POSITION, never the model id, the persona id
+#                                    or the template name, so there is nothing
+#                                    to record but the kind)
+_MENU_KINDS = ("model", "lang", "cast", "tone", "cmd", "go", "shortcut")
+
+
+def _menu_usage_id(kind: object, arg: object) -> str:
+    if kind == "page":
+        return f"menu:{arg}" if arg in MENU_PAGES else ""
+    if kind == "cmd":
+        return f"menu:cmd:{arg}" if arg in MENU_CMDS else ""
+    if kind == "lang":
+        # A language code is a pack name, not owner text; an unknown one is
+        # refused by the handler, so the counter records the kind alone.
+        return f"menu:lang:{arg}" if i18n.has_lang(str(arg or "")) \
+            and menuusage.valid(f"menu:lang:{arg}") else "menu:lang"
+    if kind in _MENU_KINDS:
+        return f"menu:{kind}"
+    return ""
+
+
+# Car P-B: the PROACTIVE tag keyboard lives on a PUSHED observation message,
+# not on the menu, so it rides its own tiny grammar, validated by the same
+# module that owns the tag list:
+#   pro:mute:<slug>      never speak this interest tag again
+#   pro:more:<slug>      speak more of it (and stop muting it)
+# The slug is UNTRUSTED input: `proactive.normalize_tag` is the only reader,
+# so a hand-made callback can never write something the settings gate would
+# refuse (and nothing here writes anything until it passed that gate).
+PRO_CB_PREFIX = "pro"
+
+def parse_proactive_callback(data: object) -> tuple[str, str] | None:
+    """`pro:<action>:<slug>` -> (action, slug), or None for anything else.
+
+    Pure and total (no I/O, never raises). The slug it returns is the
+    NORMALIZED one the grammar accepted, never the raw substring.
+    """
+    try:
+        if not isinstance(data, str) or not data.startswith(
+                PRO_CB_PREFIX + ":"):
+            return None
+        parts = data.split(":", 2)
+        if len(parts) != 3 or parts[1] not in proactive_mod.TAG_ACTIONS:
+            return None
+        return (parts[1], proactive_mod.normalize_tag(parts[2]))
+    except (ValueError, TypeError, UnicodeError, proactive_mod.ProactiveError):
+        return None
 
 
 # Honest one-line replies. The English constants stay importable (tests and
@@ -552,6 +720,17 @@ def fmt_uptime(seconds: float) -> str:
 
 def _scrub_paths(text: str) -> str:
     return _PATH_RE.sub("[path]", text)
+
+
+def _matrix_kind(input_kind: str) -> str:
+    """The service's delivery vocabulary -> the settings matrix's own.
+
+    A turn is delivered as `input_kind="text"` or `"voice"` (design §2.2:
+    how the owner SPOKE), while `mycore.conversation` keys the matrix by the
+    INPUT kind ("typed" | "voice", the settings shape the console writes).
+    The two names are mapped here once, so no caller has to know both.
+    """
+    return "voice" if input_kind == "voice" else "typed"
 
 
 # ------------------------------------------------------------------- log ----
@@ -815,6 +994,8 @@ class ChatService:
         self._mission_check = 0.0       # last mission tick evaluation (clock)
         self._chan_check = 0.0          # last channel inbound poll (clock)
         self._sniff_check = 0.0         # last SENSE sweep/delivery evaluation
+        self._checkin_check = 0.0       # last daily check-in leg evaluation
+        self._checkin_reason = ""       # last check-in hold reason (log dedupe)
         self._profiling_check = 0.0     # last owner-profiling leg evaluation
         self._prosearch_check = 0.0     # last outer-web search leg evaluation
         self._pipe_check = 0.0          # last acquisition-pipeline pass (clock)
@@ -1064,6 +1245,7 @@ class ChatService:
                 self._maybe_fire_cron()        # scheduler leg (no-op with no due jobs)
                 self._maybe_tick_missions()    # mission leg (0.5.44; no-op without an active mission)
                 self._maybe_sniff()            # SENSE leg (SNIFF car; no-op when off/paused)
+                self._maybe_checkin()          # small-talk leg (P-C; opt-in, one turn a day)
                 self._maybe_profile()          # owner-profiling leg (need-A; local only, no tokens)
                 self._maybe_prosearch()        # outer-web search leg (need-A P1; the only egress)
                 self._maybe_pipeline()         # acquisition pipeline leg (no-op when off)
@@ -1199,6 +1381,39 @@ class ChatService:
             self.log.write("BOT_MENU_ERR", f"err={type(e).__name__}")
 
     # ------------------------------------------- inline menu (0.5.122) ---
+    def _cast_label(self, cast: str) -> str:
+        """The localized persona name (pack key `cast.<id>`)."""
+        return self._t("cast." + cast)
+
+    def _tone_label(self, tone: str) -> str:
+        """The localized tone name (pack key `tone.<id>`)."""
+        return self._t("tone." + tone)
+
+    # ----------------------------- adaptive shortcuts (car N-C, design 2.4) --
+    def _menu_plan(self) -> dict:
+        """The live FREQUENT plan: one derive over the stored counter file.
+
+        `sync()` is the module's ONE derivation writer (it persists only when
+        `mycore.menu.auto_add` is on and the set actually changed). With the
+        shipped defaults this is a read, so painting the menu can never
+        create the thing the owner has not allowed.
+        """
+        cfg, err = menuusage.safe_config(menuusage.settings_block(self.repo))
+        if err:
+            self.log.write("USAGE_ERR", "phase=config")
+        try:
+            return menuusage.sync(self.state, cfg, now=self._now(),
+                                  log=self.log.write)
+        except Exception:  # noqa: BLE001 — a derived row never breaks a menu
+            self.log.write("USAGE_ERR", "phase=derive")
+            return menuusage.derive(menuusage.fresh_state(), cfg,
+                                    now=self._now())
+
+    def _menu_shortcuts(self) -> list[str]:
+        """The shortcuts this chat would be offered (empty = no FREQUENT)."""
+        plan = self._menu_plan()
+        return list(plan["shortcuts"]) if plan["enabled"] else []
+
     def _menu_text(self, page: str, chat_id: int | str) -> str:
         """The text of one menu page (localized to the CURRENT language, so a
         switch immediately shows itself)."""
@@ -1211,14 +1426,35 @@ class ChatService:
             return text
         if page == "lang":
             return self._t("menu.page.lang", lang=self.lang)
+        if page == "voice":
+            # Car N-D: the page shows the ACTIVE choice and its wording, so a
+            # tap is never a blind switch (the style line is what makes the
+            # character audible in the reply text too).
+            cfg, _err = self._conversation_cfg()
+            style = voicecast.style_line(cfg["cast"], cfg.get("custom")) \
+                or self._t("cmd.voice.noStyle")
+            return self._t("menu.page.voice",
+                           cast=self._cast_label(cfg["cast"]),
+                           tone=self._tone_label(cfg["tone"]),
+                           style=style)
+        if page == "more":
+            return self._t("menu.page.more")
+        if page == "frequent":
+            # Car N-C: the page names the window it ranks over, so a row is
+            # never a mystery (and an empty page explains itself instead of
+            # showing a lone Back button with no words).
+            if not self._menu_shortcuts():
+                return self._t("menu.page.frequentEmpty")
+            return self._t("menu.page.frequent")
         return self._t("menu.page.top")
 
     def _menu_keyboard(self, page: str, chat_id: int | str) -> dict:
         """The inline keyboard of one menu page — pure presentation.
 
         Every button carries only what the handler re-verifies: a page name, a
-        POSITION in the live whitelist, a pack code, or one of three read-only
-        command names. No model id, no path, no setting value and no user text
+        POSITION in the live whitelist / persona table, a pack code, an item
+        fingerprint, or one of the read-only command names in MENU_CMDS. No
+        model id, no persona id, no path, no setting value and no user text
         ever enters callback_data (Telegram stores it in plain text on its own
         servers and echoes it back). A long model id is truncated in the LABEL
         only; the index it carries stays exact.
@@ -1243,6 +1479,50 @@ class ChatService:
                 rows.append([{"text": ("\u2713 " + name if code == self.lang
                                         else name),
                               "callback_data": f"{MENU_CB_PREFIX}:lang:{code}"}])
+        elif page == "voice":
+            # Car N-D (design N9: a STATIC page — a voice is a preference, not
+            # a habit). One row per persona (6 built-in + custom), then the
+            # active persona's own tones (<= MENU_VOICE_TONES so the page stays
+            # inside the 12-row bound even for `custom`), then Back.
+            cfg, _err = self._conversation_cfg()
+            cur = cfg["cast"]
+            for idx, cid in enumerate(voicecast.CAST_IDS + ("custom",)):
+                label = self._mask_outbound(self._cast_label(cid))[0]
+                rows.append([{"text": ("\u2713 " + label if cid == cur
+                                        else label),
+                              "callback_data": f"{MENU_CB_PREFIX}:cast:{idx}:"
+                                               f"{menu_model_fp(cid)}"}])
+            tones = voicecast.tones_for(cur)[:MENU_VOICE_TONES]
+            for idx, tone in enumerate(tones):
+                label = self._mask_outbound(self._tone_label(tone))[0]
+                rows.append([{"text": ("\u2713 " + label
+                                        if tone == cfg["tone"] else label),
+                              "callback_data": f"{MENU_CB_PREFIX}:tone:{idx}:"
+                                               f"{menu_model_fp(tone)}"}])
+        elif page == "more":
+            # The rest of the read-only commands, two per row (a phone column
+            # is narrow; the top page keeps only the three everyone needs).
+            names = list(MENU_MORE_CMDS)
+            for i in range(0, len(names), 2):
+                row = []
+                for name in names[i:i + 2]:
+                    row.append({"text": self._t("menu.btn." + name),
+                                "callback_data":
+                                    f"{MENU_CB_PREFIX}:cmd:{name}"})
+                rows.append(row)
+        elif page == "frequent":
+            # Car N-C (design 2.4): one row per derived shortcut, the label
+            # from the template's own `menu.btn.<template>` key, the payload
+            # a POSITION plus the template's fingerprint. Tapping one RUNS
+            # the capability it stands for (the same path `mm:cmd:<name>`
+            # takes) — no new gate, no new permission (decision N10).
+            for idx, template in enumerate(
+                    self._menu_shortcuts()[:MENU_FREQUENT_ROWS]):
+                label = self._mask_outbound(self._t("menu.btn." + template))[0]
+                rows.append([
+                    {"text": label,
+                     "callback_data": f"{MENU_CB_PREFIX}:shortcut:{idx}:"
+                                      f"{menu_model_fp(template)}"}])
         else:
             rows.append([
                 {"text": self._t("menu.btn.model"),
@@ -1250,6 +1530,16 @@ class ChatService:
                 {"text": self._t("menu.btn.lang"),
                  "callback_data": f"{MENU_CB_PREFIX}:lang"},
             ])
+            # Car N-C: the Frequent row is present ONLY while the owner lets
+            # the dog create shortcuts and there is one to show (design N12:
+            # turning `auto_add` off hides the row again, and the row budget
+            # is unchanged either way).
+            second = [{"text": self._t("menu.btn.voice"),
+                       "callback_data": f"{MENU_CB_PREFIX}:voice"}]
+            if self._menu_shortcuts():
+                second.append({"text": self._t("menu.btn.frequent"),
+                               "callback_data": f"{MENU_CB_PREFIX}:frequent"})
+            rows.append(second)
             rows.append([
                 {"text": self._t("menu.btn.status"),
                  "callback_data": f"{MENU_CB_PREFIX}:cmd:status"},
@@ -1259,6 +1549,8 @@ class ChatService:
             rows.append([
                 {"text": self._t("menu.btn.version"),
                  "callback_data": f"{MENU_CB_PREFIX}:cmd:version"},
+                {"text": self._t("menu.btn.more"),
+                 "callback_data": f"{MENU_CB_PREFIX}:more"},
             ])
         if page != "top":
             rows.append([{"text": self._t("menu.btn.back"),
@@ -1275,11 +1567,16 @@ class ChatService:
             self.log.write("MENU_ERR", "phase=answer", f"err={str(e)[:100]}")
 
     def _menu_edit(self, chat_id: int, message_id: int, text: str,
-                   markup: dict) -> bool:
+                   markup: dict | None, *,
+                   remove_markup: bool = False) -> bool:
         """Replace the menu message in place (the one message the user tapped,
         so the chat never fills with menu copies). "message is not modified" is
         a NORMAL outcome (tapping the page you are on) and stays silent; every
-        other failure is one honest log line and leaves the old message."""
+        other failure is one honest log line and leaves the old message.
+
+        `remove_markup` (car P-B) detaches a one-shot keyboard (the PROACTIVE
+        MUTE/MORE row): `markup=None` would leave it on screen, so the caller
+        that wants it gone says so."""
         text, masked = self._mask_outbound(text)
         if masked:
             self.log.write("OUTBOUND_MASK", f"hits={masked}")
@@ -1289,7 +1586,8 @@ class ChatService:
             return False
         try:
             self.tg.edit_message(chat_id, message_id, text,
-                                 reply_markup=markup)
+                                 reply_markup=markup,
+                                 remove_markup=remove_markup)
             return True
         except TgError as e:
             if "not modified" not in str(e):
@@ -1349,6 +1647,12 @@ class ChatService:
             self._answer(cq_id)
             return
         data = cq.get("data")
+        if isinstance(data, str) and data.startswith(PRO_CB_PREFIX + ":"):
+            # Car P-B: a MUTE/MORE press on a PUSHED observation — its own
+            # grammar (pro:...), the SAME allowlist gate above, and the one
+            # tag rule below. It never repaints a menu page.
+            self._handle_proactive_callback(cq_id, cid, mid, msg, data)
+            return
         parsed = parse_menu_callback(data)
         if parsed is None:
             self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
@@ -1356,6 +1660,14 @@ class ChatService:
             self._answer(cq_id, self._t("menu.stale"))
             return
         kind, arg = parsed
+        # Car N-B: recording point TWO — a menu navigation or pick, named by
+        # the page and (when it is a closed value) the item. Never the tap's
+        # payload, never a persona id, never a language name the packs do not
+        # have: `_menu_usage_id` maps a validated callback onto the vocabulary.
+        self._usage(_menu_usage_id(kind, arg))
+        ctid = msg.get("message_thread_id")
+        ctid = ctid if isinstance(ctid, int) and not isinstance(ctid, bool) \
+            else None
         try:
             if kind == "page":
                 self._answer(cq_id)
@@ -1409,6 +1721,72 @@ class ChatService:
                 self._answer(cq_id, self._t("cmd.lang.set", lang=code))
                 self._menu_show(cid, mid, "lang")
                 return
+            if kind == "cast":
+                # Car N-D: the Voice page's persona row. The button carries a
+                # POSITION + the persona's fingerprint, both re-checked here
+                # against the live table — a stale page answers `menu.stale`
+                # and repaints instead of silently switching to whatever slid
+                # into that slot (design acceptance 3).
+                ids = voicecast.CAST_IDS + ("custom",)
+                idx, fp = arg if isinstance(arg, tuple) else (-1, "")
+                cur, _err = self._conversation_cfg()
+                if idx < 0 or idx >= len(ids):
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=cast_index_out_of_range")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    self._menu_show(cid, mid, "voice")
+                    return
+                cast = ids[idx]
+                if fp != menu_model_fp(cast):
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=cast_fingerprint_mismatch")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    self._menu_show(cid, mid, "voice")
+                    return
+                tones = voicecast.tones_for(cast)
+                # A tone belongs to a persona: switching the persona keeps the
+                # current tone when it is legal there and otherwise falls back
+                # to the persona's first tone — and the confirmation names the
+                # tone that actually landed, so the fallback is never silent.
+                tone = cur["tone"] if cur["tone"] in tones else tones[0]
+                ok, _cfg = self._voice_write(cid, cast=cast, tone=tone,
+                                             via="menu")
+                if not ok:
+                    self._answer(cq_id, self._t("cmd.voice.save_err"))
+                    return
+                self._answer(cq_id, self._t("cmd.voice.set",
+                                            cast=self._cast_label(cast),
+                                            tone=self._tone_label(tone)))
+                self._menu_show(cid, mid, "voice")
+                return
+            if kind == "tone":
+                idx, fp = arg if isinstance(arg, tuple) else (-1, "")
+                cur, _err = self._conversation_cfg()
+                tones = voicecast.tones_for(cur["cast"])
+                if idx < 0 or idx >= len(tones):
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=tone_index_out_of_range")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    self._menu_show(cid, mid, "voice")
+                    return
+                tone = tones[idx]
+                if fp and fp != menu_model_fp(tone):
+                    # the persona changed under the page (its tone list did
+                    # too): refuse, never switch to the tone that moved here
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=tone_fingerprint_mismatch")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    self._menu_show(cid, mid, "voice")
+                    return
+                ok, _cfg = self._voice_write(cid, tone=tone, via="menu")
+                if not ok:
+                    self._answer(cq_id, self._t("cmd.voice.save_err"))
+                    return
+                self._answer(cq_id, self._t("cmd.voice.set",
+                                            cast=self._cast_label(cur["cast"]),
+                                            tone=self._tone_label(tone)))
+                self._menu_show(cid, mid, "voice")
+                return
             if kind == "go":
                 # 2026-12-07: "continue" — the ordinary chat turn, run again
                 # in the same session so the model still has the work it had
@@ -1421,7 +1799,7 @@ class ChatService:
                 self._kb = None
                 reply = self._pipeline(cid, self._t("cont.text"),
                                        session_key=skey, thread_id=tid,
-                                       stream=True)
+                                       stream=not self._reply_is_spoken("text"))
                 kb = self._kb
                 self._kb = None
                 if reply:
@@ -1430,10 +1808,40 @@ class ChatService:
                 self._drain_photos(cid, tid)
                 self._drain_files(cid, tid)
                 return
+            if kind == "shortcut":
+                # Car N-C: a FREQUENT row. The button carries a POSITION plus
+                # the template's fingerprint, both re-checked against the live
+                # derived list — a stale row answers `menu.stale` and repaints
+                # the page instead of running whatever moved into that slot,
+                # and NOTHING is written (no settings, no counter beyond the
+                # tap itself).
+                names = self._menu_shortcuts()
+                idx, fp = arg if isinstance(arg, tuple) else (-1, "")
+                if idx < 0 or idx >= len(names):
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=shortcut_index_out_of_range")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    self._menu_show(cid, mid, "top")
+                    return
+                template = names[idx]
+                if fp != menu_model_fp(template):
+                    self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
+                                   "reason=shortcut_fingerprint_mismatch")
+                    self._answer(cq_id, self._t("menu.stale"))
+                    self._menu_show(cid, mid, "top")
+                    return
+                # the SAME path `mm:cmd:<name>` takes: the template's name IS
+                # the command that owns the capability (design N10 — never a
+                # second gate, never a new permission)
+                self._answer(cq_id)
+                out = self._command(cid, "/" + template, thread_id=ctid)
+                self._menu_edit(cid, mid, out,
+                                self._menu_keyboard("top", cid))
+                return
             if kind == "cmd":
                 name = str(arg)
                 self._answer(cq_id)
-                out = self._command(cid, "/" + name)
+                out = self._command(cid, "/" + name, thread_id=ctid)
                 self._menu_edit(cid, mid, out,
                                 self._menu_keyboard("top", cid))
                 return
@@ -1494,6 +1902,10 @@ class ChatService:
         if uid not in self.allowlist:
             self._warn_denied(cid)
             return                                   # no reply, ever
+        # Car A-3: an authenticated inbound message acknowledges the last
+        # unprompted one (the decay streak resets). Counters only — no
+        # content, no chat id, one atomic write.
+        self._proactive_note_inbound()
         text = msg.get("text")
         # Forum topic (car 4a-M3): a threaded message keeps ITS OWN pipeline
         # session under "{cid}:{tid}" so two topics never share context;
@@ -1537,7 +1949,8 @@ class ChatService:
         try:
             if text.startswith("/"):
                 self._kb = None
-                reply = self._command(cid, text, reply_text=reply_text)
+                reply = self._command(cid, text, reply_text=reply_text,
+                                      thread_id=tid)
                 kb = self._kb            # a command may attach the inline menu
                 self._kb = None
             else:
@@ -1547,7 +1960,8 @@ class ChatService:
                 # command uses, so _finish_reply stays the single sender
                 self._kb = None
                 reply = self._pipeline(cid, text, session_key=skey,
-                                       thread_id=tid, stream=True)
+                                       thread_id=tid,
+                                       stream=not self._reply_is_spoken("text"))
                 kb = self._kb
                 self._kb = None
         except Exception as e:  # noqa: BLE001 — one bad update must not kill the loop
@@ -1651,13 +2065,15 @@ class ChatService:
             else:
                 skey = f"{chat_id}:{tid}" if tid is not None else chat_id
                 out_text = self._pipeline(chat_id, reply, session_key=skey,
-                                          thread_id=tid, stream=True)
+                                          thread_id=tid,
+                                          stream=not self._reply_is_spoken("voice"))
         except Exception as e:  # noqa: BLE001 — one bad turn must not kill the loop
             self.log.write("UPDATE_ERR", f"chat={redact_chat(chat_id)}",
                            f"err={type(e).__name__}")
             out_text = self._t("err.internal")
         if out_text:
-            self._finish_reply(chat_id, out_text, thread_id=tid)
+            self._finish_reply(chat_id, out_text, thread_id=tid,
+                               input_kind="voice")
         else:
             self._tw = None          # nothing to deliver — drop any preview
         self._drain_photos(chat_id, tid)
@@ -1861,9 +2277,30 @@ class ChatService:
                            f"err={str(e)[:120]}")
             return False
 
+    def _conversation_cfg(self) -> tuple[dict, str]:
+        """The reply matrix (`mycore.conversation`) over the LIVE settings
+        document. Absent or malformed block answers the shipped defaults
+        (design M12: text on Telegram, except a voice note in kind), with
+        the parse error returned so a caller can note it — speech never
+        breaks because of a hand-edited settings file."""
+        from . import conversation
+        return conversation.safe_config(self._settings_block().get("conversation"))
+
+    def _reply_is_spoken(self, input_kind: str) -> bool:
+        """True when the matrix says this turn is spoken — the streaming
+        preview is then suppressed, because a typewriter already emitted the
+        text and the owner would receive both. Length is decided later (in
+        `_finish_reply`, with the real char count): a long answer flips to
+        text there and is delivered as one ordinary message."""
+        from . import conversation
+        cfg, _err = self._conversation_cfg()
+        return conversation.reply_modality(cfg, "tg", _matrix_kind(input_kind),
+                                          chars=0) != "text"
+
     def _finish_reply(self, chat_id: int, text: str,
                       thread_id: int | None = None,
-                      reply_markup: dict | None = None) -> bool:
+                      reply_markup: dict | None = None,
+                      input_kind: str = "text") -> bool:
         """Deliver a pipeline reply (backlog, owner 2026-11-02; recovery
         added owner 2026-11-05). When THIS turn streamed, the live preview
         owns delivery: one final edit carries the complete text (the
@@ -1877,7 +2314,12 @@ class ChatService:
         message. A streamed preview cannot carry a keyboard (the typewriter
         owns it), so the markup is delivered as a follow-up ONLY when one was
         asked for: the command path that builds a menu returns its text in
-        one shot and takes the plain-send branch below."""
+        one shot and takes the plain-send branch below.
+
+        Car M-B: `input_kind` ("text" | "voice") feeds the reply matrix
+        (conversation.reply_modality) — "voice" speaks the answer, "both"
+        sends the text and then speaks it. The default keeps every pre-M-B
+        caller byte-identical (shipped matrix: TG typed = text)."""
         tw = self._tw
         self._tw = None
         if tw is not None and tw.started:
@@ -1888,8 +2330,85 @@ class ChatService:
                 # instead of sending a stray second message.
                 self.log.write("MENU_SKIP", event="streamed")
             return True
-        return self._send(chat_id, text, thread_id=thread_id,
-                          reply_markup=reply_markup)
+        from . import conversation
+        cfg, _err = self._conversation_cfg()
+        # The ONE decision (design §2.2). A long answer never becomes audio:
+        # reply_modality yields text above max_voice_chars, and the skip is
+        # logged below so a "why is this silent" question has an answer.
+        modality = conversation.reply_modality(cfg, "tg",
+                                              _matrix_kind(input_kind),
+                                              chars=len(text))
+        if modality == "text":
+            if input_kind == "voice" and len(text) > int(
+                    cfg.get("max_voice_chars") or 0):
+                self.log.write("VOICE_SKIP", "channel=tg", "reason=long",
+                               f"chars={len(text)}")
+            return self._send(chat_id, text, thread_id=thread_id,
+                              reply_markup=reply_markup)
+        if modality == "both":
+            ok = self._send(chat_id, text, thread_id=thread_id,
+                            reply_markup=reply_markup)
+            self._send_voice(chat_id, text, thread_id=thread_id)
+            return ok
+        # "voice": speak it. _send_voice falls back to text on any failure,
+        # so the owner always receives exactly one reply.
+        return self._send_voice(chat_id, text, thread_id=thread_id)
+
+    def _send_voice(self, chat_id: int, text: str,
+                    thread_id: int | None = None) -> bool:
+        """Speak `text` as a Telegram voice note (car M-B).
+
+        Mask -> resolve the cast -> synthesise (mycore.tts) -> upload
+        (tg.send_voice) -> one log line. Returns True when a voice note was
+        delivered; ANY failure sends the text instead — exactly once, never a
+        silent no-op and never a second message — and logs
+        `VOICE_FALLBACK reason=rate|absent|timeout|engine`.
+
+        The spoken text is the same string the text reply would carry, so the
+        mask happens before synthesis: a secret can never be spoken either.
+        """
+        text, masked = self._mask_outbound(text)
+        if masked:
+            self.log.write("OUTBOUND_MASK", f"hits={masked}")
+        if self.dry_run:
+            self.log.write("DRYRUN_SEND_VOICE", f"chat={redact_chat(chat_id)}",
+                           f"chars={len(text)}")
+            print(f"[dry-run] would send voice chat={redact_chat(chat_id)} "
+                  f"chars={len(text)}")
+            return False
+        try:
+            from . import conversation, tts, voicecast
+            conv, _err = self._conversation_cfg()
+            lang = conversation.reply_lang(conv, self.lang)
+            spec = conversation.voice_spec(conv, lang,
+                                          available=voicecast.available())
+            if not tts.rate_ok():
+                self.log.write("VOICE_FALLBACK", f"chat={redact_chat(chat_id)}",
+                               "reason=rate", f"chars={len(text)}")
+                self._send(chat_id, text, thread_id=thread_id)
+                return False
+            audio = tts.synth_edge(text, lang, spec)
+            seconds = tts.mp3_seconds(audio)
+            self.tg.send_voice(
+                chat_id, audio, thread_id=thread_id,
+                duration=int(round(seconds)) if seconds else None)
+            self.log.write("VOICE_OK", f"chat={redact_chat(chat_id)}",
+                           f"cast={spec.get('cast', '?')}",
+                           f"tone={spec.get('tone', '?')}",
+                           f"chars={len(text)}", f"bytes={len(audio)}")
+            return True
+        except Exception as e:  # noqa: BLE001 — text is the guaranteed delivery
+            low = str(e).lower()
+            reason = ("timeout" if "timed out" in low
+                      else "absent" if "unavailable" in low
+                      or "no such file" in low
+                      else "engine")
+            self.log.write("VOICE_FALLBACK", f"chat={redact_chat(chat_id)}",
+                           f"reason={reason}", f"err={type(e).__name__}",
+                           f"detail={_scrub_paths(str(e))[:80]}",
+                           f"chars={len(text)}")
+            self._send(chat_id, text, thread_id=thread_id)
+            return False
 
     # ---------------------------------------------------------- commands ----
     def _settings_doc(self) -> dict:
@@ -1906,6 +2425,28 @@ class ChatService:
     def _settings_block(self) -> dict:
         mc = self._settings_doc().get("mycore")
         return mc if isinstance(mc, dict) else {}
+
+    # ---------------------------------- usage counter (car N-B, design 2.3) --
+    def _usage(self, action: str) -> None:
+        """Record ONE action id. Never raises, never delays the caller.
+
+        The four call sites (command dispatcher, callback dispatcher, tool
+        executor, skill router) each pass an already-closed-vocabulary id;
+        this only owns the state-dir seam and the "never break the action it
+        counts" promise. `mycore.menu.record` owns the switch, the bounds and
+        the log lines, so an off switch is zero writes and a bad value is one
+        `USAGE_ERR` — either way the command/tool/turn proceeds untouched.
+        """
+        if not action:
+            return
+        try:
+            menuusage.record(action, state_dir=self.state, now=self._now(),
+                             log=self.log.write, repo=self.repo)
+        except Exception:  # noqa: BLE001 — a counter never breaks a command
+            try:
+                self.log.write("USAGE_ERR", "err=hook")
+            except Exception:  # noqa: BLE001
+                pass
 
     def _write_settings_partition(self, key: str, block: dict) -> None:
         """Merge ONE `mycore.<key>` partition into the stored settings file
@@ -1933,6 +2474,43 @@ class ChatService:
         tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
                        encoding="utf-8")
         os.replace(tmp, path)
+
+    # ------------------------------------------- voice page (car N-A/N-D) ---
+    # The persona/tone choice lives in `mycore.conversation` (voicecast owns
+    # its grammar); the console card (car P-A2), the inline Voice page and
+    # `/voice` are three surfaces over ONE block and ONE strict partition
+    # write (design N8/V5). Nothing here keeps a second copy.
+    def _voice_write(self, chat_id: int | str, *, cast: str | None = None,
+                     tone: str | None = None, via: str) -> tuple[bool, dict]:
+        """Write the cast/tone choice through the ONE partition gate.
+
+        Returns (ok, cfg). The whole block is rebuilt from the shipped shape
+        (`parse_config`), so a strict write can never drop a field the console
+        also owns, and a pair the grammar refuses (`cast` + `tone` that do not
+        belong together) is never stored. Logs the two NAMES only — never a
+        voice id, never a setting value (voicecast_design 2.7).
+        """
+        cur, _err = self._conversation_cfg()
+        want = dict(cur)
+        want["cast"] = cast if cast is not None else cur["cast"]
+        want["tone"] = tone if tone is not None else cur["tone"]
+        try:
+            whole = conversation_mod.parse_config(want)
+        except (conversation_mod.ConversationError,
+                voicecast.VoicecastError) as e:
+            self.log.write("VOICE_SET_ERR", f"chat={redact_chat(chat_id)}",
+                           f"err={type(e).__name__}", f"via={via}")
+            return (False, cur)
+        try:
+            self._write_settings_partition("conversation", dict(whole))
+        except OSError:
+            self.log.write("VOICE_SET_ERR", f"chat={redact_chat(chat_id)}",
+                           "err=write_failed", f"via={via}")
+            return (False, cur)
+        self.log.write("VOICE_SET", f"chat={redact_chat(chat_id)}",
+                       f"cast={whole['cast']}", f"tone={whole['tone']}",
+                       f"via={via}")
+        return (True, dict(whole))
 
     def _budget(self) -> int | None:
         """Compaction budget: web/settings.json mycore.budget when present,
@@ -2127,11 +2705,16 @@ class ChatService:
         return self._t("cmd.rewind.ok", n=vis_dropped)
 
     def _command(self, chat_id: int | str, text: str,
-                 reply_text: str | None = None) -> str:
+                 reply_text: str | None = None,
+                 thread_id: int | None = None) -> str:
         parts = text.split()
         name = parts[0][1:].split("@", 1)[0].lower()   # strip "/" and "@botname"
         arg = " ".join(parts[1:]).strip()
         self.log.write("CMD", f"chat={redact_chat(chat_id)}", f"cmd={name}")
+        # Car N-B (design 2.3): the command dispatcher is recording point ONE.
+        # One line, a closed-vocabulary id (`cmd:<name>`) and nothing else —
+        # an unrecognized name is not an action and is never invented here.
+        self._usage(f"cmd:{name}" if name in USAGE_COMMANDS else "")
 
         # Beginner surface (N1): Telegram's Start button sends `/start`, so
         # without this branch the FIRST thing a non-technical user pressed
@@ -2189,6 +2772,19 @@ class ChatService:
             if not arg:
                 self._kb = self._menu_keyboard("lang", chat_id)
             return self._lang_command(chat_id, arg)
+        # Car N-A: the five new published entries. Each is a SECOND WAY TO
+        # ASK an existing capability (design N10) — no new gate, no new
+        # permission, no new budget.
+        if name == "image":
+            return self._image_command(chat_id, arg, thread_id=thread_id)
+        if name == "research":
+            return self._research_command(chat_id, arg)
+        if name == "memory":
+            return self._memory_command(chat_id, arg)
+        if name == "sessions":
+            return self._sessions_command(chat_id, arg)
+        if name == "voice":
+            return self._voice_command(chat_id, arg)
         if name == "learn":
             return self._learn_command(arg)
         if name == "reflect":
@@ -2208,6 +2804,274 @@ class ChatService:
         if name == "forget":
             return self._forget_command(chat_id, arg)
         return self._t("cmd.unknown")
+
+    # ------------------------------- car N-A: the five new bot entries ---
+    def _image_command(self, chat_id: int | str, arg: str,
+                       thread_id: int | None = None) -> str:
+        """`/image <what to draw>` — the generate_image tool, asked for.
+
+        ONE ordinary chat turn with a FIXED prefix (pack key `cmd.image.turn`)
+        so the model reaches for the tool it already has; the drawn picture
+        rides the existing photo outbox (`_drain_photos`), the text replies with
+        one short line. Nothing new is granted: the tool keeps its own
+        credential and approval rules, and an unconfigured image engine answers
+        the tool's own honest error. The prompt itself is never logged.
+        """
+        ask = arg.strip()
+        if not ask:
+            return self._t("cmd.image.usage")
+        turn = self._t("cmd.image.turn", ask=ask)
+        self.log.write("IMAGE_ASK", f"chat={redact_chat(chat_id)}",
+                       f"chars={len(ask)}")
+        # A real turn: the SAME session file a typed message would use, so a
+        # forum topic's picture lands in that topic's conversation (never in
+        # the chat's main session).
+        skey = f"{chat_id}:{thread_id}" if thread_id is not None else chat_id
+        reply = self._pipeline(chat_id, turn, session_key=skey,
+                              thread_id=thread_id,
+                              stream=not self._reply_is_spoken("text"))
+        return reply or self._t("cmd.image.noReply")
+
+    def _research_command(self, chat_id: int | str, arg: str) -> str:
+        """`/research <goal>` — start a mission, the console's `start`.
+
+        Same registry, same state machine, same single-mission rule: this
+        branch only does what `POST /api/mission {action: start}` does, with
+        the chat as the mission's `origin` so its reports come back here. The
+        manifest is built by `mission.build_manifest` (names + booleans only);
+        the model never runs a console turn either way — the ordinary mission
+        leg executes slices.
+        """
+        goal = arg.strip()
+        if not goal:
+            return self._t("cmd.research.usage")
+        if len(goal) > mission_mod.MAX_GOAL_CHARS:
+            return self._t("cmd.research.tooLong",
+                           n=mission_mod.MAX_GOAL_CHARS)
+        # The SAME registry path the mission leg above reads (`self.state`,
+        # not mission.default_path()): a start and a tick must never disagree
+        # about which file is the board.
+        path = self.state / mission_mod.STATE_FILE_NAME
+        now = self._now()
+        with _MISSION_WRITE_LOCK:
+            try:
+                reg = mission_mod.load(path)
+                missions = reg["missions"]
+                active = mission_mod.active_mission(reg)
+                if active is not None:
+                    return self._t("cmd.research.busy",
+                                   id=str(active.get("id") or "?"))
+                if len(missions) >= mission_mod.MAX_MISSIONS:
+                    return self._t("cmd.research.full",
+                                   n=mission_mod.MAX_MISSIONS)
+                settings = self._settings_doc()
+                block = self._settings_block().get("mission")
+                tier = (block.get("reporting")
+                        if isinstance(block, dict) else None)
+                if tier not in mission_mod.REPORTING_TIERS:
+                    tier = mission_mod.DEFAULT_REPORTING
+                rec = mission_mod.create(
+                    missions, goal, reporting=tier,
+                    budget=mission_mod.settings_budget(block),
+                    origin=chat_id,
+                    manifest=mission_mod.build_manifest(settings), now=now)
+                mission_mod.transition(rec, "running", now,
+                                       reason="bot start")
+                mission_mod.save(path, reg)
+                mission_mod.append_event(path, rec["id"], "state",
+                                         {"to": "running", "via": "bot"})
+            except mission_mod.MissionError:
+                return self._t("cmd.research.refused")
+            except (OSError, ValueError):
+                return self._t("cmd.research.fail")
+        self.log.write("MISSION_START", f"chat={redact_chat(chat_id)}",
+                       f"id={rec['id']}", f"tier={rec.get('reporting')}",
+                       "via=bot")
+        return self._t("cmd.research.started", id=rec["id"],
+                       tier=rec.get("reporting"),
+                       slices=int(rec.get("slice_iters") or 0))
+
+    def _memory_command(self, chat_id: int | str, arg: str) -> str:
+        """`/memory` — what I remember, plus the two writing verbs.
+
+        Read-only by default (a count per slot and the way to search), so a
+        BUTTON can run it. The three sub-verbs are routers onto the commands
+        that already exist (`/learn`, `/forget`): one grammar, one gate, zero
+        duplicated rules.
+        """
+        words = arg.strip().split(None, 1)
+        sub = words[0].lower() if words else ""
+        rest = words[1].strip() if len(words) > 1 else ""
+        if sub == "learn":
+            return self._learn_command(rest)
+        if sub == "forget":
+            return self._forget_command(chat_id, rest)
+        if sub in ("", "list", "show"):
+            return self._memory_view()
+        # anything else is a local search over the memory slots (read-only)
+        return self._memory_view(query=arg.strip())
+
+    def _memory_view(self, query: str = "") -> str:
+        """The memory read model, bounded (mycore.memoryview, read-only).
+
+        Counts per slot and, for a query, up to five matching titles. Titles
+        are the owner's own words and ride the normal outbound masking; no
+        path, no credential and no excerpt ever enters the reply.
+        """
+        try:
+            view = memoryview_mod.collect(self.repo, query=query)
+        except Exception:  # noqa: BLE001 — a read model never breaks a command
+            return self._t("cmd.memory.unavailable")
+        slots = view.get("slots") or []
+        if not slots:
+            return self._t("cmd.memory.unavailable")
+        lines = [self._t("cmd.memory.title")]
+        for slot in slots:
+            label = str(slot.get("slot") or "?")
+            n = len(slot.get("entries") or [])
+            if slot.get("available") is False:
+                lines.append(self._t("cmd.memory.slotGone", slot=label))
+            else:
+                lines.append(self._t("cmd.memory.slot", slot=label, n=n))
+        if query:
+            rows = [e for s in slots for e in (s.get("entries") or [])][:5]
+            if rows:
+                lines.append(self._t("cmd.memory.matches"))
+                for e in rows:
+                    lines.append("  · " + str(e.get("title") or "")[:80])
+            else:
+                lines.append(self._t("cmd.memory.noMatch"))
+        lines.append(self._t("cmd.memory.how"))
+        return "\n".join(lines)
+
+    def _sessions_command(self, chat_id: int | str, arg: str) -> str:
+        """`/sessions` — recent conversations, plus reset/rewind.
+
+        Read-only by default (this chat's turn count and how many sessions are
+        archived), and the two writing verbs route onto the commands that
+        already exist, so `/sessions reset` IS `/reset`.
+        """
+        words = arg.strip().split(None, 1)
+        sub = words[0].lower() if words else ""
+        rest = words[1].strip() if len(words) > 1 else ""
+        if sub == "reset":
+            return self._command(chat_id, "/reset")
+        if sub == "rewind":
+            return self._rewind_command(chat_id, rest, None)
+        if sub not in ("", "list", "show"):
+            return self._t("cmd.sessions.usage")
+        try:
+            turns = len(visible_session_messages(
+                Session(self._session_path(chat_id)).load(),
+                directory=self.sessions))
+        except (OSError, ValueError):
+            turns = 0
+        archived = 0
+        try:
+            archived = sum(1 for _p in
+                           (self.sessions / ARCHIVE_DIR).glob("*.jsonl"))
+        except OSError:
+            archived = 0
+        return "\n".join([
+            self._t("cmd.sessions.title"),
+            self._t("cmd.sessions.this", turns=turns),
+            self._t("cmd.sessions.archived", n=archived),
+            self._t("cmd.sessions.how")])
+
+    def _voice_command(self, chat_id: int | str, arg: str) -> str:
+        """`/voice` — who the dog sounds like (car N-D, voice_cast_design 2.4).
+
+        No argument = READ ONLY: the active persona, its tone, the style line
+        the persona adds to the reply wording, whether the speech engine is
+        installed, and how to change any of it. It never writes.
+
+            /voice <persona>        switch persona (tone falls back to that
+                                    persona's first tone and SAYS so)
+            /voice cast <persona>   the explicit long form
+            /voice tone <tone>      switch tone (an illegal name lists the
+                                    legal set — the input is never echoed)
+            /voice custom           show the custom persona (configured in the
+                                    console CONVERSATION card)
+
+        Every write goes through `_voice_write` (the ONE partition gate) and
+        logs the persona/tone NAMES only.
+        """
+        cfg, _err = self._conversation_cfg()
+        words = arg.strip().split()
+        if not words:
+            return self._voice_view(cfg)
+        sub = words[0].lower()
+        rest = " ".join(words[1:]).strip()
+        if sub == "tone":
+            want = rest.lower()
+            legal = voicecast.tones_for(cfg["cast"])
+            if want not in legal:
+                # the refusal lists what IS legal for the ACTIVE persona and
+                # never repeats what was typed (a tone name is not a secret,
+                # but an echo is an oracle — the repo rule for every refusal)
+                self.log.write("VOICE_SET_ERR", f"chat={redact_chat(chat_id)}",
+                               "err=unknown_tone", "via=voice")
+                return self._t("cmd.voice.toneUnknown",
+                               cast=self._cast_label(cfg["cast"]),
+                               tones=", ".join(self._tone_label(t)
+                                               for t in legal))
+            ok, new = self._voice_write(chat_id, tone=want, via="voice")
+            if not ok:
+                return self._t("cmd.voice.save_err")
+            return self._t("cmd.voice.set", cast=self._cast_label(new["cast"]),
+                           tone=self._tone_label(new["tone"]))
+        if sub == "custom":
+            return self._t("cmd.voice.custom",
+                           rate=cfg["custom"].get("rate", 0),
+                           pitch=cfg["custom"].get("pitch", 0),
+                           volume=cfg["custom"].get("volume", 0),
+                           habit=(cfg["custom"].get("habit") or ""),
+                           cast=self._cast_label(cfg["cast"]))
+        want = (rest if sub == "cast" and rest else arg.strip()).lower()
+        ids = voicecast.CAST_IDS + ("custom",)
+        if want not in ids:
+            self.log.write("VOICE_SET_ERR", f"chat={redact_chat(chat_id)}",
+                           "err=unknown_cast", "via=voice")
+            return self._t("cmd.voice.castUnknown",
+                           casts=", ".join(self._cast_label(c) for c in ids))
+        tones = voicecast.tones_for(want)
+        tone = cfg["tone"] if cfg["tone"] in tones else tones[0]
+        ok, new = self._voice_write(chat_id, cast=want, tone=tone, via="voice")
+        if not ok:
+            return self._t("cmd.voice.save_err")
+        if tone != cfg["tone"]:
+            # the tone that came with the previous persona is not part of this
+            # one: say which tone landed instead of pretending nothing moved
+            return self._t("cmd.voice.setFallback",
+                           cast=self._cast_label(new["cast"]),
+                           tone=self._tone_label(new["tone"]),
+                           old=self._tone_label(cfg["tone"]))
+        return self._t("cmd.voice.set", cast=self._cast_label(new["cast"]),
+                       tone=self._tone_label(new["tone"]))
+
+    def _voice_view(self, cfg: dict) -> str:
+        """The read-only `/voice` answer (no write, no voice id)."""
+        try:
+            engine = shutil.which("edge-tts")
+        except (OSError, AttributeError):
+            engine = None
+        style = voicecast.style_line(cfg["cast"], cfg.get("custom"))
+        ids = voicecast.CAST_IDS + ("custom",)
+        lines = [
+            self._t("cmd.voice.title"),
+            self._t("cmd.voice.castLine", cast=self._cast_label(cfg["cast"])),
+            self._t("cmd.voice.toneLine", tone=self._tone_label(cfg["tone"])),
+            self._t("cmd.voice.styleLine",
+                   style=style or self._t("cmd.voice.noStyle")),
+            self._t("cmd.voice.engineOn" if engine
+                   else "cmd.voice.engineOff"),
+            self._t("cmd.voice.howCasts",
+                   casts=", ".join(self._cast_label(c) for c in ids)),
+            self._t("cmd.voice.howTones",
+                   tones=", ".join(self._tone_label(t)
+                                   for t in voicecast.tones_for(cfg["cast"]))),
+        ]
+        return "\n".join(lines)
 
     def _forget_command(self, chat_id: int | str, arg: str) -> str:
         """`/forget` — the owner-facing forget control (the chat half).
@@ -2939,7 +3803,8 @@ class ChatService:
             return text, 0
 
     def _origin_deliver(self, origin, text: str, *,
-                        hook_event: str | None = None) -> str:
+                        hook_event: str | None = None,
+                        reply_markup: dict | None = None) -> str:
         """The ONE outbound fallback chain (two callers, never a parallel
         copy): a str origin is a channel endpoint `route:target` (the message
         was created inside that channel turn — it answers on the same route,
@@ -2948,6 +3813,10 @@ class ChatService:
         `hook_event`, when set, fires hooks before delivery — the cron leg
         passes "cron_fire"; mission reports fire none (mission_tick is a
         per-TICK emission from _maybe_tick_missions, not a per-report one).
+        `reply_markup` (car P-B) attaches an inline keyboard, and only to the
+        Telegram (int) leg: a channel route has no markup concept, so the
+        channel contract stays exactly as it was and the field is ignored
+        there. None omits it, so every pre-P-B caller is byte-identical.
         Returns the delivery label (observed fact)."""
         if hook_event:
             self._fire_hooks(hook_event,
@@ -2983,7 +3852,7 @@ class ChatService:
             for _p, _n in orphaned:
                 self.log.write("SEND_FILE_SKIP", "target=none", f"name={_n}")
             return "none"
-        self._send(target, text)
+        self._send(target, text, reply_markup=reply_markup)
         self._drain_files(target, None)
         return "origin" if target == origin else "wd"
 
@@ -3118,6 +3987,113 @@ class ChatService:
                        f"consumed={int(consume)}",
                        f"delivered={label}", f"preview={preview}")
 
+    # ---------------------------------------------------------- proactive ---
+    def _proactive_cfg(self) -> dict:
+        """The budgeting block (settings `mycore.proactive`) for car A-3.
+
+        A malformed block degrades to the shipped defaults with ONE log
+        line: the budget is a constraint on speech, so a typo must never be
+        the reason the dog goes silent (mycore.proactive.safe_config)."""
+        try:
+            block = self._settings_block().get("proactive")
+        except Exception:  # noqa: BLE001 — a settings read never breaks a leg
+            block = None
+        cfg, err = proactive_mod.safe_config(block)
+        if err:
+            self.log.write("PROACTIVE_ERR", "phase=config", f"err={err[:120]}")
+        return cfg
+
+    def _proactive_tag_keyboard(self, tags) -> dict | None:
+        """The inline MUTE/MORE keyboard attached to a PUSHED observation:
+        one row per interest tag MUTE <slug> | MORE <slug>, at most
+        `sniff.INLINE_TAG_CAP` tags. None when the batch carried no tag — a
+        tagless push keeps exactly today's payload (no empty keyboard)."""
+        rows: list[list[dict]] = []
+        for slug in list(tags or [])[:sniff.INLINE_TAG_CAP]:
+            if not isinstance(slug, str) or not slug:
+                continue
+            rows.append([
+                {"text": self._t("pro.btnMute", tag=slug),
+                 "callback_data": f"{PRO_CB_PREFIX}:mute:{slug}"},
+                {"text": self._t("pro.btnMore", tag=slug),
+                 "callback_data": f"{PRO_CB_PREFIX}:more:{slug}"},
+            ])
+        return {"inline_keyboard": rows} if rows else None
+
+    def _proactive_tag_action(self, action: str, tag: object,
+                              ) -> tuple[bool, list[str], list[str], str]:
+        """The ONE owner control behind both surfaces (design §3.4).
+
+        `mycore.proactive.tag_action` owns the rule (MUTE and MORE are
+        mutually exclusive) and `normalize_tag` owns the slug grammar; this
+        method is the BOT's adapter — read the live block, apply the rule,
+        merge the result back through the partition writer every chat-side
+        settings write already uses (the console route is the other adapter:
+        its validated whole-document save). Returns
+        (ok, muted, tags, error); `error` is a chat-safe field name and shape,
+        never a value and never a path."""
+        block: dict = {}
+        try:
+            block = proactive_mod.parse_config(
+                self._settings_block().get("proactive"))
+            new = proactive_mod.tag_action(action, tag, block)
+            self._write_settings_partition("proactive", new)
+        except proactive_mod.ProactiveError as e:
+            return (False, list(block.get("mute_tags") or []),
+                    list(block.get("tags") or []), str(e)[:160])
+        except OSError:
+            return (False, list(block.get("mute_tags") or []),
+                    list(block.get("tags") or []), "settings write failed")
+        return (True, list(new["mute_tags"]), list(new["tags"]), "")
+
+    def _handle_proactive_callback(self, cq_id: str, cid: int, mid: int,
+                                   msg: dict, data: object) -> None:
+        """One pressed MUTE/MORE button on a PUSHED observation (car P-B).
+
+        The press is a REQUEST: the slug is re-validated against the live
+        grammar (an untrusted callback_data never reaches the settings file),
+        the write goes through the one tag rule, and the pressed message is
+        edited in place — one confirmation line appended, the keyboard
+        detached (a one-shot control must not linger). Unknown action or bad
+        slug: an honest toast, no write, no repaint, no loop. Only the slug is
+        ever logged, never the finding it belonged to."""
+        parsed = parse_proactive_callback(data)
+        if parsed is None:
+            self.log.write("PROACTIVE_REJECT", f"chat={redact_chat(cid)}",
+                           "reason=unknown_tag_callback")
+            self._answer(cq_id, self._t("pro.stale"))
+            return
+        action, slug = parsed
+        ok, _muted, _tags, err = self._proactive_tag_action(action, slug)
+        if not ok:
+            self.log.write("PROACTIVE_ERR", "phase=tag",
+                           f"chat={redact_chat(cid)}", f"err={err[:80]}")
+            self._answer(cq_id, self._t("pro.stale"))
+            return
+        self.log.write("PROACTIVE_MUTE" if action == "mute"
+                       else "PROACTIVE_MORE", f"tag={slug}")
+        self._answer(cq_id)
+        line = self._t("pro.mutedTag" if action == "mute" else "pro.moreTag",
+                       tag=slug)
+        prev = msg.get("text") if isinstance(msg.get("text"), str) else ""
+        self._menu_edit(cid, mid, (prev + "\n" if prev else "") + line,
+                        None, remove_markup=True)
+
+    def _proactive_note_inbound(self) -> None:
+        """An authenticated owner message acknowledges the pending unprompted
+        one, resetting the decay streak. Counters only; a write failure is
+        one log line and never touches a turn."""
+        try:
+            state = proactive_mod.load_state(self.state)
+            new, acked = proactive_mod.note_inbound(state, now=self._now())
+            if acked:
+                proactive_mod.save_state(self.state, new)
+                self.log.write("PROACTIVE_ACK", "lane=observation",
+                               "streak=0")
+        except Exception as e:  # noqa: BLE001 — never break a turn
+            self.log.write("PROACTIVE_ERR", "phase=ack",
+                           f"err={type(e).__name__}")
+
     # ------------------------------------------------------------- SENSE ---
     def _maybe_sniff(self) -> None:
         """SENSE leg (SNIFF car): throttled sweep + the ONE delivery chain.
@@ -3169,7 +4145,25 @@ class ChatService:
                     extra = (propush_mod.RULE_ID,)
             except profiling_mod.ProfilingError:
                 extra = ()
-            take = sniff.delivery_take(cfg, now=nowt, extra_speak=extra)
+            # Car A-3 (observation budget): the gate runs BEFORE
+            # delivery_take, which marks first — a held batch must stay
+            # undelivered so the next window retries it instead of losing it.
+            # Commissioned lanes (cron / mission / pipeline) never pass here:
+            # a reminder the owner scheduled must not be eaten by this cap.
+            pcfg = self._proactive_cfg()
+            pstate = proactive_mod.load_state(self.state)
+            gate = proactive_mod.check(pcfg, pstate, now=nowt, lane="sniff")
+            if not gate["ok"]:
+                self.log.write("PROACTIVE_HOLD", "lane=sniff",
+                               f"reason={gate['reason']}",
+                               f"sent={gate['sent']}/{gate['cap']}")
+                return
+            # Car P-B: the owner's MUTE tags filter the ALREADY RAISED rows
+            # (one rule, two call sites — propush.wants_push is the other).
+            # The filter runs inside delivery_take BEFORE the mark, so a
+            # muted row stays undelivered and an UNMUTE lets it speak.
+            take = sniff.delivery_take(cfg, now=nowt, extra_speak=extra,
+                                      muted=propush_mod.muted_slugs(pcfg))
             if take.get("held"):
                 self.log.write("SNIFF_HELD", f"reason={take['held']}",
                                f"pending={take.get('more', 0)}",
@@ -3181,11 +4175,185 @@ class ChatService:
                      *take["lines"]]
             if take["more"]:
                 parts.append(self._t("sniff.say.more", n=take["more"]))
-            label = self._origin_deliver(None, _scrub_paths("\n".join(parts)))
+            label = self._origin_deliver(
+                None, _scrub_paths("\n".join(parts)),
+                reply_markup=self._proactive_tag_keyboard(take.get("tags")))
+            # Mark-first spend: only a message that actually left the machine
+            # costs a slot (log-only delivery spends nothing).
+            spent = gate
+            if label != "none":
+                spent_state = proactive_mod.spend(pstate, now=nowt,
+                                                  lane="sniff")
+                if proactive_mod.save_state(self.state, spent_state):
+                    spent = {"sent": spent_state["sent"],
+                             "cap": gate["cap"]}
+                else:
+                    self.log.write("PROACTIVE_ERR", "phase=spend",
+                                   "err=persist")
+            self.log.write("PROACTIVE_SAY", "lane=sniff",
+                           f"n={take['count']}",
+                           f"sent={spent.get('sent', 0)}/{spent.get('cap', 0)}",
+                           f"delivered={label}")
             self.log.write("SNIFF_SAY", f"n={take['count']}",
                            f"more={take['more']}", f"delivered={label}")
         except Exception as e:  # noqa: BLE001 — a fire failure never kills the loop
             self.log.write("SNIFF_ERR", f"err={type(e).__name__}")
+
+    # ------------------------------------------------------------- checkin --
+    def _checkin_hold(self, reason: str) -> None:
+        """One PROACTIVE_HOLD line per reason CHANGE, plus one PROACTIVE_RUN
+        line when the hold clears (car 7's `_leash_hold` contract). The leg
+        re-checks every cadence, so a per-tick line would flood the log."""
+        if self._checkin_reason == reason:
+            return
+        self._checkin_reason = reason
+        if reason:
+            self.log.write("PROACTIVE_HOLD", "lane=checkin",
+                           f"reason={reason}")
+        else:
+            self.log.write("PROACTIVE_RUN", "lane=checkin")
+
+    def _checkin_sources(self, pcfg: dict) -> dict:
+        """The three prompt sources (design §3.5), read-only and bounded.
+
+        Priority is the module's: the owner's allowed interests, then today's
+        UNDELIVERED observations (nothing is taken or marked here — the SENSE
+        lane owns the mark), then the newest session's tail. A muted tag is
+        dropped exactly as the two delivery call sites drop it, and every
+        read failure degrades to an empty source instead of a skipped turn."""
+        muted: set[str] = set()
+        try:
+            muted = {str(t).lower()
+                     for t in propush_mod.muted_slugs(pcfg)}
+        except Exception:  # noqa: BLE001 — a tag read never blocks the lane
+            muted = set()
+        tags = [t for t in (pcfg.get("tags") or [])
+                if str(t).lower() not in muted]
+        findings: list[str] = []
+        try:
+            today = proactive_mod.day_key(self._now())
+            rows: list[dict] = []
+            for row in sniff.load_findings():
+                if row.get("delivered"):
+                    continue
+                try:
+                    seen = float(row.get("first_seen") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if not seen or proactive_mod.day_key(seen) != today:
+                    continue
+                if str(sniff.finding_keyword(row)).lower() in muted:
+                    continue
+                rows.append(row)
+            findings = sniff.delivery_lines(
+                rows[:checkin_mod.PROMPT_FINDING_CAP])
+        except Exception:  # noqa: BLE001 — an unreadable board is an empty source
+            findings = []
+        return {"tags": tags, "findings": findings,
+                "thread_tail": self._checkin_thread_tail()}
+
+    def _checkin_thread_tail(self) -> str:
+        """The newest session's last few rows as a bounded excerpt. Which
+        session is "the last conversation" is the newest file — never a
+        chat id picked by hand, and never a guess about the channel."""
+        try:
+            files = [p for p in self.sessions.glob("*.jsonl") if p.is_file()]
+            if not files:
+                return ""
+            newest = max(files, key=lambda p: p.stat().st_mtime)
+            page = session_mod.read_page(
+                newest, limit=6,
+                keep=lambda row: row.get("role") in ("user", "assistant"))
+            rows = [row for _idx, row in (page.get("messages") or [])]
+            return checkin_mod.tail_text(rows)
+        except Exception:  # noqa: BLE001 — no history is not an error
+            return ""
+
+    def _maybe_checkin(self) -> None:
+        """Small-talk leg (car P-C, design §3.5): the ONE proactive lane that
+        spends model tokens.
+
+        One bounded turn per day, opt-in (`enabled` + `mode=chatty` +
+        `checkin_at`), tools off, tiny `max_tokens`, ≤300 characters, and it
+        may answer NOTHING — which sends nothing and spends nothing. Every
+        bound except the delivery gate lives in `mycore.checkin` (a pure
+        module with no client and no transport); this leg owns the ONE model
+        call and the ONE delivery chain (`_origin_deliver`), so no second
+        path exists. Mark-first spend parity with the SENSE lane: the gate
+        runs before the send, the counter is written after it, and an
+        exception is one PROACTIVE_ERR line that never kills the poll loop."""
+        nowt = self._now()
+        if nowt - self._checkin_check < CHECKIN_CHECK_SEC:
+            return
+        self._checkin_check = nowt
+        try:
+            # Car 7 (D11): the pause switch holds this leg like every other
+            # automatic leg. turns=False on purpose — the leg is not an
+            # interactive turn, and its cost is bounded by design (one turn a
+            # day, tools off, a small max_tokens).
+            ok, code, ctx = self._gate(turns=False)
+            self._leash_hold("checkin", "" if ok else code, ctx)
+            if not ok:
+                return
+            pcfg = self._proactive_cfg()
+            pstate = proactive_mod.load_state(self.state)
+            verdict = checkin_mod.due(pcfg, pstate, now=nowt,
+                                      in_flight=self._turn_live)
+            if not verdict["ok"]:
+                self._checkin_hold(verdict["reason"])
+                return
+            self._checkin_hold("")
+            sources = self._checkin_sources(pcfg)
+            prompt = checkin_mod.build_prompt(
+                pcfg, tags=sources["tags"], findings=sources["findings"],
+                thread_tail=sources["thread_tail"],
+                lang_name=self._t("lang.name"))
+            cfg = cli.resolve_model_config()
+            chat_fn = self.chat or ChatClient(cfg).chat
+            # Model accounting is the CLIENT's (mycore.meter): this leg adds
+            # no second usage path.
+            res = chat_fn([{"role": "user", "content": prompt}], [],
+                          max_tokens=CHECKIN_MAX_TOKENS, temperature=0.8)
+            text = checkin_mod.clip(first_choice_text(res) or "")
+            if checkin_mod.is_nothing(text):
+                self.log.write("PROACTIVE_SKIP", "lane=checkin",
+                               "reason=nothing")
+                return
+            gate = proactive_mod.check(pcfg, pstate, now=nowt, lane="checkin")
+            if not gate["ok"]:
+                self.log.write("PROACTIVE_HOLD", "lane=checkin",
+                               f"reason={gate['reason']}",
+                               f"sent={gate['sent']}/{gate['cap']}")
+                return
+            label = self._origin_deliver(None, _scrub_paths(text))
+            spent = gate
+            if label == "none":
+                # No chat target: the turn was spent but nothing left the
+                # machine, so no budget slot is taken. The day mark IS kept
+                # (that is the lane's own once-a-day bound) — otherwise the
+                # leg would burn a model turn every cadence until a target
+                # appears.
+                marked = checkin_mod.stamp(pstate, now=nowt)
+                if not proactive_mod.save_state(self.state, marked):
+                    self.log.write("PROACTIVE_ERR", "phase=spend",
+                                   "err=persist")
+            else:
+                spent_state = checkin_mod.stamp(
+                    proactive_mod.spend(pstate, now=nowt, lane="checkin"),
+                    now=nowt)
+                if proactive_mod.save_state(self.state, spent_state):
+                    spent = {"sent": spent_state["sent"],
+                             "cap": gate["cap"]}
+                else:
+                    self.log.write("PROACTIVE_ERR", "phase=spend",
+                                   "err=persist")
+            self.log.write("PROACTIVE_SAY", "lane=checkin",
+                           f"chars={len(text)}",
+                           f"sent={spent.get('sent', 0)}/{spent.get('cap', 0)}",
+                           f"delivered={label}")
+        except Exception as e:  # noqa: BLE001 — a leg failure never kills the loop
+            self.log.write("PROACTIVE_ERR", "lane=checkin",
+                           f"err={type(e).__name__}")
 
     # ------------------------------------------------------------ profiling --
     def _maybe_profile(self) -> None:
@@ -3259,7 +4427,9 @@ class ChatService:
                     profiling_mod.settings_block(self.repo))
             except profiling_mod.ProfilingError:
                 return
-            pushed = propush_mod.raise_findings(profile, mode=cfg["push_mode"])
+            pushed = propush_mod.raise_findings(
+                profile, mode=cfg["push_mode"],
+                muted=propush_mod.muted_slugs(self._proactive_cfg()))
             if pushed.get("raised"):
                 self.log.write("PROPUSH_RAISE", f"n={pushed['raised']}")
         except Exception as e:  # noqa: BLE001 — a leg failure never kills the loop
@@ -4246,6 +5416,9 @@ class ChatService:
             if kind == "tool_call":
                 self.log.write("TOOL", f"chat={redact_chat(chat_id)}",
                                f"name={data.get('name', '?')}")
+                # Car N-B: recording point THREE — the tool the agent really
+                # called (a name only; its arguments may carry paths).
+                self._usage(f"tool:{data.get('name') or ''}")
                 self._fire_hooks("tool_call", chat_id,
                                  tool=str(data.get("name", ""))[:64])
             elif kind == "compact":

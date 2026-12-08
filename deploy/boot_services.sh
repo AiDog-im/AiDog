@@ -487,15 +487,34 @@ case "${1:-start}" in
     for s in aidog_mwd aidog_svc aidog_web aidog_wd aidog_gw; do
       session_exists "$s" && { tmux kill-session -t "$s"; log "$s: stopped"; }
     done
-    # watchdog/gateway may linger outside tmux; only kill our own patterns
-    pkill -f "$WD_PATTERN" 2>/dev/null && log "watchdog process: stopped"
+    # watchdog/gateway may linger outside tmux; only kill our own patterns.
+    # Each pkill is `|| true`: `pkill` exits 1 when nothing matched, and the
+    # LAST command's status becomes the script's — a fully successful stop
+    # then reported rc=1 (car A-2 stress finding D-03). Whatever is left after
+    # this block is answered by the verify below, not by pkill's exit code.
+    pkill -f "$WD_PATTERN" 2>/dev/null && log "watchdog process: stopped" || true
     # DANGER: GW_PATTERN is empty in the post-swap phase and `pkill -f ''`
     # would match (and kill) EVERYTHING incl. this shell — guard on non-empty.
     if [ -n "$GW_PATTERN" ]; then
-      pkill -f "$GW_PATTERN" 2>/dev/null && log "gateway process: stopped"
+      pkill -f "$GW_PATTERN" 2>/dev/null && log "gateway process: stopped" || true
     fi
-    pkill -f 'python3 -m mycore.service' 2>/dev/null && log "mycore service: stopped"
-    pkill -f 'python3 -m mycore.watchdog' 2>/dev/null && log "mycore watchdog: stopped"
+    pkill -f 'python3 -m mycore.service' 2>/dev/null && log "mycore service: stopped" || true
+    pkill -f 'python3 -m mycore.watchdog' 2>/dev/null && log "mycore watchdog: stopped" || true
+    # Honest verdict: a stop SUCCEEDS when the tmux sessions and our own
+    # python entry points are gone; anything still alive is a real failure.
+    lingering=""
+    for s in aidog_mwd aidog_svc aidog_web; do
+      session_exists "$s" && lingering="$lingering $s"
+    done
+    for pat in 'python3 -m mycore.service' 'python3 -m mycore.watchdog'; do
+      pgrep -f "$pat" >/dev/null 2>&1 && lingering="$lingering $pat"
+    done
+    if [ -n "$lingering" ]; then
+      log "boot_services: FAIL - still running:$lingering"
+      exit 1
+    fi
+    log "boot_services: stopped (all sessions and our processes are down)"
+    exit 0
     ;;
   *) echo "usage: $0 [start|status|stop]"; exit 2 ;;
 esac

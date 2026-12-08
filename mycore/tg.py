@@ -322,7 +322,8 @@ class TgClient:
         return self._call("sendMessage", payload)
 
     def edit_message(self, chat_id: str | int, message_id: int,
-                     text: str, reply_markup: dict | None = None) -> dict:
+                     text: str, reply_markup: dict | None = None,
+                     remove_markup: bool = False) -> dict:
         """Stateless edit of a message THIS bot sent — the typewriter
         preview's update path (backlog, owner 2026-11-02). Same 4096 cap
         and honest truncation as send_message; no message_thread_id (the
@@ -330,7 +331,11 @@ class TgClient:
         poller, same contract as every other stateless call here.
         `reply_markup` (0.5.122): an inline keyboard to attach to the edited
         message; None leaves the existing markup alone (the typewriter path
-        must never wipe a menu it did not build)."""
+        must never wipe a menu it did not build).
+        `remove_markup` (car P-B): detach the keyboard from the edited
+        message (`inline_keyboard: []`). Needed because `reply_markup=None`
+        deliberately preserves the old markup, so a one-shot PROACTIVE
+        keyboard has no other way off the screen after it was pressed."""
         if not chat_id:
             raise TgError("chat_id is required")
         if not isinstance(message_id, int) or isinstance(message_id, bool):
@@ -341,7 +346,10 @@ class TgClient:
             text = text[:4090] + " …[truncated]"
         payload: dict = {"chat_id": chat_id, "message_id": message_id,
                          "text": text}
-        if reply_markup is not None:
+        if remove_markup:
+            payload["reply_markup"] = json.dumps(
+                {"inline_keyboard": []}, separators=(",", ":"))
+        elif reply_markup is not None:
             payload["reply_markup"] = validate_markup(reply_markup)
         return self._call("editMessageText", payload)
 
@@ -537,6 +545,49 @@ class TgClient:
         except Exception as e:          # noqa: BLE001 — sanitize unknowns too
             raise TgError(f"sendDocument failed: {type(e).__name__}") from None
         return self._parse("sendDocument", text)
+
+    def send_voice(self, chat_id: str | int, audio: bytes | Path,
+                   duration: int | None = None,
+                   thread_id: int | None = None) -> dict:
+        """multipart/form-data sendVoice (car M-B) — the send_document
+        template with the voice part.
+
+        `audio` is the mp3 the synthesiser produced. `duration` is the clip
+        length in whole seconds; None OMITS the field entirely (an unknown
+        length is not guessed) and a non-positive value is treated the same
+        way. Error paths carry the method name only — _url() embeds the
+        token and must never surface."""
+        self._require()
+        if not chat_id:
+            raise TgError("chat_id is required")
+        if isinstance(audio, (str, Path)):
+            try:
+                audio = Path(audio).read_bytes()
+            except OSError as e:
+                raise TgError(f"voice read failed: {type(e).__name__}") from None
+        if not isinstance(audio, (bytes, bytearray)) or not audio:
+            raise TgError("voice must be non-empty bytes or a Path")
+        audio = bytes(audio)
+        if len(audio) > MAX_FILE_BYTES:
+            raise TgError("file too large")
+        fields: list[tuple[str, str]] = [("chat_id", str(chat_id))]
+        if thread_id is not None:
+            fields.append(("message_thread_id", str(thread_id)))
+        if isinstance(duration, int) and not isinstance(duration, bool) \
+                and duration > 0:
+            fields.append(("duration", str(duration)))
+        boundary = "mycore" + uuid.uuid4().hex
+        body = _multipart_body(boundary, fields, "voice", "voice.mp3", audio)
+        content_type = f"multipart/form-data; boundary={boundary}"
+        try:
+            # Method name only in error paths: _url() embeds the token.
+            text = self.mp_transport(self._url("sendVoice"), body,
+                                     content_type, self.timeout)
+        except TgError:
+            raise                       # already sanitized (no URL inside)
+        except Exception as e:          # noqa: BLE001 — sanitize unknowns too
+            raise TgError(f"sendVoice failed: {type(e).__name__}") from None
+        return self._parse("sendVoice", text)
 
     def get_updates(self, offset: int | None = None, timeout: int = 30) -> list[dict]:
         """Long-poll getUpdates. Caller must have obtained the token through

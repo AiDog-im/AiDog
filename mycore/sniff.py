@@ -83,6 +83,9 @@ DELIVERY_LINE_CAP = 200       # one finding's line inside a batch
 # Rows a single batch may carry: every line can hit DELIVERY_LINE_CAP, so the
 # bound holds without measuring the joined text (head/tail keep 400 chars).
 BATCH_ROW_CAP = (MAX_DELIVERY_CHARS - 400) // (DELIVERY_LINE_CAP + 1)
+# Interest tags one pushed batch may offer as inline buttons (car P-B): one
+# row per tag, so the ceiling keeps the keyboard on one screen.
+INLINE_TAG_CAP = 4
 DEFAULT_INTERVAL_S = 300
 MIN_INTERVAL_S = 10
 MAX_INTERVAL_S = 86400
@@ -961,6 +964,43 @@ def _triage_order(rows: list[dict]) -> list[dict]:
             + [row for _, row in untouched])
 
 
+def _row_keyword(row: dict) -> str:
+    """The interest tag one finding carries, or "".
+
+    Only the synthesized owner-profile findings carry one (`payload.keyword`,
+    written by `propush.finding_row`); every other source answers "" and is
+    therefore never filtered by a tag mute. Read from the payload, never from
+    the spoken text."""
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    value = payload.get("keyword")
+    return str(value).strip() if isinstance(value, str) else ""
+
+
+def finding_keyword(row: dict) -> str:
+    """Public name for one row's interest tag (car P-C).
+
+    The check-in lane filters its prompt sources with the same mute set the
+    two delivery call sites use; without a public reader it would have to
+    reach into the private one, and a second tag grammar is exactly what the
+    single-rule discipline forbids."""
+    return _row_keyword(row)
+
+
+def _batch_tags(rows: list[dict]) -> list[str]:
+    """The deduplicated interest tags of one taken batch (batch order).
+
+    Bounded by INLINE_TAG_CAP: the Telegram keyboard is built from this, and
+    a wall of buttons is worse than the few that fit one screen."""
+    out: list[str] = []
+    for row in rows:
+        tag = _row_keyword(row)
+        if tag and tag not in out:
+            out.append(tag)
+            if len(out) >= INLINE_TAG_CAP:
+                break
+    return out
+
+
 def _delivery_line(row: dict) -> str:
     """One bounded line for a spoken finding: `[severity] source — summary`.
     Payloads never speak (privacy: a batch carries the rule's own words, not
@@ -990,7 +1030,8 @@ def mark_delivered(findings: list[dict], rows: list[dict]) -> int:
 
 def delivery_take(cfg: dict, *, now: float,
                   findings: list[dict] | None = None,
-                  extra_speak: tuple[str, ...] = ()) -> dict:
+                  extra_speak: tuple[str, ...] = (),
+                  muted=()) -> dict:
     """Take this window's spoken batch out of the findings log.
 
     Selection gates (in order): per-rule `speak`, quiet hours, then
@@ -1007,9 +1048,18 @@ def delivery_take(cfg: dict, *, now: float,
     seam keeps them on the SAME delivery chain — one quiet-hours gate, one
     digest cap, one mark-first write, no second delivery path.
 
-    Returns {"lines", "count", "more", "held", "error"}: `held` is
+    `muted` (design §3.3, car P-B) is the owner's MUTE tag set — the SECOND
+    call site of the one tag rule (`propush.wants_push` is the first). The
+    filter runs BEFORE the mark, so a skipped row is never marked delivered:
+    unmuting it later lets the same row speak. Mute is not delete.
+
+    Returns {"lines", "count", "more", "held", "error", "tags"}: `held` is
     "quiet" (batch waits for the first non-quiet window) or "persist" (the
-    mark could not be written — nothing is sent, nothing is lost) or "".
+    mark could not be written — nothing is sent, nothing is lost) or "" —
+    `tags` is the deduplicated keyword list of the TAKEN batch (in batch
+    order, at most INLINE_TAG_CAP), read from `payload.keyword` rather than
+    parsed back out of the spoken lines, so the caller's inline keyboard is
+    built from data, not text.
 
     Ownership rule (tick parity): pass `findings` for a hermetic call
     (nothing is read, nothing is written); passing None loads the log and
@@ -1020,14 +1070,21 @@ def delivery_take(cfg: dict, *, now: float,
         findings = []
     speak = {r["id"] for r in cfg.get("rules", []) if r.get("speak")}
     speak.update(str(r) for r in (extra_speak or ()))
+    mute = {str(m).strip().lower() for m in (muted or ()) if str(m).strip()}
     rows = [row for row in findings
             if not row.get("delivered") and row.get("rule") in speak]
+    if mute:
+        # A muted tag is dropped BEFORE the mark (mute is not delete): the
+        # row keeps `delivered=False`, so an UNMUTE lets it speak.
+        rows = [row for row in rows
+                if str(_row_keyword(row)).lower() not in mute]
     rows.sort(key=lambda row: _num(row.get("first_seen")) or 0.0)
     if not rows:
-        return {"lines": [], "count": 0, "more": 0, "held": "", "error": ""}
+        return {"lines": [], "count": 0, "more": 0, "held": "",
+                "error": "", "tags": []}
     if quiet_now(str(cfg.get("quiet_hours") or ""), now):
         return {"lines": [], "count": 0, "more": len(rows),
-                "held": "quiet", "error": ""}
+                "held": "quiet", "error": "", "tags": []}
     cap = max(1, min(int(cfg.get("digest_cap", DEFAULT_DIGEST_CAP)),
                      BATCH_ROW_CAP))
     rows = _triage_order(rows)          # car 4 (D6) call site 3 — reorder only
@@ -1042,9 +1099,11 @@ def delivery_take(cfg: dict, *, now: float,
             return {"lines": [], "count": 0, "more": len(rows),
                     "held": "persist",
                     "error": f"persist findings failed: "
-                             f"{type(e).__name__}"[:ERR_SNIPPET]}
+                             f"{type(e).__name__}"[:ERR_SNIPPET],
+                    "tags": []}
     return {"lines": delivery_lines(batch), "count": marked,
-            "more": len(rest), "held": "", "error": ""}
+            "more": len(rest), "held": "", "error": "",
+            "tags": _batch_tags(batch)}
 
 
 # ------------------------------------------------------------ state bookkeeping ---

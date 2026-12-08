@@ -161,6 +161,20 @@ Routes:
                                    finding acknowledged in the local log
                                    (400 bad action/signature, 404 unknown
                                    signature). No actuation surface exists.
+  GET  /api/proactive           -> PROACTIVE card (car P-A2): the parsed
+                                   budget block {config{enabled, quiet_hours,
+                                   daily_cap, min_interval_s, mode,
+                                   checkin_at, tags, mute_tags, channel},
+                                   config_error, budget{day, used, cap,
+                                   streak, quiet, reason, next_eligible_s},
+                                   muted[], tags[], read_only}; loopback, no
+                                   auth (sniff/profiling parity); the numbers
+                                   come from the SAME module the gate uses
+  POST /api/proactive           -> Bearer; {action: more|mute, tag} — mute
+                                   adds the slug to mycore.proactive.mute_tags
+                                   (dedup, order kept), more removes it; 400
+                                   unknown action / bad slug (shape only, no
+                                   value echo) -> {ok, muted[], changed}
   GET  /api/exchange/quote      -> READ-ONLY public market probe: venue +
                                    optional symbol -> {venue, symbol, lines};
                                    own 10/60s sliding window -> 429
@@ -241,7 +255,10 @@ Routes:
                                    upstream — an honest "no fast path", never
                                    a guessed tab) | 400 bad text | 401
   GET  /api/chat/history        -> current console session (read, loopback)
-  GET  /api/voice               -> voice engine capability (edge-tts presence)
+  GET  /api/voice               -> voice engine capability (edge-tts presence),
+                                   the active cast/tone + their tones/style,
+                                   the probed voice count, and the cast
+                                   catalog ({casts: [{id, gender, tones}]})
   POST /api/say                 -> synthesize speech -> audio/mpeg (cached,
                                    rate-limited, sanitized, JSON-only origin-guarded;
                                    optional {engine: edge|byok}, default = the
@@ -499,23 +516,26 @@ from lib import i18n  # noqa: E402
 from lib import profile_paths  # noqa: E402  (car F §13.1: per-profile path seams)
 from lib import skill_route  # noqa: E402  (car H §3.2: gallery roots follow the router's ladder)
 from mycore import (bridge, checkpoint, cli, decision, evolution, hooks, leash,  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ search + push grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check)
-                    ledger, mission, mcp, modeltier, pipeline, profiling, propush,
-                    prosearch, security, sniff, terminal)  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check)
+                    conversation, ledger, mission, mcp, modeltier, pipeline,
+                    proactive, profiling, propush,
+                    prosearch, security, sniff, terminal, tts, voicecast)  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check)
 from mycore import meter as model_meter  # noqa: E402  (v0.5.55 self-metering)
 from mycore import netguard  # noqa: E402  (P1-2: credential redirects stay on-origin)
 from mycore import memforget  # noqa: E402  (memory suppression ledger, D5/D6)
+from mycore import menuusage  # noqa: E402  (car N-B: the local action counter)
 from mycore import memorylog  # noqa: E402  (batch 4-3: the memory revision timeline)
 from mycore import secrets_store  # noqa: E402  (E2: secrets.env at-rest state)
 from mycore.assembly import (build_system_stack,  # noqa: E402
                               resolve_context_dirs, resolve_user_rules,
                               resolve_capability_path,
                               DEFAULT_OBEDIENCE, validate_obedience)
-from mycore.compact import measure  # noqa: E402  (X14 context usage: the loop's own payload metric)
+from mycore.compact import compact as _fold_context, measure  # noqa: E402  (X14: the loop's own payload metric + its own fold)
 from mycore.loop import run_turn, run_turn_bounded  # noqa: E402
 from mycore.steer import SteerQueue, SteerError  # noqa: E402 (batch 4-2: queueing steering)
 from mycore.model import ChatClient, public_error_class  # noqa: E402
 from mycore.service import (read_lang_file,  # noqa: E402  (0.5.122 bridge)
                             state_dir as mycore_state_dir,  # noqa: E402
+                            menu_preview,  # noqa: E402 (car N-C preview)
                             BOT_COMMANDS)
 from mycore.session import (Session, export_session, list_sessions,  # noqa: E402
                              prune_old, read_head, read_page, session_file,
@@ -761,6 +781,23 @@ DEFAULT_SETTINGS: dict = {
                # the module constant's own lists are never shared here.
                "sniff": {**sniff.DEFAULT_SETTINGS,
                          "sources": [], "rules": []},
+               # Car A-3: the observation budget (docs/design/
+               # proactive_service_design.md). The constraint ships ON and
+               # the feature OFF: a fresh install bounds unprompted speech
+               # without ever starting a conversation on its own. Fresh
+               # lists — the module constant's own lists are never shared.
+               "proactive": {**proactive.DEFAULT_SETTINGS,
+                             "tags": [], "mute_tags": []},
+               # Car A-4/V-A: how the dog answers (text vs voice per channel
+               # and input kind) and who it sounds like. The matrix ships at
+               # "answer a voice note in kind" and "a typed message stays
+               # text"; the persona is one of the six verified built-ins.
+               "conversation": conversation.parse_config(None),
+               # Car N-B: the usage counter + the adaptive-menu switches.
+               # `record` ships ON (a local counter, no content, no egress),
+               # `auto_add` ships OFF (acting on a habit is the proactive
+               # half and must be opted into). No lists to copy here.
+               "menu": dict(menuusage.DEFAULT_SETTINGS),
                # Car 4 (D6) decision endpoint row: OFF by default = every
                # Jev call site keeps today's behavior byte-for-byte. The KEY
                # is deliberately NOT a settings field — it lives in the
@@ -909,7 +946,8 @@ MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp",
                "reasoning_effort", "endpoints", "rotation", "max_rpm",
                "max_tpm", "sniff", "decision", "subagent", "timeout",
                "max_tokens", "run_deadline", "allowed_roots", "profiling",
-               "search", "fleet", "update", "http_fetch")
+               "search", "fleet", "update", "http_fetch", "proactive",
+               "conversation", "menu")
 # Pipeline car: the six writable fields of the acquisition-pipeline controls
 # card (mycore.pipeline.py owns the bounds; this tuple owns the field set).
 PIPELINE_KEYS = ("enabled", "auto_source", "interval_min", "daily_cap",
@@ -2442,6 +2480,53 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                     try:
                         prosearch.parse_config(val)
                     except prosearch.SearchError as e:
+                        errors.append(str(e))
+                        continue
+                    clean_mc[key] = val
+                    continue
+                if key == "conversation":
+                    # Car A-4/V-A: the reply matrix plus the voice cast. One
+                    # grammar (mycore.conversation.parse_config) owns both,
+                    # so the console writes one document and one writer.
+                    if not isinstance(val, dict):
+                        errors.append("mycore.conversation must be an object")
+                        continue
+                    try:
+                        conversation.parse_config(val)
+                    except (conversation.ConversationError,
+                            voicecast.VoicecastError) as e:
+                        errors.append(str(e))
+                        continue
+                    clean_mc[key] = val
+                    continue
+                if key == "menu":
+                    # Car N-B: the usage counter and the two adaptive
+                    # switches. Grammar lives in mycore.menuusage.parse_config
+                    # (first error, shape-only, closed ranges). The runtime
+                    # leg reads the SAME block through safe_config, so a
+                    # hand-edited file still yields a bounded counter.
+                    if not isinstance(val, dict):
+                        errors.append("mycore.menu must be an object")
+                        continue
+                    try:
+                        menuusage.parse_config(val)
+                    except menuusage.MenuUsageError as e:
+                        errors.append(str(e))
+                        continue
+                    clean_mc[key] = val
+                    continue
+                if key == "proactive":
+                    # Car A-3: the observation budget. Grammar lives in
+                    # mycore.proactive.parse_config (first error, shape-only:
+                    # no credential, no content). The runtime leg reads the
+                    # SAME block through safe_config, so a hand-edited file
+                    # still yields a bounded product.
+                    if not isinstance(val, dict):
+                        errors.append("mycore.proactive must be an object")
+                        continue
+                    try:
+                        proactive.parse_config(val)
+                    except proactive.ProactiveError as e:
                         errors.append(str(e))
                         continue
                     clean_mc[key] = val
@@ -4515,6 +4600,42 @@ def finish_console_turn(turn_id: str) -> None:
         _console_turns.pop(turn_id, None)
 
 
+def chat_turn_audit_line(**kw) -> str:
+    """One stderr line per console turn — the trace a rare misbehaviour needs.
+
+    Car A-2 stress finding D-12: one turn in a dense barrage answered the
+    PREVIOUS turn's question and never did its own task. The transcript alone
+    could not say which internal shape produced it (how many messages, how
+    much of the context was folded, which model, what stopped it), and the
+    audit did not reproduce it in 19 controlled trials. This line makes the
+    next occurrence diagnosable without changing any behaviour: counts, the
+    fold count, the stop reason and a SHORT HASH of the task text — never the
+    text itself, never a credential, never a reply body.
+
+    Keys (all optional so a caller can log a partial turn):
+      turn_id model msgs wire_chars last_user_chars image folds iters tools
+      stop reply_chars task8 rows
+    """
+    order = ("turn_id", "model", "msgs", "wire_chars", "last_user_chars",
+             "image", "folds", "iters", "tools", "stop", "reply_chars",
+             "task8", "rows")
+    parts = ["chat turn"]
+    for key in order:
+        if key not in kw or kw[key] is None:
+            continue
+        parts.append(f"{key}={kw[key]}")
+    return " ".join(parts) + "\n"
+
+
+def task_fingerprint(text) -> str:
+    """8 hex chars identifying one task text for the audit line (D-12).
+    A digest, never the text: the session file keeps the words, the log only
+    needs to say 'this turn asked the same thing as THAT row'."""
+    if not isinstance(text, str) or not text:
+        return "-"
+    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:8]
+
+
 def stop_console_turn() -> bool:
     with _console_turn_lock:
         active = list(_console_turns.values())
@@ -4792,6 +4913,31 @@ def _tokens(byte_count: int, bpt: float) -> int:
     return int(byte_count / bpt) if bpt else 0
 
 
+def _usage_scope(cfg: dict) -> dict:
+    """WHERE the usage figures come from, stated instead of implied.
+
+    Car A-2 stress finding D-09: this panel reads the configured model
+    gateway's own accounting (settings usage.metrics_url + usage.log_dir).
+    On a machine that shares one gateway between several agents — the
+    owner's box runs more than one — those counters include traffic that is
+    NOT this product's, and the console header presented the sum as "today".
+    The numbers stay exactly as they are (they are the gateway's truth); the
+    payload now names the scope so the UI can label it.
+
+    `self`      the counters come from this profile's own meter only.
+    `gateway`   a loopback gateway URL or a log dir is configured: the
+                figures cover everything that gateway served.
+    """
+    metrics_url = str(cfg.get("metrics_url", "") or "")
+    log_dir = str(cfg.get("log_dir", "") or "")
+    if not metrics_url and not log_dir:
+        return {"scope": "self",
+                "note": "no gateway source configured"}
+    return {"scope": "gateway",
+            "note": "figures from the configured model gateway; on a shared "
+                    "gateway they include every client it served"}
+
+
 def collect_usage(settings: dict) -> dict:
     now = time.time()
     with _usage_lock:
@@ -4829,6 +4975,7 @@ def collect_usage(settings: dict) -> dict:
             "available": pool is not None or today is not None,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "sources": {"metrics": metrics_url if pool else None, "daily_log": daily_name},
+            "scope": _usage_scope(cfg),
             "pricing": pricing,
             "display": display_fx(settings),
             "today": today,
@@ -6034,84 +6181,74 @@ def collect_events() -> dict:
 # JSON-only body + same-origin Origin (blocks cross-site form posts),
 # on-disk cache keyed by content hash.
 
+# Car M-B extracted the engine, the cache and the budget into mycore.tts so
+# the console route and the Telegram voice leg share ONE of each. These names
+# stay (the route's guards and `collect_voice` read them) as thin aliases.
 SAY_MAX_CHARS = 200
-SAY_RATE_LIMIT = 8          # synthesis requests per sliding minute
-SAY_RATE_WINDOW = 60.0
-SAY_TIMEOUT = 25            # seconds; online engine on a flaky-proxy host
-SAY_VOICES = {"en": "en-GB-RyanNeural", "zh": "zh-CN-YunxiNeural"}
+SAY_RATE_LIMIT = tts.RATE_LIMIT      # synthesis requests per sliding minute
+SAY_RATE_WINDOW = tts.RATE_WINDOW
+SAY_TIMEOUT = tts.SYNTH_TIMEOUT      # seconds; online engine on a flaky-proxy host
+SAY_VOICES = dict(tts.SAY_VOICES)
 SAY_DIR = WEB_DIR / ".voice"     # gitignored audio cache (runtime state)
-_say_times: deque = deque()
-_say_lock = threading.Lock()
 
 
 def collect_voice() -> dict:
     """Voice capability — presence only, no engine internals."""
     engine = shutil.which("edge-tts")
+    # Car V-A: report the ACTIVE cast (a setting, not a secret) and whether a
+    # probe has ever succeeded, so the console can say "approximation" or
+    # "voice absent" instead of pretending.
+    conv, _err = conversation.safe_config(
+        (load_settings().get("mycore") or {}).get("conversation"))
+    probe = voicecast.load_probe()
     return {
         "engine": "edge-tts" if engine else None,
         "available": bool(engine),
         "voices": dict(SAY_VOICES),
         "max_chars": SAY_MAX_CHARS,
         "rate_limit": {"max": SAY_RATE_LIMIT, "window_sec": SAY_RATE_WINDOW},
+        "cast": conv.get("cast"),
+        "tone": conv.get("tone"),
+        "style": voicecast.style_line(str(conv.get("cast") or ""),
+                                      conv.get("custom")),
+        "tones": list(voicecast.tones_for(str(conv.get("cast") or ""))),
+        "cast_style": bool(conv.get("cast_style")),
+        # Car P-A2: the CONVERSATION card's two selects are filled from ONE
+        # read model (id + the persona's own tones), so the browser never
+        # keeps a second copy of the persona table that could drift from
+        # mycore.voicecast. Ids, genders and tone names only — no voice-id
+        # credential, no URL.
+        "casts": [{"id": str(row.get("id") or ""),
+                    "gender": str(row.get("gender") or ""),
+                    "tones": list(row.get("tones") or [])}
+                   for row in voicecast.describe()],
+        # The custom persona is not a catalog row (it has no fixed voice ids),
+        # so the tones it may be asked for come from the module's own union —
+        # the card must not offer a tone the grammar would refuse.
+        "custom_tones": list(voicecast.tones_for("custom")),
+        "probe": {"voices": len(probe["voices"]),
+                  "cached": bool(probe["voices"])},
     }
 
 
 def _say_rate_ok() -> bool:
-    now = time.time()
-    with _say_lock:
-        while _say_times and now - _say_times[0] > SAY_RATE_WINDOW:
-            _say_times.popleft()
-        if len(_say_times) >= SAY_RATE_LIMIT:
-            return False
-        _say_times.append(now)
-        return True
+    """The console half of the ONE process-wide synthesis window (car M-B:
+    the window itself lives in mycore.tts, so a Telegram voice reply and a
+    browser request spend the same 8/min budget)."""
+    return tts.rate_ok()
 
 
-def _synth_say(text: str, lang: str) -> bytes:
+def _synth_say(text: str, lang: str, spec: dict | None = None) -> bytes:
     """Synthesize `text` with edge-tts; return mp3 bytes (cached on disk).
-    Raises RuntimeError on engine failure — caller maps to an honest 5xx."""
-    voice = SAY_VOICES.get(lang, SAY_VOICES["en"])
-    key = hashlib.sha256(f"{voice}|{text}".encode()).hexdigest()[:32]
-    cache = SAY_DIR / f"{key}.mp3"
-    try:
-        if cache.is_file() and cache.stat().st_size > 0:
-            return cache.read_bytes()
-    except OSError:
-        pass
-    SAY_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = SAY_DIR / f"{key}.part"
-    # Text goes through a temp file (--file), never argv: process listings
-    # must not expose spoken content (pitfall: no payload material in ps).
-    txt = SAY_DIR / f"{key}.txt"
-    txt.write_text(text, encoding="utf-8")
-    env = dict(os.environ)
-    cmd = ["edge-tts", "--voice", voice, "--file", str(txt),
-           "--write-media", str(tmp)]
-    proxy = env.get("HTTPS_PROXY") or env.get("https_proxy")
-    if proxy:
-        cmd += ["--proxy", proxy]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=SAY_TIMEOUT, env=env)
-        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
-            if tmp.exists():
-                tmp.unlink(missing_ok=True)
-            detail = (proc.stderr or "").strip().splitlines()[-1:] or ["no output"]
-            raise RuntimeError(f"edge-tts failed: {detail[0][:160]}")
-        data = tmp.read_bytes()
-        os.replace(tmp, cache)
-        # keep the cache small: newest 200 clips
-        clips = sorted(SAY_DIR.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
-        for old in clips[:-200]:
-            old.unlink(missing_ok=True)
-        return data
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"edge-tts timed out after {SAY_TIMEOUT}s")
-    except OSError as e:
-        raise RuntimeError(f"edge-tts unavailable: {type(e).__name__}")
-    finally:
-        txt.unlink(missing_ok=True)
-        tmp.unlink(missing_ok=True)  # no-op after successful os.replace
+
+    Car M-B: a thin wrapper over `mycore.tts.synth_edge` (the engine, the
+    cache and the budget are shared with the Telegram voice leg). The name
+    stays because offline tests stub THIS seam. Car V-A: `spec` is the
+    resolved voice cast entry ({voice, rate, pitch, volume}) from
+    mycore.conversation.voice_spec; the cache key includes the whole tuple.
+    Raises TtsError (a RuntimeError) on engine failure — caller maps to an
+    honest 5xx."""
+    return tts.synth_edge(text, lang, spec, cache_dir=SAY_DIR)
 
 
 # ------------------------------------------------------------ media face --
@@ -6652,17 +6789,20 @@ def _steer_payload(items) -> list[dict]:
 def chat_context_usage() -> dict:
     """Wave 3 (X14): read-only context usage for the console session.
 
-    The number is the REAL one the next model call sees: `compact.measure()`
-    over (system stack + persisted session turns) — the same metric
-    `run_turn()` compacts with, against `chat_budget()` (the exact threshold
-    it fires at: `measure > budget`). Every field is derived from files read
-    here; when a read fails the block degrades to `available:false` + the
-    exception CLASS, and `budget_*` still reports the configured value —
-    never a fabricated number. No message content ever leaves this function:
-    counts and lengths only."""
+    `used_chars` is the EFFECTIVE number the next model call will send:
+    `compact.measure()` over (system stack + persisted session turns) with
+    the loop's OWN fold applied when that measure passes `chat_budget()` —
+    the exact threshold `run_turn()` fires at. The unfurled measurement is
+    reported separately as `raw_chars` (plus `folded_turns`), never instead
+    of the effective one: car A-2 stress found the field reporting the RAW
+    session while the wire was folded, so a folded console read "over
+    budget" forever and the number the user saw was not the number paid
+    for. `budget_*` keeps reporting the configured value. No message
+    content ever leaves this function: counts and lengths only."""
     budget = chat_budget()
-    out: dict = {"available": False, "used_chars": None, "system_chars": None,
-                 "session_chars": None, "messages": None,
+    out: dict = {"available": False, "used_chars": None, "raw_chars": None,
+                 "folded_turns": None,
+                 "system_chars": None, "session_chars": None, "messages": None,
                  "budget_chars": budget, "threshold_chars": budget,
                  "compaction_enabled": budget is not None,
                  "over_budget": None}
@@ -6685,8 +6825,22 @@ def chat_context_usage() -> dict:
         out["note"] = f"context read failed: {type(e).__name__}"
         return out
     used = sys_chars + ses_chars
-    out.update(available=True, used_chars=used, system_chars=sys_chars,
-               session_chars=ses_chars, messages=len(stack) + len(history),
+    raw = used
+    folded = 0
+    if budget is not None and used > budget:
+        # The loop folds before every model call, so the folded size is the
+        # one that will actually be paid for. Fold the SAME list the loop
+        # folds (system stack + turns, timer-suffixes and markers included)
+        # and report what comes out.
+        try:
+            wire, folded = _fold_context(list(stack) + list(history), budget)
+            used = measure(wire)
+        except Exception:  # noqa: BLE001 — keep the honest raw number instead
+            used, folded = raw, 0
+    out.update(available=True, used_chars=used, raw_chars=raw,
+               folded_turns=folded,
+               system_chars=sys_chars, session_chars=ses_chars,
+               messages=len(stack) + len(history),
                over_budget=(None if budget is None else used > budget))
     return out
 
@@ -8802,6 +8956,100 @@ def collect_sniff() -> dict:
     }
 
 
+def collect_proactive() -> dict:
+    """GET /api/proactive — the PROACTIVE card read model (loopback, no auth,
+    same contract as GET /api/sniff / /api/profiling).
+
+    Car P-A2 (docs/design/proactive_service_design.md §3.7): the card is the
+    CONTROL surface for the one observation budget, so every number here is
+    read out of the SAME module the gate uses — `mycore.proactive.safe_config`
+    for the grammar (a hand-edited bad block degrades to the shipped defaults
+    plus one honest `config_error`) and `load_state`/`check` for the counters.
+    The card can therefore never print a cap the gate does not enforce.
+
+    Nothing here generates or sends a message, and the state file carries
+    counters only (day, sent, timestamps, a lane name) — no finding, no
+    keyword, no path. `next_eligible_s` is reported ONLY when it is known: the
+    remaining interval gap, or 0 (open now). A quiet window / a reached cap /
+    a decay pause answers null rather than an invented wait."""
+    try:
+        block = (load_settings().get("mycore") or {}).get("proactive")
+    except Exception:  # noqa: BLE001 — a settings read never breaks the card
+        block = None
+    cfg, config_error = proactive.safe_config(block)
+    now = time.time()
+    state = proactive.load_state(MYCORE_STATE_DIR)
+    gate = proactive.check(cfg, state, now=now)
+    reason = str(gate.get("reason") or "")
+    if gate.get("ok"):
+        next_eligible = 0
+    elif reason == "interval":
+        next_eligible = int(gate.get("gap") or 0)
+    else:                       # quiet / cap / decay: not a wait we can name
+        next_eligible = None
+    return {
+        "config": cfg,
+        "config_error": config_error,
+        "budget": {
+            "day": str(gate.get("day") or ""),
+            "used": int(gate.get("sent") or 0),
+            "cap": int(gate.get("cap") or 0),
+            "streak": int(state.get("unacked") or 0),
+            "quiet": reason == "quiet",
+            "reason": reason,
+            "next_eligible_s": next_eligible,
+        },
+        "muted": list(cfg.get("mute_tags") or []),
+        "tags": list(cfg.get("tags") or []),
+        "read_only": True,
+    }
+
+
+def collect_menu() -> dict:
+    """GET /api/menu — the HABITS card read model (loopback, no auth, the
+    same trust class as GET /api/profiling and /api/proactive).
+
+    Car N-B (docs/design/adaptive_menu_design.md 2.3/2.7): the card must be
+    able to say "here is what I counted" without ever being able to say WHAT
+    was said. So the payload is counters over a CLOSED action vocabulary,
+    the effective settings block (read through the module's own
+    `safe_config`, so a hand-edited block degrades to the shipped defaults
+    plus one honest `config_error`), and — car N-C — the DERIVED plan:
+
+      shortcuts   [{"template", "n"}] the FREQUENT rows that exist now
+      proposals   the top three habits the dog would offer (auto_add off)
+      suppressed  {template: count-at-delete} still held back by a DELETE
+      preview     a read-only picture of the FREQUENT page (pack keys only)
+
+    `derive()` is pure, so this route never writes: the counter file only
+    moves through `record()` (the dispatcher), `sync()` (an inline menu
+    paint, and only with `auto_add` on) and the card's own DELETE. `top`
+    covers the last 7 days by the module's own window, `updated` is the last
+    write's whole-second stamp (0 = never written). Nothing here reads a
+    message, a prompt, a path or a query — the file holds none of those."""
+    try:
+        block = (load_settings().get("mycore") or {}).get("menu")
+    except Exception:  # noqa: BLE001 — a settings read never breaks the card
+        block = None
+    cfg, config_error = menuusage.safe_config(block)
+    state, read_error = menuusage.load_state(MYCORE_STATE_DIR)
+    plan = menuusage.derive(state, cfg, now=time.time())
+    return {
+        "config": cfg,
+        "config_error": config_error,
+        "top": menuusage.top(state),
+        "shortcuts": [{"template": t, "n": plan["counts"].get(t, 0)}
+                      for t in plan["shortcuts"]],
+        "proposals": plan["proposals"],
+        "suppressed": plan["suppressed"],
+        "preview": menu_preview(plan["shortcuts"]),
+        "updated": int(menuusage.updated(state)),
+        "counted": len(state.get("actions") or {}),
+        "read_error": read_error,
+        "read_only": True,
+    }
+
+
 def collect_pipeline() -> dict:
     """GET /api/pipeline — the acquisition pipeline read model (loopback, no
     auth, same contract as GET /api/sniff / /api/mission).
@@ -10264,6 +10512,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(payload, code)
         if path == "/api/sniff":
             return self._json(collect_sniff())
+        if path == "/api/proactive":
+            return self._json(collect_proactive())
+        if path == "/api/menu":
+            return self._json(collect_menu())
         if path == "/api/profiling":
             return self._json(collect_profiling())
         if path == "/api/profiling/forget/preview":
@@ -10330,6 +10582,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_discussion_write("create")
         if path == "/api/discussions/comment":
             return self._handle_discussion_write("comment")
+        if path == "/api/voice/probe":
+            return self._handle_voice_probe()
         if path == "/api/say":
             return self._handle_say()
         if path == "/api/stt":
@@ -10370,6 +10624,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_mission_post()
         if path == "/api/sniff":
             return self._handle_sniff_post()
+        if path == "/api/proactive":
+            return self._handle_proactive_post()
+        if path == "/api/menu":
+            return self._handle_menu_post()
         if path == "/api/profiling":
             return self._handle_profiling_post()
         if path == "/api/profiling/forget":
@@ -11892,7 +12150,12 @@ class Handler(BaseHTTPRequestHandler):
             except profiling.ProfilingError as e:
                 return self._json({"error": "validation failed",
                                    "details": [str(e)[:160]]}, 400)
-            result = propush.raise_findings(profile, mode=cfg["push_mode"])
+            result = propush.raise_findings(
+                profile, mode=cfg["push_mode"],
+                muted=propush.muted_slugs(
+                    proactive.safe_config(
+                        (load_settings().get("mycore") or {})
+                        .get("proactive"))[0]))
             return self._json({"ok": True, "report": result,
                                "profiling": collect_profiling()})
         if action == "propose":
@@ -12678,7 +12941,11 @@ class Handler(BaseHTTPRequestHandler):
         def _busy_event(kind: str, data: dict) -> None:
             with turn_lock:
                 last_act[0] = time.monotonic()
+                if kind == "compact":
+                    folds[0] += 1        # D-12 audit: how much of the context folded
                 orig_event(kind, data)
+
+        folds = [0]
 
         def _busy_delta(piece: str) -> None:
             with turn_lock:
@@ -12831,6 +13098,25 @@ class Handler(BaseHTTPRequestHandler):
             queued_left = queue.remaining(key) if queue is not None else 0
         except SteerError:                 # an unreadable queue is honest null
             queued_left = None
+        # D-12 audit (one line per turn, counts + a task HASH only): a future
+        # "answered the wrong question" leaves a trail a human can follow.
+        # The owner text is read from `owner_row` — `content` is an image block
+        # list when an attachment rode this turn.
+        try:
+            raw_owner = (owner_row or {}).get("content") \
+                if isinstance(owner_row, dict) else content
+            owner_text = raw_owner if isinstance(raw_owner, str) else ""
+            sys.stderr.write(chat_turn_audit_line(
+                turn_id=turn_id, model=cfg.model, msgs=len(messages),
+                wire_chars=measure(messages),
+                last_user_chars=len(owner_text),
+                image=int(bool(image)), folds=folds[0],
+                iters=res.iterations, tools=res.tool_calls, stop=res.stop,
+                reply_chars=len(reply_text or ""),
+                task8=task_fingerprint(owner_text),
+                rows=(len(ids or {}) if ids else 0)))
+        except Exception as e:  # noqa: BLE001 — the audit never breaks the stream
+            sys.stderr.write(f"chat turn audit failed err={type(e).__name__}\n")
         return self._sse("done", {"text": receipt, "stop": res.stop,
                                   "iterations": res.iterations,
                                   "tool_calls": res.tool_calls,
@@ -13207,6 +13493,135 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "delivery failed"}, 502)
         return self._json({"ok": True})
 
+    def _handle_proactive_post(self) -> None:
+        """POST /api/proactive — Bearer WEB_TOKEN; {action: more|mute, tag}.
+
+        Cars P-A2/P-B (design §3.4/§3.7): the two owner controls that shape
+        which interest tags may speak. The RULE is not implemented here —
+        `mycore.proactive.tag_action` owns it (MUTE and MORE are mutually
+        exclusive: `mute` adds the slug to `mute_tags` and takes it out of
+        `tags`; `more` does the reverse, both deduplicated in existing order),
+        and `mycore.proactive.normalize_tag` owns the slug grammar. The bot's
+        MUTE/MORE buttons call the same rule; only the persistence differs
+        (this surface keeps its validated whole-document save).
+
+        The write goes through the SAME path every other settings write uses
+        (validate_settings_patch -> _apply_clean_settings -> atomic write), so
+        a downgrade/unknown-key refusal stays the documented failure mode, and
+        the whole block is sent so no sibling field is ever clobbered. Every
+        refusal answers with a field name and a shape, never a value."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        action = doc.get("action")
+        if action not in proactive.TAG_ACTIONS:
+            return self._json({"error": "validation failed",
+                               "details": ["action must be one of: "
+                                           + "|".join(proactive.TAG_ACTIONS)]},
+                              400)
+        try:
+            block = proactive.tag_action(
+                action, doc.get("tag"),
+                (load_settings().get("mycore") or {}).get("proactive"))
+        except proactive.ProactiveError as e:
+            return self._json({"error": "validation failed",
+                               "details": [str(e)[:160]]}, 400)
+        clean, errors = validate_settings_patch(
+            {"mycore": {"proactive": block}})
+        if errors:
+            return self._json({"error": "validation failed",
+                               "details": errors}, 400)
+        code, body = self._apply_clean_settings(clean)
+        if code != 200:
+            return self._json(body, code)
+        sys.stderr.write(f"proactive tag action={action} "
+                         f"muted={len(block['mute_tags'])} "
+                         f"tags={len(block['tags'])}\n")
+        return self._json({"ok": True, "muted": list(block["mute_tags"]),
+                           "tags": list(block["tags"]),
+                           "changed": bool(body.get("changed"))})
+
+    def _handle_menu_post(self) -> None:
+        """POST /api/menu — Bearer WEB_TOKEN; {action: "clear" | "delete"}.
+
+        Two writes, both about the counter file and nothing else:
+
+        * `clear` deletes the file (design N12: deleting it IS the reset — no
+          tombstone, no half-empty document), which also drops the derived
+          shortcuts, so the card repaints from the read model afterwards.
+        * `delete` forgets ONE shortcut (car N-C) and records the count it
+          had, so the dog does not re-add what the owner just removed until
+          the habit doubles (`mycore.menuusage.suppress`). `shortcut` must be
+          a member of the closed template registry — anything else is a 400
+          and ZERO writes.
+
+        Nothing else is writable here: the switches go through the settings
+        route like every other partition, so there is exactly one writer per
+        document."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        action = doc.get("action")
+        if action == "delete":
+            template = doc.get("shortcut")
+            if not menuusage.valid_shortcut(template):
+                return self._json(
+                    {"error": "validation failed",
+                     "details": ["shortcut must be one of: "
+                                 + ", ".join(menuusage.TEMPLATE_NAMES)]},
+                    400)
+            try:
+                res = menuusage.suppress(MYCORE_STATE_DIR, template,
+                                         now=time.time())
+            except Exception as e:  # noqa: BLE001 — honest class, no trace
+                return self._json({"ok": False, "error": type(e).__name__}, 503)
+            if not res.get("ok"):
+                return self._json({"ok": False, "error": "write failed"}, 503)
+            sys.stderr.write(f"menu delete shortcut={template} "
+                             f"n={int(res.get('n') or 0)}\n")
+            return self._json({"ok": True, "template": template,
+                               "n": int(res.get("n") or 0)})
+        if action != "clear":
+            return self._json({"error": "validation failed",
+                               "details": ["action must be: clear | delete"]},
+                              400)
+        try:
+            res = menuusage.clear(MYCORE_STATE_DIR)
+        except Exception as e:  # noqa: BLE001 — honest class, no traceback
+            return self._json({"ok": False, "error": type(e).__name__}, 503)
+        if not res.get("ok"):
+            return self._json({"ok": False, "error": "write failed"}, 503)
+        sys.stderr.write(f"usage clear removed={int(res.get('removed') or 0)}\n")
+        return self._json({"ok": True, "removed": int(res.get("removed") or 0),
+                           "top": [], "shortcuts": []})
+
+    def _handle_voice_probe(self) -> None:
+        """POST /api/voice/probe — refresh the cast's voice list.
+
+        Car V-A: the probe is the only part of the cast that touches the
+        network, so it is an explicit action (the card's REFRESH) rather than
+        something a page load triggers. Bearer-gated because it spends the
+        owner's network; the answer carries counts and an error CLASS, never
+        a URL or a path.
+        """
+        if not self._require_token():
+            return
+        try:
+            res = voicecast.probe(force=True)
+        except Exception as e:  # noqa: BLE001 — honest class, no traceback
+            return self._json({"ok": False, "error": type(e).__name__}, 503)
+        if not res.get("ok"):
+            return self._json({"ok": False, "voices": res.get("voices", 0),
+                               "cached": bool(res.get("cached")),
+                               "error": str(res.get("error")
+                                            or "probe failed")[:120]}, 503)
+        return self._json({"ok": True, "voices": res.get("voices", 0),
+                           "cached": bool(res.get("cached"))})
+
     def _handle_say(self) -> None:
         """Speech synthesis. JSON-only + same-origin Origin guard the write
         path; rate limit bounds the online-engine cost. The `edge` leg is
@@ -13296,8 +13711,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, audio, say_ctype)
         if not shutil.which("edge-tts"):
             return self._json({"error": "voice engine not installed"}, 503)
+        # Car A-4/V-A: the story the owner picked decides the engine arguments.
+        # A malformed block degrades to the shipped pair, never to silence.
+        say_conv, say_err = conversation.safe_config(
+            (say_settings.get("mycore") or {}).get("conversation")
+            if isinstance(say_settings.get("mycore"), dict) else None)
+        if say_err:
+            sys.stderr.write(f"say config: {say_err}\n")
+        say_lang = conversation.reply_lang(say_conv, lang)
+        say_spec = conversation.voice_spec(
+            say_conv, say_lang, available=voicecast.available())
+        if say_spec.get("fallback"):
+            sys.stderr.write(
+                f"say voice absent: cast={say_spec.get('cast')} "
+                f"lang={say_lang}\n")
         try:
-            audio = _synth_say(text, lang)
+            audio = _synth_say(text, lang, say_spec)
         except RuntimeError as e:
             # Audit P2: the engine's stderr can name any path on this
             # machine — the full text stays in the SERVER log, the client
@@ -13941,6 +14370,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "validation failed",
                                "details": ["enabled must be a boolean"]}, 400)
         current = _skills_disabled()
+        # D-10 (car A-2 stress): the slug must NAME something. A typo used to
+        # be accepted with 200 and written into settings.skills.disabled — a
+        # dangling id that would silently switch off a skill installed under
+        # that name later. An id already in the deny-list is still accepted
+        # so a stale entry (its skill deleted from disk) can be cleaned up.
+        known = {s.get("slug") or s.get("id")
+                 for s in (collect_skills().get("skills") or [])}
+        if slug not in known and slug not in current:
+            return self._json({"error": "not found",
+                               "details": ["no skill with that slug"]}, 404)
         if enabled:
             want = [s for s in current if s != slug]
         else:

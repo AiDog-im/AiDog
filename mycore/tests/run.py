@@ -335,6 +335,27 @@ def test_registry_and_tools() -> None:
         r = reg.dispatch("edit_file", {"path": p, "old_text": "beta", "new_text": "BETA"})
         check("tools: edit ok", "edited" in r, r[:60])
 
+        # D-01 (car A-2 stress): a RELATIVE path anchors at the first allowed
+        # root — never at the process cwd. The console runs inside web/, the
+        # service at the repo root; both must mean the same file, and
+        # run_bash already starts at the repo root.
+        (Path(td) / "frame.txt").write_text("frame-ok\n", encoding="utf-8")
+        sub = Path(td) / "web"
+        sub.mkdir(exist_ok=True)
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(sub)
+            rf = reg.dispatch("read_file", {"path": "frame.txt"})
+            wf = reg.dispatch("write_file", {"path": "frame_written.txt",
+                                             "content": "x\n"})
+        finally:
+            os.chdir(old_cwd)
+        check("tools: relative path uses the first root, not cwd",
+              "frame-ok" in rf
+              and (Path(td) / "frame_written.txt").is_file()
+              and not (sub / "frame_written.txt").exists(),
+              rf[:60] + " | " + wf[:80])
+
         # containment: never raises
         check("tools: unknown tool -> ERROR",
               reg.dispatch("nope", {}).startswith("ERROR: unknown"))
@@ -2279,20 +2300,25 @@ def _parse_markup(raw):
     return doc if isinstance(doc, dict) else {"__bad__": raw}
 
 
-def mk_callback(update_id, uid, chat_id, data, message_id=77):
+def mk_callback(update_id, uid, chat_id, data, message_id=77,
+                message_text=None):
     """A Telegram-style inline-button update (offline fixture, 0.5.122).
     `data` is the callback_data string; `message_id` is the menu message the
     button is attached to. uid/chat_id are separate so a test can prove the
-    two-sided allowlist gate."""
+    two-sided allowlist gate. `message_text` (car P-B) is the text already on
+    the tapped message — the PROACTIVE tag button appends its confirmation to
+    it; None keeps the pre-P-B shape."""
+    msg = {"message_id": message_id,
+           "date": 0, "chat": {"id": chat_id, "type": "private"}}
+    if message_text is not None:
+        msg["text"] = message_text
     return {"update_id": update_id,
             "callback_query": {
                 "id": f"cb-{update_id}",
                 "from": {"id": uid, "is_bot": False, "first_name": "x"},
                 "chat_instance": "ci",
                 "data": data,
-                "message": {"message_id": message_id,
-                            "date": 0, "chat": {"id": chat_id,
-                                                 "type": "private"}}}}
+                "message": msg}}
 
 
 def mk_update(update_id, uid, chat_id, text, thread_id=None, reply_text=None):
@@ -2635,10 +2661,20 @@ def test_service() -> None:
             # commands
             svc.handle_update(mk_update(6, 111, 123456789, "/help"))
             help_reply = fake.sends[-1][1]
+
+            def _help_line(cmd: str) -> str:
+                return next((ln for ln in help_reply.splitlines()
+                             if ln.startswith(cmd + " ")), "")
+
             check("service: /help lists commands with descriptions",
                   all(c in help_reply for c in
-                      ("/help", "/reset", "/model", "/status",
-                       "/learn", "/reflect", "/evolution"))
+                      ("/help", "/status", "/model", "/image",
+                       "/research", "/memory", "/sessions", "/voice",
+                       "/evolution"))
+                  # the unpublished sub-actions stay documented INSIDE the
+                  # published entry that owns them (car N-A, design N10)
+                  and _help_line("/memory").find("/learn memory") >= 0
+                  and _help_line("/sessions").find("/sessions reset") >= 0
                   and help_reply.startswith("Commands:"), help_reply[:60])
             svc.handle_update(mk_update(7, 111, 123456789, "/reset"))
             check("service: /reset archives the session",
@@ -3018,9 +3054,10 @@ def test_service() -> None:
                                 transport=fake_m, chat=ok_chat,
                                 repo=menu_repo, now=nowf)
             svc_m.run(once=True)
-            check("menu: absent block -> every discovered pack gets the 16-command menu",
+            check("menu: absent block -> every discovered pack gets the 17-command menu",
                   len(fake_m.menus) == len(_i18n_menu.languages())
-                  and all(m == "setMyCommands" and len(c) == 16
+                  and all(m == "setMyCommands"
+                          and len(c) == len(svc_mod.BOT_COMMANDS)
                           for m, c, _l in fake_m.menus),
                   str(fake_m.menus)[:200])
             check("menu: the default pack owns Telegram's fallback scope (no language_code)",
@@ -3246,9 +3283,10 @@ def test_bot_menu() -> None:
                   bool(top_md) and [b["text"] for row in
                                     top_md["inline_keyboard"] for b in row],
                   str(top_md)[:200])
-            check("menu: the top menu offers model/language/status/help/version",
-                  btn_data(top_md) == ["mm:model", "mm:lang", "mm:cmd:status",
-                                       "mm:cmd:help", "mm:cmd:version"],
+            check("menu: the top menu offers model/language/voice/status/help/version/more",
+                  btn_data(top_md) == ["mm:model", "mm:lang", "mm:voice",
+                                       "mm:cmd:status", "mm:cmd:help",
+                                       "mm:cmd:version", "mm:more"],
                   str(btn_data(top_md)))
             check("menu: no setting value or model id leaks into callback_data",
                   all("m1" not in b and "m2" not in b for b in btn_data(top_md)))
@@ -3442,8 +3480,469 @@ def test_bot_menu() -> None:
                                repo=repo, now=lambda: 1000.0)
             check("menu: an explicit bot choice beats the console default",
                   svc4.lang == "en", svc4.lang)
+
+            # ---- car P-B: the PROACTIVE MUTE/MORE tag buttons ------------
+            # A pushed observation carries one row per interest tag; a press
+            # is untrusted input, re-validated against the ONE grammar, and
+            # written through the ONE tag rule.
+            repo_tags = tdp / "repo_tags"
+            (repo_tags / "web").mkdir(parents=True)
+            tags_doc: dict = {"mycore": {"proactive": {
+                "enabled": True, "daily_cap": 5,
+                "tags": ["chain", "okx"], "mute_tags": ["weather"]}}}
+
+            def write_tags() -> None:
+                (repo_tags / "web" / "settings.json").write_text(
+                    json.dumps(tags_doc), encoding="utf-8")
+
+            write_tags()
+            fake_t = FakeTgTransport([])
+            svc_t = ChatService(tdp / "st_tags", frozenset({111}),
+                                transport=fake_t,
+                                chat=lambda **kw: fake_response(text="pong"),
+                                repo=repo_tags, now=lambda: 1000.0)
+
+            def tags_block() -> dict:
+                return (json.loads((repo_tags / "web" / "settings.json")
+                                   .read_text(encoding="utf-8"))
+                        .get("mycore") or {}).get("proactive") or {}
+
+            kb = svc_t._proactive_tag_keyboard(["chain", "okx"])
+            check("proactive tags: the keyboard is one row per tag (MUTE|MORE)",
+                  [b["callback_data"]
+                   for row in kb["inline_keyboard"] for b in row]
+                  == ["pro:mute:chain", "pro:more:chain",
+                      "pro:mute:okx", "pro:more:okx"], str(kb)[:200])
+            check("proactive tags: the button labels come from the locale pack",
+                  kb["inline_keyboard"][0][0]["text"]
+                  == _i18n.fmt("en", "pro.btnMute", tag="chain")
+                  and kb["inline_keyboard"][0][1]["text"]
+                  == _i18n.fmt("en", "pro.btnMore", tag="chain"),
+                  str(kb["inline_keyboard"][0]))
+            check("proactive tags: a tagless batch carries no keyboard at all",
+                  svc_t._proactive_tag_keyboard([]) is None
+                  and svc_t._proactive_tag_keyboard(None) is None)
+            check("proactive tags: the keyboard is bounded (4 tags, 8 buttons)",
+                  len(svc_t._proactive_tag_keyboard(
+                      [f"t{i}" for i in range(9)])["inline_keyboard"]) == 4,
+                  str(svc_t._proactive_tag_keyboard([f"t{i}" for i in range(9)])))
+
+            # a pushed observation carries the keyboard on the Telegram leg
+            svc_t._origin_deliver(999, "[high] owner — chain",
+                                  reply_markup=kb)
+            check("proactive tags: the pushed observation carries its keyboard",
+                  fake_t.markups and fake_t.markups[-1] == kb,
+                  str(fake_t.markups[-1:])[:200])
+            svc_t._origin_deliver(999, "[info] owner — plain")
+            check("proactive tags: a keyboard-less push stays byte-identical",
+                  fake_t.markups[-1] is None, str(fake_t.markups[-1:]))
+
+            # MUTE press -> the one rule -> the pressed message repaints
+            svc_t.handle_update(mk_callback(30, 111, 999, "pro:mute:chain",
+                                            message_text="[high] owner — chain"))
+            blk = tags_block()
+            check("proactive tags: pressing MUTE writes it through the one rule",
+                  blk.get("mute_tags") == ["weather", "chain"]
+                  and blk.get("tags") == ["okx"]
+                  and blk.get("enabled") is True
+                  and blk.get("daily_cap") == 5, str(blk))
+            check("proactive tags: the message is edited with the confirmation "
+                  "line appended",
+                  fake_t.edits and fake_t.edits[-1][1] == "77"
+                  and fake_t.edits[-1][2].endswith(
+                      _i18n.fmt("en", "pro.mutedTag", tag="chain"))
+                  and fake_t.edits[-1][2].startswith("[high] owner — chain"),
+                  str(fake_t.edits[-1:])[:240])
+            check("proactive tags: the keyboard is detached after the press",
+                  fake_t.edit_markups[-1] == {"inline_keyboard": []},
+                  str(fake_t.edit_markups[-1:]))
+            check("proactive tags: the press is acked (the spinner stops)",
+                  fake_t.answers[-1] == ("cb-30", ""), str(fake_t.answers[-1:]))
+            check("proactive tags: the press is logged by slug only",
+                  "PROACTIVE_MUTE tag=chain" in svc_t.log.read_text()
+                  and "owner — chain" not in svc_t.log.read_text(),
+                  svc_t.log.read_text()[-300:])
+
+            # MORE press -> the tag goes back to the allow list
+            svc_t.handle_update(mk_callback(31, 111, 999, "pro:more:chain",
+                                            message_text="[high] owner — chain"))
+            blk = tags_block()
+            check("proactive tags: pressing MORE moves the tag back to `tags`",
+                  blk.get("tags") == ["okx", "chain"]
+                  and blk.get("mute_tags") == ["weather"], str(blk))
+            check("proactive tags: the MORE press is logged as its own event",
+                  "PROACTIVE_MORE tag=chain" in svc_t.log.read_text())
+
+            # untrusted callback_data: nothing is written, nothing repaints
+            before_doc = tags_block()
+            before_edits = len(fake_t.edits)
+            before_answers = len(fake_t.answers)
+            for bad in ("pro:mute:Chain", "pro:mute:" + "a" * 40,
+                        "pro:shout:chain", "pro:mute", "pro:",
+                        "pro:mute:a b", "pro:mute:-lead"):
+                svc_t.handle_update(mk_callback(32, 111, 999, bad,
+                                                message_text="x"))
+            check("proactive tags: an illegal slug or unknown action writes "
+                  "nothing", tags_block() == before_doc,
+                  f"before={before_doc} after={tags_block()}")
+            check("proactive tags: a refused press never repaints (no loop)",
+                  len(fake_t.edits) == before_edits,
+                  str(fake_t.edits[before_edits:])[:200])
+            check("proactive tags: every refused press is acked exactly once",
+                  len(fake_t.answers) == before_answers + 7,
+                  str(len(fake_t.answers) - before_answers))
+            check("proactive tags: the refusal is logged by reason only",
+                  svc_t.log.read_text().count(
+                      "reason=unknown_tag_callback") == 7,
+                  str(svc_t.log.read_text().count(
+                      "reason=unknown_tag_callback")))
+
+            # the allowlist gate owns this button too
+            edits_before = len(fake_t.edits)
+            svc_t.handle_update(mk_callback(33, 999, 999, "pro:mute:okx",
+                                            message_text="x"))
+            check("proactive tags: an unauthorized press writes nothing",
+                  tags_block() == before_doc
+                  and len(fake_t.edits) == edits_before,
+                  str(tags_block()))
+            check("proactive tags: a denied press gets an EMPTY ack",
+                  fake_t.answers[-1][1] == "", str(fake_t.answers[-2:]))
+
+            # the SENSE leg is the only caller that attaches the keyboard
+            svc_src = (REPO / "mycore" / "service.py").read_text(
+                encoding="utf-8")
+            check("proactive tags: the SENSE push is the one keyboard caller",
+                  svc_src.count("_proactive_tag_keyboard(") == 2
+                  and 'reply_markup=self._proactive_tag_keyboard('
+                  in svc_src, str(svc_src.count("_proactive_tag_keyboard(")))
     finally:
         for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_adaptive_menu() -> None:
+    """Car N-A + N-D: the beginner-first command list, the More and Voice
+    pages, and `/voice` (docs/design/adaptive_menu_design.md 4, voice_cast_
+    design.md 4). Offline: a ChatService over a temp repo, no transport."""
+    import os
+    from lib import i18n as _i18n_am
+    import mycore.service as svc_am
+    import mycore.voicecast as vc_am
+    from mycore.service import (BOT_COMMANDS, BOT_COMMANDS_UNPUBLISHED,
+                                ChatService, MENU_CMDS, MENU_PAGES,
+                                parse_menu_callback)
+    from mycore.tg import POLL_BOT_ENV as _POLL_AM
+
+    saved_env = {k: os.environ.get(k) for k in (_POLL_AM, "MYCORE_MODEL",
+                                                "MYCORE_BASE_URL")}
+    en = _i18n_am.pack("en") or {}
+    zh = _i18n_am.pack("zh") or {}
+
+    # ---------------------------------------- the published order (2.2) ---
+    want = ("start", "help", "status", "image", "research", "memory",
+            "sessions", "cron", "voice", "model", "lang", "sniff", "fleet",
+            "checkpoint", "reflect", "evolution", "version")
+    check("n-a menu: BOT_COMMANDS is the design 2.2 order, verbatim",
+          tuple(BOT_COMMANDS) == want, str(BOT_COMMANDS))
+    check("n-a menu: <= 20 names and every name <= 32 chars (TG caps)",
+          len(BOT_COMMANDS) <= svc_am.BOT_MENU_MAX == 20
+          and all(len(n) <= svc_am.BOT_COMMAND_MAX_NAME for n in BOT_COMMANDS)
+          and all(len(n) <= 32 for n in BOT_COMMANDS), str(BOT_COMMANDS))
+    check("n-a menu: the four sub-action commands stay answered, unpublished",
+          tuple(BOT_COMMANDS_UNPUBLISHED) == ("reset", "learn", "forget",
+                                             "rewind")
+          and not set(BOT_COMMANDS_UNPUBLISHED) & set(BOT_COMMANDS),
+          str(BOT_COMMANDS_UNPUBLISHED))
+    check("n-a menu: both packs describe every published name (<=120 chars)",
+          all("menu." + n in en and "menu." + n in zh
+              and 0 < len(en["menu." + n]) <= 120
+              and 0 < len(zh["menu." + n]) <= 120 for n in BOT_COMMANDS),
+          str([n for n in BOT_COMMANDS if "menu." + n not in en]))
+
+    # -------------------------------------- the read-only button budget ---
+    check("n-a menu: a button can never reach a writing sub-action",
+          not set(MENU_CMDS) & {"reset", "rewind", "forget", "reflect",
+                                "image", "research"}
+          and set(MENU_CMDS) <= set(BOT_COMMANDS), str(MENU_CMDS))
+
+    try:
+        os.environ[_POLL_AM] = "adaptive-menu-TEST-token"
+        os.environ["MYCORE_MODEL"] = "m1"
+        os.environ.pop("MYCORE_BASE_URL", None)
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            repo = tdp / "repo"
+            (repo / "web").mkdir(parents=True)
+
+            def write_doc(doc: dict) -> None:
+                (repo / "web" / "settings.json").write_text(
+                    json.dumps(doc), encoding="utf-8")
+
+            write_doc({"mycore": {"model": "m1", "models": ["m1", "m2"]},
+                       "botmenu": {"enabled": True}})
+            fake = FakeTgTransport([])
+            svc = ChatService(tdp / "st", frozenset({111}), transport=fake,
+                              chat=lambda **kw: fake_response(text="drawn"),
+                              repo=repo, now=lambda: 1000.0)
+
+            def btn_data(markup):
+                return [b["callback_data"]
+                        for row in (markup or {}).get("inline_keyboard", [])
+                        for b in row]
+
+            def doc_mycore() -> dict:
+                return (json.loads((repo / "web" / "settings.json")
+                                   .read_text(encoding="utf-8"))
+                        .get("mycore") or {})
+
+            # ---------------- every page fits the transport bounds --------
+            svc._write_settings_partition("conversation",
+                                          {"cast": "custom", "tone": "calm"})
+            worst = 0
+            for page in MENU_PAGES:
+                md = svc._menu_keyboard(page, 111)
+                rows = md["inline_keyboard"]
+                worst = max(worst, len(rows))
+                check(f"n-a menu: the {page} page is inside 12 rows / 8 per row",
+                      len(rows) <= 12
+                      and all(len(r) <= 8 for r in rows), str(rows)[:160])
+                check(f"n-a menu: every {page} callback_data is <= 64 bytes",
+                      all(0 < len(b["callback_data"].encode("utf-8")) <= 64
+                          for r in rows for b in r),
+                      str([b for r in rows for b in r])[:200])
+                check(f"n-a menu: every {page} payload re-parses",
+                      all(parse_menu_callback(b["callback_data"]) is not None
+                          for r in rows for b in r),
+                      str([b for r in rows for b in r])[:200])
+            check("n-a menu: the largest page (custom: 9 tones) still fits",
+                  worst <= 12, str(worst))
+
+            svc._write_settings_partition("conversation",
+                                          {"cast": "warm-female",
+                                           "tone": "warm"})
+            svc.handle_update(mk_update(1, 111, 999, "/start"))
+            top = btn_data(fake.markups[-1])
+            check("n-a menu: the top page order is design 2.2",
+                  top == ["mm:model", "mm:lang", "mm:voice", "mm:cmd:status",
+                          "mm:cmd:help", "mm:cmd:version", "mm:more"], str(top))
+            check("n-a menu: FREQUENT is absent until N-C ships",
+                  not any("frequent" in b for b in top), str(top))
+            check("n-a menu: no persona id or tone name rides in callback_data",
+                  all("warm-female" not in b and "warm" not in b for b in top),
+                  str(top))
+
+            # ---------------- the More page holds the rest, read-only -------
+            svc.handle_update(mk_callback(2, 111, 999, "mm:more"))
+            more = btn_data(fake.edit_markups[-1])
+            check("n-a more: the More page lists exactly MENU_MORE_CMDS",
+                  more[:-1] == [f"mm:cmd:{n}" for n in svc_am.MENU_MORE_CMDS]
+                  and more[-1] == "mm:top", str(more))
+            check("n-a more: the page text comes from the pack",
+                  fake.edits[-1][2] == _i18n_am.fmt("en", "menu.page.more"))
+            check("n-a more: no destructive command is on the page",
+                  not set(b.split(":")[-1] for b in more[:-1])
+                  & {"reset", "rewind", "forget", "reflect"}, str(more))
+            for name in svc_am.MENU_MORE_CMDS:
+                out = svc._command(111, "/" + name)
+                check(f"n-a more: /{name} answers without an argument",
+                      isinstance(out, str) and out.strip()
+                      and out != svc._t("cmd.unknown"), str(out)[:80])
+
+            # ---------------- the Voice page (design N9: static) -----------
+            svc.handle_update(mk_callback(3, 111, 999, "mm:voice"))
+            voice_md = fake.edit_markups[-1]
+            voice = btn_data(voice_md)
+            check("n-a voice: one row per persona then tones then Back",
+                  [b.split(":")[1] for b in voice]
+                  == ["cast"] * 7 + ["tone"] * 3 + ["top"], str(voice))
+            check("n-a voice: the active persona is marked, exactly one",
+                  sum(1 for r in voice_md["inline_keyboard"] for b in r
+                      if b["text"].startswith("\u2713 ")) == 2,  # + 1 tone
+                  str(voice_md)[:200])
+            check("n-a voice: the page names the persona and its wording",
+                  _i18n_am.fmt("en", "cast.warm-female") in fake.edits[-1][2]
+                  and vc_am.PERSONAS["warm-female"]["style"][:20]
+                  in fake.edits[-1][2], fake.edits[-1][2][:160])
+
+            # a stale persona index answers menu.stale and NEVER switches
+            before_doc = doc_mycore().get("conversation")
+            svc.handle_update(mk_callback(4, 111, 999, "mm:cast:0:0000"))
+            check("n-a voice: a stale cast fingerprint refuses, never guesses",
+                  doc_mycore().get("conversation") == before_doc
+                  and fake.answers[-1][1] == svc._t("menu.stale")
+                  and "reason=cast_fingerprint_mismatch"
+                  in svc.log.read_text(), str(fake.answers[-2:]))
+            svc.handle_update(mk_callback(5, 111, 999, "mm:cast:9:0000"))
+            check("n-a voice: an out-of-range persona index is refused",
+                  doc_mycore().get("conversation") == before_doc
+                  and "reason=cast_index_out_of_range" in svc.log.read_text())
+            tones_now = btn_data(fake.edit_markups[-1])
+            stale_tone = [b for b in tones_now if b.startswith("mm:tone:0:")][0]
+            stale_tone = stale_tone[:-4] + "0000" if not stale_tone.endswith(
+                "0000") else stale_tone
+            svc.handle_update(mk_callback(6, 111, 999, stale_tone))
+            check("n-a voice: a stale tone fingerprint refuses too",
+                  doc_mycore().get("conversation") == before_doc
+                  and "reason=tone_fingerprint_mismatch" in svc.log.read_text())
+
+            # a real persona tap writes ONLY the conversation block
+            menus_before = len(fake.menus)
+            child_btn = [b for b in btn_data(fake.edit_markups[-1])
+                         if parse_menu_callback(b)[0] == "cast"
+                         and b.split(":")[2] == "4"][0]
+            svc.handle_update(mk_callback(7, 111, 999, child_btn))
+            conv = doc_mycore().get("conversation") or {}
+            check("n-a voice: a persona tap writes cast + a legal tone",
+                  conv.get("cast") == "child"
+                  and conv.get("tone") in vc_am.PERSONAS["child"]["tones"],
+                  str(conv)[:200])
+            check("n-a voice: the chosen tone is the one the toast names",
+                  _i18n_am.fmt("en", "cmd.voice.set",
+                               cast=_i18n_am.fmt("en", "cast.child"),
+                               tone=_i18n_am.fmt("en", "tone." + conv["tone"]))
+                  == fake.answers[-1][1], str(fake.answers[-1]))
+            check("n-a voice: the write never touches the command menu (N2)",
+                  len(fake.menus) == menus_before, str(fake.menus[menus_before:]))
+            check("n-a voice: the write keeps every other block field",
+                  all(k in conv for k in ("console", "tg", "max_voice_chars",
+                                          "voice_lang", "cast", "tone",
+                                          "cast_style", "custom")),
+                  str(sorted(conv)))
+            check("n-a voice: the log records the NAMES only, never a voice id",
+                  "VOICE_SET" in svc.log.read_text()
+                  and "via=menu" in svc.log.read_text()
+                  and not any(v in svc.log.read_text()
+                              for p2 in vc_am.PERSONAS.values()
+                              for v in p2["voices"].values()),
+                  svc.log.read_text()[-300:])
+
+            # ---------------- /voice: read-only, write, refusals -----------
+            doc_before = (repo / "web" / "settings.json").read_text(
+                encoding="utf-8")
+            shown = svc._command(111, "/voice")
+            check("n-a voice: /voice with no argument is READ ONLY",
+                  (repo / "web" / "settings.json").read_text(
+                      encoding="utf-8") == doc_before
+                  and _i18n_am.fmt("en", "cast.child") in shown
+                  and "/voice tone" in shown, str(shown)[:200])
+            check("n-a voice: the read-only answer names no voice id",
+                  not any(v in shown for p2 in vc_am.PERSONAS.values()
+                          for v in p2["voices"].values()), str(shown)[:200])
+
+            out = svc._command(111, "/voice news")
+            conv = doc_mycore().get("conversation") or {}
+            check("n-a voice: /voice <persona> switches and says so",
+                  conv.get("cast") == "news" and "via=voice" in svc.log.read_text()
+                  and _i18n_am.fmt("en", "cast.news") in out, str(out)[:160])
+            check("n-a voice: a tone that does not fit falls back VISIBLY",
+                  conv.get("tone") == vc_am.PERSONAS["news"]["tones"][0]
+                  and _i18n_am.fmt("en", "tone." + conv["tone"]) in out,
+                  f"tone={conv.get('tone')} out={out[:160]}")
+
+            out = svc._command(111, "/voice tone nonsense")
+            conv2 = doc_mycore().get("conversation") or {}
+            check("n-a voice: an illegal tone lists the legal set, no echo",
+                  conv2.get("tone") == conv.get("tone")
+                  and "nonsense" not in out
+                  and all(_i18n_am.fmt("en", "tone." + t) in out
+                          for t in vc_am.tones_for(conv2["cast"])),
+                  str(out)[:200])
+            out = svc._command(111, "/voice quux")
+            check("n-a voice: an unknown persona changes nothing, no echo",
+                  (doc_mycore().get("conversation") or {}).get("cast") == "news"
+                  and "quux" not in out
+                  and all(_i18n_am.fmt("en", "cast." + c) in out
+                          for c in vc_am.CAST_IDS), str(out)[:200])
+            out = svc._command(111, "/voice tone calm")
+            check("n-a voice: /voice tone <legal> writes the tone",
+                  (doc_mycore().get("conversation") or {}).get("tone") == "calm",
+                  str(doc_mycore().get("conversation"))[:160])
+            out = svc._command(111, "/voice custom")
+            check("n-a voice: /voice custom explains the console card, no id",
+                  "CONVERSATION" in out
+                  and not any(v in out for p2 in vc_am.PERSONAS.values()
+                              for v in p2["voices"].values()), str(out)[:200])
+
+            # a hand-edited block never breaks the page or the command
+            bad = dict(doc_mycore())
+            bad["conversation"] = {"cast": "nope"}
+            write_doc({"mycore": bad, "botmenu": {"enabled": True}})
+            out = svc._command(111, "/voice")
+            check("n-a voice: a bad stored block falls back to the shipped cast",
+                  _i18n_am.fmt("en", "cast." + vc_am.DEFAULT_CAST) in out,
+                  str(out)[:160])
+            write_doc({"mycore": {"model": "m1"},
+                       "botmenu": {"enabled": True}})
+
+            # ---------------- the other four new entries ------------------
+            check("n-a image: /image with no prompt is a usage line, no turn",
+                  svc._command(111, "/image") == svc._t("cmd.image.usage"))
+            out = svc._command(111, "/image a topic picture", thread_id=7)
+            check("n-a image: a forum topic's turn lands in THAT topic's "
+                  "session (never the chat's main one)",
+                  (svc.sessions / "111:7.jsonl").is_file()
+                  and not (svc.sessions / "111.jsonl").exists(),
+                  str(sorted(p.name for p in svc.sessions.glob("*.jsonl"))))
+            out = svc._command(111, "/image a calm harbour")
+            check("n-a image: /image runs ONE ordinary turn with the prefix",
+                  isinstance(out, str) and out.strip()
+                  and "IMAGE_ASK" in svc.log.read_text(), str(out)[:120])
+            check("n-a research: /research with no goal is a usage line",
+                  svc._command(111, "/research") == svc._t("cmd.research.usage"))
+            out = svc._command(111, "/research compare three speech engines")
+            check("n-a research: /research starts a mission with this chat as "
+                  "its origin",
+                  "MISSION_START" in svc.log.read_text()
+                  and "via=bot" in svc.log.read_text()
+                  and "Mission" in out, str(out)[:200])
+            reg = svc.state / "missions.json"
+            body = json.loads(reg.read_text(encoding="utf-8"))
+            rec = (body.get("missions") or [{}])[0]
+            check("n-a research: the registry row is running and points here",
+                  rec.get("state") == "running" and rec.get("origin") == 111
+                  and rec.get("manifest", {}).get("tools"), str(rec)[:200])
+            out = svc._command(111, "/research a second one")
+            check("n-a research: a second start refuses honestly (one active)",
+                  "Mission" in out and rec["id"] in out
+                  and len((json.loads(reg.read_text(encoding="utf-8"))
+                           .get("missions") or [])) == 1, str(out)[:200])
+
+            out = svc._command(111, "/memory")
+            check("n-a memory: /memory is a read-only memory view",
+                  "MEMORY_curated" not in out and "/learn memory" in out
+                  and "/forget" in out, str(out)[:200])
+            out = svc._command(111, "/memory learn memory the dog manages one "
+                                      "mission at a time")
+            check("n-a memory: /memory learn routes onto /learn (a real write)",
+                  isinstance(out, str) and out.strip()
+                  and _i18n_am.fmt("en", "cmd.memory.title") != out
+                  and _i18n_am.fmt("en", "cmd.learn.ok_mem", path="")
+                  .split("{")[0] in out, str(out)[:200])
+            out = svc._command(111, "/sessions")
+            check("n-a sessions: /sessions is a read-only conversation view",
+                  "/sessions reset" in out and "/sessions rewind" in out,
+                  str(out)[:200])
+            out = svc._command(111, "/sessions nope")
+            check("n-a sessions: an unknown sub-verb answers the usage line",
+                  out == svc._t("cmd.sessions.usage"), str(out)[:120])
+            check("n-a: the four unpublished commands are still answered", all(
+                isinstance(svc._command(111, c), str)
+                and svc._command(111, c) != svc._t("cmd.unknown")
+                for c in ("/reset", "/rewind", "/learn memory x",
+                          "/forget nothing-here")))
+
+            # every published name has a real branch (never cmd.unknown)
+            unanswered = [n for n in BOT_COMMANDS
+                          if n not in ("image", "research")  # spend / write
+                          and svc._command(111, "/" + n)
+                          == svc._t("cmd.unknown")]
+            check("n-a: every published name answers something real",
+                  unanswered == [], str(unanswered))
+    finally:
+        for k, v in saved_env.items():
             if v is None:
                 os.environ.pop(k, None)
             else:
@@ -10189,6 +10688,77 @@ def test_tg_media() -> None:
           and boom_errs[1] == "sendDocument failed: RuntimeError"
           and all(TOKEN not in e for e in boom_errs), str(boom_errs))
 
+    # --- send_voice (car M-B): the multipart contract again, with the voice
+    # part, an optional duration field and the mp3 the synthesiser produced.
+    mp3_blob = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" \
+        + b"\x00" * 100
+    mp_seen.clear()
+    cli3.send_voice(42, mp3_blob, duration=3, thread_id=7)
+    v_ct, v_body = mp_seen["ct"], mp_seen["body"]
+    v_bnd = v_ct.partition("boundary=")[2]
+    check("tg media: sendVoice multipart body shape",
+          mp_seen["url"].endswith("/sendVoice")
+          and v_ct.startswith("multipart/form-data; boundary=")
+          and v_body.endswith(("--" + v_bnd + "--\r\n").encode())
+          and b'name="chat_id"\r\n\r\n42' in v_body
+          and b'name="message_thread_id"\r\n\r\n7' in v_body
+          and b'name="voice"; filename="voice.mp3"' in v_body
+          and b'name="duration"\r\n\r\n3' in v_body
+          and mp3_blob in v_body,
+          mp_seen["url"][-40:] + " | " + v_ct[:46])
+    mp_seen.clear()
+    cli3.send_voice(42, mp3_blob)
+    check("tg media: sendVoice omits unknown duration and thread",
+          b'name="duration"' not in mp_seen["body"]
+          and b'name="message_thread_id"' not in mp_seen["body"],
+          str(mp_seen["body"][:80]))
+    mp_seen.clear()
+    cli3.send_voice(42, mp3_blob, duration=0)
+    check("tg media: a zero duration is omitted, not sent as 0",
+          b'name="duration"' not in mp_seen["body"])
+
+    api_errs = []
+    for args in ((42, mp3_blob),):
+        try:
+            TgClient(token=TOKEN, mp_transport=mp_err).send_voice(*args)
+            api_errs.append("")
+        except TgError as e:
+            api_errs.append(str(e))
+    check("tg media: sendVoice ok:false -> method-named TgError",
+          api_errs and api_errs[0].startswith("sendVoice: api error")
+          and "chat not found" in api_errs[0], str(api_errs))
+    voice_refused = []
+    for args in ((42, b""), (42, b"x" * (MAX_FILE_BYTES + 1)), ("", mp3_blob)):
+        try:
+            cli4.send_voice(*args)
+            voice_refused.append(False)
+        except TgError:
+            voice_refused.append(True)
+    check("tg media: sendVoice refuses empty/oversize/tokenless",
+          voice_refused == [True, True, True], str(voice_refused))
+    try:
+        TgClient(token=TOKEN, mp_transport=mp_boom).send_voice(42, mp3_blob)
+        voice_boom = ""
+    except TgError as e:
+        voice_boom = str(e)
+    check("tg media: sendVoice transport failure sanitized, token free",
+          voice_boom == "sendVoice failed: RuntimeError"
+          and TOKEN not in voice_boom, voice_boom)
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "clip.mp3"
+        p.write_bytes(mp3_blob)
+        mp_seen.clear()
+        cli3.send_voice(42, p)
+        check("tg media: Path voice read from disk into the body",
+              mp3_blob in mp_seen["body"])
+        try:
+            cli3.send_voice(42, Path(td) / "missing.mp3")
+            miss = ""
+        except TgError as e:
+            miss = str(e)
+        check("tg media: missing voice file -> TgError",
+              miss == "voice read failed: FileNotFoundError", miss)
+
 
 def test_service_media() -> None:
     """Car 4c: service media legs — voice note -> getFile -> download -> STT
@@ -10577,6 +11147,121 @@ def test_service_media() -> None:
             s.handle_update(mk_update(13, 111, 112, "still alive 2"))
             check("svc media: malformed outbox entry skipped, turn survives",
                   fake.sends == [("112", "pong")], str(fake.sends))
+
+            # ---------------- car M-B: the reply may be SPOKEN -------------
+            # One matrix block per leg; the repo is a throwaway so the
+            # developer's own settings never decide a test outcome.
+            import time
+            from mycore import tts as tts_mod
+
+            vroot = tdp / "voice_repo"
+            (vroot / "web").mkdir(parents=True, exist_ok=True)
+            settings_doc = vroot / "web" / "settings.json"
+            mp3 = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" \
+                + b"\x00" * 400
+            saved_synth, saved_rate = tts_mod.synth_edge, tts_mod.rate_ok
+
+            def write_conv(block):
+                settings_doc.write_text(
+                    json.dumps({"mycore": {"conversation": block}}),
+                    encoding="utf-8")
+
+            def voice_svc(name):
+                fake = FakeTgTransport()
+                svc = ChatService(tdp / name, frozenset({111}), transport=fake,
+                                  chat=ok_chat, now=nowf, repo=vroot)
+                out: list = []
+                svc.tg.mp_transport = lambda url, body, ct, timeout: (
+                    out.append((url, body)),
+                    json.dumps({"ok": True,
+                                "result": {"message_id": 7}}))[1]
+                return svc, fake, out
+
+            tts_mod.synth_edge = lambda text, lang, spec=None, **kw: mp3
+            tts_mod.reset_rate()
+
+            # 1. a voice note is answered in kind: ONE voice note, no text
+            write_conv({"tg": {"typed": "text", "voice": "voice"}})
+            s, fake, out = voice_svc("voice_reply")
+            s.tg.get_file = lambda fid: {"file_id": fid,
+                                         "file_path": "voice/x.oga",
+                                         "file_size": 4096}
+            s.tg.download_file = lambda p: b"RIFF-fake"
+            stt_mod.transcribe = lambda data, **kw: {"text": "hi there",
+                                                     "language": "en"}
+            s.handle_update(mk_voice(50, 111, 140, note))
+            log = s.log.read_text()
+            check("svc voice: a voice note is answered with a voice note",
+                  fake.sends == [] and len(out) == 1
+                  and out[0][0].endswith("/sendVoice")
+                  and mp3 in out[0][1]
+                  and b'name="chat_id"\r\n\r\n140' in out[0][1]
+                  and "VOICE_OK" in log, str(fake.sends) + " | " + log[-200:])
+            check("svc voice: the spoken reply is the matrix verdict",
+                  s._reply_is_spoken("voice") is True
+                  and s._reply_is_spoken("text") is False)
+
+            # 2. the engine missing -> the text, EXACTLY once
+            tts_mod.synth_edge = lambda *a, **kw: (_ for _ in ()).throw(
+                tts_mod.TtsError("edge-tts unavailable: FileNotFoundError"))
+            s, fake, out = voice_svc("voice_absent")
+            s.tg.get_file = lambda fid: {"file_id": fid,
+                                         "file_path": "voice/x.oga"}
+            s.tg.download_file = lambda p: b"RIFF-fake"
+            s.handle_update(mk_voice(51, 111, 141, note))
+            check("svc voice: engine absent -> one text reply, honest fallback",
+                  out == [] and fake.sends == [("141", "pong")]
+                  and "VOICE_FALLBACK" in s.log.read_text()
+                  and "reason=absent" in s.log.read_text(),
+                  str(fake.sends) + " | " + s.log.read_text()[-200:])
+
+            # 3. 'both' delivers the text first, then speaks it
+            write_conv({"tg": {"typed": "both", "voice": "text"}})
+            tts_mod.synth_edge = lambda text, lang, spec=None, **kw: mp3
+            tts_mod.reset_rate()
+            s, fake, out = voice_svc("voice_both")
+            s.handle_update(mk_update(52, 111, 142, "hi both"))
+            check("svc voice: 'both' sends the text and then the voice",
+                  fake.sends == [("142", "pong")] and len(out) == 1
+                  and out[0][0].endswith("/sendVoice"),
+                  str(fake.sends) + " | " + str(len(out)))
+
+            # 4. the shared 8/min window: a spent budget degrades to text
+            write_conv({"tg": {"typed": "voice", "voice": "voice"}})
+            tts_mod.reset_rate()
+            tts_mod._times.extend([time.time()] * tts_mod.RATE_LIMIT)
+            s, fake, out = voice_svc("voice_rate")
+            s.handle_update(mk_update(53, 111, 143, "hi rate"))
+            check("svc voice: rate-limited reply is text, never queued",
+                  out == [] and fake.sends == [("143", "pong")]
+                  and "reason=rate" in s.log.read_text(), str(fake.sends))
+            tts_mod.reset_rate()
+
+            # 5. a long answer is never truncated to fit voice
+            write_conv({"tg": {"typed": "text", "voice": "text"},
+                        "max_voice_chars": 3})
+            s, fake, out = voice_svc("voice_long_reply")
+            s.handle_update(mk_update(54, 111, 144, "hi long"))
+            check("svc voice: an over-long reply stays text (no truncation)",
+                  out == [] and fake.sends == [("144", "pong")],
+                  str(fake.sends))
+
+            # 6. dry-run: no synthesis, no upload, one DRYRUN line
+            write_conv({"tg": {"typed": "voice", "voice": "voice"}})
+            tts_mod.synth_edge = lambda *a, **kw: (_ for _ in ()).throw(
+                AssertionError("dry-run must not synthesise"))
+            fake_d = FakeTgTransport()
+            sd = ChatService(tdp / "voice_dry", frozenset({111}),
+                             transport=fake_d, chat=ok_chat, dry_run=True,
+                             now=nowf, repo=vroot)
+            with contextlib.redirect_stdout(io.StringIO()):
+                sd.handle_update(mk_update(55, 111, 145, "dry voice"))
+            check("svc voice: dry-run synthesises nothing, sends nothing",
+                  fake_d.sends == []
+                  and "DRYRUN_SEND_VOICE" in sd.log.read_text(),
+                  sd.log.read_text()[-120:])
+            tts_mod.synth_edge, tts_mod.rate_ok = saved_synth, saved_rate
+            tts_mod.reset_rate()
             filebox.drain_outbox = saved_fb_drain
     finally:
         stt_mod.transcribe = saved_transcribe
@@ -15090,11 +15775,79 @@ def test_wave3() -> None:
         else:
             os.environ["AIDOG_MC_STATE"] = saved["state"]
 
+        # ------------- D-10: skill toggle must NAME a real skill ------------
+        # Car A-2 stress: an unknown slug used to answer 200 and land in
+        # settings.skills.disabled — a dangling id that would switch off a
+        # skill installed under that name later. Three cases, all against a
+        # stubbed store (no real settings write, no real skill touched).
+        stash = {"disabled": ["stale-skill"], "applied": None}
+        saved_lookup = (ws.load_settings, ws.collect_skills,
+                        ws.Handler._apply_clean_settings)
+        try:
+            ws.load_settings = lambda: {"skills": {"disabled": list(stash["disabled"])}}
+            ws.collect_skills = lambda: {"skills": [{"slug": "cex-balance-read"},
+                                                    {"slug": "chain-read"}]}
+
+            def _apply(self, clean):
+                stash["applied"] = clean
+                return 200, {"ok": True}
+
+            ws.Handler._apply_clean_settings = _apply
+            r = call("_handle_skill_toggle", {"slug": "no-such-skill",
+                                              "enabled": False})
+            check("D10: unknown slug -> 404 with a reason, nothing written",
+                  r is not None and r[0] == 404 and stash["applied"] is None
+                  and bool(r[1].get("details")), str(r))
+            r = call("_handle_skill_toggle", {"slug": "cex-balance-read",
+                                              "enabled": False})
+            check("D10: a real skill still toggles off and echoes the list",
+                  r is not None and r[0] == 200
+                  and stash["applied"] == {"skills": {"disabled":
+                                                      ["stale-skill", "cex-balance-read"]}}
+                  and r[1].get("disabled") == ["stale-skill", "cex-balance-read"],
+                  str(r))
+            stash["applied"] = None
+            r = call("_handle_skill_toggle", {"slug": "stale-skill",
+                                              "enabled": True})
+            check("D10: a stale entry can still be cleaned up (enabled=true)",
+                  r is not None and r[0] == 200
+                  and stash["applied"] == {"skills": {"disabled": []}}, str(r))
+        finally:
+            (ws.load_settings, ws.collect_skills,
+             ws.Handler._apply_clean_settings) = saved_lookup
+
+        # ------------- D-12: one audit line per console turn ----------------
+        # Car A-2 stress: a rare "answered the previous question" turn left no
+        # trail beyond the transcript. The audit line carries counts, the fold
+        # count and a HASH of the task — enough to find the turn later, and
+        # nothing that could leak the words or a credential.
+        line = ws.chat_turn_audit_line(
+            turn_id="t-1", model="mimo", msgs=42, wire_chars=23921,
+            last_user_chars=18, image=0, folds=3, iters=2, tools=1,
+            stop="final", reply_chars=198, task8="deadbeef", rows=2)
+        check("D12: the audit line is one line of counts only",
+              line.startswith("chat turn turn_id=t-1 ")
+              and line.endswith("\n") and line.count("\n") == 1
+              and "msgs=42" in line and "folds=3" in line
+              and "task8=deadbeef" in line and "reply_chars=198" in line,
+              line[:160])
+        sentinel_text = "TASK-SENTINEL-VALUE"
+        fp = ws.task_fingerprint(sentinel_text)
+        check("D12: the task appears as a digest, never as text",
+              len(fp) == 8 and sentinel_text not in fp
+              and fp == ws.task_fingerprint(sentinel_text)
+              and ws.task_fingerprint("") == "-"
+              and ws.task_fingerprint(None) == "-", fp)
+        partial = ws.chat_turn_audit_line(turn_id="t-2", stop="aborted")
+        check("D12: a partial turn logs what it has and nothing invented",
+              partial.count("turn_id=t-2") == 1 and "stop=aborted" in partial
+              and "None" not in partial, partial[:120])
+
         # ---------------- X14: context usage --------------------------------
         ctx = ws.chat_context_usage()
-        check("X14: shape {available, used, system, session, budget, threshold}",
-              set(ctx) == {"available", "used_chars", "system_chars",
-                           "session_chars", "messages", "budget_chars",
+        check("X14: shape {available, used, raw, folded, system, session, budget}",
+              set(ctx) == {"available", "used_chars", "raw_chars", "folded_turns",
+                           "system_chars", "session_chars", "messages", "budget_chars",
                            "threshold_chars", "compaction_enabled",
                            "over_budget"}
               and ctx["available"] is True
@@ -15104,8 +15857,38 @@ def test_wave3() -> None:
               and ctx["compaction_enabled"] is True, json.dumps(ctx))
         check("X14: used = constitution stack + session (the loop's metric)",
               ctx["used_chars"] == ctx["system_chars"] + ctx["session_chars"]
+              and ctx["raw_chars"] == ctx["used_chars"]
+              and ctx["folded_turns"] == 0
               and ctx["messages"] > 0
               and isinstance(ctx["over_budget"], bool), json.dumps(ctx))
+        # A-2 stress finding D-05: `used_chars` must be the number the next
+        # model call actually sends. Build a session far past the budget and
+        # prove the reported figure is the FOLDED one, that the raw size is
+        # still visible, and that `over_budget` no longer lies forever.
+        big = []
+        for i in range(60):
+            big.append({"role": "user", "content": f"q{i} " + "filler text " * 90})
+            big.append({"role": "assistant", "content": f"a{i} " + "detail text " * 90})
+        saved_load = ws.Session
+
+        class _BigSession:
+            def __init__(self, *_a, **_k):
+                pass
+
+            def load(self):
+                return [{"role": "system", "content": "stack"}] + big
+
+        ws.Session = _BigSession
+        try:
+            ctx = ws.chat_context_usage()
+        finally:
+            ws.Session = saved_load
+        check("X14: past the budget the reported size is the FOLDED one",
+              ctx["folded_turns"] > 0
+              and ctx["raw_chars"] > ctx["budget_chars"]
+              and ctx["used_chars"] < ctx["raw_chars"]
+              and ctx["used_chars"] <= int(ctx["budget_chars"] * 1.6),
+              json.dumps(ctx))
         hist = ws.chat_history()
         check("X14: GET /api/chat/history carries the context block",
               isinstance(hist.get("context"), dict)
@@ -15116,7 +15899,8 @@ def test_wave3() -> None:
         ctx = ws.chat_context_usage()
         check("X14: missing session is honest zero, not a fabricated number",
               ctx["available"] is True and ctx["session_chars"] == 0
-              and ctx["used_chars"] == ctx["system_chars"], json.dumps(ctx))
+              and ctx["used_chars"] == ctx["system_chars"]
+              and ctx["raw_chars"] == ctx["used_chars"], json.dumps(ctx))
         ws.chat_session_path = saved["session"]
 
         def _boom(**kwargs):
@@ -15754,16 +16538,23 @@ def test_delta2() -> None:
     _help_names = [ln.split()[0].lstrip("/")
                    for ln in (_en_pack.get("cmd.help.body") or "").split("\n")
                    if ln.strip().startswith("/")]
-    check("menu lock: BOT_COMMANDS == /help body == dispatcher branches (16)",
+    check("menu lock: BOT_COMMANDS == /help body == dispatcher branches (17)",
           tuple(_help_names) == tuple(_svc_menu.BOT_COMMANDS)
-          and set(_branches) == set(_svc_menu.BOT_COMMANDS)
-          and len(_svc_menu.BOT_COMMANDS) == 16,
+          # every PUBLISHED name has a branch, and the answered-but-unpublished
+          # names are a CLOSED set (car N-A: memory owns learn/forget,
+          # sessions owns reset/rewind) — a new command can never quietly
+          # become unreachable or quietly become published
+          and set(_branches) - set(_svc_menu.BOT_COMMANDS)
+          == set(_svc_menu.BOT_COMMANDS_UNPUBLISHED)
+          and set(_svc_menu.BOT_COMMANDS) <= set(_branches)
+          and len(_svc_menu.BOT_COMMANDS) == 17
+          and len(_svc_menu.BOT_COMMANDS) <= _svc_menu.BOT_MENU_MAX,
           f"help={_help_names} branches={_branches}")
     check("menu lock: web.server validates against the SAME constant",
           ws.BOT_COMMANDS is _svc_menu.BOT_COMMANDS, str(ws.BOT_COMMANDS))
     _no_desc = [n for n in _svc_menu.BOT_COMMANDS
                 if "menu." + n not in _en_pack or "menu." + n not in _zh_pack]
-    check("menu lock: menu.<cmd> exists in both packs for all 16",
+    check("menu lock: menu.<cmd> exists in both packs for all 17",
           not _no_desc, str(_no_desc))
     _too_long = [n for n in _svc_menu.BOT_COMMANDS
                  if len(_en_pack.get("menu." + n, "")) > 120
@@ -17746,7 +18537,62 @@ def test_sniff() -> None:
     take3 = sn.delivery_take(dcfg, now=noon, findings=dlog)
     check("sniff: a delivered finding never speaks again",
           take3 == {"lines": [], "count": 0, "more": 0, "held": "",
-                    "error": ""}, _json.dumps(take3))
+                    "error": "", "tags": []}, _json.dumps(take3))
+
+    # ---------------- H2. tag mute = the SECOND filter call site (P-B) ----
+    # One rule, two call sites: `propush.wants_push` stops a NEW finding, and
+    # this seam stops an ALREADY RAISED row. The skip happens BEFORE the mark,
+    # so an UNMUTE lets the same row speak — mute is not delete.
+    tlog: list[dict] = []
+    for slug in ("chain", "okx"):
+        tlog, _ = sn.upsert_finding(
+            tlog, source="owner", rule="owner_profile", severity="high",
+            summary=f"owner interest needs a look: {slug} (topic, gap)",
+            trigger=f"{slug}@2026-06-01", payload={"keyword": slug},
+            now=300.0 if slug == "chain" else 310.0)
+    tscfg = sn.parse_config({"digest_cap": 5, "sources": [], "rules": []})
+    mute_take = sn.delivery_take(tscfg, now=noon, findings=tlog,
+                                 extra_speak=("owner_profile",),
+                                 muted={"chain"})
+    check("sniff: a MUTED tag is filtered out of the batch (row filter, not "
+          "a window gate)",
+          mute_take["held"] == "" and mute_take["count"] == 1
+          and mute_take["tags"] == ["okx"]
+          and "chain" not in mute_take["lines"][0],
+          _json.dumps(mute_take)[:300])
+    check("sniff: the muted row is NOT marked delivered (mute is not delete)",
+          [r["delivered"] for r in tlog] == [False, True],
+          str([r["delivered"] for r in tlog]))
+    unmute_take = sn.delivery_take(tscfg, now=noon, findings=tlog,
+                                   extra_speak=("owner_profile",),
+                                   muted=())
+    check("sniff: unmuting the tag lets the SAME row speak (nothing was lost)",
+          unmute_take["count"] == 1 and unmute_take["tags"] == ["chain"]
+          and all(r["delivered"] for r in tlog), _json.dumps(unmute_take)[:240])
+    check("sniff: muted tags match case-insensitively (slug set semantics)",
+          sn.delivery_take(tscfg, now=noon, findings=[dict(tlog[0],
+                                                           delivered=False)],
+                           extra_speak=("owner_profile",),
+                           muted={"CHAIN"})["count"] == 0)
+    check("sniff: a tagless batch answers an empty tag list (no keyboard)",
+          sn.delivery_take(dcfg, now=noon, findings=[
+              r for r in dlog if not r.get("delivered")])["tags"] == [],
+          "tags leaked from a non-tag finding")
+    check("sniff: the inline keyboard is bounded (INLINE_TAG_CAP tags)",
+          sn.INLINE_TAG_CAP == 4, str(sn.INLINE_TAG_CAP))
+    many_tags: list[dict] = []
+    for i, slug in enumerate(("aa", "bb", "cc", "dd", "ee", "ff")):
+        many_tags, _ = sn.upsert_finding(
+            many_tags, source="owner", rule="owner_profile",
+            severity="high", summary=f"owner interest needs a look: {slug}",
+            trigger=f"{slug}@d", payload={"keyword": slug},
+            now=400.0 + i)
+    capped = sn.delivery_take(tscfg, now=noon, findings=many_tags,
+                              extra_speak=("owner_profile",))
+    check("sniff: at most INLINE_TAG_CAP tags come back, in batch order",
+          len(capped["tags"]) == sn.INLINE_TAG_CAP
+          and capped["tags"] == ["aa", "bb", "cc", "dd"],
+          str(capped["tags"]))
 
     # persist path: findings=None loads the log AND persists the marks
     fresh, _ = sn.upsert_finding([], source="ha", rule="hot", severity="high",
@@ -18559,6 +19405,47 @@ def test_prosearch() -> None:
                                   extra_speak=(pp_mod.RULE_ID,))
     check("propush: a delivered observation never speaks twice",
           quiet_take["count"] == 0, str(quiet_take))
+
+    # ---------------- H2. the owner's MUTE tag set (car P-B) --------------
+    # Call site ONE of the one tag rule: a muted tag is never RAISED. The
+    # removed set is shared with the delivery seam (call site TWO) through
+    # `muted_slugs`, so the two can never read `mute_tags` differently.
+    mrows: list[dict] = []
+    muted_raise = pp_mod.raise_findings(prof2, mode="auto",
+                                        now=1_800_000_000.0,
+                                        findings=mrows, muted={"chain"})
+    check("propush: a MUTED tag is never raised (call site one)",
+          muted_raise["raised"] == 0 and mrows == [],
+          str(muted_raise))
+    other_raise = pp_mod.raise_findings(prof2, mode="auto",
+                                        now=1_800_000_000.0,
+                                        findings=mrows, muted={"weather"})
+    check("propush: muting a DIFFERENT tag leaves this one speakable",
+          other_raise["raised"] == 1
+          and mrows[0]["payload"]["keyword"] == "chain", str(other_raise))
+    check("propush: the mute set is read case-insensitively (slug semantics)",
+          pp_mod.wants_push(prof2, mode="auto", muted={"CHAIN"}) == [],
+          str(pp_mod.wants_push(prof2, mode="auto", muted={"CHAIN"})))
+    check("propush: muted_slugs is total (absent/None/garbage -> empty set)",
+          pp_mod.muted_slugs(None) == set()
+          and pp_mod.muted_slugs({}) == set()
+          and pp_mod.muted_slugs({"mute_tags": "chain"}) == set()
+          and pp_mod.muted_slugs({"mute_tags": ["chain", " ", 7]})
+          == {"chain", "7"},
+          str(pp_mod.muted_slugs({"mute_tags": ["chain", " ", 7]})))
+    # call site TWO: an ALREADY raised row is filtered by the same set, and
+    # the skip never marks it (mute is not delete).
+    hold = sn.delivery_take(scfg, now=1_800_000_000.0, findings=mrows,
+                            extra_speak=(pp_mod.RULE_ID,),
+                            muted={"chain"})
+    check("propush: a muted row is not spoken and not marked (call site two)",
+          hold["count"] == 0 and hold["tags"] == []
+          and mrows[0]["delivered"] is False, str(hold))
+    after_unmute = sn.delivery_take(scfg, now=1_800_000_000.0, findings=mrows,
+                                    extra_speak=(pp_mod.RULE_ID,), muted=())
+    check("propush: unmuting delivers the row that was held, with its tag",
+          after_unmute["count"] == 1 and after_unmute["tags"] == ["chain"],
+          str(after_unmute))
 
     # ---------------- I. the absences -------------------------------------
     psrc = _Path(ps.__file__).read_text(encoding="utf-8")
@@ -21647,9 +22534,10 @@ def test_rewind_fork() -> None:
             out = cmd("/rewind", reply_text="not in history anymore")
             check("c1 a2: /rewind reply with no match is honest",
                   out is not None and "not in this chat" in out, str(out))
-            check("c1 a2: /rewind is a published bot command",
-                  "rewind" in __import__("mycore.service",
-                                         fromlist=["BOT_COMMANDS"]).BOT_COMMANDS)
+            _svc_rew = __import__("mycore.service", fromlist=["x"])
+            check("c1 a2: /rewind stays answered and is reachable from /sessions",
+                  "rewind" in _svc_rew.BOT_COMMANDS_UNPUBLISHED
+                  and "rewind" not in _svc_rew.BOT_COMMANDS)
     finally:
         if saved_tok is None:
             _os.environ.pop(POLL_BOT_ENV, None)
@@ -29325,7 +30213,10 @@ def test_p2_hardening() -> None:
         ws.load_settings = lambda *a, **k: {}
         ws._say_rate_ok = lambda: True
         PRIVATE_PATH = "/home/owner/.cache/edge/private-voice-path.mp3"
-        ws._synth_say = lambda text, lang: (_ for _ in ()).throw(
+        # car V-A gave _synth_say an optional resolved-spec argument; the
+        # stub mirrors the real call shape so a signature change is caught
+        # here rather than only at runtime.
+        ws._synth_say = lambda text, lang, spec=None: (_ for _ in ()).throw(
             RuntimeError(f"edge-tts failed: {PRIVATE_PATH}"))
         try:
             (res, logged) = swap_stderr(
@@ -29713,6 +30604,1862 @@ def test_p2_hardening() -> None:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+def test_proactive() -> None:
+    """Car A-3 — mycore.proactive: the observation budget's grammar
+    (first error, shape only), the Beijing day key, the quiet union, the
+    cap/interval/decay gates, atomic bounded state I/O, ack-by-inbound, and
+    the two absences (no model client, no transport). Hermetic temp root."""
+    import ast as _ast
+    import tempfile
+    from pathlib import Path as _Path
+    from mycore import proactive as pa
+
+    # ---------------- A. settings grammar (first error) -------------------
+    cfg = pa.parse_config(None)
+    check("proactive: absent block resolves to the documented defaults",
+          cfg == pa.DEFAULT_SETTINGS, str(cfg))
+    check("proactive: the constraint ships on while the feature ships off",
+          cfg["enabled"] is False and cfg["mode"] == "digest"
+          and cfg["daily_cap"] == 12 and cfg["min_interval_s"] == 0
+          and cfg["checkin_at"] == "" and cfg["channel"] == "tg", str(cfg))
+
+    bad_cases = [
+        ("not-a-dict", "must be an object"),
+        ({"nope": 1}, "unknown field"),
+        ({"zzz": 1, "daily_cap": 0}, "unknown field"),
+        ({"enabled": "yes"}, "enabled must be true/false"),
+        ({"daily_cap": 0}, "daily_cap must be an integer"),
+        ({"daily_cap": 97}, "daily_cap must be an integer"),
+        ({"daily_cap": True}, "daily_cap must be an integer"),
+        ({"daily_cap": "5"}, "daily_cap must be an integer"),
+        ({"min_interval_s": -1}, "min_interval_s must be an integer"),
+        ({"min_interval_s": 86401}, "min_interval_s must be an integer"),
+        ({"mode": "loud"}, "mode must be one of"),
+        ({"checkin_at": "9:30"}, "checkin_at must be"),
+        ({"checkin_at": "25:00"}, "checkin_at must be"),
+        ({"checkin_at": 930}, "checkin_at must be"),
+        ({"quiet_hours": 23}, "quiet_hours must be"),
+        ({"tags": "chain"}, "tags must be a list"),
+        ({"tags": ["OK"]}, "entries are slugs"),
+        ({"tags": [""]}, "entries are 1.."),
+        ({"tags": ["-x"]}, "entries are slugs"),
+        ({"mute_tags": [1]}, "entries must be strings"),
+        ({"channel": "email"}, "channel must be one of"),
+    ]
+    refused = []
+    for bad, needle in bad_cases:
+        try:
+            pa.parse_config(bad)
+        except pa.ProactiveError as e:
+            refused.append(needle in str(e))
+        else:
+            refused.append(False)
+    check(f"proactive: {len(bad_cases)} invalid shapes refused",
+          all(refused), str([b for b, r in zip(bad_cases, refused) if not r]))
+    # the value itself never rides in the message (zero-echo discipline)
+    echoed = []
+    for bad in ({"daily_cap": 4321}, {"mode": "LEAKY-VALUE"},
+                {"channel": "pager"}):
+        try:
+            pa.parse_config(bad)
+        except pa.ProactiveError as e:
+            echoed.append(not any(str(v) in str(e) for v in bad.values()))
+    check("proactive: a rejection never echoes the offending value",
+          all(echoed))
+
+    good = pa.parse_config({"enabled": True, "daily_cap": 3,
+                            "min_interval_s": 0, "mode": "chatty",
+                            "checkin_at": "09:30", "quiet_hours": "23:00-08:00",
+                            "tags": ["chain", "chain", "okx_swap"],
+                            "mute_tags": ["weather"], "channel": "tg"})
+    check("proactive: a valid block round-trips, duplicates collapse",
+          good["daily_cap"] == 3 and good["mode"] == "chatty"
+          and good["checkin_at"] == "09:30"
+          and good["tags"] == ["chain", "okx_swap"], str(good))
+
+    safe, err = pa.safe_config({"daily_cap": 0})
+    check("proactive: safe_config degrades to defaults and names the field",
+          safe == pa.DEFAULT_SETTINGS and "daily_cap" in err, err)
+
+    # ---------------- A2. the ONE tag rule (car P-B) ---------------------
+    # MUTE and MORE are mutually exclusive, both lists keep their existing
+    # order, and every sibling field is carried over untouched — the rule is
+    # one function because two surfaces (console POST, TG button) call it.
+    tag_block = pa.parse_config({"daily_cap": 5, "enabled": True,
+                                 "tags": ["chain", "okx"],
+                                 "mute_tags": ["weather"]})
+    muted = pa.tag_action("mute", "chain", tag_block)
+    check("proactive: MUTE adds the slug and takes it out of `tags`",
+          muted["mute_tags"] == ["weather", "chain"]
+          and muted["tags"] == ["okx"], str(muted))
+    check("proactive: MUTE keeps every sibling field (whole block, one rule)",
+          muted["daily_cap"] == 5 and muted["enabled"] is True
+          and set(muted) == set(pa.CONFIG_KEYS), str(sorted(muted)))
+    check("proactive: the rule never mutates the block it was given",
+          tag_block["tags"] == ["chain", "okx"]
+          and tag_block["mute_tags"] == ["weather"], str(tag_block))
+    more = pa.tag_action("more", "weather", muted)
+    check("proactive: MORE adds the slug to `tags` and un-mutes it",
+          more["tags"] == ["okx", "weather"]
+          and more["mute_tags"] == ["chain"], str(more))
+    check("proactive: muting the same tag twice does not duplicate it",
+          pa.tag_action("mute", "chain", muted)["mute_tags"]
+          == ["weather", "chain"],
+          str(pa.tag_action("mute", "chain", muted)))
+    check("proactive: the two lists are disjoint after either verb",
+          not set(pa.tag_action("mute", "okx", muted)["tags"])
+          & set(pa.tag_action("mute", "okx", muted)["mute_tags"])
+          and not set(more["tags"]) & set(more["mute_tags"]),
+          str(more))
+    check("proactive: an absent block resolves through the same rule",
+          pa.tag_action("mute", "chain")["mute_tags"] == ["chain"],
+          str(pa.tag_action("mute", "chain")))
+    for bad_action in ("shout", "", None, "MUTE"):
+        try:
+            pa.tag_action(bad_action, "chain", None)
+            check(f"proactive: unknown action {bad_action!r} refused", False,
+                  "no error raised")
+        except pa.ProactiveError as e:
+            check(f"proactive: unknown action {bad_action!r} refused",
+                  "action must be one of: more|mute" in str(e), str(e))
+    for bad_tag in ("", "  ", None, 7, "Chain", "a" * 40, "-lead",
+                    "has space", "ümlaut"):
+        try:
+            pa.tag_action("mute", bad_tag, None)
+            check(f"proactive: bad slug {bad_tag!r} refused", False,
+                  "no error raised")
+        except pa.ProactiveError as e:
+            _shown = str(bad_tag).strip() if bad_tag is not None else ""
+            echo = bool(_shown) and _shown in str(e)
+            check(f"proactive: bad slug {str(bad_tag)[:12]!r} refused "
+                  f"without echoing it", not echo, str(e))
+    check("proactive: normalize_tag is the ONE slug reader (no second grammar)",
+          pa.normalize_tag("  chain  ") == "chain"
+          and pa.normalize_tag("okx_swap") == "okx_swap",
+          pa.normalize_tag("okx_swap"))
+
+    # ---------------- B. the gates ---------------------------------------
+    cap3 = pa.parse_config({"daily_cap": 3, "min_interval_s": 0})
+    t = 1_767_000_000.0
+    noon = t - (t + pa.BEIJING_OFFSET) % 86400 + 12 * 3600
+    # 12:00 Beijing is inside no documented quiet window
+    st = pa.begin({}, now=noon)
+    g = pa.check(cap3, st, now=noon)
+    check("proactive: a fresh day admits the first message",
+          g["ok"] and g["sent"] == 0 and g["cap"] == 3, str(g))
+    st = pa.spend(st, now=noon)
+    st = pa.spend(st, now=noon + 1)
+    st = pa.spend(st, now=noon + 2)
+    g = pa.check(cap3, st, now=noon + 3)
+    check("proactive: the daily cap holds the fourth message",
+          not g["ok"] and g["reason"] == "cap" and g["sent"] == 3, str(g))
+
+    gap = pa.parse_config({"min_interval_s": 600})
+    g = pa.check(gap, pa.spend({}, now=noon), now=noon + 30)
+    check("proactive: min_interval_s holds a message that is too close",
+          not g["ok"] and g["reason"] == "interval" and g["gap"] == 570, str(g))
+
+    night = noon - 13 * 3600          # 23:00 Beijing
+    quiet = pa.parse_config({"quiet_hours": "23:00-08:00"})
+    g = pa.check(quiet, {}, now=night)
+    check("proactive: the global quiet window holds speech",
+          not g["ok"] and g["reason"] == "quiet", str(g))
+    check("proactive: the gate does not duplicate a lane's own window",
+          pa.check(pa.parse_config({}), {}, now=night)["ok"])
+    g = pa.check(quiet, {}, now=noon)
+    check("proactive: outside the window speech is admitted",
+          g["ok"], str(g))
+    typo = pa.parse_config({"quiet_hours": "25:99-99:99"})
+    g = pa.check(typo, {}, now=night)
+    check("proactive: a malformed window is OFF, never an accidental silence",
+          g["ok"], str(g))
+
+    # decay: three unacked halves, six removes
+    three = {"day": pa.day_key(noon), "sent": 0, "last_send": 0.0,
+             "last_inbound": 0.0, "unacked": 3, "lane": ""}
+    g = pa.check(cap3, three, now=noon)
+    check("proactive: three unacked messages halve the cap",
+          g["ok"] and g["cap"] == 1, str(g))
+    six = dict(three, unacked=6)
+    g = pa.check(cap3, six, now=noon)
+    check("proactive: six unacked messages remove the cap (reason=decay)",
+          not g["ok"] and g["reason"] == "decay" and g["cap"] == 0, str(g))
+    check("proactive: effective_cap is the one number the card must show",
+          pa.effective_cap(cap3, {"unacked": 0}) == 3
+          and pa.effective_cap(cap3, {"unacked": 3}) == 1
+          and pa.effective_cap(cap3, {"unacked": 6}) == 0)
+
+    acked, was = pa.note_inbound(pa.spend({}, now=noon), now=noon + 60)
+    check("proactive: the owner's next message acknowledges and resets",
+          was and acked["unacked"] == 0, str(acked))
+    _, was = pa.note_inbound({}, now=noon)
+    check("proactive: an inbound with nothing pending acknowledges nothing",
+          was is False)
+
+    # ---------------- C. day rollover + state I/O ------------------------
+    tomorrow = noon + 86400
+    rolled = pa.begin(pa.spend({}, now=noon), now=tomorrow)
+    check("proactive: a new Beijing day starts the counter over",
+          rolled["sent"] == 0 and rolled["day"] == pa.day_key(tomorrow),
+          str(rolled))
+    check("proactive: the day key follows the Beijing clock",
+          pa.day_key(noon) != pa.day_key(noon + 86400)
+          and pa.day_key(noon + pa.BEIJING_OFFSET) ==
+          pa.day_key(noon), pa.day_key(noon))
+
+    root = tempfile.mkdtemp(prefix="proactive_a3_")
+    try:
+        check("proactive: a missing state file reads as a fresh state",
+              pa.load_state(root) == {"day": "", "sent": 0, "last_send": 0.0,
+                                      "last_inbound": 0.0, "unacked": 0,
+                                      "lane": "", "checkin_day": ""},
+              str(pa.load_state(root)))
+        spent = pa.spend({}, now=noon, lane="sniff")
+        check("proactive: state persists atomically and reads back",
+              pa.save_state(root, spent)
+              and pa.load_state(root)["sent"] == 1
+              and pa.load_state(root)["lane"] == "sniff")
+        path = pa.state_path(root)
+        path.write_text("{not json", encoding="utf-8")
+        check("proactive: a corrupt file resets instead of silencing the dog",
+              pa.load_state(root)["sent"] == 0)
+        path.write_text("x" * (pa.MAX_STATE_BYTES + 1), encoding="utf-8")
+        check("proactive: an oversized file is refused by size",
+              pa.load_state(root)["sent"] == 0)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # ---------------- D. the two absences --------------------------------
+    src = (REPO / "mycore" / "proactive.py").read_text(encoding="utf-8")
+    tree = _ast.parse(src)
+    mods: list[str] = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            mods += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom):
+            mods.append(node.module or "")
+    banned = ("model", "urllib", "socket", "http", "requests")
+    check("proactive: no model client and no transport (AST absence)",
+          not [m for m in mods
+               if any(b in m.lower() for b in banned)], str(mods))
+    called: list[str] = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Call):
+            fn = node.func
+            if isinstance(fn, _ast.Attribute):
+                called.append(fn.attr)
+            elif isinstance(fn, _ast.Name):
+                called.append(fn.id)
+    check("proactive: the module never delivers (no send seam is ever called)",
+          not [c for c in called
+               if c in ("send_message", "send_voice", "deliver", "_send")],
+          str(sorted(set(called))))
+
+
+def test_menuusage() -> None:
+    """Car N-B — mycore.menuusage: the closed action vocabulary, the Beijing
+    day counters and their 7-day window, the LRU/ring/byte bounds, atomic and
+    corrupt-safe I/O, the switch that writes nothing, `top` ordering and ties,
+    `clear`, the settings grammar (first error, zero echo), the AST absences
+    (no client, no transport) and the FOUR recording points plus the off
+    switch inside the live service. Hermetic temp roots throughout."""
+    import ast as _ast
+    import tempfile
+    from pathlib import Path as _Path
+    from mycore import menuusage as mu
+    from mycore.service import (BOT_COMMANDS, ChatService, _menu_usage_id,
+                               menu_model_fp, menu_preview,
+                               parse_menu_callback)
+
+    # ---------------- A. the closed vocabulary ---------------------------
+    for bad in (None, 42, 4.5, "", "chat:image", "CMD:image", "Cmd:image",
+                "cmd", "cmd:", "cmd:Image", "cmd:image:x", "cmd:im age",
+                "menu:", "menu:a:b:c", "menu:Top", "tool:", "tool:a:b",
+                "skill:", "panel:", "cmd:" + "x" * 40, "cmd:" + "x" * 200,
+                ["cmd:image"], "cmd:image "):
+        check(f"menuusage: refused id {bad!r:.24}", mu.valid(bad) is False,
+              repr(bad))
+
+    for good in ("cmd:image", "cmd:status", "cmd:voice", "menu:top",
+                 "menu:voice:calm", "menu:lang:zh", "tool:generate_image",
+                 "skill:deep-research", "panel:console", "cmd:a1-b_2"):
+        check(f"menuusage: accepted id {good}", mu.valid(good) is True, good)
+
+    check("menuusage: the whole published command list is legal",
+          all(mu.valid(f"cmd:{n}") for n in BOT_COMMANDS), str(sorted(BOT_COMMANDS)))
+
+    check("menuusage: a runtime name is normalized into a slug, never dropped",
+          mu.slug("Deep Research") == "deep-research"
+          and mu.slug("cex_orders.read") == "cex_orders-read"
+          and mu.slug("  chain//balances ") == "chain-balances"
+          and mu.slug("x" * 100) == "x" * mu.SEGMENT_MAX_CHARS
+          and mu.slug("") == "", repr([mu.slug("Deep Research"),
+                                       mu.slug("cex_orders.read"),
+                                       mu.slug("  chain//balances ")]))
+
+    # ---------------- B. counting, the day key, the 7-day window ---------
+    base = 1_767_000_000.0            # a fixed "now" (2025-12-29 UTC)
+    day0 = mu.day_key(base)
+    import time as _time
+    late = base + 12 * 3600          # UTC 20:00 -> Beijing 04:00 next day
+    utc_day = _time.strftime("%Y-%m-%d", _time.gmtime(late))
+    check("menuusage: the day key is the Beijing calendar day, not UTC",
+          day0 == mu.day_key(base) and len(day0) == 10
+          and mu.day_key(late) != utc_day
+          and mu.day_key(base) == utc_day, f"{mu.day_key(late)} / {utc_day}")
+
+    with tempfile.TemporaryDirectory() as td:
+        st = _Path(td)
+        lines: list[tuple[str, tuple]] = []
+
+        def log(event, *fields):
+            lines.append((event, fields))
+
+        for i in range(3):
+            res = mu.record("cmd:image", state_dir=st, now=base + i, log=log)
+        check("menuusage: three presses count three times",
+              res["ok"] and res["n"] == 3, str(res))
+        state, err = mu.load_state(st)
+        check("menuusage: the file keeps the count, the day and the stamp",
+              err == "" and state["actions"]["cmd:image"]["n"] == 3
+              and state["days"]["cmd:image"][day0] == 3
+              and int(state["updated"]) == int(base + 2), str(state)[:200])
+        check("menuusage: a count logs one USAGE_ADD line",
+              [e for e, _f in lines].count("USAGE_ADD") == 3, str(lines[:3]))
+
+        check("menuusage: top lists the counted action in count order",
+              mu.top(state, now=base + 2) == [{"action": "cmd:image", "n": 3}],
+              str(mu.top(state, now=base + 2)))
+
+        # a use nine days ago is OUTSIDE a 7-day window but stays on disk
+        mu.record("cmd:help", state_dir=st, now=base - 9 * 86400)
+        state, _e = mu.load_state(st)
+        top7 = mu.top(state, now=base + 2)
+        check("menuusage: the window is a date range, not the last 7 entries",
+              all(row["action"] != "cmd:help" for row in top7), str(top7))
+        check("menuusage: the out-of-window days are still on disk until the ring",
+              len(state["days"].get("cmd:help") or {}) == 1,
+              str(state["days"].get("cmd:help")))
+        check("menuusage: a wider window does see it",
+              mu.top(state, days=30, now=base + 2)[-1]["action"] == "cmd:help",
+              str(mu.top(state, days=30, now=base + 2)))
+
+        # per-action day ring: ten consecutive days keep the newest seven
+        for i in range(10):
+            mu.record("cmd:version", state_dir=st,
+                      now=base - i * 86400)
+        state, _e = mu.load_state(st)
+        kept = state["days"]["cmd:version"]
+        check("menuusage: at most seven day counters per action survive",
+              len(kept) == mu.DAY_WINDOW, str(sorted(kept)))
+        check("menuusage: the surviving days are the NEWEST ones",
+              max(kept) == day0, str(sorted(kept)))
+
+        # the 90-day ring drops what it should, inside prune()
+        stale = mu.fresh_state()
+        old_day = mu.day_key(base - 100 * 86400)
+        new_day = mu.day_key(base - 89 * 86400)
+        stale["actions"] = {"cmd:image": {"n": 2, "last": base - 100 * 86400}}
+        stale["days"] = {"cmd:image": {old_day: 1, new_day: 1}}
+        mu.prune(stale, now=base)
+        check("menuusage: the 90-day ring keeps 89 days and drops 100",
+              list(stale["days"]["cmd:image"]) == [new_day],
+              str(stale["days"]))
+
+        # ---------------- C. LRU + byte bounds --------------------------
+        mu.clear(st)
+        for i in range(mu.MAX_ACTIONS + 5):
+            mu.record(f"cmd:c{i}", state_dir=st, now=base + i, log=log)
+        state, _e = mu.load_state(st)
+        check(f"menuusage: at most {mu.MAX_ACTIONS} action ids are kept",
+              len(state["actions"]) == mu.MAX_ACTIONS, str(len(state["actions"])))
+        check("menuusage: the LEAST recently used ids are the ones dropped",
+              not any(f"cmd:c{i}" in state["actions"] for i in range(5))
+              and f"cmd:c{mu.MAX_ACTIONS + 4}" in state["actions"],
+              str(sorted(state["actions"])[:6]))
+        check("menuusage: every LRU drop is announced once",
+              [f for e, f in lines if e == "USAGE_DROP"]
+              == [("action=cmd:c%d" % i, "reason=lru") for i in range(5)],
+              str([f for e, f in lines if e == "USAGE_DROP"]))
+
+        big = mu.fresh_state()
+        for i in range(400):
+            action = f"cmd:{'x' * 90}{i:04d}"[:mu.ACTION_MAX_CHARS]
+            big["actions"][action] = {"n": i, "last": base + i}
+            big["days"][action] = {mu.day_key(base - d * 86400): i
+                                   for d in range(7)}
+        saved = mu.save_state(st, big)
+        size = mu.state_path(st).stat().st_size
+        state, _e = mu.load_state(st)
+        check("menuusage: a write never exceeds the 64 KB contract",
+              saved and size <= mu.MAX_STATE_BYTES, f"size={size}")
+        check("menuusage: the byte bound shrinks the table instead of failing",
+              len(state["actions"]) < 400, str(len(state["actions"])))
+        check("menuusage: the write leaves no .part file behind",
+              not list(mu.state_path(st).parent.glob("*.part")),
+              str(list(mu.state_path(st).parent.iterdir())))
+
+        # ---------------- D. corrupt / oversize / shape recovery -------
+        mu.clear(st)
+        mu.state_path(st).write_text("{not json", encoding="utf-8")
+        res = mu.record("cmd:image", state_dir=st, now=base, log=log)
+        check("menuusage: a corrupt file resets instead of refusing to count",
+              res["ok"] and res["n"] == 1, str(res))
+        check("menuusage: the reset is announced (USAGE_ERR err=corrupt)",
+              ("USAGE_ERR", ("err=corrupt",)) in lines, str(lines[-3:]))
+
+        mu.state_path(st).write_text("[" * (mu.MAX_STATE_BYTES + 500),
+                                     encoding="utf-8")
+        res = mu.record("cmd:image", state_dir=st, now=base, log=log)
+        check("menuusage: an oversized file is discarded by size",
+              res["ok"] and res["n"] == 1
+              and ("USAGE_ERR", ("err=oversize",)) in lines, str(res))
+
+        # a deeply nested (parsable-looking) file is a reset too, not a crash
+        mu.state_path(st).write_text("[" * 30000, encoding="utf-8")
+        state, err = mu.load_state(st)
+        check("menuusage: a nesting bomb is a reset, never a crash",
+              err in ("corrupt", "oversize") and state["actions"] == {},
+              err)
+
+        mu.state_path(st).write_text('["cmd:image"]', encoding="utf-8")
+        state, err = mu.load_state(st)
+        check("menuusage: a wrong shape is a reset, never a crash",
+              err == "shape" and state["actions"] == {} and state["days"] == {},
+              f"{err} {state}")
+
+        mu.state_path(st).write_text(
+            json.dumps({"version": 1,
+                        "actions": {"cmd:image": {"n": 2, "last": base},
+                                    "not an id": {"n": 9, "last": base},
+                                    "cmd:x": "not a dict"},
+                        "days": {"cmd:image": {day0: 2, "bogus": 4},
+                                 "not an id": {day0: 9}},
+                        "shortcuts": ["image", "cmd:image", "Image", 7] * 4,
+                        "suppressed": {"image": 3, "nope": 99, "cron": -4}}),
+            encoding="utf-8")
+        state, err = mu.load_state(st)
+        check("menuusage: an id that no longer parses never survives a read",
+              err == "" and list(state["actions"]) == ["cmd:image"]
+              and state["days"] == {"cmd:image": {day0: 2}}, str(state))
+        check("menuusage: shortcuts are validated and bounded on read",
+              state["shortcuts"] == ["image"], str(state["shortcuts"]))
+        check("n-c state: a shortcut is a TEMPLATE name, never an action id",
+              state["shortcuts"] == ["image"]
+              and "cmd:image" not in state["shortcuts"], str(state["shortcuts"]))
+        check("n-c state: only known templates survive as suppression markers",
+              state["suppressed"] == {"image": 3, "cron": 0},
+              str(state["suppressed"]))
+
+        # a write failure is one honest line, never an exception
+        mu.clear(st)
+        mu.state_path(st).mkdir(parents=True)
+        res = mu.record("cmd:image", state_dir=st, now=base, log=log)
+        check("menuusage: an unwritable counter reports and never raises",
+              res["ok"] is False and res["error"] == "write"
+              and ("USAGE_ERR", ("err=write",)) in lines, str(res))
+        mu.state_path(st).rmdir()
+        check("menuusage: a refused id never touches the disk",
+              not mu.state_path(st).exists()
+              and mu.record("nope", state_dir=st, now=base,
+                            log=log)["error"] == "vocabulary",
+              str(mu.state_path(st)))
+
+        # ---------------- E. the switch: off writes NOTHING -------------
+        mu.record("cmd:image", state_dir=st, now=base, enabled=True)
+        before = mu.state_path(st).stat()
+        seen = len(lines)
+        res = mu.record("cmd:help", state_dir=st, now=base + 5, enabled=False,
+                        log=log)
+        after = mu.state_path(st).stat()
+        check("menuusage: with the switch off nothing is written at all",
+              res["ok"] is False and res["error"] == ""
+              and (after.st_mtime_ns, after.st_size)
+              == (before.st_mtime_ns, before.st_size), str(res))
+        check("menuusage: the switch is silent (a switch is not an error)",
+              len(lines) == seen, str(lines[seen:]))
+        state, _e = mu.load_state(st)
+        check("menuusage: the existing history survives an off switch",
+              state["actions"]["cmd:image"]["n"] == 1
+              and "cmd:help" not in state["actions"], str(state["actions"]))
+
+        # ---------------- F. top ordering, ties, limit ------------------
+        mu.clear(st)
+        for i in range(2):
+            mu.record("cmd:a", state_dir=st, now=base + i)
+            mu.record("cmd:b", state_dir=st, now=base + i + 10)
+        mu.record("tool:read_file", state_dir=st, now=base + 30)
+        state, _e = mu.load_state(st)
+        order = [r["action"] for r in mu.top(state, now=base + 30)]
+        check("menuusage: equal counts are ordered by the most recent use",
+              order == ["cmd:b", "cmd:a", "tool:read_file"], str(order))
+        check("menuusage: top honours its own limit",
+              len(mu.top(state, limit=2, now=base + 30)) == 2,
+              str(mu.top(state, limit=2, now=base + 30)))
+        check("menuusage: top is empty for an empty history",
+              mu.top(mu.fresh_state(), now=base) == [], "")
+
+        # ---------------- G. clear -------------------------------------
+        res = mu.clear(st)
+        check("menuusage: clear removes the file and says what it dropped",
+              res["ok"] and res["removed"] == 3 and not mu.state_path(st).exists(),
+              str(res))
+        check("menuusage: a second clear is a no-op, not an error",
+              mu.clear(st) == {"ok": True, "removed": 0, "error": ""},
+              str(mu.clear(st)))
+
+    # ---------------- H. the settings grammar (first error, no echo) -----
+    cfg = mu.parse_config(None)
+    check("menuusage: an absent block resolves to the shipped defaults",
+          cfg == mu.DEFAULT_SETTINGS, str(cfg))
+    check("menuusage: the counter ships ON and the acting half ships OFF",
+          cfg["record"] is True and cfg["auto_add"] is False
+          and cfg["auto_rank"] is True and cfg["threshold"] == 5
+          and cfg["max_shortcuts"] == 6 and cfg["idle_days"] == 30, str(cfg))
+
+    bad_cases = [
+        ("not-a-dict", "must be an object"),
+        ({"nope": 1}, "unknown field"),
+        ({"record": "yes"}, "record must be true/false"),
+        ({"record": 1}, "record must be true/false"),
+        ({"auto_add": "on"}, "auto_add must be true/false"),
+        ({"auto_rank": None}, "auto_rank must be true/false"),
+        ({"threshold": 1}, "threshold must be an integer in 2..50"),
+        ({"threshold": 51}, "threshold must be an integer in 2..50"),
+        ({"threshold": True}, "threshold must be an integer in 2..50"),
+        ({"threshold": "5"}, "threshold must be an integer in 2..50"),
+        ({"threshold": 5.5}, "threshold must be an integer in 2..50"),
+        ({"max_shortcuts": -1}, "max_shortcuts must be an integer in 0..6"),
+        ({"max_shortcuts": 7}, "max_shortcuts must be an integer in 0..6"),
+        ({"idle_days": 6}, "idle_days must be an integer in 7..365"),
+        ({"idle_days": 366}, "idle_days must be an integer in 7..365"),
+        ({"idle_days": False}, "idle_days must be an integer in 7..365"),
+    ]
+    for block, expected in bad_cases:
+        try:
+            mu.parse_config(block)
+        except mu.MenuUsageError as e:
+            check(f"menuusage: refused config {block!r:.32}",
+                  expected in str(e), f"{e} / {expected}")
+        else:
+            check(f"menuusage: refused config {block!r:.32}", False, "accepted")
+
+    check("menuusage: the config error never echoes the value it refused",
+          not any(str(v) in str(e) for v, e in
+                  [(999999, _cfg_err(mu, {"threshold": 999999})),
+                   (4294967295, _cfg_err(mu, {"idle_days": 4294967295}))]
+                  if v), _cfg_err(mu, {"threshold": 999999}))
+
+    edges = mu.parse_config({"threshold": 2, "max_shortcuts": 0, "idle_days": 7})
+    check("menuusage: the low edges are legal", edges["threshold"] == 2
+          and edges["max_shortcuts"] == 0 and edges["idle_days"] == 7, str(edges))
+    edges = mu.parse_config({"threshold": 50, "max_shortcuts": 6,
+                             "idle_days": 365, "record": False})
+    check("menuusage: the high edges are legal", edges["threshold"] == 50
+          and edges["max_shortcuts"] == 6 and edges["idle_days"] == 365
+          and edges["record"] is False, str(edges))
+
+    bad_cfg, bad_err = mu.safe_config({"threshold": 99})
+    check("menuusage: a malformed block degrades to the defaults, honestly",
+          bad_cfg == mu.DEFAULT_SETTINGS and "threshold" in bad_err,
+          f"{bad_cfg} / {bad_err}")
+    check("menuusage: the defaults are never mutated by a parse",
+          mu.DEFAULT_SETTINGS["threshold"] == 5
+          and mu.DEFAULT_SETTINGS["record"] is True, str(mu.DEFAULT_SETTINGS))
+    check("menuusage: a healthy block reports no error",
+          mu.safe_config({"threshold": 9}) == ({**mu.DEFAULT_SETTINGS,
+                                                "threshold": 9}, ""), "")
+
+    # the switch is read from the settings file, cached on (mtime, size)
+    with tempfile.TemporaryDirectory() as td:
+        repo = _Path(td)
+        (repo / "web").mkdir()
+        sp = repo / "web" / "settings.json"
+        mu.forget_config()
+        check("menuusage: an install without a settings file counts",
+              mu.record_enabled(repo) is True and mu.settings_block(repo) == {},
+              "")
+        sp.write_text(json.dumps({"mycore": {"menu": {"record": False}}}),
+                      encoding="utf-8")
+        check("menuusage: the switch follows the settings file",
+              mu.record_enabled(repo) is False, "still on")
+        sp.write_text(json.dumps({"mycore": {"menu": {"record": True}}}),
+                      encoding="utf-8")
+        check("menuusage: a hand edit is picked up without a restart",
+              mu.record_enabled(repo) is True, "still off")
+        sp.write_text(json.dumps({"mycore": {"menu": {"record": "no"}}}),
+                      encoding="utf-8")
+        check("menuusage: a broken switch value falls back to the default",
+              mu.record_enabled(repo) is True, "not defaulted")
+        mu.forget_config()
+
+    # ---------------- I. AST absences ------------------------------------
+    tree = _ast.parse(_Path(mu.__file__).read_text(encoding="utf-8"))
+    mods: list[str] = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            mods.extend(a.name for a in node.names)
+        elif isinstance(node, _ast.ImportFrom):
+            mods.append(node.module or "")
+    banned = ("urllib", "socket", "http", "requests", "subprocess")
+    check("menuusage: no transport and no process is imported (AST absence)",
+          not [m for m in mods
+               if any(b in m.lower() for b in banned)], str(mods))
+    check("menuusage: no model client is imported (AST absence)",
+          not [m for m in mods if "model" in m.lower()], str(mods))
+    called: list[str] = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Call):
+            fn = node.func
+            if isinstance(fn, _ast.Attribute):
+                called.append(fn.attr)
+            elif isinstance(fn, _ast.Name):
+                called.append(fn.id)
+    check("menuusage: the module never sends or calls a model",
+          not [c for c in called if c in ("send_message", "send_voice",
+                                          "deliver", "_send", "urlopen",
+                                          "request", "post_json")],
+          str(sorted(set(called))))
+    # what it may never write: the owner's own words
+    src = _Path(mu.__file__).read_text(encoding="utf-8")
+    check("menuusage: the vocabulary is the ONLY thing it can store",
+          "message" in src and "query" in src.lower()
+          and not [n for n in ("message_text", "prompt", "query_text")
+                   if f'state["{n}"]' in src], "")
+
+    # ---------------- J. the FOUR recording points (live service) --------
+    with tempfile.TemporaryDirectory() as td:
+        tdp = _Path(td)
+        repo = tdp / "repo"
+        (repo / "web").mkdir(parents=True)
+        (repo / "web" / "settings.json").write_text(
+            json.dumps({"mycore": {"model": "m1"}}), encoding="utf-8")
+        (repo / "a.txt").write_text("hello\n", encoding="utf-8")
+        state = tdp / "st"
+        mu.forget_config()
+        _os = os
+        saved_tok = _os.environ.get("MYCORE_TG_TOKEN")
+        _os.environ["MYCORE_TG_TOKEN"] = "second-bot-TEST-token"
+        fake = FakeTgTransport([])
+        svc = ChatService(state, frozenset({111}), transport=fake,
+                          chat=lambda **kw: fake_response(text="ok"),
+                          repo=repo, now=lambda: base)
+
+        def usage() -> dict:
+            doc, _e = mu.load_state(state)
+            return doc["actions"]
+
+        # 1) the command dispatcher
+        svc.handle_update(mk_update(1, 111, 111, "/help"))
+        check("menuusage: a command the dispatcher ran is counted (point 1)",
+              usage().get("cmd:help", {}).get("n") == 1, str(usage()))
+        svc.handle_update(mk_update(2, 111, 111, "/version"))
+        check("menuusage: every published command is in the vocabulary",
+              usage().get("cmd:version", {}).get("n") == 1, str(usage()))
+
+        # 2) the callback dispatcher (a page press and a command press)
+        page_data = None
+        cmd_data = None
+        for row in svc._menu_keyboard("top", 111)["inline_keyboard"]:
+            for b in row:
+                parsed = parse_menu_callback(b["callback_data"])
+                if not parsed:
+                    continue
+                if parsed[0] == "page" and page_data is None:
+                    page_data = (b["callback_data"], parsed[1])
+                if parsed[0] == "cmd" and cmd_data is None:
+                    cmd_data = (b["callback_data"], parsed[1])
+        check("menuusage: the top page offers a page and a cmd button",
+              bool(page_data and cmd_data), f"{page_data} {cmd_data}")
+        svc.handle_update(mk_callback(3, 111, 111, page_data[0]))
+        check("menuusage: a menu page press is counted (point 2)",
+              usage().get(f"menu:{page_data[1]}", {}).get("n") == 1,
+              str(usage()))
+        svc.handle_update(mk_callback(4, 111, 111, cmd_data[0]))
+        check("menuusage: a menu command press is counted as its own id",
+              usage().get(f"menu:cmd:{cmd_data[1]}", {}).get("n") == 1,
+              str(usage()))
+
+        # 3) the tool executor (a real turn that calls a tool)
+        sc = ScriptedChat([fake_response(calls=[("read_file",
+                                                 {"path": "a.txt"})]),
+                           fake_response(text="done")])
+        svc_msg = ChatService(state, frozenset({111}), transport=fake,
+                              chat=sc.chat, repo=repo, now=lambda: base)
+        svc_msg.handle_update(mk_update(5, 111, 111, "read a.txt"))
+        check("menuusage: a tool the agent actually ran is counted (point 3)",
+              usage().get("tool:read_file", {}).get("n") == 1, str(usage()))
+
+        # 4) the skill router (top1 only)
+        from mycore.tools import _skill_route
+        verdict = _skill_route("check my wallet balances on chain", 3, state)
+        top1 = verdict.splitlines()[0].split("|")[0].strip().removeprefix("1. ")
+        check("menuusage: the routed TOP1 skill is counted (point 4)",
+              usage().get(f"skill:{mu.slug(top1)}", {}).get("n") == 1
+              and verdict.startswith("1. "), f"{top1} / {str(usage())[:200]}")
+        check("menuusage: the two runners-up are NOT habits",
+              len([a for a in usage() if a.startswith("skill:")]) == 1,
+              str([a for a in usage() if a.startswith("skill:")]))
+
+        # every recorded id is inside the vocabulary — nothing else got in
+        check("menuusage: every id on disk passes the closed vocabulary",
+              all(mu.valid(a) for a in usage()), str(sorted(usage())))
+
+        # the off switch, inside the live service: zero writes
+        mu.clear(state)
+        (repo / "web" / "settings.json").write_text(
+            json.dumps({"mycore": {"model": "m1",
+                                   "menu": {"record": False}}}),
+            encoding="utf-8")
+        mu.forget_config()
+        svc2 = ChatService(state, frozenset({111}), transport=fake,
+                           chat=lambda **kw: fake_response(text="ok"),
+                           repo=repo, now=lambda: base)
+        svc2.handle_update(mk_update(6, 111, 111, "/help"))
+        svc2.handle_update(mk_callback(7, 111, 111, cmd_data[0]))
+        check("menuusage: with `record` off the service writes no file at all",
+              not mu.state_path(state).exists(), str(usage()))
+        (repo / "web" / "settings.json").write_text(
+            json.dumps({"mycore": {"model": "m1"}}), encoding="utf-8")
+        mu.forget_config()
+        svc3 = ChatService(state, frozenset({111}), transport=fake,
+                           chat=lambda **kw: fake_response(text="ok"),
+                           repo=repo, now=lambda: base)
+        svc3.handle_update(mk_update(8, 111, 111, "/help"))
+        check("menuusage: switching it back on resumes counting",
+              usage().get("cmd:help", {}).get("n") == 1, str(usage()))
+        mu.forget_config()
+        if saved_tok is None:
+            _os.environ.pop("MYCORE_TG_TOKEN", None)
+        else:
+            _os.environ["MYCORE_TG_TOKEN"] = saved_tok
+
+    # the callback->id mapping is total and never invents a page
+    check("menuusage: an unknown menu page is never recorded",
+          _menu_usage_id("page", "nope") == ""
+          and _menu_usage_id("page", "top") == "menu:top"
+          and _menu_usage_id("weird", "x") == ""
+          and _menu_usage_id("lang", "zh") == "menu:lang:zh"
+          and _menu_usage_id("lang", "zz") == "menu:lang", "")
+    check("n-c usage: a shortcut press records the KIND, never the template",
+          _menu_usage_id("shortcut", (0, "abcd")) == "menu:shortcut"
+          and mu.valid("menu:shortcut"),
+          str(_menu_usage_id("shortcut", (0, "abcd"))))
+
+    # ================= car N-C: the derivation ===========================
+    # ---------------- K. the closed template registry -------------------
+    check("n-c derive: the registry is exactly the seven design templates",
+          mu.TEMPLATE_NAMES == ("image", "research", "status", "sessions",
+                                "memory", "voice", "cron"),
+          str(mu.TEMPLATE_NAMES))
+    check("n-c derive: every claim is a legal id from the closed vocabulary",
+          all(mu.valid(a) for acts in mu.SHORTCUT_TEMPLATES.values()
+              for a in acts), str(mu.TEMPLATE_OF))
+    check("n-c derive: no action id is claimed by two templates",
+          len(mu.TEMPLATE_OF)
+          == sum(len(a) for a in mu.SHORTCUT_TEMPLATES.values())
+          and all(mu.template_of(a) == t for t, acts in
+                  mu.SHORTCUT_TEMPLATES.items() for a in acts), "")
+    check("n-c derive: the five documented mappings resolve",
+          mu.template_of("cmd:image") == "image"
+          and mu.template_of("tool:generate_image") == "image"
+          and mu.template_of("panel:image") == "image"
+          and mu.template_of("cmd:rewind") == "sessions"
+          and mu.template_of("cmd:learn") == "memory"
+          and mu.template_of("menu:tone") == "voice"
+          and mu.template_of("cmd:cron") == "cron", "")
+    check("n-c derive: a button tap is never counted twice (no menu:cmd/"
+          "shortcut claims)",
+          not [a for a in mu.TEMPLATE_OF
+               if a.startswith("menu:cmd:") or a.startswith("menu:shortcut:")],
+          str([a for a in mu.TEMPLATE_OF if a.startswith("menu:")]))
+    check("n-c derive: an action no template claims has no template",
+          mu.template_of("tool:read_file") == ""
+          and mu.template_of("cmd:help") == ""
+          and mu.template_of("not-an-id") == "" and mu.template_of(None) == "",
+          "")
+    check("n-c derive: a template name is a shortcut; an action id is not",
+          mu.valid_shortcut("image") is True
+          and mu.valid_shortcut("Image") is False
+          and mu.valid_shortcut("cmd:image") is False
+          and mu.valid_shortcut(7) is False and mu.valid_shortcut(None) is False,
+          "")
+    check("n-c derive: a template can only ever be reached through its claims",
+          mu.actions_of("image") == mu.SHORTCUT_TEMPLATES["image"]
+          and mu.actions_of("nope") == ()
+          and mu.actions_of(None) == (), "")
+
+    # ---------------- K2. threshold, window, membership -----------------
+    cfg_off = mu.parse_config(None)                  # shipped: propose only
+    cfg_on = mu.parse_config({"auto_add": True})
+    check("n-c derive: the shipped block proposes and never acts",
+          cfg_off["auto_add"] is False and cfg_off["auto_rank"] is True,
+          str(cfg_off))
+    with tempfile.TemporaryDirectory() as td2:
+        st2 = _Path(td2)
+        mu.clear(st2)
+        for i in range(4):
+            mu.record("cmd:image", state_dir=st2, now=base + i, enabled=True)
+        snap4 = mu.load_state(st2)[0]
+        plan4 = mu.derive(snap4, cfg_on, now=base + 10)
+        check("n-c derive: four uses in seven days is not yet a habit",
+              plan4["shortcuts"] == [] and plan4["proposals"] == []
+              and plan4["enabled"] is False, str(plan4)[:200])
+        mu.record("cmd:image", state_dir=st2, now=base + 5, enabled=True)
+        snap5 = mu.load_state(st2)[0]
+        plan5 = mu.derive(snap5, cfg_on, now=base + 10)
+        check("n-c derive: the fifth use (threshold 5) creates the shortcut",
+              plan5["shortcuts"] == ["image"] and plan5["added"] == ["image"]
+              and plan5["counts"] == {"image": 5}
+              and plan5["enabled"] is True, str(plan5)[:200])
+        check("n-c derive: with the acting switch off the SAME habit only "
+              "proposes",
+              mu.derive(snap5, cfg_off, now=base + 10)["shortcuts"] == []
+              and mu.derive(snap5, cfg_off, now=base + 10)["proposals"]
+              == [{"template": "image", "n": 5}],
+              str(mu.derive(snap5, cfg_off, now=base + 10))[:200])
+        check("n-c derive: a threshold of 2 counts two uses",
+              mu.derive(snap4, {"auto_add": True, "threshold": 2},
+                        now=base + 10)["shortcuts"] == ["image"],
+              str(mu.derive(snap4, {"auto_add": True, "threshold": 2},
+                            now=base + 10))[:160])
+        check("n-c derive: the window is the 7 Beijing DAYS, not the last 7 "
+              "writes",
+              mu.derive(snap5, cfg_on, now=base + 8 * 86400)["shortcuts"] == []
+              and mu.derive(snap5, cfg_on, now=base + 6 * 86400)["shortcuts"]
+              == ["image"], "")
+
+        # ---- two surfaces, one reach: the count is a MAX, never a sum ----
+        mu.clear(st2)
+        for i in range(5):
+            mu.record("cmd:image", state_dir=st2, now=base + i, enabled=True)
+            mu.record("tool:generate_image", state_dir=st2, now=base + i,
+                      enabled=True)
+        both = mu.load_state(st2)[0]
+        check("n-c derive: /image and generate_image count as ONE habit",
+              mu.template_counts(both, now=base + 10) == {"image": 5},
+              str(mu.template_counts(both, now=base + 10)))
+        check("n-c derive: only the template's own claims are summed into it",
+              mu.template_counts(both, now=base + 10).get("status", 0) == 0,
+              str(mu.template_counts(both, now=base + 10)))
+
+        # ---- ranking: count desc, ties by the most recent use ----------
+        mu.clear(st2)
+        for i in range(6):
+            mu.record("cmd:status", state_dir=st2, now=base + i, enabled=True)
+        for i in range(6):
+            mu.record("cmd:cron", state_dir=st2, now=base + 100 + i,
+                      enabled=True)
+        for i in range(9):
+            mu.record("cmd:memory", state_dir=st2, now=base + 300 + i,
+                      enabled=True)
+        ranked = mu.derive(mu.load_state(st2)[0], cfg_on, now=base + 400)
+        check("n-c derive: FREQUENT is count-descending, ties by recent use",
+              ranked["shortcuts"] == ["memory", "cron", "status"],
+              str(ranked["shortcuts"]))
+        # auto_rank off = CREATION order: the two shortcuts already on disk
+        # keep their positions and the new one is appended after them.
+        created = mu.load_state(st2)[0]
+        created["shortcuts"] = ["status", "cron"]
+        unranked = mu.derive(created, {"auto_add": True, "auto_rank": False},
+                             now=base + 400)
+        check("n-c derive: auto_rank off keeps creation order",
+              unranked["shortcuts"] == ["status", "cron", "memory"],
+              str(unranked["shortcuts"]))
+        check("n-c derive: auto_rank changes ORDER only, never membership",
+              sorted(unranked["shortcuts"]) == sorted(ranked["shortcuts"]),
+              f"{unranked['shortcuts']} / {ranked['shortcuts']}")
+
+        # ---- the ceiling: <= 6 shortcuts however many habits exist ----
+        for name in ("cmd:image", "cmd:research", "cmd:sessions",
+                     "cmd:voice", "cmd:learn", "cmd:rewind"):
+            for i in range(7):
+                mu.record(name, state_dir=st2, now=base + 500 + i, enabled=True)
+        capped = mu.derive(mu.load_state(st2)[0], cfg_on, now=base + 600)
+        check("n-c derive: at most six shortcuts exist (design N6)",
+              len(capped["shortcuts"]) == mu.MAX_SHORTCUTS == 6
+              and all(mu.valid_shortcut(t) for t in capped["shortcuts"]),
+              str(capped["shortcuts"]))
+        check("n-c derive: every shortcut is a registry member, never free text",
+              all(t in mu.SHORTCUT_TEMPLATES for t in capped["shortcuts"]), "")
+        zero = mu.derive(mu.load_state(st2)[0],
+                         {"auto_add": True, "max_shortcuts": 0},
+                         now=base + 600)
+        check("n-c derive: max_shortcuts=0 means the page never appears",
+              zero["shortcuts"] == [] and zero["enabled"] is False
+              and zero["proposals"], str(zero)[:200])
+        check("n-c derive: the proposal list is the top three, no more",
+              len(zero["proposals"]) == mu.PROPOSALS_MAX == 3
+              and zero["proposals"][0]["n"] >= zero["proposals"][-1]["n"],
+              str(zero["proposals"]))
+
+        # ---- sync: propose mode writes NOTHING -------------------------
+        mu.clear(st2)
+        for i in range(6):
+            mu.record("cmd:image", state_dir=st2, now=base + i, enabled=True)
+        before = mu.state_path(st2).stat()
+        lines: list = []
+        plan_off = mu.sync(st2, cfg_off, now=base + 20,
+                           log=lambda *a: lines.append(tuple(a)))
+        after = mu.state_path(st2).stat()
+        check("n-c sync: the shipped propose mode writes ZERO bytes",
+              plan_off["shortcuts"] == [] and plan_off["written"] is False
+              and (after.st_mtime_ns, after.st_size)
+              == (before.st_mtime_ns, before.st_size),
+              f"{plan_off['shortcuts']} {plan_off['written']}")
+        check("n-c sync: it proposes in one action-id-only log line",
+              ("MENU_PROPOSE", "n=1", "top=image") in lines, str(lines))
+        plan_on = mu.sync(st2, cfg_on, now=base + 30, log=lambda *a:
+                          lines.append(tuple(a)))
+        check("n-c sync: with the acting switch on it persists the shortcut",
+              plan_on["shortcuts"] == ["image"] and plan_on["written"] is True
+              and mu.shortcuts(mu.load_state(st2)[0]) == ["image"],
+              str(plan_on)[:200])
+        check("n-c sync: every add is one line with its slot and count",
+              ("MENU_SHORTCUT", "add=image", "slot=1", "n=6") in lines,
+              str([l for l in lines if l[0] == "MENU_SHORTCUT"]))
+        again = mu.sync(st2, cfg_on, now=base + 40)
+        check("n-c sync: a second paint writes nothing (no churn)",
+              again["written"] is False and again["added"] == [],
+              str(again)[:160])
+
+        # ---- decay: idle_days -----------------------------------------
+        idle = mu.derive(mu.load_state(st2)[0], cfg_on,
+                         now=base + 32 * 86400)
+        check("n-c derive: a shortcut idle for more than idle_days is dropped",
+              idle["shortcuts"] == [] and idle["dropped"]
+              and idle["dropped"][0][0] == "image"
+              and idle["dropped"][0][1] == 31, str(idle["dropped"]))
+        still = mu.derive(mu.load_state(st2)[0], cfg_on,
+                          now=base + 29 * 86400)
+        check("n-c derive: inside idle_days the shortcut stays",
+              still["shortcuts"] == ["image"] and still["dropped"] == [],
+              str(still)[:160])
+        lines = []
+        mu.sync(st2, cfg_on, now=base + 32 * 86400,
+                log=lambda *a: lines.append(tuple(a)))
+        check("n-c sync: the drop is logged with its idle age",
+              ("MENU_SHORTCUT", "drop=image", "idle=31d") in lines, str(lines))
+        check("n-c sync: the drop is persisted (the page is gone)",
+              mu.shortcuts(mu.load_state(st2)[0]) == [],
+              str(mu.shortcuts(mu.load_state(st2)[0])))
+
+        # ---- suppression: a delete must not come straight back ---------
+        mu.clear(st2)
+        for i in range(5):
+            mu.record("cmd:image", state_dir=st2, now=base + i, enabled=True)
+        mu.sync(st2, cfg_on, now=base + 10)
+        check("n-c derive: the shortcut exists before the delete",
+              mu.shortcuts(mu.load_state(st2)[0]) == ["image"], "")
+        res = mu.suppress(st2, "image", now=base + 20)
+        check("n-c suppress: the delete records the count it had",
+              res == {"ok": True, "template": "image", "n": 5, "error": ""}
+              and mu.shortcuts(mu.load_state(st2)[0]) == [], str(res))
+        held = mu.derive(mu.load_state(st2)[0], cfg_on, now=base + 30)
+        check("n-c derive: a deleted shortcut does NOT come back at once",
+              held["shortcuts"] == [] and held["suppressed"] == {"image": 5},
+              str(held)[:200])
+        for i in range(9):      # 5 + 9 = 14 >= 2 * 5, but the window...
+            mu.record("cmd:image", state_dir=st2, now=base + 40 + i,
+                      enabled=True)
+        back = mu.derive(mu.load_state(st2)[0], cfg_on, now=base + 60)
+        check("n-c derive: once the count doubles the template may return",
+              back["shortcuts"] == ["image"] and back["suppressed"] == {},
+              str(back)[:200])
+        mu.sync(st2, cfg_on, now=base + 70)
+        again_res = mu.suppress(st2, "image", now=base + 80)
+        check("n-c suppress: an unknown template is refused with zero writes",
+              mu.suppress(st2, "nope", now=base + 80)
+              == {"ok": False, "template": "", "n": 0,
+                  "error": "vocabulary"}
+              and mu.suppress(st2, None, now=base + 80)["error"] == "vocabulary",
+              str(again_res))
+        check("n-c suppress: deleting twice is idempotent, not an error",
+              mu.suppress(st2, "image", now=base + 81)["ok"] is True, "")
+        hold_lines: list = []
+        mu.sync(st2, cfg_on, now=base + 90,
+                log=lambda *a: hold_lines.append(tuple(a)))
+        check("n-c suppress: a still-held template is announced on sync",
+              ("MENU_SHORTCUT", "hold=image", "n=14") in hold_lines,
+              str([l for l in hold_lines if l[0] == "MENU_SHORTCUT"]))
+
+    # ---------------- L. derive is a PURE function ----------------------
+    snap, _e = mu.load_state(_Path(tempfile.gettempdir()) / "nope-not-here")
+    frozen = json.dumps(snap, sort_keys=True)
+    plan_p = mu.derive(snap, cfg_on, now=base)
+    check("n-c derive: it never mutates the snapshot it was given",
+          json.dumps(snap, sort_keys=True) == frozen, "")
+    check("n-c derive: the same snapshot answers the same plan twice",
+          mu.derive(snap, cfg_on, now=base) == plan_p, "")
+    check("n-c derive: an empty snapshot is an empty plan, not an error",
+          plan_p["shortcuts"] == [] and plan_p["proposals"] == []
+          and plan_p["suppressed"] == {} and plan_p["dropped"] == [],
+          str(plan_p))
+    check("n-c derive: a hostile snapshot is survived, never trusted",
+          mu.derive({"actions": 7, "days": None, "shortcuts": "image",
+                     "suppressed": ["image"]}, cfg_on, now=base)["shortcuts"]
+          == [], "")
+
+    # ---------------- M. car N-C: the FREQUENT surface (live service) -----
+    with tempfile.TemporaryDirectory() as td4:
+        tdp4 = _Path(td4)
+        mrepo = tdp4 / "repo"
+        (mrepo / "web").mkdir(parents=True)
+        mstate = tdp4 / "st"
+        saved_tok2 = _os.environ.get("MYCORE_TG_TOKEN")
+        _os.environ["MYCORE_TG_TOKEN"] = "frequent-TEST-token"
+        try:
+            def menu_cfg(block=None) -> None:
+                doc = {"mycore": {"model": "m1"}}
+                if block is not None:
+                    doc["mycore"]["menu"] = block
+                (mrepo / "web" / "settings.json").write_text(
+                    json.dumps(doc), encoding="utf-8")
+                mu.forget_config()
+
+            def flat(kb: dict) -> list:
+                return [b["callback_data"]
+                        for row in kb["inline_keyboard"] for b in row]
+
+            def make_svc(fake):
+                return ChatService(mstate, frozenset({111}), transport=fake,
+                                   chat=lambda **kw: fake_response(text="ok"),
+                                   repo=mrepo, now=lambda: base)
+
+            menu_cfg(None)
+            mfake = FakeTgTransport([])
+            msvc = make_svc(mfake)
+            check("n-c surface: a chat with no history has no FREQUENT row",
+                  "mm:frequent" not in flat(msvc._menu_keyboard("top", 111)),
+                  str(flat(msvc._menu_keyboard("top", 111))))
+            check("n-c surface: every template has a pack label for its row",
+                  all((msvc._t("menu.btn." + n) or "").strip()
+                      and msvc._t("menu.btn." + n) != "menu.btn." + n
+                      for n in mu.TEMPLATE_NAMES),
+                  str([n for n in mu.TEMPLATE_NAMES
+                       if msvc._t("menu.btn." + n) == "menu.btn." + n]))
+
+            for i in range(5):
+                mu.record("cmd:image", state_dir=mstate, now=base + i,
+                          enabled=True)
+            check("n-c surface: a habit alone adds no row (auto_add off, N12)",
+                  "mm:frequent" not in flat(msvc._menu_keyboard("top", 111))
+                  and mu.shortcuts(mu.load_state(mstate)[0]) == [],
+                  str(mu.shortcuts(mu.load_state(mstate)[0])))
+
+            menu_cfg({"auto_add": True})
+            top_on = msvc._menu_keyboard("top", 111)
+            flat_on = flat(top_on)
+            check("n-c surface: auto_add on turns one habit into ONE row",
+                  flat_on.count("mm:frequent") == 1
+                  and flat_on[3] == "mm:frequent", str(flat_on))
+            check("n-c surface: the top page stays inside 12 rows / 8 per row",
+                  len(top_on["inline_keyboard"]) == 4
+                  and all(len(r) <= 8 for r in top_on["inline_keyboard"]),
+                  str(top_on["inline_keyboard"])[:200])
+            check("n-c surface: every top payload is <= 64 bytes and re-parses",
+                  all(0 < len(b["callback_data"].encode("utf-8")) <= 64
+                      and parse_menu_callback(b["callback_data"]) is not None
+                      for row in top_on["inline_keyboard"] for b in row),
+                  str(flat_on))
+
+            freq = msvc._menu_keyboard("frequent", 111)
+            rows = freq["inline_keyboard"]
+            check("n-c surface: the FREQUENT page is one row per shortcut + "
+                  "Back",
+                  len(rows) == 2 and rows[-1][0]["callback_data"] == "mm:top",
+                  str(rows)[:200])
+            first = rows[0][0]
+            check("n-c surface: a row carries a POSITION + the template "
+                  "fingerprint",
+                  parse_menu_callback(first["callback_data"])
+                  == ("shortcut", (0, menu_model_fp("image"))),
+                  str(parse_menu_callback(first["callback_data"])))
+            check("n-c surface: the label is the template's own pack word",
+                  first["text"] == msvc._t("menu.btn.image"), first["text"])
+
+            preview = menu_preview(mu.shortcuts(mu.load_state(mstate)[0]))
+            check("n-c surface: the console PREVIEW draws the SAME rows as the "
+                  "page (no drift)",
+                  [r[0]["text"] for r in rows[:-1]]
+                  == [msvc._t(r["text_key"]) for r in preview["rows"]]
+                  and preview["tappable"] is False
+                  and preview["title_key"] == "menu.page.frequent",
+                  str(preview)[:200])
+            check("n-c surface: the FREQUENT page text comes from the pack",
+                  msvc._menu_text("frequent", 111)
+                  == msvc._t("menu.page.frequent"),
+                  msvc._menu_text("frequent", 111))
+
+            # ---- the tap: the capability it stands for, and nothing else --
+            n_before = mu.load_state(mstate)[0]["actions"].get(
+                "cmd:image", {}).get("n", 0)
+            msvc.handle_update(mk_callback(30, 111, 999,
+                                           first["callback_data"]))
+            check("n-c surface: tapping the row RUNS the capability it "
+                  "represents",
+                  mu.load_state(mstate)[0]["actions"].get(
+                      "cmd:image", {}).get("n", 0) == n_before + 1,
+                  str(mu.load_state(mstate)[0]["actions"].get("cmd:image")))
+            check("n-c surface: the tap answers in the command's own words",
+                  mfake.edits[-1][2] == msvc._t("cmd.image.usage"),
+                  mfake.edits[-1][2][:120])
+            check("n-c surface: the menu message is repainted in place",
+                  mfake.edit_markups[-1] == msvc._menu_keyboard("top", 111),
+                  str(mfake.edit_markups[-1])[:160])
+
+            # ---- stale fingerprint / out-of-range slot: refuse, write nothing
+            settings_before = (mrepo / "web" / "settings.json").read_bytes()
+            short_before = list(mu.shortcuts(mu.load_state(mstate)[0]))
+            msvc.handle_update(mk_callback(31, 111, 999, "mm:shortcut:0:0000"))
+            check("n-c surface: a stale fingerprint answers menu.stale and "
+                  "writes nothing",
+                  mfake.answers[-1][1] == msvc._t("menu.stale")
+                  and "reason=shortcut_fingerprint_mismatch"
+                  in msvc.log.read_text()
+                  and (mrepo / "web" / "settings.json").read_bytes()
+                  == settings_before
+                  and list(mu.shortcuts(mu.load_state(mstate)[0]))
+                  == short_before, str(mfake.answers[-1:]))
+            msvc.handle_update(mk_callback(32, 111, 999,
+                                           "mm:shortcut:5:"
+                                           + menu_model_fp("image")))
+            check("n-c surface: an out-of-range slot is refused too",
+                  "reason=shortcut_index_out_of_range" in msvc.log.read_text()
+                  and (mrepo / "web" / "settings.json").read_bytes()
+                  == settings_before, "")
+            check("n-c surface: a fingerprintless shortcut is not a menu "
+                  "request at all",
+                  parse_menu_callback("mm:shortcut:0") is None
+                  and parse_menu_callback("mm:shortcut:0:zzzz") is None
+                  and parse_menu_callback("mm:shortcut:abc:0000") is None, "")
+
+            # ---- N2 (hard): setMyCommands is byte-identical on/off ---------
+            menu_cfg(None)
+            fa = FakeTgTransport([])
+            sa = make_svc(fa)
+            sa._sync_bot_menu()
+            off_calls = list(fa.menus)
+            menu_cfg({"auto_add": True})
+            fb = FakeTgTransport([])
+            sb = make_svc(fb)
+            sb._sync_bot_menu()
+            check("n-c surface: setMyCommands is IDENTICAL with the acting "
+                  "switch on and off (N2)",
+                  bool(off_calls) and fb.menus == off_calls,
+                  f"{fb.menus} / {off_calls}"[:240])
+            check("n-c surface: the adaptive half never enters the published "
+                  "list (a page is not a command)",
+                  len(BOT_COMMANDS) == 17 and "frequent" not in BOT_COMMANDS
+                  and all(t in BOT_COMMANDS for t in mu.TEMPLATE_NAMES),
+                  str(BOT_COMMANDS))
+
+            # ---- max_shortcuts = 0: the page never appears -----------------
+            menu_cfg({"auto_add": True, "max_shortcuts": 0})
+            check("n-c surface: max_shortcuts=0 hides the row entirely",
+                  "mm:frequent" not in flat(msvc._menu_keyboard("top", 111))
+                  and [r for r in msvc._menu_keyboard(
+                      "frequent", 111)["inline_keyboard"]]
+                  == [[{"text": msvc._t("menu.btn.back"),
+                       "callback_data": "mm:top"}]],
+                  str(msvc._menu_keyboard("frequent", 111))[:200])
+            check("n-c surface: an empty FREQUENT page explains itself",
+                  msvc._menu_text("frequent", 111)
+                  == msvc._t("menu.page.frequentEmpty"),
+                  msvc._menu_text("frequent", 111))
+        finally:
+            mu.forget_config()
+            if saved_tok2 is None:
+                _os.environ.pop("MYCORE_TG_TOKEN", None)
+            else:
+                _os.environ["MYCORE_TG_TOKEN"] = saved_tok2
+
+
+def _cfg_err(mod, block) -> str:
+    """The error text a bad block produces (helper for the zero-echo leg)."""
+    try:
+        mod.parse_config(block)
+    except mod.MenuUsageError as e:
+        return str(e)
+    return ""
+
+
+def test_checkin() -> None:
+    """Car P-C — mycore.checkin: the daily small-talk lane's decision (every
+    `due()` reason, the Beijing day cut, the 24 h gap, the quiet union, the
+    in-flight rule), the NOTHING contract in all its spellings, the hard
+    300-character bound, the prompt's source priority with zero credentials /
+    paths / chat ids, the AST absences (no client, no transport) and the ONE
+    service leg (off = zero model calls, due = exactly one turn, NOTHING =
+    nothing sent and nothing spent, a model failure = one log line)."""
+    import ast as _ast
+    import tempfile
+    from pathlib import Path as _Path
+    from mycore import checkin as ck
+    from mycore import proactive as pa
+
+    t = 1_767_000_000.0
+    noon = t - (t + pa.BEIJING_OFFSET) % 86400 + 12 * 3600      # 12:00 Beijing
+    cfg = pa.parse_config({"enabled": True, "mode": "chatty",
+                           "checkin_at": "09:30", "daily_cap": 12})
+    base = {"enabled": True, "mode": "chatty", "checkin_at": "09:30",
+            "quiet_hours": "", "daily_cap": 12, "min_interval_s": 0,
+            "tags": [], "mute_tags": [], "channel": "tg"}
+
+    # ---------------- A. every reason of the one gate --------------------
+    v = ck.due(cfg, {}, now=noon)
+    check("checkin: a chatty block with a time is due once the point passes",
+          v["ok"] and v["reason"] == "" and v["gate"] == "", str(v))
+    check("checkin: `at` is today's point on the Beijing clock",
+          v["at"] == noon - 2.5 * 3600
+          and pa.day_key(v["at"]) == pa.day_key(noon), str(v["at"]))
+    check("checkin: the shipped defaults never run (off)",
+          ck.due(pa.parse_config(None), {}, now=noon)["reason"] == "off"
+          and ck.due(pa.parse_config(None), {}, now=noon)["ok"] is False)
+    check("checkin: digest mode never runs (mode)",
+          ck.due(dict(cfg, mode="digest"), {}, now=noon)["reason"] == "mode")
+    no_time = ck.due(dict(cfg, checkin_at=""), {}, now=noon)
+    check("checkin: chatty mode with no time is off, not a guess",
+          no_time["reason"] == "off" and no_time["at"] == 0.0, str(no_time))
+    check("checkin: today's check-in is done (one per Beijing day)",
+          ck.due(cfg, {"checkin_day": pa.day_key(noon)}, now=noon)["reason"]
+          == "done")
+    check("checkin: yesterday's mark does not hold today's",
+          ck.due(cfg, {"checkin_day": pa.day_key(noon - 86400)},
+                 now=noon)["ok"])
+    check("checkin: the global quiet window holds it",
+          ck.due(dict(cfg, quiet_hours="11:00-13:00"), {}, now=noon)["reason"]
+          == "quiet")
+    check("checkin: a lane window unions with the global one",
+          ck.due(cfg, {}, now=noon, lane_windows=("11:00-13:00",))["reason"]
+          == "quiet"
+          and ck.due(cfg, {}, now=noon, lane_windows=("23:00-08:00",))["ok"])
+    check("checkin: before today's point it is early",
+          ck.due(cfg, {}, now=noon - 4 * 3600)["reason"] == "early")
+    check("checkin: a turn in flight holds it",
+          ck.due(cfg, {}, now=noon, in_flight=True)["reason"] == "in_flight")
+    soon = ck.due(cfg, {"last_send": noon - 3600}, now=noon)
+    check("checkin: within 24 h of the last proactive message it waits",
+          soon["reason"] == "early", str(soon))
+    check("checkin: past 24 h of silence it may speak",
+          ck.due(cfg, {"last_send": noon - 25 * 3600}, now=noon)["ok"])
+    capped = ck.due(cfg, {"day": pa.day_key(noon), "sent": 12}, now=noon)
+    check("checkin: the observation cap holds it (reason=cap)",
+          capped["reason"] == "cap" and capped["gate"] == "cap", str(capped))
+    decayed = ck.due(cfg, {"unacked": 6}, now=noon)
+    check("checkin: a decayed budget holds it (the gate says decay)",
+          decayed["reason"] == "cap" and decayed["gate"] == "decay",
+          str(decayed))
+    check("checkin: the day cut is the Beijing one (midnight, not UTC)",
+          pa.day_key(noon) != pa.day_key(noon + 86400)
+          and ck.due(cfg, {"checkin_day": pa.day_key(noon)},
+                     now=noon + 86400)["ok"])
+    frozen_state = {"checkin_day": "", "last_send": 0}
+    frozen_cfg = dict(base)
+    ck.due(frozen_cfg, frozen_state, now=noon)
+    check("checkin: due() is pure (no argument is mutated)",
+          frozen_state == {"checkin_day": "", "last_send": 0}
+          and frozen_cfg == base)
+    check("checkin: at_epoch refuses an unusable time instead of guessing",
+          ck.at_epoch({"checkin_at": "9:30"}, noon) == 0.0
+          and ck.at_epoch({"checkin_at": ""}, noon) == 0.0
+          and ck.at_epoch({}, noon) == 0.0)
+    st = ck.stamp({"sent": 1}, now=noon)
+    check("checkin: stamp() adds the day mark without touching the counters",
+          st["checkin_day"] == pa.day_key(noon) and st["sent"] == 1
+          and "checkin_day" not in {"sent": 1}, str(st))
+
+    # ---------------- B. the NOTHING contract ----------------------------
+    nothing_spellings = ("", "   ", "\n\n", "NOTHING", "nothing", "Nothing.",
+                         "NOTHING!", "ＮＯＴＨＩＮＧ", "nOtHiNg\u3002",
+                         "\n NOTHING \n", "NOTHING\n\n")
+    check("checkin: every NOTHING spelling is a skip",
+          all(ck.is_nothing(s) for s in nothing_spellings),
+          str([s for s in nothing_spellings if not ck.is_nothing(s)]))
+    real = ("hello there", "NOTHING to report yet, but your job finished",
+            "NOTHING\n\nActually: the chain sync finished.",
+            "nothing new unless you count the price move")
+    check("checkin: real prose is never mistaken for NOTHING",
+          not any(ck.is_nothing(s) for s in real),
+          str([s for s in real if ck.is_nothing(s)]))
+
+    # ---------------- C. the hard bound ----------------------------------
+    check("checkin: a reply at the limit is untouched",
+          ck.clip("x" * ck.REPLY_CAP) == "x" * ck.REPLY_CAP)
+    check("checkin: a longer reply is cut, never rewritten",
+          ck.clip("y" * (ck.REPLY_CAP + 80)) == "y" * ck.REPLY_CAP
+          and len(ck.clip("y" * 5_000)) == ck.REPLY_CAP)
+    check("checkin: the edges are stripped",
+          ck.clip("  hi  ") == "hi" and ck.clip("x" * 11, 10) == "x" * 10)
+    check("checkin: an empty or zero limit is an empty message",
+          ck.clip("hi", 0) == "" and ck.clip(None) == "")
+
+    # ---------------- D. the prompt --------------------------------------
+    p = ck.build_prompt(cfg, tags=["chain", "okx"],
+                        findings=["[high] ha - a > 1 -> a=7"],
+                        thread_tail="user: how is the chain")
+    i1, i2, i3 = (p.index("1. Interests"), p.index("2. Observations"),
+                  p.index("3. How the last"))
+    check("checkin: the prompt names its sources in priority order",
+          i1 < i2 < i3, str((i1, i2, i3)))
+    check("checkin: the prompt carries the allowed tags and the findings",
+          "chain, okx" in p and "a=7" in p and "how is the chain" in p)
+    check("checkin: the prompt states the NOTHING contract and the bound",
+          "NOTHING" in p and str(ck.REPLY_CAP) in p
+          and "Do not call any tool" in p)
+    check("checkin: an empty source is named honestly, not invented",
+          "(none recorded)" in ck.build_prompt(cfg, tags=())
+          and "(no recent conversation)" in ck.build_prompt(cfg)
+          and "(none undelivered today)" in ck.build_prompt(cfg))
+    check("checkin: the reply language follows the service's own",
+          "Deutsch" in ck.build_prompt(cfg, lang_name="Deutsch")
+          and "English" in ck.build_prompt(cfg))
+    # A real credential SHAPE (the ones the product's own masker owns) is
+    # what can be detected and masked; an arbitrary passphrase has no shape
+    # to match and is named as an honest limit in the module docstring.
+    fake_key = "sk-" + "Q" * 24
+    fake_gh = "ghp_" + "a" * 24
+    leaky = ck.build_prompt(
+        cfg, tags=["chain"],
+        findings=[f"open {fake_key} wrote /srv/data/keys.txt"],
+        thread_tail=f"user: key {fake_gh} chat 123456789")
+    check("checkin: no credential reaches the prompt",
+          fake_key not in leaky and fake_gh not in leaky
+          and "sk-***" in leaky and "ghp_***" in leaky, leaky[-200:])
+    check("checkin: no path reaches the prompt",
+          "/srv/data" not in leaky and "keys.txt" not in leaky
+          and "[path]" in leaky, leaky[-200:])
+    check("checkin: no chat id reaches the prompt",
+          "123456789" not in leaky and "[id]" in leaky, leaky[-200:])
+    check("checkin: the prompt skeleton itself carries no path or id",
+          "/" not in ck.build_prompt(cfg) and not re.search(r"\d{6,}",
+                                                            ck.build_prompt(cfg)))
+    long_prompt = ck.build_prompt(cfg, findings=["f" * 900],
+                                  thread_tail="u" * 5_000)
+    check("checkin: every source is bounded inside the prompt",
+          "f" * ck.PROMPT_LINE_CAP + "f" not in long_prompt
+          and "u" * (ck.PROMPT_TAIL_CAP + 1) not in long_prompt)
+    many_tags = ck.build_prompt(cfg, tags=[f"t{i}" for i in range(20)])
+    tag_line = next(ln for ln in many_tags.splitlines()
+                    if ln.startswith("1. Interests"))
+    check("checkin: the tag source is capped at PROMPT_TAG_CAP",
+          f"t{ck.PROMPT_TAG_CAP - 1}" in tag_line
+          and f"t{ck.PROMPT_TAG_CAP}" not in tag_line, tag_line)
+    tail = ck.tail_text([
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
+        {"role": "tool", "content": "noise"},
+        {"role": "user", "content": 42},
+    ])
+    check("checkin: tail_text keeps the two speaking roles only",
+          tail == "user: hello | assistant: hi", tail)
+    check("checkin: tail_text is bounded",
+          len(ck.tail_text([{"role": "user", "content": "z" * 5_000}]))
+          <= ck.PROMPT_TAIL_CAP)
+
+    # ---------------- E. the two absences --------------------------------
+    src = (REPO / "mycore" / "checkin.py").read_text(encoding="utf-8")
+    tree = _ast.parse(src)
+    mods: list[str] = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            mods += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom):
+            mods.append(node.module or "")
+    banned = ("model", "urllib", "socket", "http", "requests")
+    check("checkin: no model client and no transport (AST absence)",
+          not [m for m in mods
+               if any(b in m.lower() for b in banned)], str(mods))
+    called: list[str] = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Call):
+            fn = node.func
+            if isinstance(fn, _ast.Attribute):
+                called.append(fn.attr)
+            elif isinstance(fn, _ast.Name):
+                called.append(fn.id)
+    check("checkin: the module never delivers and never writes",
+          not [c for c in called
+               if c in ("send_message", "send_voice", "deliver", "_send",
+                        "write_text", "spend", "save_state")],
+          str(sorted(set(called))))
+
+    # ---------------- F. the ONE service leg -----------------------------
+    import os as _os
+    from mycore.tg import POLL_BOT_ENV
+    from mycore.service import ChatService, CHECKIN_MAX_TOKENS
+    saved_wd = _os.environ.get("MYCORE_WD_CHAT")
+    saved_poll = _os.environ.get(POLL_BOT_ENV)
+    _os.environ["MYCORE_WD_CHAT"] = "777222"
+    _os.environ[POLL_BOT_ENV] = "checkin-leg-TEST-token"
+    try:
+        clock = [noon]
+        with tempfile.TemporaryDirectory() as td:
+            doc: dict = {"mycore": {"proactive": {"enabled": False}}}
+            seen: list[dict] = []
+
+            def chat_fn(messages, tools=None, **kw):
+                seen.append({"messages": messages, "tools": tools, "opts": kw})
+                return fake_response(text="Your chain job finished cleanly.")
+
+            def mk(name: str, fn=chat_fn):
+                fake = FakeTgTransport()
+                svc = ChatService(_Path(td) / name, frozenset({111}),
+                                  transport=fake, chat=fn,
+                                  now=lambda: clock[0])
+                svc._settings_doc = lambda: doc
+                svc._checkin_check = 0.0
+                return svc, fake
+
+            svc, fake = mk("ck_off")
+            svc._maybe_checkin()
+            log = svc.log.read_text()
+            check("checkin leg: off by default — zero model calls, one HOLD",
+                  seen == [] and fake.sends == []
+                  and "PROACTIVE_HOLD" in log and "lane=checkin" in log
+                  and "reason=off" in log, log[-300:])
+            svc._checkin_check = 0.0
+            svc._maybe_checkin()
+            check("checkin leg: an unchanged hold is logged once (no flood)",
+                  svc.log.read_text().count("PROACTIVE_HOLD") == 1,
+                  str(svc.log.read_text().count("PROACTIVE_HOLD")))
+
+            doc["mycore"]["proactive"] = {
+                "enabled": True, "mode": "digest", "checkin_at": "09:30"}
+            svc._checkin_check = 0.0
+            svc._maybe_checkin()
+            check("checkin leg: digest mode never reaches the model",
+                  seen == [] and "reason=mode" in svc.log.read_text(),
+                  svc.log.read_text()[-200:])
+
+            doc["mycore"]["proactive"] = {
+                "enabled": True, "mode": "chatty", "checkin_at": "09:30",
+                "daily_cap": 5, "tags": ["chain"]}
+            svc2, fake2 = mk("ck_on")
+            svc2._maybe_checkin()
+            state = pa.load_state(_Path(td) / "ck_on")
+            check("checkin leg: due -> exactly one bounded model turn",
+                  len(seen) == 1 and seen[0]["tools"] == []
+                  and seen[0]["opts"].get("max_tokens") == CHECKIN_MAX_TOKENS
+                  and len(seen[0]["messages"]) == 1, str(seen)[:200])
+            check("checkin leg: the reply goes out through the one chain",
+                  [s[0] for s in fake2.sends] == ["777222"]
+                  and fake2.sends[0][1] == "Your chain job finished cleanly.",
+                  str(fake2.sends)[:200])
+            log2 = svc2.log.read_text()
+            check("checkin leg: PROACTIVE_SAY names the lane and the size",
+                  "PROACTIVE_SAY" in log2 and "lane=checkin" in log2
+                  and f"chars={len('Your chain job finished cleanly.')}" in log2,
+                  log2[-300:])
+            check("checkin leg: the send is spent and the day is marked",
+                  state["sent"] == 1 and state["lane"] == "checkin"
+                  and state["checkin_day"] == pa.day_key(noon), str(state))
+            check("checkin leg: the turn used the owner's language",
+                  "English" in seen[0]["messages"][0]["content"])
+            svc2._checkin_check = 0.0
+            svc2._maybe_checkin()
+            check("checkin leg: one turn a day — a second check does nothing",
+                  len(seen) == 1 and len(fake2.sends) == 1
+                  and "reason=done" in svc2.log.read_text(),
+                  svc2.log.read_text()[-200:])
+
+            # NOTHING: no send, no spend, one honest line
+            heard: list[dict] = []
+
+            def chat_nothing(messages, tools=None, **kw):
+                heard.append(kw)
+                return fake_response(text="NOTHING")
+
+            svc3, fake3 = mk("ck_nothing", chat_nothing)
+            svc3._maybe_checkin()
+            st3 = pa.load_state(_Path(td) / "ck_nothing")
+            check("checkin leg: NOTHING sends nothing and spends nothing",
+                  len(heard) == 1 and fake3.sends == []
+                  and st3["sent"] == 0 and st3["checkin_day"] == "",
+                  str(fake3.sends) + str(st3))
+            check("checkin leg: the skip is logged as its own event",
+                  "PROACTIVE_SKIP" in svc3.log.read_text()
+                  and "reason=nothing" in svc3.log.read_text(),
+                  svc3.log.read_text()[-200:])
+            svc3._checkin_check = 0.0
+            svc3._maybe_checkin()
+            check("checkin leg: a skip may retry the next window",
+                  len(heard) == 2, str(len(heard)))
+
+            # a model failure is one line and never kills the leg
+            def chat_boom(messages, tools=None, **kw):
+                raise RuntimeError("offline model failure")
+
+            svc4, fake4 = mk("ck_boom", chat_boom)
+            svc4._maybe_checkin()
+            log4 = svc4.log.read_text()
+            check("checkin leg: a model failure is one PROACTIVE_ERR line",
+                  "PROACTIVE_ERR" in log4 and "lane=checkin" in log4
+                  and "err=RuntimeError" in log4 and fake4.sends == [],
+                  log4[-300:])
+            svc4.chat = chat_fn
+            svc4._checkin_check = 0.0
+            svc4._maybe_checkin()
+            check("checkin leg: the leg survives and speaks on the next check",
+                  len(fake4.sends) == 1, str(fake4.sends)[:200])
+
+            # a live turn holds the lane (one turn at a time)
+            svc5, fake5 = mk("ck_live")
+            svc5._turn_live = True
+            svc5._maybe_checkin()
+            check("checkin leg: a live turn holds it (reason=in_flight)",
+                  fake5.sends == [] and "reason=in_flight" in svc5.log.read_text(),
+                  svc5.log.read_text()[-200:])
+            svc5._turn_live = False
+            svc5._checkin_check = 0.0
+            svc5._maybe_checkin()
+            check("checkin leg: the hold clears once the turn ends",
+                  len(fake5.sends) == 1
+                  and "PROACTIVE_RUN" in svc5.log.read_text(),
+                  svc5.log.read_text()[-200:])
+    finally:
+        if saved_wd is None:
+            _os.environ.pop("MYCORE_WD_CHAT", None)
+        else:
+            _os.environ["MYCORE_WD_CHAT"] = saved_wd
+        if saved_poll is None:
+            _os.environ.pop(POLL_BOT_ENV, None)
+        else:
+            _os.environ[POLL_BOT_ENV] = saved_poll
+
+
+def test_conversation() -> None:
+    """Cars A-4 (reply matrix) + V-A (voice cast) — mycore.conversation and
+    mycore.voicecast: the matrix decision for every channel x input x length,
+    the settings grammar's first-error discipline for BOTH halves of the one
+    block, the persona catalog against the product's own verified voice list,
+    the tone triples, the custom persona, the probe cache with an injected
+    runner, and the honest fallbacks. Hermetic temp root, no network."""
+    import ast as _ast
+    import tempfile
+    from pathlib import Path as _Path
+    from mycore import conversation as cv
+    from mycore import voicecast as vc
+
+    # ---------------- A. shipped defaults --------------------------------
+    cfg = cv.parse_config(None)
+    check("conversation: an absent block ships 'speak when spoken to'",
+          cfg["tg"] == {"typed": "text", "voice": "voice"}
+          and cfg["console"] == {"typed": "text", "voice": "voice"}
+          and cfg["max_voice_chars"] == 300 and cfg["voice_lang"] == "auto",
+          str(cfg))
+    check("conversation: the shipped cast is one of the built-ins",
+          cfg["cast"] == vc.DEFAULT_CAST and cfg["tone"] == vc.DEFAULT_TONE
+          and cfg["cast_style"] is True, str(cfg)[:200])
+
+    # ---------------- B. the matrix (table driven) -----------------------
+    table = []
+    for channel in cv.CHANNELS:
+        for kind in cv.INPUT_KINDS:
+            for mod in cv.MODALITIES:
+                block = {c: dict(v) for c, v in cv.DEFAULT_SETTINGS.items()
+                         if isinstance(v, dict)}
+                block[channel][kind] = mod
+                got = cv.reply_modality(cv.parse_config(block), channel, kind,
+                                        chars=10)
+                table.append((channel, kind, mod, got, got == mod))
+    check("conversation: every channel x input x modality round-trips",
+          all(row[4] for row in table),
+          str([r for r in table if not r[4]]))
+    base = cv.parse_config(None)
+    check("conversation: an unknown channel or kind answers text",
+          cv.reply_modality(base, "fax", "voice") == "text"
+          and cv.reply_modality(base, "tg", "telepathy") == "text")
+    check("conversation: a reply over max_voice_chars is text only",
+          cv.reply_modality(base, "tg", "voice", chars=300) == "voice"
+          and cv.reply_modality(base, "tg", "voice", chars=301) == "text")
+    both = cv.parse_config({"tg": {"voice": "both"}})
+    check("conversation: 'both' is carried, and still yields to length",
+          cv.reply_modality(both, "tg", "voice", chars=5) == "both"
+          and cv.reply_modality(both, "tg", "voice", chars=900) == "text")
+
+    # ---------------- C. the grammar (first error) -----------------------
+    bad_cases = [
+        ("not-a-dict", "must be an object"),
+        ({"zz": 1}, "unknown field"),
+        ({"tg": "voice"}, "tg must be an object"),
+        ({"tg": {"typed": "loud"}}, "must be one of: text|voice|both"),
+        ({"tg": {"shout": "voice"}}, "unknown field"),
+        ({"max_voice_chars": 0}, "max_voice_chars must be an integer"),
+        ({"max_voice_chars": 2001}, "max_voice_chars must be an integer"),
+        ({"max_voice_chars": True}, "max_voice_chars must be an integer"),
+        ({"voice_lang": "fr"}, "voice_lang must be one of"),
+        ({"cast": "robot"}, "cast must be one of"),
+        ({"cast": "mature-male", "tone": "playful"}, "tone for cast"),
+        ({"tone": "nope"}, "tone must be one of"),
+        ({"cast_style": "yes"}, "cast_style must be true/false"),
+        ({"custom": {"rate": 99}}, "custom.rate must be an integer"),
+        ({"custom": {"pitch": -21}}, "custom.pitch must be an integer"),
+        ({"custom": {"voice_zh": "nope"}}, "custom.voice_zh must be a voice id"),
+        ({"custom": {"habit": "x" * 201}}, "habit holds at most"),
+        ({"custom": {"zz": 1}}, "custom: unknown field"),
+    ]
+    refused = []
+    for bad, needle in bad_cases:
+        try:
+            cv.parse_config(bad)
+        except (cv.ConversationError, vc.VoicecastError) as e:
+            refused.append(needle in str(e))
+        else:
+            refused.append(False)
+    check(f"conversation: {len(bad_cases)} invalid shapes refused",
+          all(refused), str([b for b, r in zip(bad_cases, refused) if not r]))
+    echoed = []
+    for bad in ({"voice_lang": "LEAKY"}, {"cast": "SECRET-ROBOT"}):
+        try:
+            cv.parse_config(bad)
+        except (cv.ConversationError, vc.VoicecastError) as e:
+            echoed.append(not any(str(v) in str(e) for v in bad.values()))
+    check("conversation: a rejection never echoes the offending value",
+          all(echoed))
+    safe, err = cv.safe_config({"tg": {"typed": "loud"}})
+    check("conversation: safe_config degrades to the shipped defaults",
+          safe["tg"] == {"typed": "text", "voice": "voice"}
+          and "tg.typed" in err, err)
+
+    good = cv.parse_config({"tg": {"typed": "voice", "voice": "text"},
+                            "max_voice_chars": 120, "voice_lang": "zh",
+                            "cast": "custom", "tone": "firm",
+                            "cast_style": False,
+                            "custom": {"voice_en": "en-GB-SoniaNeural",
+                                       "voice_zh": "zh-CN-XiaoxiaoNeural",
+                                       "rate": -6, "pitch": 4,
+                                       "habit": "be brief"}})
+    check("conversation: a full valid block round-trips", 
+          good["tg"] == {"typed": "voice", "voice": "text"}
+          and good["max_voice_chars"] == 120 and good["voice_lang"] == "zh"
+          and good["cast"] == "custom" and good["cast_style"] is False
+          and good["custom"]["habit"] == "be brief", str(good)[:240])
+
+    # ---------------- D. the catalog and the resolver --------------------
+    check("voicecast: six built-in personas with tones each",
+          len(vc.PERSONAS) == 6
+          and all(2 <= len(p["tones"]) <= 4 for p in vc.PERSONAS.values()))
+    resolved = []
+    for cid, persona in vc.PERSONAS.items():
+        for tone in persona["tones"]:
+            for lang in vc.LANGS:
+                spec = vc.resolve(cid, tone, lang)
+                resolved.append(
+                    spec["voice"] == persona["voices"][lang]
+                    and spec["cast"] == cid and spec["tone"] == tone
+                    and spec["lang"] == lang and spec["fallback"] is False)
+    check(f"voicecast: all {len(resolved)} persona x tone x lang resolve to "
+          "the declared voice", all(resolved), str(resolved.count(False)))
+    check("voicecast: every tone is an explicit rate/pitch/volume triplet",
+          all(set(t) == {"rate", "pitch", "volume"}
+              and t["rate"].endswith("%") and t["pitch"].endswith("Hz")
+              and t["volume"].endswith("%") for t in vc.TONES.values()))
+    child = vc.resolve("child", "playful", "zh")
+    check("voicecast: the zh child persona states its pitch approximation",
+          child["pitch"] == "+8Hz" and "no dedicated child" in child["note"],
+          str(child)[:200])
+    check("voicecast: an unknown cast/tone degrades, never raises",
+          vc.resolve("robot", "nope", "en")["cast"] == vc.DEFAULT_CAST
+          and vc.resolve("robot", "nope", "en")["tone"]
+          == vc.PERSONAS[vc.DEFAULT_CAST]["tones"][0])
+    absent = vc.resolve("warm-female", "warm", "zh",
+                        available={"en-GB-RyanNeural"})
+    check("voicecast: a voice missing from the probe falls back honestly",
+          absent["fallback"] is True
+          and absent["voice"] == vc.SHIPPED_VOICES["zh"], str(absent))
+    check("voicecast: style lines are bounded and custom wins",
+          len(vc.style_line("child")) <= vc.MAX_STYLE_CHARS
+          and vc.style_line("custom", {"habit": "be terse"}) == "be terse"
+          and vc.style_line("custom", {"habit": ""}) == "")
+    check("voicecast: tones_for(custom) offers the whole tone table",
+          vc.tones_for("custom") == tuple(vc.TONES)
+          and vc.tones_for("mature-male") == ("calm", "warm", "firm"))
+    check("voicecast: describe() is a names-only catalog",
+          len(vc.describe()) == 6
+          and all(set(r) >= {"id", "gender", "voices", "tones", "style"}
+                  for r in vc.describe()))
+
+    # ---------------- E. probe (injected, hermetic) ----------------------
+    root = tempfile.mkdtemp(prefix="voicecast_va_")
+    try:
+        fake = ["en-GB-RyanNeural", "zh-CN-XiaoxiaoNeural", "junk", ""]
+        first = vc.probe(state_dir=root, now=1000.0,
+                         which=lambda n: "/bin/edge-tts",
+                         runner=lambda b: fake)
+        check("voicecast: a probe caches only well-formed ids",
+              first["ok"] and first["voices"] == 2 and not first["cached"],
+              str(first))
+        again = vc.probe(state_dir=root, now=1000.0 + vc.PROBE_TTL - 1,
+                         which=lambda n: "/bin/edge-tts",
+                         runner=lambda b: (_ for _ in ()).throw(
+                             AssertionError("must not re-run inside the TTL")))
+        check("voicecast: the cache answers for a day without shelling out",
+              again["ok"] and again["cached"] is True, str(again))
+        forced = vc.probe(force=True, state_dir=root, now=1000.0 + 5,
+                          which=lambda n: "/bin/edge-tts",
+                          runner=lambda b: ["en-US-AnaNeural"])
+        check("voicecast: force=True refreshes the cache",
+              forced["ok"] and not forced["cached"] and forced["voices"] == 1,
+              str(forced))
+        missing = vc.probe(force=True, state_dir=root, now=1000.0 + 9,
+                           which=lambda n: None)
+        check("voicecast: a missing engine reports the cached set, not a lie",
+              missing["ok"] is False and missing["error"] == "engine absent",
+              str(missing))
+        empty = vc.probe(force=True, state_dir=root, now=1000.0 + 11,
+                         which=lambda n: "/bin/edge-tts",
+                         runner=lambda b: ["junk"])
+        check("voicecast: an unparsable list never overwrites the cache",
+              empty["ok"] is False and vc.load_probe(root)["voices"],
+              str(empty))
+        check("voicecast: available() is None before the first good probe",
+              vc.available(tempfile.mkdtemp(prefix="voicecast_none_")) is None)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # ---------------- F. reply_lang and the absences ---------------------
+    auto = cv.parse_config(None)
+    check("conversation: voice_lang auto follows the reply, explicit wins",
+          cv.reply_lang(auto, "zh") == "zh"
+          and cv.reply_lang(cv.parse_config({"voice_lang": "en"}), "zh") == "en")
+    tree = _ast.parse((REPO / "mycore" / "conversation.py").read_text(
+        encoding="utf-8"))
+    mods = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            mods += [a.name for a in node.names]
+        elif isinstance(node, _ast.ImportFrom):
+            mods.append(node.module or "")
+    check("conversation: the matrix module does no I/O beyond settings",
+          not [m for m in mods
+               if any(b in m.lower() for b in ("urllib", "socket", "http"))],
+          str(mods))
+
+
+def test_tts() -> None:
+    """Car M-B: mycore.tts — the ONE synthesis path, cache and rate window
+    shared by the console route and the Telegram voice leg.
+
+    The engine binary is never executed here: `tts.subprocess` is replaced by
+    a stub that writes a synthetic mp3 to `--write-media`, so the assertions
+    cover argv shape, the cache key and the duration parser without network,
+    credentials or audio hardware."""
+    from mycore import tts
+    import time
+
+    # Layer III, MPEG 1, 128 kbps, 44100 Hz, no padding: 417-byte frames,
+    # 1152 samples each (ISO 11172-3) — the reference the parser must match.
+    def frame(fill: int = 0x11) -> bytes:
+        return b"\xff\xfb\x90\x00" + bytes([fill]) * 413
+
+    clip = frame() * 10
+    check("tts: mp3 duration comes from the frame headers",
+          tts.mp3_seconds(clip) == round(10 * 1152 / 44100, 3),
+          str(tts.mp3_seconds(clip)))
+    tagged = b"ID3\x04\x00\x00\x00\x00\x00\x10" + b"\x00" * 16 + clip
+    check("tts: an ID3v2 tag is skipped before the first frame",
+          tts.mp3_seconds(tagged) == tts.mp3_seconds(clip),
+          str(tts.mp3_seconds(tagged)))
+    check("tts: an unparsable stream reports no duration",
+          tts.mp3_seconds(b"not-audio") is None
+          and tts.mp3_seconds(b"") is None
+          and tts.mp3_seconds("nope") is None)
+
+    calls: list[list[str]] = []
+    real_subprocess = tts.subprocess
+
+    class _Proc:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        Path(cmd[cmd.index("--write-media") + 1]).write_bytes(clip)
+        return _Proc()
+
+    tts.subprocess = type("Stub", (), {"run": staticmethod(fake_run),
+                                       "TimeoutExpired": RuntimeError})
+    tts.reset_rate()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            spec = {"voice": "en-GB-RyanNeural", "rate": "-8%",
+                    "pitch": "+0Hz", "volume": "+0%"}
+            first = tts.synth_edge("hello there", "en", spec, cache_dir=td)
+            check("tts: synthesis returns the engine's bytes",
+                  first == clip, str(len(first)))
+            check("tts: the spoken text never reaches argv",
+                  "hello there" not in " ".join(calls[-1])
+                  and calls[-1][calls[-1].index("--file") + 1].startswith(td),
+                  str(calls[-1][:3]))
+            check("tts: a tone rides as --flag=value, never two words",
+                  "--rate=-8%" in calls[-1] and "--pitch=+0Hz" in calls[-1]
+                  and "--volume=+0%" in calls[-1], str(calls[-1]))
+            again = tts.synth_edge("hello there", "en", spec, cache_dir=td)
+            check("tts: an identical request is served from the cache",
+                  again == clip and len(calls) == 1, str(len(calls)))
+            tts.synth_edge("hello there", "en",
+                           dict(spec, rate="+10%"), cache_dir=td)
+            check("tts: a different tone is a different clip",
+                  len(calls) == 2, str(len(calls)))
+            tts.synth_edge("hello there", "zh", None, cache_dir=td)
+            check("tts: an absent spec falls back to the shipped voice",
+                  "--voice" in calls[-1]
+                  and calls[-1][calls[-1].index("--voice") + 1]
+                  == tts.SAY_VOICES["zh"], str(calls[-1][:2]))
+            left = list(Path(td).iterdir())
+            check("tts: no temp file survives a successful synthesis",
+                  all(p.suffix == ".mp3" for p in left),
+                  str([p.name for p in left]))
+
+        before = len(calls)
+        for label, bad in (("empty", ""), ("blank", "   "), ("non-str", None)):
+            try:
+                tts.synth_edge(bad, "en")
+                refused = False
+            except tts.TtsError:
+                refused = True
+            check(f"tts: {label} text refused before the engine",
+                  refused and len(calls) == before)
+
+        # The ONE rolling window: eight requests, the ninth degrades.
+        tts.reset_rate()
+        allowed = [tts.rate_ok() for _ in range(tts.RATE_LIMIT)]
+        check("tts: the window allows the whole budget",
+              allowed == [True] * tts.RATE_LIMIT, str(allowed))
+        check("tts: the next request is refused, not queued",
+              tts.rate_ok() is False)
+        # ... and it SLIDES: everything older than the window is forgotten.
+        nowt = time.time()
+        with tts._lock:
+            tts._times.clear()
+            tts._times.extend([nowt - tts.RATE_WINDOW - 1.0]
+                              * tts.RATE_LIMIT)
+        check("tts: a spent window slides back to a full budget",
+              tts.rate_ok() is True)
+        tts.reset_rate()
+        check("tts: the engine probe reports presence, never a promise",
+              isinstance(tts.engine_available(), bool))
+    finally:
+        tts.subprocess = real_subprocess
+        tts.reset_rate()
+
+    # The console route must spend the SAME budget and the SAME engine: a
+    # second copy of either is what this car removed (source-level assertion —
+    # importing web.server here would violate the suite's AFTER-mission rule).
+    src = (REPO / "web" / "server.py").read_text(encoding="utf-8")
+    check("tts: the console route delegates engine + budget to mycore.tts",
+          "return tts.rate_ok()" in src
+          and "return tts.synth_edge(text, lang, spec, cache_dir=SAY_DIR)" in src
+          and "SAY_RATE_LIMIT = tts.RATE_LIMIT" in src
+          and "SAY_TIMEOUT = tts.SYNTH_TIMEOUT" in src)
+    check("tts: no second edge-tts invocation survives in the console",
+          '"--write-media"' not in src
+          and '"edge-tts", "--voice"' not in src,
+          str(src.count('"--write-media"')))
+
+
 def main() -> int:
     # Car A (P8): per-suite accounting — every suite reports its own
     # pass/fail delta so a regression names its suite, not just a total.
@@ -29745,6 +32492,11 @@ def main() -> int:
         test_sniff,
         test_profiling,
         test_prosearch,
+        test_proactive,
+        test_menuusage,
+        test_checkin,
+        test_conversation,
+        test_tts,
         test_research,
         test_skill_dirs_chain,
         test_outbound_proxy,
@@ -29756,6 +32508,7 @@ def main() -> int:
         test_watchdog,
         test_service,
         test_bot_menu,
+        test_adaptive_menu,
         test_evolution,
         test_evolution_lock,
         test_scheduler,

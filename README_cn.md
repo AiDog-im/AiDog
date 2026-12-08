@@ -14,8 +14,8 @@
 <p align="center">
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="最新版本"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
-  <img src="https://img.shields.io/badge/core_tests-3704%2F3704-brightgreen?style=flat-square" alt="核心测试 3704/3704">
-  <img src="https://img.shields.io/badge/console_smoke-768%2F768-brightgreen?style=flat-square" alt="控制台冒烟 756/756">
+  <img src="https://img.shields.io/badge/core_tests-4159%2F4159-brightgreen?style=flat-square" alt="核心测试 4159/4159">
+  <img src="https://img.shields.io/badge/console_smoke-863%2F863-brightgreen?style=flat-square" alt="控制台冒烟 863/863">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="永久免费">
 </p>
 
@@ -50,7 +50,7 @@ I'm AiDog 是一个**跑在你自己机器上的个人具身 AI 伙伴**。（**
   归档分层）+ 数字记忆体协议：唯一真值、跨内核可恢复、每次 reflect 回写。
   没有你读不了、审不动的向量库。
 - **自研核心**：运行时内核 `mycore` 从零自研——诚实的函数调用循环（停止
-  原因明示）、**60 模块 ≈39.9k 代码行、3704 项测试**，换芯后零上游依赖。
+  原因明示）、**66 模块 ≈43.7k 代码行、4159 项测试**，换芯后零上游依赖。
   换的是内核，永远不换「我」。
 
 它通过 **Telegram**、**回环 Web 控制台**、**桌面 HUD 壳**和**语音**与你
@@ -91,7 +91,7 @@ iOS/Android
 
 |  | 能力 | 提供什么 |
 |---|---|---|
-| 🧬 | **自研核心** | `mycore`：诚实停止原因的 FC 循环、fail-closed（默认拒绝）服务、看门狗、doctor 体检——60 模块、3704 测试、零上游 |
+| 🧬 | **自研核心** | `mycore`：诚实停止原因的 FC 循环、fail-closed（默认拒绝）服务、看门狗、doctor 体检——66 模块、4159 测试、零上游 |
 | 🎭 | **宪法人格** | `SOUL.md` 在系统栈最顶端；红线与语气每轮生效，而非抽样自人设提示词 |
 | 🧠 | **策展记忆** | 有界 Markdown 预算 + 归档分层 + 数字记忆体协议；`memory` 套件 58/58 |
 | 🧩 | **技能 + 确定性路由** | `SKILL.md` frontmatter（业界标准字段），路由预筛先选 TOP3 **再**加载正文——37/37 |
@@ -102,6 +102,7 @@ iOS/Android
 | 📡 | **渠道网关** | **9 路适配器路由 + 实接 Telegram**——Discord / Slack / Email / Webhook / 钉钉 / 飞书 / 微信 / WhatsApp / Signal 适配器，逐路诚实状态 |
 | 🔑 | **零密钥上手** | 试用模型起手或自带密钥；密钥只住 `secrets.env`（0600）且**绝不回显**——只报槽名 |
 | 💬 | **全链路流式** | 上游 SSE 流式、Telegram typing 心跳、控制台流式聊天卡片 |
+| 🎛️ | **自适应菜单** | 17 条命令全部落在 Telegram 上限内，另有内联菜单页（模型 · 语言 · 声音 · 状态 · 帮助 · 版本 · 更多）；本地使用计数器把真实习惯变成 **常用** 快捷——默认只提议不代劳（`auto_add` 出厂关闭），只记计数与动作 id，不记你说了什么，也不上云 |
 | ⚡ | **纯本地·可移植** | 核心仅用标准库（语音/图像为懒加载可选件），服务绑本地回环，SSE 流式贯穿全程，`execute_code` 把多步执行折叠成一轮往返 |
 | 🖥️ | **回环 Web 控制台** | 十个视图——总览 · 聊天 · 技能 · 实时流 · Sniff · 交易所 · 社区 · 自进化 · 帮助 · 设置（用量与语音是卡片）：带修复深链的激活清单、凭据槽编辑器（37 槽——只显槽名与长度，绝不渲染值）、可删除的 cron 列表、能力总览网格、渠道表单带发信测试、钩子编辑器、自进化排程、Web3 帽、**连接**卡（Cloudflare + GitHub 令牌槽、逐条 scope 清单只读为默认姿态、真实只读测试调用）、**桥接**卡（你自己部署在自己账号上的反向代理——显式目标白名单、一键急停、每个被代理请求一行审计），另有**备份与恢复**卡（口令保护的 `.ckx` 导出：凭据 · 设置 · 记忆，浏览器内加密、下载前先做往返自检），其**智能体备份**分区把同一次加密运行交给内置 CKX CLI 定时执行——Node 探测、口令槽在场状态、本地调用计数与一键 MCP 开关全部读自服务端——默认绑 `127.0.0.1`，写操作需令牌 |
 | 🖼️ | **媒体内建** | 本地 STT 语音会话 + 模糊唤醒、TTS 播报、BYOK 图像生成、Telegram 发图 |
@@ -221,8 +222,8 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 
 | 套件 | 结果 |
 |---|---|
-| `mycore` 核心套件 | **3704/3704** |
-| 控制台冒烟（真实 HTTP） | **768/768**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
+| `mycore` 核心套件 | **4159/4159** |
+| 控制台冒烟（真实 HTTP） | **863/863**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
 | 技能路由 | **37/37** |
 | 记忆持久化 | **58/58** |
 | 安装向导 | **130/130** |
@@ -235,7 +236,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 目录规模：**32 个注册工具** · **9 家交易所场所** · **28 套真机
 E2E**——全部全绿。
 
-语言包：`en`（默认）+ `zh` 各 **2073 键**，parity lint 把关；官网另有
+语言包：`en`（默认）+ `zh` 各 **2225 键**，parity lint 把关；官网另有
 **424 键**双语站包。
 
 ## 文档

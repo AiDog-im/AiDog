@@ -45,6 +45,61 @@ bot itself.
   `/reset` for that.
 - **Example:** `/rewind 3` · reply to an old message with `/rewind`
 
+### `/image <what to draw>`
+
+- **Purpose:** draw a picture. This is **one ordinary chat turn** with a fixed
+  prefix (`cmd.image.turn`) — the model reaches for its existing
+  `generate_image` tool, so the turn spends tokens like any other turn and the
+  picture's path comes back in the reply. It is not a new gate and not a new
+  bypass.
+- **Example:** `/image a calm harbour at sunrise`
+
+### `/research <goal>`
+
+- **Purpose:** start a **mission** on the goal (design §2.2's `mission.start`).
+  The mission runs on the normal slice loop, reports at the tier you chose,
+  and this chat becomes its **origin** — progress arrives here. One mission
+  runs at a time: a second start answers the running mission's id instead of
+  queueing another.
+- **Limits:** the goal is bounded by the mission module's own
+  `MAX_GOAL_CHARS`; the history is bounded by `MAX_MISSIONS`.
+- **Example:** `/research compare three open-source speech engines`
+
+### `/memory [<query>]` · `/memory learn|forget …`
+
+- **Purpose:** show what is remembered — a count per memory slot plus the two
+  ways to search — with no argument. A bare query is a **read-only** search
+  over the slots (at most five matching titles). `learn` and `forget` are
+  routers onto `/learn` and `/forget`, so one grammar and one gate serve both
+  doors.
+- **Examples:** `/memory` · `/memory harbour` · `/memory learn memory the dog
+  runs one mission at a time` · `/memory forget harbour`
+
+### `/sessions [reset|rewind [n]]`
+
+- **Purpose:** show recent conversations (this chat's turn count and how many
+  sessions are archived) and offer the two actions. `reset` and `rewind` are
+  routers onto `/reset` and `/rewind` — identical semantics, including the
+  pre-rotation archive.
+- **Examples:** `/sessions` · `/sessions reset` · `/sessions rewind 3`
+
+### `/voice [<character> | tone <tone> | custom]`
+
+- **Purpose:** who the dog sounds like (car N-D, design
+  [voice_cast_design.md](design/voice_cast_design.md) §4).
+  - no argument — **read-only**: character, tone, the persona's wording line,
+    whether the speech engine is installed, and how to change it
+  - `/voice <character>` — switch persona; a tone the new persona does not own
+    falls back to its first legal tone and **says so**
+  - `/voice tone <tone>` — switch tone; an illegal one answers with that
+    persona's legal set (the input is never echoed)
+  - `/voice custom` — the custom persona's voice ids live on the console's
+    Conversation card, so this answers the pointer instead of a value
+- **Writes:** one strict partition write of `mycore.conversation` (siblings
+  untouched), one confirmation line, and a `VOICE_SET cast=… tone=…` log line
+  — names only, never a voice id.
+- **Examples:** `/voice` · `/voice child` · `/voice tone shy`
+
 ### `/model [id]`
 
 - **Purpose:** with no argument, show the current model id and endpoint host
@@ -160,6 +215,6 @@ Full install guide: [`docs/installation.md`](installation.md).
 
 ---
 
-**47 capability documents** — one honest doc per feature (what it does and
+**56 capability documents** — one honest doc per feature (what it does and
 where its boundaries are):
 https://github.com/AiDog-im/AiDog/tree/main/docs/features

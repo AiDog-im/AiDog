@@ -124,7 +124,7 @@ documentation**, exercised against production that day — not from memory.
   `Base64(HMAC-SHA512(path + SHA256(nonce + postdata),
   base64_decode(secret)))` and a **strictly increasing millisecond nonce**.
   The Kraken implementation is verified against Kraken's **official
-  published example vector** (nonce `1616492376594`, path
+  published example vector** (nonce `1616492379994`, path
   `/0/private/AddOrder` →
   `4/dpxb3iT4tp/ZCVEwSnEsLxx0bqyhLpdfOpc6fn7OR8+UClSV5n9E6aSS8MPtnRfp32bAb0nmbRn6H8ndwLUQ==`);
   that published documentation example is why the signature code is

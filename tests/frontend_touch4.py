@@ -318,6 +318,9 @@ class Api:
         self.history_page = 0
         self.posts: list[dict] = []
         self.usage_self: dict | None = None   # None -> the honest empty face
+        # D-09 (car A-2 stress): GET /api/usage fixture. None keeps the
+        # historical {} face (the header then shows the idle dash).
+        self.usage_doc: dict | None = None
         # Novice car (B/C): per-test fixtures for the checklist's three
         # reads. None keeps the historical default face; the *_fail flags
         # answer 500 so a leg can prove the "couldn't check" path.
@@ -341,6 +344,24 @@ class Api:
         # the TOTAL the paged face reports, so a leg can drive the pager.
         self.sessions_total: int | None = None
         self.session_queries: list[str] = []
+        # Car P-A2: GET /api/voice (the cast catalog the CONVERSATION card's
+        # two selects are filled from) and GET /api/proactive (the budget /
+        # tag board). None keeps the historical {} face — the same honest
+        # "never loaded" state the real server answers when it cannot read
+        # the block.
+        self.voice_doc: dict | None = None
+        self.proactive_doc: dict | None = None
+        self.proactive_posts: list[dict] = []   # recorded POST /api/proactive
+        self.proactive_gets = 0                 # GET /api/proactive count
+        # Car N-B: GET /api/menu (the HABITS read model) + the ONE write
+        # (CLEAR HISTORY). None keeps the historical {} face.
+        self.menu_doc: dict | None = None
+        self.menu_posts: list[dict] = []        # recorded POST /api/menu
+        self.menu_gets = 0                      # GET /api/menu count
+        self.say_doc: dict | None = None        # POST /api/say failure shape
+        self.settings_doc: dict | None = None   # GET /api/settings override
+        self.settings_status = 200              # POST /api/settings verdict
+        self.probe_posts: list[dict] = []       # recorded /api/voice/probe
 
     def route(self, route):
         url = urlsplit(route.request.url)
@@ -356,7 +377,9 @@ class Api:
         if method == "GET" and path == "/api/status":
             return route.fulfill(json=dict(self.status))
         if method == "GET" and path == "/api/settings":
-            return route.fulfill(json=dict(SETTINGS))
+            return route.fulfill(json=dict(self.settings_doc
+                                           if self.settings_doc is not None
+                                           else SETTINGS))
         if method == "GET" and path == "/api/setup":
             # Novice car (B): the checklist's setup face — 500 / default {}
             # / a full doc, chosen per leg.
@@ -405,6 +428,9 @@ class Api:
         if method == "POST" and path == "/api/settings":
             # Novice car (C): the preset save leg — record the EXACT body the
             # single writer sent and answer like the real server does.
+            if self.settings_status != 200:
+                return route.fulfill(status=self.settings_status,
+                                     json={"error": "unauthorized"})
             try:
                 doc = json.loads(route.request.post_data or "{}")
             except ValueError:
@@ -438,11 +464,64 @@ class Api:
             return route.fulfill(
                 json=dict(self.secrets_doc) if self.secrets_doc is not None
                 else {})
+        if method == "GET" and path == "/api/voice":
+            return route.fulfill(
+                json=dict(self.voice_doc) if self.voice_doc is not None
+                else {})
+        if method == "POST" and path == "/api/voice/probe":
+            self.probe_posts.append({})
+            return route.fulfill(json={"ok": True, "voices": 7})
+        if path == "/api/proactive":
+            if method == "POST":
+                try:
+                    doc = json.loads(route.request.post_data or "{}")
+                except ValueError:
+                    doc = {}
+                self.proactive_posts.append(doc)
+                return route.fulfill(json={"ok": True,
+                                           "muted": [doc.get("tag")],
+                                           "changed": True})
+            self.proactive_gets += 1
+            return route.fulfill(
+                json=dict(self.proactive_doc) if self.proactive_doc is not None
+                else {})
+        if path == "/api/menu":
+            if method == "POST":
+                try:
+                    doc = json.loads(route.request.post_data or "{}")
+                except ValueError:
+                    doc = {}
+                self.menu_posts.append(doc)
+                # the real route answers the NEW truth, so the board repaints
+                # from the write's own answer (never from a local guess)
+                self.menu_doc = {"config": (self.menu_doc or {}).get(
+                                     "config") or dict(MENU_BLOCK),
+                                 "config_error": "", "top": [],
+                                 "shortcuts": [], "proposals": [],
+                                 "suppressed": {}, "preview": dict(
+                                     MENU_PREVIEW_EMPTY),
+                                 "updated": 0, "counted": 0,
+                                 "read_error": "", "read_only": True}
+                return route.fulfill(json={"ok": True, "removed": 2,
+                                           "top": [], "shortcuts": [],
+                                           "proposals": [],
+                                           "suppressed": {}})
+            self.menu_gets += 1
+            return route.fulfill(
+                json=dict(self.menu_doc) if self.menu_doc is not None else {})
+        if method == "POST" and path == "/api/say":
+            doc = self.say_doc or {}
+            return route.fulfill(status=int(doc.get("status") or 503),
+                                 json={k: v for k, v in doc.items()
+                                       if k != "status"})
         if method != "GET":
             return route.fulfill(status=404, json={})
         if path == "/api/usage/self":
             # G4: the self-metered face (cache accounting rides along here)
             return route.fulfill(json=dict(self.usage_self or {}))
+        if path == "/api/usage" and self.usage_doc is not None:
+            # D-09: the gateway-scoped usage face the header reads
+            return route.fulfill(json=dict(self.usage_doc))
         if path.startswith("/api/"):
             return route.fulfill(json={})
         return route.abort()
@@ -699,8 +778,9 @@ def test_cmdk_settings(browser, api: Api) -> list[str]:
     check("CP2a every hit is a Settings entry",
           hits and all(o["g"] == "settings" for o in hits),
           str(sorted({o["g"] for o in hits})))
-    check("CP2b only the Telegram cards are listed",
-          cards == ["Bot & Service", "Telegram menu"], str(cards))
+    check("CP2b only the Telegram-related cards are listed",
+          cards == ["Bot & Service", "Conversation", "Telegram menu"],
+          str(cards))
     check("CP2c the first hit is a ROW, not just the card",
           bool(hits) and hits[0]["row"],
           str(hits[0] if hits else None))
@@ -709,21 +789,30 @@ def test_cmdk_settings(browser, api: Api) -> list[str]:
     page.keyboard.press("Enter")
     page.wait_for_timeout(400)
     landed = page.evaluate("""() => {
-      const c = document.getElementById('tgCard');
-      const row = c.querySelector('[data-slot=\"MYCORE_TG_TOKEN\"] .ctl-row');
+      // the hit decides the card: the first "telegram" row belongs to
+      // whichever card owns that row, so the jump is measured against the
+      // card the palette actually spotlighted (never a hard-coded id).
+      const cards = [...document.querySelectorAll(
+          '#view-settings .set-grid > .card')];
+      const c = cards.find(el => el.classList.contains('is-spot'));
+      const row = c ? c.querySelector('.ctl-row.is-spot-row') : null;
       const a = document.activeElement;
       return { closed: document.getElementById('cmdkLayer').hidden,
                view: document.querySelector('.view.is-active').dataset.view,
-               spot: c.classList.contains('is-spot'),
-               rowSpot: !!row && row.classList.contains('is-spot-row'),
+               id: c ? c.id : '',
+               visible: !!c && !c.classList.contains('is-filtered'),
+               spot: !!c,
+               rowSpot: !!row,
                inRow: !!a && !!row && row.contains(a),
                tag: a ? a.tagName : '' };
     }""")
     check("CP3 Enter closes the palette and opens Settings on the card",
           landed["closed"] and landed["view"] == "settings"
-          and landed["spot"] and landed["rowSpot"], str(landed))
+          and landed["spot"] and landed["visible"]
+          and landed["rowSpot"], str(landed))
     check("CP5 the caret lands on that row's own control",
-          landed["inRow"] and landed["tag"] == "INPUT", str(landed))
+          landed["inRow"] and landed["tag"] in ("INPUT", "SELECT", "TEXTAREA"),
+          str(landed))
 
     # the spotlight is a moment, not a permanent state
     page.wait_for_timeout(2300)
@@ -732,6 +821,7 @@ def test_cmdk_settings(browser, api: Api) -> list[str]:
                             ".classList.contains('is-spot')"), "")
 
     # --- CP4: a Guided-hidden card is revealed by the jump --------------
+    page.evaluate("() => localStorage.removeItem('aidog_settings_tier')")
     page.reload()
     page.wait_for_selector("#cmdkBtn")
     hidden_before = page.evaluate("""() => ({
@@ -1157,7 +1247,7 @@ GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
 
 
 def test_settings_tier(browser, api: Api) -> list[str]:
-    """Pass 2 of the novice-usability run: the 25-card Settings wall.
+    """Pass 2 of the novice-usability run: the 26-card Settings wall.
 
     A fresh browser must land on GUIDED — the six cards a newcomer touches,
     group chips folded away — never on the wall. ADVANCED is one click or
@@ -1192,13 +1282,13 @@ def test_settings_tier(browser, api: Api) -> list[str]:
     s = snap()
     check("GT1 a fresh browser has no stored tier yet",
           s["stored"] is None, str(s))
-    check("GT2 it lands on GUIDED, not on the 25-card wall",
+    check("GT2 it lands on GUIDED, not on the 26-card wall",
           s["active"] == "guided" and s["shown"] == 6, str(s))
     check("GT3 the six Guided cards are the newcomer set",
           len(s["shownIds"]) == 6
           and set(s["shownIds"]) == set(GUIDED_CARD_IDS), str(s["shownIds"]))
     check("GT4 the other cards are hidden, not removed from the DOM",
-          s["total"] == 25, str(s))
+          s["total"] == 26, str(s))
     check("GT5 Guided folds the group chips away",
           s["chipsHidden"], str(s))
     check("GT6 Access (the save controls) stays visible in Guided",
@@ -1209,8 +1299,8 @@ def test_settings_tier(browser, api: Api) -> list[str]:
     page.wait_for_timeout(150)
     s = snap()
     check("GT7 ADVANCED shows every card",
-          s["active"] == "advanced" and s["shown"] == 25
-          and s["total"] == 25, str(s))
+          s["active"] == "advanced" and s["shown"] == 26
+          and s["total"] == 26, str(s))
     check("GT8 the choice is written to this browser",
           s["stored"] == "advanced", str(s))
 
@@ -1218,7 +1308,7 @@ def test_settings_tier(browser, api: Api) -> list[str]:
     page.wait_for_selector("#setTools")
     s = snap()
     check("GT9 the tier survives a reload",
-          s["stored"] == "advanced" and s["shown"] == 25, str(s))
+          s["stored"] == "advanced" and s["shown"] == 26, str(s))
 
     # a language switch repaints the page but must not drop the choice
     page.click("#langBtn")
@@ -1226,7 +1316,7 @@ def test_settings_tier(browser, api: Api) -> list[str]:
         "() => document.documentElement.lang === 'zh'", timeout=4000)
     s = snap()
     check("GT10 a language switch keeps the tier",
-          s["stored"] == "advanced" and s["shown"] == 25
+          s["stored"] == "advanced" and s["shown"] == 26
           and s["lang"] == "zh", str(s))
 
     # keyboard: the tier buttons are in the tab order and Enter activates
@@ -2068,6 +2158,59 @@ def test_usage_cache(browser) -> list[str]:
     page.close()
     check("G4U5 zero page errors across the cache run",
           not errors, str(errors[:3]))
+    return errors
+
+
+def test_usage_scope(browser) -> list[str]:
+    """D-09 (car A-2 stress): the header's today figure comes from the
+    configured model gateway, which on a shared machine also serves other
+    clients. The number stays the gateway's own truth — the SCOPE is now
+    stated instead of implied, so "today" can never read as this product's
+    whole bill, and a self-scoped source stays unlabelled."""
+    errors: list[str] = []
+    api = Api()
+    api.usage_doc = {
+        "available": True, "today": {"requests": 2007, "errors": 5,
+                                     "avg_ms": 7086, "cost": 656.0},
+        "scope": {"scope": "gateway",
+                  "note": "figures from the configured model gateway"},
+        "display": {"currency": "USD", "symbol": "$",
+                    "rate_cny_per_unit": 6.679703},
+    }
+    page, page_errors = open_console(browser, api, view="overview")
+    errors += page_errors
+    page.wait_for_function(
+        "() => { const e = document.getElementById('toolToday');"
+        " return e && e.textContent.indexOf('2007') >= 0; }", timeout=8000)
+    gateway_text = page.inner_text("#toolToday")
+    gateway_title = page.get_attribute("#toolToday", "title") or ""
+    # the tool strip is uppercased by CSS, so compare case-insensitively
+    check("D09a the header labels a gateway-scoped figure",
+          "2007" in gateway_text
+          and "gateway · all clients" in gateway_text.lower(),
+          gateway_text)
+    check("D09b the scope note rides as the title, never as hidden truth",
+          "configured model gateway" in gateway_title, gateway_title)
+    page.close()
+
+    api.usage_doc = {
+        "available": True, "today": {"requests": 12, "errors": 0,
+                                     "avg_ms": 900, "cost": 0.5},
+        "scope": {"scope": "self", "note": "no gateway source configured"},
+        "display": {"currency": "USD", "symbol": "$",
+                    "rate_cny_per_unit": 6.679703},
+    }
+    page, page_errors = open_console(browser, api, view="overview")
+    errors += page_errors
+    page.wait_for_function(
+        "() => { const e = document.getElementById('toolToday');"
+        " return e && e.textContent.trim().indexOf('12') >= 0"
+        " && e.textContent.indexOf('TODAY') >= 0; }", timeout=8000)
+    self_text = page.inner_text("#toolToday")
+    check("D09c a self-scoped figure stays unlabelled",
+          "12" in self_text and "gateway" not in self_text.lower(), self_text)
+    page.close()
+    check("D09d zero page errors across the scope run", not errors, str(errors[:3]))
     return errors
 
 
@@ -3213,6 +3356,825 @@ def test_cred_placeholder(browser) -> list[str]:
     return errors
 
 
+# ------------------- 18b. P-A2: CONVERSATION + PROACTIVE cards -------------
+# Two read/write faces of car P-A2, driven the way the owner drives them:
+# every control writes on `change` through the one Bearer settings POST, and
+# every read-only figure is repainted from the module that owns it.
+VOICE_DOC = {
+    "engine": "edge-tts", "available": True, "voices": 7,
+    "cast": "warm-female", "tone": "warm",
+    "tones": ["warm", "calm"], "cast_style": True,
+    "max_chars": 2000, "rate_limit": 10,
+    "probe": {"voices": 7, "cached": True},
+    "custom_tones": ["calm", "warm", "bright", "firm"],
+    "casts": [
+        {"id": "warm-female", "gender": "female", "tones": ["warm", "calm"]},
+        {"id": "mature-male", "gender": "male", "tones": ["firm", "deep"]},
+        {"id": "child", "gender": "female", "tones": ["bright"]},
+    ],
+}
+
+CONV_BLOCK = {
+    "console": {"typed": "text", "voice": "both"},
+    "tg": {"typed": "voice", "voice": "voice"},
+    "max_voice_chars": 180, "voice_lang": "zh",
+    "cast": "mature-male", "tone": "firm", "cast_style": False,
+}
+PRO_BLOCK = {
+    "enabled": True, "quiet_hours": "23:00-08:00", "daily_cap": 5,
+    "min_interval_s": 600, "mode": "chatty", "checkin_at": "",
+    "tags": ["chain", "voice"], "mute_tags": ["voice"], "channel": "tg",
+}
+MENU_BLOCK = {
+    "record": True, "auto_add": False, "auto_rank": True,
+    "threshold": 5, "max_shortcuts": 6, "idle_days": 30,
+}
+MENU_PREVIEW_EMPTY = {
+    "page": "frequent", "title_key": "menu.page.frequent",
+    "back_key": "menu.btn.back", "rows": [], "tappable": False,
+}
+MENU_DOC = {
+    "config": dict(MENU_BLOCK), "config_error": "",
+    "top": [{"action": "cmd:image", "n": 7}, {"action": "tool:read_file", "n": 2}],
+    "shortcuts": [{"template": "image", "n": 7}],
+    "proposals": [{"template": "research", "n": 5}],
+    "suppressed": {},
+    "preview": {"page": "frequent", "title_key": "menu.page.frequent",
+                "back_key": "menu.btn.back", "tappable": False,
+                "rows": [{"template": "image", "n": 7,
+                          "text_key": "menu.btn.image"}]},
+    "updated": 1767000000, "counted": 2,
+    "read_error": "", "read_only": True,
+}
+P2_SETTINGS = {
+    "refresh_sec": 30, "sound": False, "voice_volume": 80,
+    "alert_preview": "off", "language": "en",
+    "mycore": {"models": ["local-alpha"], "conversation": dict(CONV_BLOCK),
+               "proactive": dict(PRO_BLOCK), "menu": dict(MENU_BLOCK)},
+}
+PRO_DOC = {
+    "config": dict(PRO_BLOCK), "config_error": "",
+    "budget": {"day": "2026-12-08", "used": 2, "cap": 5, "streak": 1,
+               "quiet": False, "reason": "", "next_eligible_s": 420},
+    "muted": ["voice"], "tags": ["chain", "voice"], "read_only": True,
+}
+
+
+def _await_write(page, seq: list, want: int = 1, tries: int = 20) -> bool:
+    """Wait until the recorded write list reached `want` entries.
+
+    The card writes on `change`; the POST is async, so reading the recorder
+    immediately after the interaction is a race. Polling the recorder (not a
+    sleep) keeps the leg honest and fast."""
+    for _ in range(tries):
+        if len(seq) >= want:
+            return True
+        page.wait_for_timeout(50)
+    return len(seq) >= want
+
+
+def p2_api() -> Api:
+    api = Api()
+    api.settings_doc = dict(P2_SETTINGS)
+    api.voice_doc = dict(VOICE_DOC)
+    api.proactive_doc = dict(PRO_DOC)
+    api.menu_doc = dict(MENU_DOC)
+    return api
+
+
+def test_conversation_card(browser) -> list[str]:
+    """P-A2 · the CONVERSATION card: the reply matrix + the persona.
+
+    The card is the ONE writer of `mycore.conversation`, so every leg checks
+    the exact body the browser sends (a partial patch would silently reset a
+    sibling channel) and the two honest failure faces: a 401 says "bad
+    token", a synthesis refusal shows the SERVER's own class verbatim."""
+    api = p2_api()
+    page, errors = open_console(browser, api, view="settings")
+    page.wait_for_selector("#convCard", state="attached")
+
+    # CV1 placement + the index the palette walks (id + <h2>)
+    place = page.evaluate("""() => {
+      const card = document.getElementById('convCard');
+      const grid = card.closest('.set-grid');
+      const cards = [...grid.children].filter(c => c.classList.contains('card'));
+      const i = cards.indexOf(card);
+      return { inGrid: !!grid, group: card.dataset.setgroup,
+               prev: i > 0 ? cards[i - 1].id : '',
+               prevH: i > 0 ? (cards[i - 1].querySelector('h2')||{})
+                   .textContent.trim() : '',
+               h2: (card.querySelector('h2') || {}).textContent.trim(),
+               guidedHidden: card.classList.contains('is-filtered') };
+    }""")
+    check("CV1 the card sits right after the Media card in the settings grid",
+          place["inGrid"] and place["group"] == "model"
+          and place["prevH"] == "Media" and bool(place["h2"]),
+          str(place))
+    check("CV2 it is not a Guided card (the six-card newcomer set is fixed)",
+          place["guidedHidden"] is True, str(place))
+
+    # CV3 the option lists come from the server's cast catalog
+    page.click('.set-tier-btn[data-tier="advanced"]')   # the wall is ADVANCED
+    page.wait_for_selector("#convCard", state="visible")
+    page.wait_for_timeout(200)
+    conv = page.evaluate("""() => {
+      const g = id => document.getElementById(id);
+      const opts = id => [...g(id).options].map(o => o.value);
+      return {
+        typed: g('convConsoleTyped').value, cvoice: g('convConsoleVoice').value,
+        tgTyped: g('convTgTyped').value, tgVoice: g('convTgVoice').value,
+        max: g('convMaxChars').value, lang: g('convVoiceLang').value,
+        cast: g('convCast').value, tone: g('convTone').value,
+        tones: opts('convTone'), casts: opts('convCast'),
+        mods: opts('convConsoleTyped'),
+        aria: ['convConsoleTyped', 'convConsoleVoice', 'convTgTyped',
+               'convTgVoice', 'convMaxChars', 'convVoiceLang', 'convCast',
+               'convTone'].every(id => (g(id).getAttribute('aria-label') || '')
+                                        .length > 8),
+        focused: document.activeElement ? document.activeElement.id : '',
+      };
+    }""")
+    check("CV3 the matrix is prefilled from the stored conversation block",
+          conv["typed"] == "text" and conv["cvoice"] == "both"
+          and conv["tgTyped"] == "voice" and conv["tgVoice"] == "voice"
+          and conv["max"] == "180" and conv["lang"] == "zh"
+          and conv["cast"] == "mature-male" and conv["tone"] == "firm",
+          str(conv))
+    check("CV4 every select offers exactly the module's three modalities",
+          sorted(set(conv["mods"])) == ["both", "text", "voice"], str(conv))
+    check("CV5 the tone list is the stored cast's own tones (server catalog)",
+          conv["tones"] == ["firm", "deep"], str(conv["tones"]))
+    check("CV6 every control carries a real aria-label",
+          conv["aria"] is True, str(conv["aria"]))
+    check("CV7 the prefill never steals focus", conv["focused"] == "convMaxChars"
+          or not str(conv["focused"]).startswith("conv"), str(conv["focused"]))
+
+    # CV8 a cast change refills the tone list AND writes the block
+    api.settings_posts.clear()
+    page.select_option("#convCast", "child")
+    _await_write(page, api.settings_posts)
+    tone = page.evaluate("""() => [...document.getElementById('convTone')
+        .options].map(o => o.value)""")
+    check("CV8 changing the cast refills the tone list from the catalog",
+          tone == ["bright"], str(tone))
+    page.select_option("#convCast", "custom")
+    _await_write(page, api.settings_posts, 2)
+    tone = page.evaluate("""() => [...document.getElementById('convTone')
+        .options].map(o => o.value)""")
+    check("CV8b the custom persona offers every tone the grammar accepts",
+          tone == ["calm", "warm", "bright", "firm"], str(tone))
+    page.select_option("#convCast", "child")
+    _await_write(page, api.settings_posts, 3)
+    body = api.settings_posts[-1] if api.settings_posts else {}
+    sent = (body.get("mycore") or {}).get("conversation") or {}
+    check("CV9 the write sends the WHOLE matrix (never a partial patch)",
+          isinstance(sent.get("console"), dict) and isinstance(sent.get("tg"), dict)
+          and sent.get("max_voice_chars") == 180 and sent.get("voice_lang") == "zh"
+          and sent.get("cast") == "child", str(sent)[:220])
+
+    # CV10 a one-field change still carries its siblings
+    page.wait_for_timeout(150)
+    api.settings_posts.clear()
+    page.select_option("#convTgTyped", "both")
+    _await_write(page, api.settings_posts)
+    sent = ((api.settings_posts[-1] or {}).get("mycore") or {}).get(
+        "conversation") or {}
+    check("CV10 a change to one cell keeps the other three cells",
+          sent.get("tg") == {"typed": "both", "voice": "voice"}
+          and sent.get("console") == {"typed": "text", "voice": "both"},
+          str(sent)[:220])
+    # ... and the fields this card does NOT show survive too: the partition
+    # is written whole, so a card that cannot display `cast_style` must not
+    # reset it (the fixture ships it False on purpose).
+    check("CV10b a cell change never resets a field the card cannot show",
+          sent.get("cast_style") is False, str(sent.get("cast_style")))
+    check("CV11 the success note renders the saved copy",
+          "✓" in page.inner_text("#convMsg"), page.inner_text("#convMsg"))
+
+    # CV12 a rejected write shows the server's detail verbatim
+    page.evaluate("""() => {
+      window.fetch = ((real) => (url, opt) =>
+        String(url) === '/api/settings'
+          ? Promise.resolve(new Response(JSON.stringify(
+              {error: 'validation failed',
+               details: ['mycore.conversation.tg.typed must be one of: '
+                         + 'text|voice|both']}),
+              {status: 400, headers: {'Content-Type': 'application/json'}}))
+          : real(url, opt))(window.fetch.bind(window));
+    }""")
+    api.settings_posts.clear()
+    page.select_option("#convTgVoice", "text")
+    _await_write(page, api.settings_posts)
+    page.wait_for_timeout(150)
+    msg = page.inner_text("#convMsg")
+    check("CV12 a 400 detail lands in the note verbatim",
+          "must be one of: text|voice|both" in msg, msg)
+    page.reload()
+    page.wait_for_selector("#convPreview")
+
+    # CV13 a synthesis refusal shows the SERVER's class, never a substitute
+    api.say_doc = {"status": 503, "error": "no engine",
+                   "class": "engine_absent"}
+    page.click("#convPreview")
+    page.wait_for_timeout(400)
+    msg = page.inner_text("#convMsg")
+    check("CV13 PREVIEW failure prints the server class verbatim",
+          "engine_absent" in msg, msg)
+
+    # CV14 PREVIEW answers with a real audio blob -> the <audio> gets a src
+    api.say_doc = None
+    page.evaluate("""() => {
+      window.fetch = ((real) => (url, opt) =>
+        String(url) === '/api/say'
+          ? Promise.resolve(new Response(new Blob([new Uint8Array([73, 68, 51])]),
+                                         {status: 200,
+                                          headers: {'Content-Type': 'audio/mpeg'}}))
+          : real(url, opt))(window.fetch.bind(window));
+    }""")
+    page.click("#convPreview")
+    page.wait_for_timeout(400)
+    audio = page.evaluate("""() => {
+      const a = document.getElementById('convAudio');
+      return { src: a.getAttribute('src') || '', hidden: a.hidden,
+               msg: document.getElementById('convMsg').textContent };
+    }""")
+    check("CV14 a 200 answer is handed to the <audio> element",
+          audio["src"].startswith("blob:") and audio["hidden"] is False
+          and "✓" in audio["msg"], str(audio))
+
+    # CV15 REFRESH re-probes the engine with the Bearer
+    before = len(api.probe_posts)
+    page.click("#convRefresh")
+    page.wait_for_timeout(400)
+    check("CV15 REFRESH posts /api/voice/probe and repaints the note",
+          len(api.probe_posts) == before + 1
+          and "✓" in page.inner_text("#convMsg"),
+          f"{before} -> {len(api.probe_posts)}")
+
+    # CV16 the engine note is honest about the probed voice count
+    note = page.inner_text("#convEngine")
+    check("CV16 the engine note names the probed voice count",
+          "7" in note and "edge-tts" in note, note)
+
+    # CV17 i18n: the card's copy comes from the packs (both languages)
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    keys = ["sec.conversation", "conv.hint", "conv.consoleTyped",
+            "conv.maxChars", "conv.cast", "conv.tone", "conv.preview",
+            "conv.byokHint"]
+    check("CV17 both packs carry the conversation copy",
+          all(k in packs["en"] and k in packs["zh"] for k in keys),
+          str([k for k in keys if k not in packs["en"] or k not in packs["zh"]]))
+    page.click("#langBtn")
+    page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                           timeout=4000)
+    zh_user = page.evaluate("() => document.querySelectorAll('#convCard "
+                            "[data-i18n]').length")
+    title = page.inner_text("#convCard h2")
+    check("CV18 a language switch repaints the card from the zh pack",
+          zh_user >= 10 and title == packs["zh"]["sec.conversation"], title)
+    rendered = page.evaluate("""() => [...document.querySelectorAll(
+        '#convCard [data-i18n]')].map(el => [el.getAttribute('data-i18n'),
+                                             el.textContent.trim()])""")
+    missing = [k for k, txt in rendered
+               if not txt or packs["zh"].get(k, "\x00") != txt]
+    check("CV19 every data-i18n key on the card resolves to its pack copy",
+          not missing, str(missing[:4]))
+    page.close()
+    check("CV20 zero page errors across the conversation run",
+          not errors, str(errors[:3]))
+    return errors
+
+
+def test_proactive_card(browser) -> list[str]:
+    """P-A2 · the PROACTIVE card: the observation budget + the tag board.
+
+    The counters are READ (the gate owns them); the switch, the five fields
+    and the two tag verbs WRITE `mycore.proactive`. A tag edit goes through
+    POST /api/proactive, so the board is repainted from the write's answer,
+    never from a local guess."""
+    api = p2_api()
+    page, errors = open_console(browser, api, view="sniff")
+    page.wait_for_selector("#proactiveCard")
+
+    # PR1 placement: the card lives on the SENSE view, next to OWNER ANALYSIS
+    place = page.evaluate("""() => {
+      const card = document.getElementById('proactiveCard');
+      const view = document.getElementById('view-sniff');
+      return { inView: !!view && view.contains(card),
+               group: card.dataset.setgroup || '',
+               h2: (card.querySelector('h2') || {}).textContent.trim(),
+               grid: card.closest('.set-grid') ? 'settings-grid' : '' };
+    }""")
+    check("PR1 the card lives on the SENSE view (not in the settings wall)",
+          place["inView"] and place["group"] == "sniff"
+          and place["grid"] == "" and "Proactive" in place["h2"], str(place))
+
+    # PR2 the read-only rows come from GET /api/proactive
+    rows = page.evaluate("""() => {
+      const g = id => (document.getElementById(id) || {}).textContent || '';
+      return { badge: g('proBudget'), today: g('proBudgetToday'),
+               streak: g('proStreak'), next: g('proNext'),
+               enabled: document.getElementById('proEnabled')
+                   .getAttribute('aria-pressed'),
+               cap: document.getElementById('proDailyCap').value,
+               gap: document.getElementById('proMinInterval').value,
+               mode: document.getElementById('proMode').value,
+               chan: document.getElementById('proChannel').value,
+               quiet: document.getElementById('proQuietHours').value };
+    }""")
+    check("PR2 the badge shows today's used/cap from the read model",
+          rows["badge"].strip() == "2/5", rows["badge"])
+    check("PR3 the today row spells out today's spend and the day key",
+          "2 of 5" in rows["today"] and "2026-12-08" in rows["today"],
+          rows["today"])
+    check("PR4 the streak row shows the unacked count and the effective cap",
+          "1 unacknowledged" in rows["streak"] and "5" in rows["streak"],
+          rows["streak"])
+    check("PR5 the next-window row turns the wait into minutes",
+          "7m" in rows["next"], rows["next"])
+    check("PR6 the five fields are prefilled from the stored block",
+          rows["enabled"] == "true" and rows["cap"] == "5"
+          and rows["gap"] == "600" and rows["mode"] == "chatty"
+          and rows["chan"] == "tg" and rows["quiet"] == "23:00-08:00",
+          str(rows))
+
+    # PR7 the off note says what off means
+    note = page.inner_text("#proactiveCard")
+    check("PR7 the card states that off = never speaks unprompted",
+          "never starts a conversation" in note, note[:120])
+
+    # PR8 the tag board lists BOTH lists, muted state included
+    board = page.evaluate("""() => [...document.querySelectorAll('#proTagBoard '
+        + '[data-pro-tag]')].map(b => ({ tag: b.getAttribute('data-pro-tag'),
+          act: b.getAttribute('data-pro-action'),
+          pressed: b.getAttribute('aria-pressed'),
+          label: b.textContent.trim(),
+          aria: b.getAttribute('aria-label') || '' }))""")
+    check("PR8 the board lists every tag with its MUTE/UNMUTE verb",
+          len(board) == 2
+          and {b["tag"]: b["act"] for b in board}
+          == {"chain": "mute", "voice": "more"}
+          and {b["tag"]: b["pressed"] for b in board}
+          == {"chain": "false", "voice": "true"},
+          str(board))
+    check("PR9 the muted row is labelled UNMUTE and announces the tag",
+          any(b["tag"] == "voice" and b["label"] == "UNMUTE"
+              and "voice" in b["aria"] for b in board), str(board))
+
+    # PR10 MUTE an allowed tag -> POST {action: mute, tag}
+    page.click('#proTagBoard [data-pro-tag="chain"]')
+    _await_write(page, api.proactive_posts)
+    sent = api.proactive_posts[-1] if api.proactive_posts else {}
+    check("PR10 clicking MUTE posts {action: mute, tag}",
+          sent.get("action") == "mute" and sent.get("tag") == "chain",
+          str(sent))
+
+    # PR11 UNMUTE a muted tag -> POST {action: more, tag}
+    page.click('#proTagBoard [data-pro-tag="voice"]')
+    _await_write(page, api.proactive_posts, 2)
+    sent = api.proactive_posts[-1] if api.proactive_posts else {}
+    check("PR11 clicking UNMUTE posts {action: more, tag}",
+          sent.get("action") == "more" and sent.get("tag") == "voice",
+          str(sent))
+
+    # PR12 the add-a-tag box uses the same write path
+    page.fill("#proTagInput", "chain2")
+    page.click("#proTagBtn")
+    _await_write(page, api.proactive_posts, 3)
+    sent = api.proactive_posts[-1] if api.proactive_posts else {}
+    check("PR12 the add box mutes the typed slug through the same route",
+          sent.get("action") == "mute" and sent.get("tag") == "chain2",
+          str(sent))
+
+    # PR13 a field change writes the WHOLE block (siblings survive).
+    # Driven the way the markup does it — set the value, fire ONE change —
+    # instead of fill()+dispatch, which fires a second (blur) change and
+    # would make the recorder ambiguous about which write is which.
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    page.wait_for_timeout(150)
+    api.settings_posts.clear()
+    page.evaluate("""() => {
+      const el = document.getElementById('proDailyCap');
+      el.value = '9';
+      el.dispatchEvent(new Event('change'));
+    }""")
+    _await_write(page, api.settings_posts)
+    sent = ((api.settings_posts[-1] or {}).get("mycore") or {}).get(
+        "proactive") or {}
+    check("PR13 a field change writes the whole proactive block",
+          sent.get("daily_cap") == 9 and sent.get("enabled") is True
+          and sent.get("min_interval_s") == 600 and sent.get("mode") == "chatty"
+          and sent.get("quiet_hours") == "23:00-08:00", str(sent)[:220])
+    # The tag board is OWNER INTENT, not a form field: a cap edit must carry
+    # both lists back unchanged (the partition is written whole, so an
+    # omitted list would silently empty the board).
+    check("PR13b a cap edit carries the tag lists back unchanged",
+          sent.get("tags") == ["chain", "voice"]
+          and sent.get("mute_tags") == ["voice"], str(sent)[:220])
+
+    # PR14 the switch flips aria-pressed and writes enabled
+    page.wait_for_timeout(200)      # let PR13's echo settle (proPrefill)
+    api.settings_posts.clear()
+    page.evaluate("() => document.getElementById('proEnabled').click()")
+    _await_write(page, api.settings_posts)
+    page.wait_for_timeout(200)
+    pressed = page.get_attribute("#proEnabled", "aria-pressed")
+    sent = ((api.settings_posts[-1] or {}).get("mycore") or {}).get(
+        "proactive") or {}
+    check("PR14 the switch writes enabled and keeps its own state",
+          pressed == "false" and sent.get("enabled") is False,
+          f"pressed={pressed} sent={sent.get('enabled')} n={len(api.settings_posts)}")
+
+    # PR15 the read model is re-read (boot + view entry + after each write);
+    # scheduleRefresh() adds the timer on its own cadence (settings.refresh_sec)
+    check("PR15 the read model is re-read, never cached once",
+          api.proactive_gets >= 3, str(api.proactive_gets))
+
+    # PR16 i18n parity + a zh repaint
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    keys = ["sec.proactive", "pro.enabled", "pro.offHint", "pro.dailyCap",
+            "pro.streak", "pro.tagsTitle", "pro.mute", "pro.unmute",
+            "pro.readOnly"]
+    check("PR16 both packs carry the proactive copy",
+          all(k in packs["en"] and k in packs["zh"] for k in keys),
+          str([k for k in keys if k not in packs["en"] or k not in packs["zh"]]))
+    page.click("#langBtn")
+    page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                           timeout=4000)
+    title = page.inner_text("#proactiveCard h2")
+    check("PR17 a language switch repaints the card from the zh pack",
+          packs["zh"]["sec.proactive"] in title, title)
+    check("PR18 every field on the card carries an aria-label",
+          page.evaluate("""() => ['proEnabled', 'proDailyCap', 'proMinInterval',
+              'proMode', 'proChannel', 'proQuietHours', 'proTagInput']
+              .every(id => (document.getElementById(id)
+                            .getAttribute('aria-label') || '').length > 8)""")
+          is True, "")
+    check("PR19 the two structure bounds match the module's own limits",
+          page.get_attribute("#proDailyCap", "max") == "96"
+          and page.get_attribute("#proMinInterval", "max") == "86400",
+          page.get_attribute("#proDailyCap", "max"))
+    page.close()
+
+    # PR20 fail-soft: an unreadable read model paints dashes, never a crash
+    api2 = p2_api()
+    api2.proactive_doc = {}
+    page2, errors2 = open_console(browser, api2, view="sniff")
+    page2.wait_for_selector("#proactiveCard")
+    page2.wait_for_timeout(300)
+    dash = page2.evaluate("""() => ({
+      badge: document.getElementById('proBudget').textContent,
+      today: document.getElementById('proBudgetToday').textContent,
+      board: document.getElementById('proTagBoard').textContent.trim() })""")
+    check("PR20 an empty read model keeps the dashes (no invented numbers)",
+          dash["badge"].strip() == "–", str(dash))
+    page2.close()
+    check("PR21 zero page errors across the proactive run",
+          not errors and not errors2, str((errors + errors2)[:3]))
+    return errors + errors2
+
+
+def test_habits_card(browser) -> list[str]:
+    """Car N-B · the HABITS card: the usage counter behind the adaptive menu.
+
+    The counters are READ (the dispatcher owns them, and the read model is
+    the SAME module it counts through, so the card can never print a habit
+    the file does not hold); the three switches and the three bounds WRITE
+    `mycore.menu` through the one settings route, whole block at a time; and
+    CLEAR HISTORY — the only destructive verb on the card — posts to
+    /api/menu and repaints from the ANSWER, never from a local guess."""
+    api = p2_api()
+    page, errors = open_console(browser, api, view="sniff")
+    page.wait_for_selector("#habitsCard")
+
+    # H1 placement: on the SENSE view, right after PROACTIVE (design 2.7)
+    place = page.evaluate("""() => {
+      const card = document.getElementById('habitsCard');
+      const view = document.getElementById('view-sniff');
+      const pro = document.getElementById('proactiveCard');
+      return { inView: !!view && view.contains(card),
+               group: card.dataset.setgroup || '',
+               grid: card.closest('.set-grid') ? 'settings-grid' : '',
+               afterPro: !!(pro && pro.nextElementSibling === card),
+               h2: (card.querySelector('h2') || {}).textContent.trim() };
+    }""")
+    check("H1 the card lives on the SENSE view, right after PROACTIVE",
+          place["inView"] and place["group"] == "sniff"
+          and place["grid"] == "" and place["afterPro"]
+          and "Habits" in place["h2"], str(place))
+
+    # H2 the read-only half comes from GET /api/menu
+    rows = page.evaluate("""() => {
+      const g = id => (document.getElementById(id) || {}).textContent || '';
+      const t = id => document.getElementById(id)
+          .getAttribute('aria-pressed');
+      return { badge: g('habCount').trim(),
+               short: g('habShort').trim(),
+               record: t('habRecord'), auto_add: t('habAutoAdd'),
+               auto_rank: t('habAutoRank'),
+               threshold: document.getElementById('habThreshold').value,
+               maxi: document.getElementById('habMax').value,
+               idle: document.getElementById('habIdle').value,
+               top: [...document.querySelectorAll('#habTop [data-hab-top]')]
+                   .map(r => ({ id: r.getAttribute('data-hab-top'),
+                                label: r.textContent.trim() })) };
+    }""")
+    check("H2 the counted badge shows how many ids the file holds",
+          rows["badge"] == "2", rows["badge"])
+    check("H3 the top list is ids + counts, busiest first",
+          len(rows["top"]) == 2
+          and rows["top"][0]["id"] == "cmd:image"
+          and "cmd:image" in rows["top"][0]["label"]
+          and "7" in rows["top"][0]["label"], str(rows["top"]))
+    check("H4 the three switches are prefilled from the stored block",
+          rows["record"] == "true" and rows["auto_add"] == "false"
+          and rows["auto_rank"] == "true", str(rows))
+    check("H5 the three bounds are prefilled from the stored block",
+          rows["threshold"] == "5" and rows["maxi"] == "6"
+          and rows["idle"] == "30", str(rows))
+    check("H6 the shortcuts line reports the derived count, honestly",
+          "1" in rows["short"], rows["short"])
+
+    # H7 the honest note: counting only, local file, no content
+    note = page.inner_text("#habitsCard")
+    check("H7 the card states that only ids are counted, never content",
+          "fixed list of action ids" in note and "never a message" in note
+          and "local" in note, note[:200])
+
+    # H8 a bound write sends the WHOLE mycore.menu block (siblings survive)
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    page.wait_for_timeout(120)
+    api.settings_posts.clear()
+    page.evaluate("""() => {
+      const el = document.getElementById('habThreshold');
+      el.value = '9';
+      el.dispatchEvent(new Event('change'));
+    }""")
+    _await_write(page, api.settings_posts)
+    sent = ((api.settings_posts[-1] or {}).get("mycore") or {}).get(
+        "menu") or {}
+    check("H8 a bound change writes the whole menu block",
+          sent.get("threshold") == 9 and sent.get("record") is True
+          and sent.get("auto_add") is False and sent.get("auto_rank") is True
+          and sent.get("max_shortcuts") == 6 and sent.get("idle_days") == 30,
+          str(sent)[:240])
+
+    # H9 the switch flips aria-pressed first, then writes `record`
+    page.wait_for_timeout(200)      # let H8's echo settle (habPrefill)
+    api.settings_posts.clear()
+    page.evaluate("() => document.getElementById('habRecord').click()")
+    _await_write(page, api.settings_posts)
+    page.wait_for_timeout(200)
+    pressed = page.get_attribute("#habRecord", "aria-pressed")
+    sent = ((api.settings_posts[-1] or {}).get("mycore") or {}).get(
+        "menu") or {}
+    check("H9 the record switch writes `record: false` and keeps its state",
+          pressed == "false" and sent.get("record") is False,
+          f"pressed={pressed} sent={sent.get('record')} n={len(api.settings_posts)}")
+
+    # H10 the two adaptive switches write their own fields
+    api.settings_posts.clear()
+    page.evaluate("() => document.getElementById('habAutoAdd').click()")
+    _await_write(page, api.settings_posts)
+    sent = ((api.settings_posts[-1] or {}).get("mycore") or {}).get(
+        "menu") or {}
+    check("H10 the auto-add switch writes auto_add: true",
+          sent.get("auto_add") is True and sent.get("record") is False,
+          str(sent)[:200])
+
+    # H11 CLEAR HISTORY is Bearer-gated and repaints from the answer
+    api.menu_doc = dict(MENU_DOC)
+    page.wait_for_timeout(200)
+    page.evaluate("() => document.getElementById('habClear').click()")
+    _await_write(page, api.menu_posts)
+    sent = api.menu_posts[-1] if api.menu_posts else {}
+    check("H11 CLEAR HISTORY posts {action: clear} to /api/menu",
+          sent.get("action") == "clear", str(sent))
+    page.wait_for_timeout(300)
+    after = page.evaluate("""() => ({
+      badge: document.getElementById('habCount').textContent.trim(),
+      rows: document.querySelectorAll('#habTop [data-hab-top]').length,
+      top: document.getElementById('habTop').textContent.trim(),
+      msg: document.getElementById('habMsg').textContent.trim() })""")
+    check("H12 the board repaints from the clear's own answer (empty)",
+          after["badge"] == "0" and after["rows"] == 0
+          and after["msg"] != "", str(after))
+
+    # H13 the read model is re-read (boot + view entry + after each write)
+    check("H13 the read model is re-read, never cached once",
+          api.menu_gets >= 2, str(api.menu_gets))
+
+    # ---- Car N-C: the derived shortcuts, the proposal, the preview -----
+    packs2 = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                               .read_text(encoding="utf-8"))
+              for lang in ("en", "zh")}
+    en, zh = packs2["en"], packs2["zh"]
+    api.menu_doc = dict(MENU_DOC)
+    page.evaluate("() => refreshMenu()")
+    page.wait_for_timeout(220)
+    short = page.evaluate("""() => ({
+      rows: [...document.querySelectorAll('#habShortcuts [data-hab-short]')]
+        .map(r => ({ tpl: r.getAttribute('data-hab-short'),
+                     text: r.textContent.trim(),
+                     del: !!r.querySelector('[data-hab-del]'),
+                     label: (r.querySelector('[data-hab-del]') || {})
+                         .getAttribute('aria-label') || '' })),
+      line: document.getElementById('habShort').textContent.trim(),
+      propose: document.getElementById('habPropose').textContent.trim(),
+      tpl: document.getElementById('habPropose')
+          .getAttribute('data-hab-propose') || '' })""")
+    check("NC1 a derived shortcut is one row: its name, its count, DELETE",
+          len(short["rows"]) == 1 and short["rows"][0]["tpl"] == "image"
+          and "\u00d77" in short["rows"][0]["text"]
+          and short["rows"][0]["del"], str(short["rows"]))
+    check("NC2 the row speaks the pack's word for the template",
+          en["menu.btn.image"] in short["rows"][0]["text"],
+          short["rows"][0]["text"])
+    check("NC3 the DELETE control names the verb AND the shortcut",
+          short["rows"][0]["label"].startswith(en["habits.delete"])
+          and en["menu.btn.image"] in short["rows"][0]["label"],
+          short["rows"][0]["label"])
+    check("NC4 the shortcuts line counts the DERIVED list, not the counters",
+          short["line"] == en["habits.shortcutsN"].replace("{n}", "1"),
+          short["line"])
+    check("NC5 the proposal names the habit, its frequency and how to act",
+          short["tpl"] == "research" and en["menu.btn.research"]
+          in short["propose"] and "5" in short["propose"]
+          and en["habits.proposeHint"] in short["propose"],
+          short["propose"][:220])
+
+    # NC6 propose-don't-act: with the acting switch on, the line goes quiet
+    _on = dict(MENU_DOC)
+    _on["config"] = dict(MENU_BLOCK, auto_add=True)
+    api.menu_doc = _on
+    page.evaluate("() => refreshMenu()")
+    page.wait_for_timeout(200)
+    check("NC6 with auto_add on the proposal line is silent (they are real)",
+          page.inner_text("#habPropose").strip() == "",
+          page.inner_text("#habPropose"))
+
+    # NC7-9 PREVIEW MENU: a read-only picture of the inline FREQUENT page
+    api.menu_doc = dict(MENU_DOC)
+    page.evaluate("() => refreshMenu()")
+    page.wait_for_timeout(200)
+    closed = page.evaluate(
+        "() => document.getElementById('habPreviewBox').hidden")
+    page.evaluate(
+        "() => document.getElementById('habPreview').click()")
+    page.wait_for_timeout(220)
+    prev = page.evaluate("""() => {
+      const box = document.getElementById('habPreviewBox');
+      return { hidden: box.hidden, text: box.textContent.trim(),
+               rows: [...box.querySelectorAll('[data-hab-preview-row]')]
+                   .map(r => r.getAttribute('data-hab-preview-row')),
+               title: (box.querySelector('[data-hab-preview-title]') || {})
+                   .getAttribute('data-hab-preview-title') || '',
+               buttons: box.querySelectorAll('button').length,
+               expanded: document.getElementById('habPreview')
+                   .getAttribute('aria-expanded') }; }""")
+    check("NC7 PREVIEW MENU opens a read-only picture of the inline page",
+          closed is True and prev["hidden"] is False
+          and prev["rows"] == ["image"] and prev["buttons"] == 0
+          and prev["expanded"] == "true", str(prev)[:220])
+    check("NC8 the preview draws the page's own words (same pack keys)",
+          prev["title"] == "menu.page.frequent"
+          and en["menu.page.frequent"] in prev["text"]
+          and en["menu.btn.image"] in prev["text"]
+          and en["menu.btn.back"] in prev["text"], prev["text"][:220])
+    page.evaluate(
+        "() => document.getElementById('habPreview').click()")
+    page.wait_for_timeout(150)
+    check("NC9 PREVIEW MENU closes again (aria-expanded follows)",
+          page.evaluate(
+              "() => document.getElementById('habPreviewBox').hidden") is True
+          and page.get_attribute("#habPreview", "aria-expanded") == "false", "")
+
+    # NC10-12 DELETE: one Bearer write, repainted from its own answer
+    api.menu_doc = dict(MENU_DOC)
+    page.evaluate("() => refreshMenu()")
+    page.wait_for_timeout(200)
+    api.menu_posts.clear()
+    page.evaluate("""() => document.querySelector(
+        '#habShortcuts [data-hab-del="image"]').click()""")
+    _await_write(page, api.menu_posts)
+    sent = api.menu_posts[-1] if api.menu_posts else {}
+    check("NC10 DELETE posts {action: delete, shortcut: <template>}",
+          sent.get("action") == "delete" and sent.get("shortcut") == "image",
+          str(sent))
+    page.wait_for_timeout(320)
+    after = page.evaluate("""() => ({
+      rows: document.querySelectorAll('#habShortcuts [data-hab-short]').length,
+      msg: document.getElementById('habMsg').textContent.trim(),
+      empty: document.getElementById('habShortcuts').textContent.trim(),
+      line: document.getElementById('habShort').textContent.trim() })""")
+    check("NC11 the row disappears from the write's own answer",
+          after["rows"] == 0
+          and after["line"] == en["habits.shortcutsNone"], str(after))
+    check("NC12 the note says HELD BACK, not merely hidden",
+          en["habits.deleted"] in after["msg"]
+          and en["habits.suppressed"] in after["msg"], after["msg"][:200])
+    check("NC13 with no shortcut the list explains itself",
+          after["empty"] == en["habits.shortcutsEmpty"], after["empty"])
+
+    # NC14 the closed vocabulary holds on the CLIENT too: a payload naming a
+    # template this build has no word for is simply not drawn
+    api.menu_doc = {"config": dict(MENU_BLOCK), "top": [],
+                    "shortcuts": [{"template": "nope", "n": 4},
+                                  {"n": 3}, "image"],
+                    "proposals": [{"template": "nope", "n": 9}],
+                    "suppressed": {},
+                    "preview": {"title_key": "menu.page.frequent",
+                                "rows": [{"template": "nope",
+                                          "text_key": "nope"}]}}
+    page.evaluate("() => refreshMenu()")
+    page.wait_for_timeout(220)
+    page.evaluate(
+        "() => document.getElementById('habPreview').click()")
+    page.wait_for_timeout(200)
+    bad = page.evaluate("""() => ({
+      rows: [...document.querySelectorAll('#habShortcuts [data-hab-short]')]
+        .map(r => r.getAttribute('data-hab-short')),
+      prev: [...document.querySelectorAll('[data-hab-preview-row]')].length,
+      tpl: document.getElementById('habPropose')
+          .getAttribute('data-hab-propose'),
+      text: document.getElementById('habShortcuts').textContent }) """)
+    check("NC14 an unknown template is never rendered on the card",
+          bad["rows"] == [] and bad["prev"] == 0 and not bad["tpl"]
+          and "nope" not in bad["text"], str(bad)[:240])
+    page.evaluate(
+        "() => document.getElementById('habPreview').click()")
+    api.menu_doc = dict(MENU_DOC)
+    page.evaluate("() => refreshMenu()")
+    page.wait_for_timeout(200)
+
+    # H14 i18n parity + a zh repaint of the whole card
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    keys = ["sec.habits", "habits.record", "habits.recordHint",
+            "habits.autoAdd", "habits.autoAddHint", "habits.autoRank",
+            "habits.threshold", "habits.maxShortcuts", "habits.idleDays",
+            "habits.topTitle", "habits.clear", "habits.readOnly",
+            # car N-C: the shortcuts list, the proposal, the preview
+            "habits.shortcutsTitle", "habits.shortcutsEmpty",
+            "habits.propose", "habits.proposeHint", "habits.preview",
+            "habits.previewTitle", "habits.previewEmpty", "habits.delete",
+            "habits.deleted", "habits.suppressed",
+            "menu.page.frequent", "menu.page.frequentEmpty",
+            "menu.btn.image", "menu.btn.research", "menu.btn.status",
+            "menu.btn.sessions", "menu.btn.memory", "menu.btn.voice",
+            "menu.btn.cron"]
+    check("H14 both packs carry the habits copy",
+          all(k in packs["en"] and k in packs["zh"] for k in keys),
+          str([k for k in keys if k not in packs["en"] or k not in packs["zh"]]))
+    check("H15 the en pack is English and the zh pack is Chinese",
+          all(not any("\u4e00" <= ch <= "\u9fff" for ch in packs["en"][k])
+              and any("\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])
+              for k in keys), "pack language mismatch")
+    page.click("#langBtn")
+    page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                           timeout=4000)
+    title = page.inner_text("#habitsCard h2")
+    check("H16 a language switch repaints the card from the zh pack",
+          packs["zh"]["sec.habits"] in title, title)
+
+    # H17 every control announces itself, and the bounds match the module's
+    check("H17 every control on the card carries an aria-label",
+          page.evaluate("""() => ['habRecord', 'habAutoAdd', 'habAutoRank',
+              'habThreshold', 'habMax', 'habIdle']
+              .every(id => (document.getElementById(id)
+                            .getAttribute('aria-label') || '').length > 8)""")
+          is True, "")
+    check("H18 the input bounds match the module's own limits",
+          page.get_attribute("#habThreshold", "min") == "2"
+          and page.get_attribute("#habThreshold", "max") == "50"
+          and page.get_attribute("#habMax", "min") == "0"
+          and page.get_attribute("#habMax", "max") == "6"
+          and page.get_attribute("#habIdle", "min") == "7"
+          and page.get_attribute("#habIdle", "max") == "365", "")
+    page.close()
+
+    # H19 fail-soft: an unreadable read model acknowledges, never invents
+    api2 = p2_api()
+    api2.menu_doc = {}
+    page2, errors2 = open_console(browser, api2, view="sniff")
+    page2.wait_for_selector("#habitsCard")
+    page2.wait_for_timeout(300)
+    dash = page2.evaluate("""() => ({
+      badge: document.getElementById('habCount').textContent.trim(),
+      rows: document.querySelectorAll('#habTop [data-hab-top]').length })""")
+    check("H19 an empty read model keeps the dash (no invented numbers)",
+          dash["badge"] == "–" and dash["rows"] == 0, str(dash))
+    page2.close()
+    check("H20 zero page errors across the habits run",
+          not errors and not errors2, str((errors + errors2)[:3]))
+    return errors + errors2
+
+
 # ------------------------- 18. sessions pager (v0.5.135) --------------
 def test_sessions_paging(browser) -> list[str]:
     """v0.5.135 — the session list is ONE ordering sliced by the server.
@@ -3363,10 +4325,16 @@ def test_footer_site_link(browser, api: Api) -> list[str]:
           const site = document.getElementById('footSite');
           const docs = document.getElementById('footDocs');
           const sep = site.nextElementSibling;
+          const r = (el) => el.getBoundingClientRect();
+          const sr = r(site), dr = r(docs), pr = sep ? r(sep) : null;
           return { before: !!(site.compareDocumentPosition(docs)
                               & Node.DOCUMENT_POSITION_FOLLOWING),
                    sep: sep ? sep.textContent.trim() : '',
-                   aria: sep ? sep.getAttribute('aria-hidden') : null };
+                   aria: sep ? sep.getAttribute('aria-hidden') : null,
+                   /* owner feedback 2026-12-08: the dot must sit ONE space
+                      away from each word, not be flung across the row */
+                   gapL: pr ? Math.round(pr.left - sr.right) : -1,
+                   gapR: pr ? Math.round(dr.left - pr.right) : -1 };
         }""")
         c = contrast(page, "#footSite")
         check(f"FS{n} {lang}@{width}: Website→aidog.im (new tab, noopener), "
@@ -3378,6 +4346,8 @@ def test_footer_site_link(browser, api: Api) -> list[str]:
               and site.inner_text().strip() == packs[lang]["app.site"]
               and order["before"] and order["sep"] == "·"
               and order["aria"] == "true"
+              and 0 <= order["gapL"] <= 12 and 0 <= order["gapR"] <= 12
+              and abs(order["gapL"] - order["gapR"]) <= 3
               and (not c.get("missing")) and c["ratio"] >= 4.5,
               str({"href": site.get_attribute("href"),
                    "text": site.inner_text().strip(),
@@ -3407,6 +4377,7 @@ def main() -> int:
             errors += test_help_is_plain_language(browser, Api())
             errors += test_plain_language_explanations(browser, Api())
             errors += test_usage_cache(browser)
+            errors += test_usage_scope(browser)
             errors += test_a11y_and_sheet(browser, Api())
             errors += test_mobile_first_paint(browser, Api())
             errors += test_mobile_safe_area(browser, Api())
@@ -3420,6 +4391,9 @@ def main() -> int:
             errors += test_model_chip_switch(browser)
             errors += test_model_card_folds(browser)
             errors += test_hub_next_steps()
+            errors += test_conversation_card(browser)
+            errors += test_proactive_card(browser)
+            errors += test_habits_card(browser)
             errors += test_sessions_paging(browser)
             errors += test_footer_site_link(browser, Api())
         finally:

@@ -1586,6 +1586,165 @@
         </div>
         <div class="stat-note" data-i18n="sniff.readOnly">read-only sensing · local only · a source that is never configured stays silent</div>
       </section>
+
+      <!-- Car P-A2 (design §3.7): PROACTIVE — the ONE observation budget
+           every unprompted message spends (mycore.proactive). The constraint
+           ships ON and the feature OFF, so the card leads with today N/cap,
+           the decay streak and the effective cap: "why is it quiet" is
+           answerable in one screen. The counters are read from
+           GET /api/proactive (the SAME module the gate uses), the fields write
+           mycore.proactive on `change`, and each tag row writes
+           POST /api/proactive {action: more|mute, tag}. Telegram inline
+           MORE/MUTE on a pushed message is a later car (P-B) and is NOT
+           implemented here. -->
+      <section class="card" id="proactiveCard" data-setgroup="sniff">
+        <h2><span data-i18n="sec.proactive">Proactive</span>
+            <span class="chat-badge" id="proBudget">–</span></h2>
+        <div class="ctl-row">
+          <label for="proEnabled" data-i18n="pro.enabled">Dog may speak first</label>
+          <button class="toggle" id="proEnabled" type="button"
+                  aria-pressed="false"
+                  aria-label="proactive speech enabled"><span></span></button>
+          <span class="save-state" id="proMsg" role="status"></span>
+        </div>
+        <div class="stat-note" data-i18n="pro.offHint">off = the dog never starts a conversation on its own. The budget below still bounds what SENSE and the profile push already say.</div>
+        <div class="ctl-row">
+          <label for="proDailyCap" data-i18n="pro.dailyCap">Messages per day</label>
+          <input type="number" id="proDailyCap" min="1" max="96" step="1"
+                 inputmode="numeric" aria-label="unprompted messages per day">
+        </div>
+        <div class="ctl-row">
+          <label for="proMinInterval" data-i18n="pro.minInterval">Min gap between two (s)</label>
+          <input type="number" id="proMinInterval" min="0" max="86400"
+                 step="1" inputmode="numeric"
+                 aria-label="minimum seconds between two unprompted messages">
+        </div>
+        <div class="ctl-row">
+          <label for="proMode" data-i18n="pro.mode">Mode</label>
+          <select id="proMode" aria-label="proactive mode">
+            <option value="digest">digest</option>
+            <option value="chatty">chatty</option>
+          </select>
+        </div>
+        <div class="ctl-row">
+          <label for="proChannel" data-i18n="pro.channel">Channel</label>
+          <select id="proChannel" aria-label="proactive channel">
+            <option value="tg">tg</option>
+          </select>
+        </div>
+        <div class="ctl-row">
+          <label for="proQuietHours" data-i18n="pro.quietHours">Quiet hours</label>
+          <input type="text" id="proQuietHours" spellcheck="false"
+                 maxlength="11" autocomplete="off"
+                 placeholder="23:00-08:00"
+                 aria-label="proactive quiet window, empty = off">
+        </div>
+        <div class="ctl-row">
+          <label data-i18n="pro.today">Today</label>
+          <span class="sniff-ro" id="proBudgetToday">–</span>
+        </div>
+        <div class="ctl-row">
+          <label data-i18n="pro.streak">Unanswered streak</label>
+          <span class="sniff-ro" id="proStreak">–</span>
+        </div>
+        <div class="ctl-row">
+          <label data-i18n="pro.next">Next window</label>
+          <span class="sniff-ro" id="proNext">–</span>
+        </div>
+        <h3 data-i18n="pro.tagsTitle">Interest tags</h3>
+        <div class="stat-note" data-i18n="pro.tagsHint">MUTE a tag and it is never pushed; UNMUTE puts it back. Muted rows stay listed — muted is not deleted. Editing tags costs no model tokens.</div>
+        <div id="proTagBoard"></div>
+        <div class="ctl-row">
+          <label for="proTagInput" data-i18n="pro.tagAdd">Add a tag to mute</label>
+          <input type="text" id="proTagInput" maxlength="32"
+                 autocomplete="off" spellcheck="false"
+                 placeholder="chain" aria-label="tag slug to mute">
+          <button class="btn" id="proTagBtn" type="button"
+                  data-i18n="pro.mute">MUTE</button>
+        </div>
+        <div class="stat-note" data-i18n="pro.readOnly">counters come from the same state file the gate writes · no message body is stored · the deploy watchdog is outside this budget by design (it must work when the service is down)</div>
+      </section>
+
+      <!-- Car N-B (docs/design/adaptive_menu_design.md §2.3/§2.7): HABITS —
+           the local action counter the adaptive menu will be derived from.
+           COUNTING ONLY: an action id out of a closed vocabulary
+           (cmd:/menu:/tool:/skill:/panel:), never a message, a prompt, a
+           file name or a search term. The three switches and the three
+           bounds write `mycore.menu` on `change` through the one settings
+           route; the counters and the `top (7d)` list are read from
+           GET /api/menu (the same module the dispatcher counts through, so
+           the card can never print a number the file does not hold);
+           CLEAR HISTORY is the one destructive verb and it carries the
+           Bearer. Car N-C renders the DERIVED shortcuts here (one row per
+           template, with its 7-day count and a DELETE that records the
+           suppression), the propose line while `auto shortcuts` is off, and
+           a read-only PREVIEW of the same FREQUENT page the bot draws. -->
+      <section class="card" id="habitsCard" data-setgroup="sniff">
+        <h2><span data-i18n="sec.habits">Habits</span>
+            <span class="chat-badge" id="habCount">–</span></h2>
+        <div class="ctl-row">
+          <label for="habRecord" data-i18n="habits.record">Record usage</label>
+          <button class="toggle" id="habRecord" type="button"
+                  aria-pressed="false"
+                  aria-label="count which actions I reach for, locally"><span></span></button>
+          <span class="save-state" id="habMsg" role="status"></span>
+        </div>
+        <div class="stat-note" data-i18n="habits.recordHint">which actions I reach for · local file · no content</div>
+        <div class="ctl-row">
+          <label for="habAutoAdd" data-i18n="habits.autoAdd">Auto shortcuts</label>
+          <button class="toggle" id="habAutoAdd" type="button"
+                  aria-pressed="false"
+                  aria-label="the dog may add a frequent shortcut on its own"><span></span></button>
+        </div>
+        <div class="stat-note" data-i18n="habits.autoAddHint">off = the dog may propose a shortcut but never creates one by itself</div>
+        <div class="ctl-row">
+          <label for="habAutoRank" data-i18n="habits.autoRank">Auto ranking</label>
+          <button class="toggle" id="habAutoRank" type="button"
+                  aria-pressed="false"
+                  aria-label="order the frequent page by the last seven days"><span></span></button>
+        </div>
+        <div class="ctl-row">
+          <label for="habThreshold" data-i18n="habits.threshold">Threshold</label>
+          <input type="number" id="habThreshold" min="2" max="50" step="1"
+                 inputmode="numeric"
+                 aria-label="uses in seven days before a shortcut exists">
+        </div>
+        <div class="ctl-row">
+          <label for="habMax" data-i18n="habits.maxShortcuts">Max shortcuts</label>
+          <input type="number" id="habMax" min="0" max="6" step="1"
+                 inputmode="numeric" aria-label="shortcuts kept at most">
+        </div>
+        <div class="ctl-row">
+          <label for="habIdle" data-i18n="habits.idleDays">Idle drop (d)</label>
+          <input type="number" id="habIdle" min="7" max="365" step="1"
+                 inputmode="numeric"
+                 aria-label="idle days before a shortcut is dropped">
+        </div>
+        <h3 data-i18n="habits.topTitle">Top (7d)</h3>
+        <div id="habTop"></div>
+        <!-- Car N-C: the derived shortcuts. One row per shortcut
+             (`Image ×12 [DELETE]`), then the proposal line (only while
+             auto shortcuts is off — propose-don't-act), then the read-only
+             preview of the inline menu. The rows are repainted by
+             renderHabits() from GET /api/menu, so nothing here needs an
+             i18n pass of its own. -->
+        <h3 data-i18n="habits.shortcutsTitle">Shortcuts</h3>
+        <div id="habShortcuts"></div>
+        <div class="stat-note" id="habPropose"></div>
+        <!-- no data-i18n on this line: it is repainted by renderHabits()
+             with the derived count, and an i18n re-render would overwrite
+             that number with the empty-state copy again. -->
+        <div class="stat-note" id="habShort">no shortcut yet</div>
+        <div class="ctl-row">
+          <button class="btn" type="button" id="habClear"
+                  data-i18n="habits.clear">CLEAR HISTORY</button>
+          <button class="btn" type="button" id="habPreview"
+                  aria-expanded="false"
+                  data-i18n="habits.preview">PREVIEW MENU</button>
+        </div>
+        <div id="habPreviewBox" hidden></div>
+        <div class="stat-note" data-i18n="habits.readOnly">counts come from a fixed list of action ids — never a message, a prompt, a file name or a search term · the file is local and this button deletes it</div>
+      </section>
     </section>
 
     <!-- HELP (discoverability car): the console's help face — the TG command
@@ -1713,7 +1872,7 @@
           <!-- Round C (P3): two-tier settings. GUIDED is the shipped
                DEFAULT (novice-usability directive, 2026-12-01): a first-time
                visitor sees the six cards most people touch, never the
-               25-card wall; the group chips fold away in Guided (they would
+               26-card wall; the group chips fold away in Guided (they would
                filter a six-card set into nonsense). The choice persists per
                browser, so anyone who picks ADVANCED keeps it, and Access and
                Backup stay visible in both tiers. -->
@@ -2315,6 +2474,92 @@
               <input type="text" id="wakePhrases" maxlength="256" autocomplete="off"
                      data-i18n-ph="ctl.wakePh" placeholder="hey aidog, hi aidog">
             </div>
+          </div>
+
+          <!-- Car P-A2 (design §2.5): CONVERSATION — which way the dog
+               answers (text / voice / both) per channel and input kind, plus
+               the persona that sounds. The whole matrix is ONE settings block
+               (mycore.conversation, grammar in mycore.conversation +
+               mycore.voicecast) written on `change`; the two buttons spend
+               the same synthesis path the console already uses. The cast and
+               tone option lists are filled from GET /api/voice, so the
+               persona table exists in exactly one place. -->
+          <div class="card" data-setgroup="model" id="convCard">
+            <h2 data-i18n="sec.conversation">Conversation</h2>
+            <div class="stat-note" data-i18n="conv.hint">how the dog answers: a voice note can be answered with a voice note, and a typed message stays text unless you say otherwise. A long answer always stays text — it is never truncated to fit voice.</div>
+            <div class="ctl-row">
+              <label for="convConsoleTyped" data-i18n="conv.consoleTyped">Console · typed reply</label>
+              <select id="convConsoleTyped" aria-label="console typed reply modality">
+                <option value="text">text</option>
+                <option value="voice">voice</option>
+                <option value="both">both</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <label for="convConsoleVoice" data-i18n="conv.consoleVoice">Console · voice reply</label>
+              <select id="convConsoleVoice" aria-label="console voice reply modality">
+                <option value="text">text</option>
+                <option value="voice">voice</option>
+                <option value="both">both</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <label for="convTgTyped" data-i18n="conv.tgTyped">Telegram · typed reply</label>
+              <select id="convTgTyped" aria-label="telegram typed reply modality">
+                <option value="text">text</option>
+                <option value="voice">voice</option>
+                <option value="both">both</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <label for="convTgVoice" data-i18n="conv.tgVoice">Telegram · voice reply</label>
+              <select id="convTgVoice" aria-label="telegram voice reply modality">
+                <option value="text">text</option>
+                <option value="voice">voice</option>
+                <option value="both">both</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <label for="convMaxChars" data-i18n="conv.maxChars">Longest spoken answer (chars)</label>
+              <input type="number" id="convMaxChars" min="1" max="2000"
+                     step="1" inputmode="numeric"
+                     aria-label="longest spoken answer in characters">
+            </div>
+            <div class="ctl-row">
+              <label for="convVoiceLang" data-i18n="conv.voiceLang">Spoken language</label>
+              <select id="convVoiceLang" aria-label="spoken language">
+                <option value="auto">auto</option>
+                <option value="en">en</option>
+                <option value="zh">zh</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <label for="convCast" data-i18n="conv.cast">Voice</label>
+              <select id="convCast" aria-label="who the dog sounds like">
+                <option value="mature-male">mature-male</option>
+                <option value="bright-male">bright-male</option>
+                <option value="warm-female">warm-female</option>
+                <option value="bright-female">bright-female</option>
+                <option value="child">child</option>
+                <option value="news">news</option>
+                <option value="custom" data-i18n="conv.castCustom">custom</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <label for="convTone" data-i18n="conv.tone">Tone</label>
+              <select id="convTone" aria-label="tone of the voice"></select>
+            </div>
+            <div class="ctl-actions">
+              <button class="btn primary" id="convPreview" type="button"
+                      data-i18n="conv.preview">PREVIEW</button>
+              <button class="btn" id="convRefresh" type="button"
+                      data-i18n="conv.refresh">REFRESH</button>
+              <span class="save-state" id="convMsg" role="status"></span>
+            </div>
+            <audio id="convAudio" hidden preload="none"
+                   aria-label="voice preview"></audio>
+            <div class="stat-note" id="convEngine" role="status"></div>
+            <div class="stat-note" data-i18n="conv.byokHint">a spoken answer costs one synthesis call (edge-tts, or your own voice endpoint when the engine is set to byok) and never carries a secret — the reply is masked before it is spoken.</div>
           </div>
 
           <!-- Telegram bot card (0.5.43): the two TG slots inline — the SAME
@@ -2955,14 +3200,14 @@
            one honest deep link. Car A (owner feedback 2026-10-31): pointing
            \"Docs\" back at the marketing homepage was a circle — it now
            lands on the real documentation tree in the public repo. -->
-      <!-- Owner ask 2026-12-08: the console had no way back to the
-           marketing site. One honest deep link, opened in a new tab, ahead
-           of Docs ("Website · Docs" in the footer). -->
-      <a class="foot-docs" id="footSite" href="https://aidog.im"
-         target="_blank" rel="noopener noreferrer" data-i18n="app.site">Website</a>
-      <span class="foot-sep" aria-hidden="true">·</span>
-      <a class="foot-docs" id="footDocs" href="https://github.com/AiDog-im/AiDog/tree/main/docs"
-         target="_blank" rel="noopener noreferrer" data-i18n="app.docs">Docs</a>
+      <!-- Owner feedback 2026-12-08 (twice): one honest deep link back to
+           the marketing site, opened in a new tab, ahead of Docs. The two
+           links plus their dot are ONE group — as separate footer flex
+           items they were spread across the whole row, so in Chinese the
+           gap around 「·」 read as 「官网      ·     文档」. Inside the group
+           the separator keeps the same single-space rhythm as the
+           "仅本机 · 永久免费" line beside it. -->
+      <span class="foot-links"><a class="foot-docs" id="footSite" href="https://aidog.im" target="_blank" rel="noopener noreferrer" data-i18n="app.site">Website</a> <span class="foot-sep" aria-hidden="true">·</span> <a class="foot-docs" id="footDocs" href="https://github.com/AiDog-im/AiDog/tree/main/docs" target="_blank" rel="noopener noreferrer" data-i18n="app.docs">Docs</a></span>
       <span id="footnote">loopback · free forever</span>
       <span id="ts">–</span>
     </footer>

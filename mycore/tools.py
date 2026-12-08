@@ -43,6 +43,7 @@ REPO = Path(__file__).resolve().parent.parent
 from lib import profile_paths as pp  # noqa: E402  (car F: per-profile settings)
 from . import bridge as _bridge  # noqa: E402  (car 6: user-owned bridge)
 from . import envslots as _envslots  # noqa: E402  (car H: proxy auth slot reader)
+from . import menuusage as _menuusage  # noqa: E402  (car N-B: the usage counter)
 
 DEFAULT_ALLOWED_ROOTS = (str(REPO), tempfile.gettempdir())
 MAX_RESULT_CHARS = 24000          # ABSOLUTE ceiling — never exceeded, ever
@@ -312,12 +313,25 @@ class ToolRegistry:
 def resolve_inside(path_str: str, roots: tuple[str, ...] | list[str]) -> Path:
     """Resolve `path_str` and require it inside one of `roots` (allowed roots).
 
+    ONE REFERENCE FRAME (car A-2 stress finding D-01): a RELATIVE path is
+    anchored at the first allowed root — the kernel root for the ordinary
+    registry — never at the process working directory. The surfaces launch
+    from different directories (the web console runs inside `web/`, the chat
+    service runs at the repo root) and `run_bash` already runs at the repo
+    root, so cwd-relative resolution made `read_file("VERSION")` mean two
+    different files depending on who asked. Anchoring here keeps every
+    surface, and the model's own expectation, on one frame.
+
     Symlinks are resolved first; a traversal or symlink escape raises ToolError
     with an honest message (contract 4: refusal, not silent truncation).
     """
     if not isinstance(path_str, str) or not path_str.strip():
         raise ToolError("path must be a non-empty string")
-    p = Path(path_str).expanduser().resolve()
+    p = Path(path_str).expanduser()
+    if not p.is_absolute():
+        base = Path(roots[0]) if roots else REPO
+        p = base / p
+    p = p.resolve()
     for root in roots:
         try:
             if p == Path(root).resolve() or Path(root).resolve() in p.parents:
@@ -1302,11 +1316,21 @@ def finalize_result(result: str, cap: int = MAX_RESULT_CHARS) -> str:
     return result + notes
 
 
-def _skill_route(query: str, topn: int = 3) -> str:
+def _skill_route(query: str, topn: int = 3,
+                 state_dir: str | Path | None = None) -> str:
     """Deterministic skill pre-router (our P4 vendored lib/skill_route.py).
 
     Returns the router's text verdict — the loop reads it before loading any
     SKILL.md body (lazy-body discipline, docs/features/memory_and_routing.md).
+
+    Car N-B (design 2.3): this is recording point FOUR. The TOP1 hit is the
+    skill the loop is about to load, so it is the one action worth counting
+    (`skill:<slug>`); the two runners-up are context, not habits, and are
+    left alone. The slug is normalized by the counter's own `slug()` — a
+    skill directory name is the product's own word, never the owner's query,
+    and the query itself is never written anywhere. Counting failure is
+    swallowed by the counter (one `USAGE_ERR` at most), so routing can never
+    be broken by its own bookkeeping.
     """
     if not isinstance(query, str) or not query.strip():
         raise ToolError("query must be a non-empty string")
@@ -1320,11 +1344,25 @@ def _skill_route(query: str, topn: int = 3) -> str:
     hits = sr.route(query, roots, topn if isinstance(topn, int) and 1 <= topn <= 5 else 3)
     if not hits:
         return "no matching skill — use the generic procedure"
+    _record_skill(hits[0].get("name"), state_dir)
     out = []
     for i, h in enumerate(hits, 1):
         verdict = "TOP1: must load" if i == 1 else "load only if closely related"
         out.append(f"{i}. {h['name']} | matched: {h['reason']} | {verdict}")
     return "\n".join(out)
+
+
+def _record_skill(name: object, state_dir: str | Path | None) -> None:
+    """One `skill:<slug>` count. Never raises (the router keeps its answer)."""
+    try:
+        slug = _menuusage.slug(name)
+        if not slug:
+            return
+        _menuusage.record(f"skill:{slug}",
+                          state_dir=Path(state_dir or pp.state_dir(REPO)),
+                          now=time.time())
+    except Exception:  # noqa: BLE001 — a counter never breaks a route
+        pass
 
 
 # --------------------------------------------------------------- build api ---
@@ -1946,7 +1984,7 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
     r.register("skill_route", "Deterministic skill pre-router (TOP3 before loading any SKILL.md body).",
                {"type": "object", "properties": {"query": _STR, "topn": _INT},
                 "required": ["query"]},
-               lambda query, topn=3: _skill_route(query, topn))
+               lambda query, topn=3: _skill_route(query, topn, state_dir))
     r.register("cron", "Create, list, or delete scheduled jobs (natural-language cron). "
                "Translate the user's words into spec: 'remind me every day at 8' -> "
                "'daily 08:00'; 'every 30 minutes' -> 'every 30m'; 'next Monday 09:00' "

@@ -1895,8 +1895,532 @@ def mutating_suite(*, report=True) -> int:
           and body.get("local_only") is True,
           f"got {s} {str(body)[:240]}")
 
+    # --- Cars A-4/V-A: the conversation partition (mycore.conversation) -----
+    # The reply matrix plus the voice cast live in ONE block: the console
+    # writes one document and mycore.conversation owns the grammar.
+    s, st = get("/api/settings")
+    _cv = (st.get("mycore") or {}).get("conversation") if isinstance(st, dict) \
+        else None
+    check("GET settings always carries mycore.conversation (shipped matrix)",
+          s == 200 and isinstance(_cv, dict)
+          and _cv.get("tg") == {"typed": "text", "voice": "voice"}
+          and _cv.get("console") == {"typed": "text", "voice": "voice"}
+          and _cv.get("max_voice_chars") == 300
+          and _cv.get("voice_lang") == "auto"
+          and _cv.get("cast") == "warm-female" and _cv.get("tone") == "warm"
+          and _cv.get("cast_style") is True, str(_cv)[:240])
+    s, body = get("/api/voice")
+    s2, _v = get("/api/voice")
+    _casts = _v.get("casts") if isinstance(_v, dict) else None
+    check("GET /api/voice carries the persona catalog (ids + tones only)",
+          s2 == 200 and isinstance(_casts, list) and len(_casts) >= 6
+          and all(isinstance(row.get("id"), str) and row.get("id")
+                  for row in _casts)
+          and all(isinstance(row.get("tones"), list) for row in _casts)
+          and isinstance(_v.get("custom_tones"), list)
+          and "calm" in _v["custom_tones"]
+          and not any("Neural" in str(row) for row in _casts),
+          str(_casts)[:200])
+    check("GET /api/voice reports the active cast and the probe state",
+          s == 200 and isinstance(body, dict)
+          and body.get("cast") == "warm-female" and body.get("tone") == "warm"
+          and isinstance(body.get("tones"), list) and body.get("tones")
+          and isinstance(body.get("probe"), dict)
+          and "voices" in body["probe"], str(body)[:240])
+    if token:
+        s, body = post("/api/voice/probe", {}, token)
+        check("POST /api/voice/probe answers counts, not a path or a URL",
+              s in (200, 503) and isinstance(body, dict)
+              and "ok" in body
+              and not any(k in str(body) for k in ("/usr/", "http")),
+              f"got {s} {str(body)[:200]}")
+        s, _b = post("/api/voice/probe", {}, None)
+        check("POST /api/voice/probe without a Bearer -> 401", s == 401,
+              f"got {s}")
+
+    if token:
+        def cv_patch(part: dict, tk: str | None = token):
+            return post("/api/settings", {"mycore": {"conversation": part}}, tk)
+
+        s, body = cv_patch({"tg": {"typed": "text", "voice": "both"},
+                            "max_voice_chars": 180, "voice_lang": "zh",
+                            "cast": "mature-male", "tone": "firm",
+                            "cast_style": False})
+        check("POST mycore.conversation valid partition -> 200", s == 200,
+              f"got {s} {str(body)[:200]}")
+        s, st = get("/api/settings")
+        _cv = (st.get("mycore") or {}).get("conversation")
+        check("GET echoes the conversation partition",
+              s == 200 and isinstance(_cv, dict)
+              and _cv.get("tg") == {"typed": "text", "voice": "both"}
+              and _cv.get("max_voice_chars") == 180
+              and _cv.get("cast") == "mature-male"
+              and _cv.get("tone") == "firm"
+              and _cv.get("cast_style") is False, str(_cv)[:240])
+        for part, needle in (
+                ({"tg": {"typed": "loud"}}, "must be one of: text|voice|both"),
+                ({"max_voice_chars": 0}, "max_voice_chars must be an integer"),
+                ({"voice_lang": "fr"}, "voice_lang must be one of"),
+                ({"cast": "robot"}, "cast must be one of"),
+                ({"cast": "mature-male", "tone": "playful"}, "tone for cast"),
+                ({"custom": {"rate": 99}}, "custom.rate must be an integer"),
+                ({"zz": 1}, "unknown field")):
+            s, body = cv_patch(part)
+            check(f"POST conversation refuses {part!r} -> 400",
+                  s == 400 and needle in str(body), f"got {s} {body}")
+
+    # --- Car A-3: the observation-budget partition (mycore.proactive) -------
+    # The constraint ships ON and the feature OFF: a fresh install bounds
+    # unprompted speech without ever starting a conversation on its own.
+    # Grammar lives in mycore.proactive.parse_config (first error, shape
+    # only, no credential and no content field).
+    s, st = get("/api/settings")
+    _pa = (st.get("mycore") or {}).get("proactive") if isinstance(st, dict) \
+        else None
+    check("GET settings always carries mycore.proactive (shipped defaults)",
+          s == 200 and isinstance(_pa, dict)
+          and _pa.get("enabled") is False and _pa.get("mode") == "digest"
+          and _pa.get("daily_cap") == 12 and _pa.get("min_interval_s") == 0
+          and _pa.get("checkin_at") == "" and _pa.get("channel") == "tg"
+          and _pa.get("tags") == [] and _pa.get("mute_tags") == [],
+          str(_pa)[:240])
+    if token:
+        def pa_patch(part: dict, tk: str | None = token):
+            return post("/api/settings", {"mycore": {"proactive": part}}, tk)
+
+        s, body = pa_patch({"enabled": True, "mode": "chatty",
+                            "daily_cap": 4, "min_interval_s": 900,
+                            "checkin_at": "09:30", "quiet_hours": "23:00-08:00",
+                            "tags": ["chain"], "mute_tags": ["weather"],
+                            "channel": "tg"})
+        check("POST mycore.proactive valid partition -> 200", s == 200,
+              f"got {s} {str(body)[:200]}")
+        s, st = get("/api/settings")
+        _pa = (st.get("mycore") or {}).get("proactive")
+        check("GET echoes the proactive partition",
+              s == 200 and isinstance(_pa, dict)
+              and _pa.get("enabled") is True and _pa.get("mode") == "chatty"
+              and _pa.get("daily_cap") == 4
+              and _pa.get("checkin_at") == "09:30"
+              and _pa.get("tags") == ["chain"]
+              and _pa.get("mute_tags") == ["weather"], str(_pa)[:240])
+        for part, needle in (({"daily_cap": 0}, "daily_cap must be an integer"),
+                             ({"daily_cap": 97}, "daily_cap must be an integer"),
+                             ({"mode": "loud"}, "mode must be one of"),
+                             ({"checkin_at": "9:30"}, "checkin_at must be"),
+                             ({"tags": ["OK"]}, "entries are slugs"),
+                             ({"channel": "email"}, "channel must be one of"),
+                             ({"zz": 1}, "unknown field")):
+            s, body = pa_patch(part)
+            check(f"POST proactive refuses {part!r} -> 400",
+                  s == 400 and needle in str(body), f"got {s} {body}")
+
+    # --- Car P-A2: GET /api/proactive (the PROACTIVE card's read model) ----
+    # Loopback, no Bearer — same trust level as /api/sniff and
+    # /api/profiling (it is a read model of what this machine already
+    # knows, and the tags are normalized slugs, never content).
+    s, pa = get("/api/proactive")
+    _cfg = pa.get("config") if isinstance(pa, dict) else None
+    _bud = pa.get("budget") if isinstance(pa, dict) else None
+    check("GET /api/proactive answers the read model without a token",
+          s == 200 and isinstance(_cfg, dict) and isinstance(_bud, dict),
+          f"got {s} {str(pa)[:200]}")
+    check("GET /api/proactive config carries the whole grammar",
+          isinstance(_cfg, dict)
+          and set(_cfg) == {"enabled", "quiet_hours", "daily_cap",
+                            "min_interval_s", "mode", "checkin_at",
+                            "tags", "mute_tags", "channel"},
+          str(_cfg)[:240])
+    check("GET /api/proactive budget is today's truth (day + counters + cap)",
+          isinstance(_bud, dict)
+          and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(_bud.get("day")))
+          is not None
+          and isinstance(_bud.get("used"), int) and _bud["used"] >= 0
+          and isinstance(_bud.get("cap"), int) and _bud["cap"] >= 0
+          and isinstance(_bud.get("streak"), int)
+          and isinstance(_bud.get("quiet"), bool)
+          and _bud.get("reason") in ("", "quiet", "interval", "cap",
+                                      "decay")
+          and (_bud.get("next_eligible_s") is None
+               or isinstance(_bud["next_eligible_s"], int)
+               and _bud["next_eligible_s"] >= 0),
+          str(_bud)[:240])
+    check("GET /api/proactive reports read_only + the two slug lists",
+          isinstance(pa, dict) and pa.get("read_only") is True
+          and isinstance(pa.get("muted"), list)
+          and isinstance(pa.get("tags"), list)
+          and pa.get("config_error") == "",
+          str({k: pa.get(k) for k in ("read_only", "muted", "tags",
+                                      "config_error")})[:200])
+    # fail-soft: a hand-edited (invalid) block degrades to the shipped
+    # defaults + ONE honest error line — the card never prints a cap the
+    # gate does not enforce, and it never 500s. load_settings() already
+    # drops an invalid partition on its own way in, so the bad block is
+    # injected at the boundary collect_proactive() actually consumes.
+    with _patch.object(_srv, "load_settings",
+                       return_value={"mycore": {"proactive": {
+                           "daily_cap": 99999, "mode": "loud"}}}):
+        _soft = _srv.collect_proactive()
+    _soft_cfg = _soft.get("config") or {}
+    check("collect_proactive fails soft: defaults + one error line",
+          _soft_cfg.get("daily_cap") == 12
+          and _soft_cfg.get("mode") == "digest"
+          and "daily_cap" in str(_soft.get("config_error"))
+          and isinstance(_soft.get("budget"), dict)
+          and _soft.get("read_only") is True,
+          str(_soft)[:240])
+    with _patch.object(_srv, "load_settings",
+                       return_value={"mycore": {"proactive": {
+                           "daily_cap": 3, "enabled": True,
+                           "tags": ["chain"], "mute_tags": ["chain"]}}}):
+        _stored = _srv.collect_proactive()
+    check("collect_proactive reads the stored block + muted list",
+          (_stored.get("config") or {}).get("daily_cap") == 3
+          and (_stored.get("budget") or {}).get("cap") == 3
+          and _stored.get("muted") == ["chain"]
+          and _stored.get("tags") == ["chain"]
+          and _stored.get("config_error") == "",
+          str(_stored)[:240])
+
+    # --- Car P-A2/P-B: POST /api/proactive (the two owner controls) -------
+    # MUTE / UNMUTE rewrite the WHOLE mycore.proactive block through the same
+    # atomic writer every settings POST uses, so a sibling field is never
+    # clobbered and the slug grammar stays the module's (never re-implemented
+    # here). Car P-B made the two lists mutually exclusive (one rule,
+    # `mycore.proactive.tag_action`, shared with the Telegram buttons): mute
+    # also removes the slug from `tags`, more also removes it from
+    # `mute_tags`. A refusal names the field and the shape, never a value.
+    s, body = post("/api/proactive", {"action": "mute", "tag": "p3probe"}, None)
+    check("POST /api/proactive without a Bearer -> 401", s == 401,
+          f"got {s} {str(body)[:120]}")
+    if token:
+        # start from a known allow-list so both directions are observable
+        s, _ = post("/api/settings", {"mycore": {"proactive": {
+            "tags": ["p3probe", "chain"], "mute_tags": []}}}, token)
+        check("POST mycore.proactive seeds the tag board for the P-B legs",
+              s == 200, f"got {s}")
+        _pre = get("/api/proactive")[1]
+        _muted0 = list(_pre.get("muted") or [])
+        _tags0 = list(_pre.get("tags") or [])
+        _cap0 = ((_pre.get("config") or {})).get("daily_cap")
+        s, body = post("/api/proactive",
+                       {"action": "mute", "tag": "p3probe"}, token)
+        check("POST /api/proactive mute -> {ok, muted[], tags[], changed}",
+              s == 200 and isinstance(body, dict) and body.get("ok") is True
+              and body.get("muted") == _muted0 + ["p3probe"]
+              and isinstance(body.get("changed"), bool),
+              f"got {s} {str(body)[:200]} want {_muted0 + ['p3probe']}")
+        check("mute also takes the tag OUT of the allow list (P-B exclusivity)",
+              s == 200 and body.get("tags") == [t for t in _tags0
+                                                if t != "p3probe"],
+              f"got {s} {str(body.get('tags'))[:120]} want "
+              f"{[t for t in _tags0 if t != 'p3probe']}")
+        s, pa = get("/api/proactive")
+        check("the muted tag comes back from the read model",
+              s == 200 and pa.get("muted") == _muted0 + ["p3probe"],
+              str(pa.get("muted") if isinstance(pa, dict) else pa)[:120])
+        check("the read model agrees on both lists (one document, one truth)",
+              s == 200 and pa.get("tags") == [t for t in _tags0
+                                              if t != "p3probe"]
+              and not set(pa.get("tags") or []) & set(pa.get("muted") or []),
+              f"tags={pa.get('tags')} muted={pa.get('muted')}")
+        s, st = get("/api/settings")
+        _pa2 = (st.get("mycore") or {}).get("proactive") or {}
+        check("the write goes through the ONE settings document and keeps "
+              "every sibling field",
+              s == 200 and _pa2.get("mute_tags") == _muted0 + ["p3probe"]
+              and _pa2.get("daily_cap") == _cap0
+              and isinstance(_pa2.get("tags"), list),
+              str(_pa2)[:200])
+        s, body = post("/api/proactive",
+                       {"action": "mute", "tag": "p3probe"}, token)
+        check("muting the same tag twice does not duplicate it",
+              s == 200 and body.get("muted") == _muted0 + ["p3probe"],
+              f"got {s} {str(body)[:160]}")
+        s, body = post("/api/proactive",
+                       {"action": "more", "tag": "p3probe"}, token)
+        check("POST /api/proactive more -> the tag leaves the mute list",
+              s == 200 and body.get("muted") == _muted0,
+              f"got {s} {str(body)[:160]}")
+        _tags1 = [t for t in _tags0 if t != "p3probe"] + ["p3probe"]
+        check("more puts the tag back INTO the allow list, existing order kept",
+              s == 200 and body.get("tags") == _tags1,
+              f"got {s} {str(body.get('tags'))[:160]} want {_tags1}")
+        s, body = post("/api/proactive",
+                       {"action": "more", "tag": "p3probe"}, token)
+        check("MORE on an already allowed tag never duplicates it",
+              s == 200 and body.get("tags") == _tags1
+              and body.get("muted") == _muted0, f"got {s} {str(body)[:160]}")
+        s, body = post("/api/proactive",
+                       {"action": "more", "tag": "chain"}, token)
+        check("MORE reorders nothing (the allow list keeps its order)",
+              s == 200 and body.get("tags") == _tags1, str(body.get("tags")))
+        for _doc, _needle in (
+                ({"action": "shout", "tag": "chain"},
+                 "action must be one of: more|mute"),
+                ({"action": "mute"}, "tag must be a non-empty string"),
+                ({"action": "mute", "tag": "  "},
+                 "tag must be a non-empty string"),
+                ({"action": "mute", "tag": "Chain"}, "entries are slugs"),
+                ({"action": "mute", "tag": "a" * 40},
+                 "entries are 1..32 chars")):
+            s, body = post("/api/proactive", _doc, token)
+            check(f"POST /api/proactive refuses {str(_doc)[:40]} -> 400",
+                  s == 400 and _needle in str(body),
+                  f"got {s} {str(body)[:200]}")
+        _before = (get("/api/settings")[1].get("mycore") or {}).get(
+            "proactive") or {}
+        post("/api/proactive", {"action": "mute", "tag": "Chain!"}, token)
+        _after = (get("/api/settings")[1].get("mycore") or {}).get(
+            "proactive") or {}
+        check("a refused tag writes nothing (zero-echo, no partial block)",
+              _after == _before, f"before={_before} after={_after}")
+
+
+    # --- Car N-B: GET/POST /api/menu (the HABITS card) --------------------
+    # The read model answers on loopback without a token (same trust class as
+    # /api/proactive); the ONE write (clear) carries the Bearer. Both sides go
+    # through mycore.menuusage, so the card can never print a habit the file
+    # does not hold, and a clear can never half-empty a document.
+    from mycore import menuusage as _mu   # noqa: PLC0415 — smoke-only import
+    _mu.forget_config()
+    _menu_state = _srv.MYCORE_STATE_DIR
+    _mu.clear(_menu_state)
+    s, mn = get("/api/menu")
+    check("GET /api/menu answers the read model without a token",
+          s == 200 and isinstance(mn.get("config"), dict)
+          and isinstance(mn.get("top"), list), f"got {s} {str(mn)[:200]}")
+    check("GET /api/menu config carries the whole grammar",
+          set(mn.get("config") or {}) == {"record", "auto_add", "auto_rank",
+                                          "threshold", "max_shortcuts",
+                                          "idle_days"},
+          str(mn.get("config"))[:200])
+    check("GET /api/menu ships the counter ON and the acting half OFF",
+          (mn.get("config") or {}).get("record") is True
+          and (mn.get("config") or {}).get("auto_add") is False
+          and (mn.get("config") or {}).get("config_error", "") == ""
+          and mn.get("config_error") == "", str(mn)[:240])
+    check("GET /api/menu reports an empty history honestly",
+          mn.get("top") == [] and mn.get("shortcuts") == []
+          and mn.get("counted") == 0 and mn.get("updated") == 0
+          and mn.get("read_only") is True, str(mn)[:240])
+    # fail-soft: a hand-edited block degrades to the shipped defaults + one
+    # honest line, and the read model still answers (never a 500).
+    with _patch.object(_srv, "load_settings",
+                       return_value={"mycore": {"menu": {"threshold": 999}}}):
+        _soft = _srv.collect_menu()
+    check("collect_menu fails soft: defaults + one error line",
+          (_soft.get("config") or {}).get("threshold") == 5
+          and (_soft.get("config") or {}).get("record") is True
+          and "threshold" in str(_soft.get("config_error"))
+          and _soft.get("read_only") is True, str(_soft)[:240])
+    with _patch.object(_srv, "load_settings",
+                       return_value={"mycore": {"menu": {"record": "yes"}}}):
+        _soft2 = _srv.collect_menu()
+    check("collect_menu never prints a switch the grammar refused",
+          (_soft2.get("config") or {}).get("record") is True
+          and "record" in str(_soft2.get("config_error")), str(_soft2)[:240])
+    # a stored block is what the model reports back (same parse the runtime
+    # uses), and a real count shows up as one row with its id
+    with _patch.object(_srv, "load_settings",
+                       return_value={"mycore": {"menu": {"threshold": 9,
+                                                         "record": False}}}):
+        _stored = _srv.collect_menu()
+    check("collect_menu reads the stored block",
+          (_stored.get("config") or {}).get("threshold") == 9
+          and (_stored.get("config") or {}).get("record") is False,
+          str(_stored)[:200])
+    _mu.record("cmd:image", state_dir=_menu_state, now=time.time(),
+               enabled=True)
+    _mu.record("cmd:image", state_dir=_menu_state, now=time.time(),
+               enabled=True)
+    _mu.record("tool:read_file", state_dir=_menu_state, now=time.time(),
+               enabled=True)
+    s, mn = get("/api/menu")
+    _rows = mn.get("top") or []
+    check("GET /api/menu counts real actions in count order",
+          s == 200 and _rows and _rows[0] == {"action": "cmd:image", "n": 2}
+          and mn.get("counted") == 2
+          and isinstance(mn.get("updated"), int) and mn["updated"] > 0,
+          str(mn)[:240])
+    check("GET /api/menu rows are ids and counts only (no content field)",
+          all(set(r) == {"action", "n"} for r in _rows),
+          str(_rows)[:200])
+    # the ONE write: Bearer-gated, one action, honest accounting
+    s, body = post("/api/menu", {"action": "clear"}, None)
+    check("POST /api/menu without a Bearer -> 401", s == 401, f"got {s} {body}")
+    if token:
+        s, body = post("/api/menu", {"action": "nope"}, token)
+        check("POST /api/menu refuses an unknown action -> 400",
+              s == 400 and "action must be" in str(body), f"got {s} {body}")
+        s, body = post("/api/menu", {}, token)
+        check("POST /api/menu refuses a missing action -> 400",
+              s == 400 and "action must be" in str(body), f"got {s} {body}")
+        check("a refused write leaves the history untouched",
+              _mu.load_state(_menu_state)[0].get("actions") != {},
+              str(_mu.load_state(_menu_state)[0].get("actions")))
+        s, body = post("/api/menu", {"action": "clear"}, token)
+        check("POST /api/menu clear -> {ok, removed, empty top}",
+              s == 200 and body.get("ok") is True
+              and body.get("removed") == 2 and body.get("top") == []
+              and body.get("shortcuts") == [], f"got {s} {str(body)[:200]}")
+        check("clear deletes the counter file itself",
+              not _mu.state_path(_menu_state).exists(),
+              str(_mu.state_path(_menu_state)))
+        s, mn = get("/api/menu")
+        check("the read model agrees with the clear (empty, not stale)",
+              s == 200 and mn.get("top") == [] and mn.get("counted") == 0,
+              str(mn)[:200])
+    if token:
+        # the switches ride the ONE settings route (whole block, validated by
+        # the module's own grammar), never the /api/menu write.
+        s, body = post("/api/settings",
+                       {"mycore": {"menu": {"record": False,
+                                            "auto_add": True,
+                                            "threshold": 8,
+                                            "max_shortcuts": 3,
+                                            "idle_days": 45}}}, token)
+        check("POST mycore.menu valid partition -> 200", s == 200,
+              f"got {s} {str(body)[:200]}")
+        s, st = get("/api/settings")
+        _mn = (st.get("mycore") or {}).get("menu") or {}
+        check("GET echoes the menu partition",
+              s == 200 and _mn.get("record") is False
+              and _mn.get("auto_add") is True and _mn.get("threshold") == 8
+              and _mn.get("max_shortcuts") == 3 and _mn.get("idle_days") == 45,
+              str(_mn)[:240])
+        for _part, _needle in (({"threshold": 1}, "threshold must be an integer"),
+                               ({"threshold": 51}, "threshold must be an integer"),
+                               ({"max_shortcuts": 7},
+                                "max_shortcuts must be an integer"),
+                               ({"idle_days": 6}, "idle_days must be an integer"),
+                               ({"record": "yes"}, "record must be true/false"),
+                               ({"zz": 1}, "unknown field")):
+            s, body = post("/api/settings", {"mycore": {"menu": _part}}, token)
+            check(f"POST menu refuses {_part!r} -> 400",
+                  s == 400 and _needle in str(body), f"got {s} {body}")
+        _before = (get("/api/settings")[1].get("mycore") or {}).get("menu") or {}
+        post("/api/settings", {"mycore": {"menu": {"threshold": 999}}}, token)
+        _after = (get("/api/settings")[1].get("mycore") or {}).get("menu") or {}
+        check("a refused menu block writes nothing (no partial partition)",
+              _after == _before, f"before={_before} after={_after}")
+        # record=false is honoured by the runtime switch, not just stored
+        _mu.forget_config()
+        _on = _mu.record("cmd:image", state_dir=_menu_state,
+                         now=time.time(), enabled=None, repo=_srv.REPO)
+        check("the stored record=false is what the counter obeys",
+              _on["ok"] is False
+              and not _mu.state_path(_menu_state).exists(), str(_on))
+        post("/api/settings", {"mycore": {"menu": {"record": True}}}, token)
+        _mu.forget_config()
+        _on = _mu.record("cmd:image", state_dir=_menu_state, now=time.time(),
+                         enabled=None, repo=_srv.REPO)
+        check("switching record back on resumes counting",
+              _on["ok"] is True and _on["n"] == 1, str(_on))
+        _mu.clear(_menu_state)
+        _mu.forget_config()
+
+    # --- Car N-C: the DERIVED shortcuts on the same card -------------------
+    # GET /api/menu answers the derived plan (pure derive, no write at all);
+    # the ONE new write is {action: "delete", shortcut: "<template>"} —
+    # Bearer-gated, closed-set validated, and it stores a suppression marker
+    # so the dog cannot immediately re-add what the owner just removed.
+    _tpls = _mu.TEMPLATE_NAMES
+    check("the template registry is the closed design set",
+          _tpls == ("image", "research", "status", "sessions", "memory",
+                    "voice", "cron"), str(_tpls))
+    _mu.clear(_menu_state)
+    s, mn = get("/api/menu")
+    check("GET /api/menu carries the N-C fields even with no history",
+          s == 200 and mn.get("shortcuts") == [] and mn.get("proposals") == []
+          and mn.get("suppressed") == {}
+          and isinstance(mn.get("preview"), dict)
+          and mn["preview"].get("tappable") is False
+          and mn["preview"].get("rows") == [], str(mn)[:240])
+    if token:
+        # the earlier legs left a non-default block behind; state the grammar
+        # this leg tests (the settings route merges partitions, so saying it
+        # outright is the only honest way to pin the numbers below)
+        s, body = post("/api/settings",
+                       {"mycore": {"menu": {"record": True,
+                                            "auto_add": False,
+                                            "auto_rank": True,
+                                            "threshold": 5,
+                                            "max_shortcuts": 6,
+                                            "idle_days": 30}}}, token)
+        check("the N-C leg starts from the module's own defaults",
+              s == 200, f"got {s} {body}")
+    else:
+        _mu.state_path(_menu_state).parent.mkdir(parents=True, exist_ok=True)
+    for _i in range(5):
+        _mu.record("cmd:image", state_dir=_menu_state,
+                   now=time.time() + _i, enabled=True)
+    s, mn = get("/api/menu")
+    check("a habit the dog is NOT allowed to act on comes back as a proposal",
+          s == 200 and mn.get("shortcuts") == []
+          and mn.get("proposals") == [{"template": "image", "n": 5}],
+          str((mn.get("proposals"), mn.get("config")))[:240])
+    if token:
+        s, body = post("/api/settings",
+                       {"mycore": {"menu": {"auto_add": True}}}, token)
+        check("auto_add can be switched on through the one settings route",
+              s == 200, f"got {s} {body}")
+        s, mn = get("/api/menu")
+        check("with auto_add on the same habit is a real shortcut",
+              s == 200 and mn.get("shortcuts")
+              == [{"template": "image", "n": 5}]
+              and mn.get("proposals") == [], str(mn.get("shortcuts")))
+        check("GET /api/menu still writes nothing (derive is pure)",
+              _mu.shortcuts(_mu.load_state(_menu_state)[0]) == [],
+              str(_mu.shortcuts(_mu.load_state(_menu_state)[0])))
+        check("the preview names the same templates the page draws",
+              [r.get("template") for r in (mn.get("preview") or {}).get(
+                  "rows") or []] == ["image"]
+              and (mn.get("preview") or {}).get("rows")[0].get("text_key")
+              == "menu.btn.image", str(mn.get("preview"))[:200])
+
+        s, body = post("/api/menu", {"action": "delete"}, None)
+        check("POST /api/menu delete without a Bearer -> 401",
+              s == 401, f"got {s} {body}")
+        s, body = post("/api/menu", {"action": "delete"}, token)
+        check("POST /api/menu delete without a shortcut -> 400",
+              s == 400 and "shortcut must be one of" in str(body),
+              f"got {s} {body}")
+        _before_bytes = _mu.state_path(_menu_state).read_bytes()
+        for _bad in ("cmd:image", "nope", "Image", 7, None):
+            s, body = post("/api/menu",
+                           {"action": "delete", "shortcut": _bad}, token)
+            check(f"a shortcut outside the registry is refused ({_bad!r:.12})",
+                  s == 400 and "shortcut must be one of" in str(body),
+                  f"got {s} {body}")
+        check("a refused delete writes nothing at all",
+              _mu.state_path(_menu_state).read_bytes() == _before_bytes, "")
+
+        s, body = post("/api/menu",
+                       {"action": "delete", "shortcut": "image"}, token)
+        check("POST /api/menu delete -> {ok, template, n}",
+              s == 200 and body.get("ok") is True
+              and body.get("template") == "image" and body.get("n") == 5,
+              f"got {s} {str(body)[:200]}")
+        s, mn = get("/api/menu")
+        check("a deleted shortcut is gone from the page AND held back",
+              mn.get("shortcuts") == []
+              and mn.get("suppressed") == {"image": 5},
+              str(mn)[:200])
+        s, body = post("/api/menu",
+                       {"action": "delete", "shortcut": "image"}, token)
+        check("deleting the same shortcut twice is idempotent, not an error",
+              s == 200 and body.get("ok") is True, f"got {s} {body}")
+        s, body = post("/api/menu", {"action": "nope"}, token)
+        check("the action vocabulary is still closed (clear | delete)",
+              s == 400 and "clear | delete" in str(body), f"got {s} {body}")
+        _mu.clear(_menu_state)
+        post("/api/settings", {"mycore": {"menu": {"record": True}}}, token)
+        _mu.forget_config()
+
     # --- Need-A: the owner-profiling partition + the OWNER ANALYSIS board
     # (grammar in mycore.profiling; local-only analysis, zero model tokens) ---
+
     s, st = get("/api/settings")
     _pr = (st.get("mycore") or {}).get("profiling") if isinstance(st, dict) \
         else None
