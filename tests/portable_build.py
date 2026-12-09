@@ -12,7 +12,11 @@ Proves, from the repository and in a temp directory (no network, no install):
   4. nothing machine-local rides along: no `*.local` (host paths/hostnames),
      no publish tooling, no `__pycache__`, no `.git`;
   5. the generated launchers name the bundled runtime first and fall back to
-     `python3`, so the same folder works with or without a system Python.
+     `python3`, so the same folder works with or without a system Python;
+  6. car T-1 (0.5.148): the folder carries NO secrets.env and no `aidog` CLI,
+     so the console mints its own WEB_TOKEN — once, through
+     `POST /api/setup/token`, only while the slot is empty — and the minted
+     key really unlocks a settings write (the 503 dead end is gone).
 
 Run: python3 tests/portable_build.py   (rc 0 = all checks pass)
 """
@@ -21,9 +25,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +47,48 @@ def check(name: str, ok: bool, detail: object = "") -> None:
     else:
         fails.append(name)
         print(f"FAIL  {name}  ({detail})")
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def http(base: str, method: str, path: str, *, body: bytes | None = None,
+         ctype: str | None = None, bearer: str | None = None,
+         timeout: int = 20) -> tuple[int, object, str]:
+    """One loopback call. Returns (status, parsed_json_or_None, raw)."""
+    req = urllib.request.Request(base + path, method=method, data=body)
+    if ctype:
+        req.add_header("Content-Type", ctype)
+    if bearer:
+        req.add_header("Authorization", "Bearer " + bearer)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            raw, status = res.read(), res.status
+    except urllib.error.HTTPError as exc:
+        raw, status = exc.read(), exc.code
+    text = raw.decode("utf-8", "replace")
+    try:
+        parsed = json.loads(text) if text else None
+    except ValueError:
+        parsed = None
+    return status, parsed, text
+
+
+def wait_health(base: str, timeout: float = 120.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            status, doc, _ = http(base, "GET", "/api/health", timeout=3)
+            if status == 200 and isinstance(doc, dict) \
+                    and doc.get("status") == "ok":
+                return True
+        except OSError:
+            pass
+        time.sleep(0.3)
+    return False
 
 
 def main() -> int:
@@ -115,6 +165,67 @@ def main() -> int:
               second.returncode == 0 and "wizard: off" in second.stdout
               and "?firstrun=1" not in second.stdout,
               second.stdout[-200:] + second.stderr[-200:])
+
+        # --- car T-1: the folder mints its own console key ----------------
+        # A portable folder ships no secrets.env and no `aidog` CLI, so
+        # NOTHING ever minted WEB_TOKEN: every write route answered 503 and
+        # the first-run hand-off pointed at a SAVE that could not work.
+        secrets_env = base / "secrets.env"
+        check("portable: a fresh folder really has no secrets.env",
+              not secrets_env.exists(), str(secrets_env))
+        port = free_port()
+        console = subprocess.Popen(
+            [sys.executable, "launch.py", "--no-browser", "--port", str(port)],
+            cwd=str(base), stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, env=dict(os.environ))
+        try:
+            url = f"http://127.0.0.1:{port}"
+            if not wait_health(url):
+                check("portable: the folder's console answers for the key legs",
+                      False, "no /api/health")
+                return 1
+            status, setup, raw = http(url, "GET", "/api/setup")
+            check("portable: an empty key slot offers CREATE MY KEY",
+                  status == 200 and isinstance(setup, dict)
+                  and setup.get("can_create_token") is True
+                  and setup.get("ready") is False, raw[:160])
+            status, _, _ = http(url, "POST", "/api/setup/token",
+                                body=b"{}", ctype="text/plain")
+            check("portable: a non-JSON POST cannot mint", status == 400
+                  and not secrets_env.exists(), status)
+            status, minted, raw = http(url, "POST", "/api/setup/token",
+                                       body=b"{}", ctype="application/json")
+            token = (minted or {}).get("token") if isinstance(minted, dict) else ""
+            mode = oct(secrets_env.stat().st_mode & 0o777) if secrets_env.exists() else ""
+            body = secrets_env.read_text(encoding="utf-8") if secrets_env.exists() else ""
+            check("portable: CREATE writes ONE token into secrets.env",
+                  status == 201 and isinstance(token, str) and len(token) >= 32
+                  and mode == "0o600"
+                  and body.count("WEB_TOKEN=") == 1, f"{status} {mode}")
+            status, after, raw = http(url, "GET", "/api/setup")
+            check("portable: the console then calls the key set, never echoes it",
+                  status == 200 and isinstance(after, dict)
+                  and after.get("can_create_token") is False
+                  and token not in raw, raw[:160])
+            status, _, _ = http(url, "POST", "/api/setup/token",
+                                body=b"{}", ctype="application/json")
+            check("portable: minting again is refused (never a reset)",
+                  status == 409, status)
+            status, _, raw = http(url, "POST", "/api/settings", body=b"{}",
+                                  ctype="application/json", bearer=token)
+            check("portable: the minted key really unlocks a settings write",
+                  status == 200, f"{status} {raw[:120]}")
+            log = (base / "state" / "console.log").read_text(
+                encoding="utf-8", errors="replace")
+            check("portable: the token never reaches the console log",
+                  "console token created" in log and token not in log,
+                  log[-160:])
+        finally:
+            console.terminate()
+            try:
+                console.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                console.kill()
 
     if fails:
         print(f"\n{checks - len(fails)}/{checks} checks passed; FAILED: "

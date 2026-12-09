@@ -322,7 +322,7 @@ actually picks something.
   the command's own words, a stale fingerprint and an out-of-range slot each
   refused with `menu.stale` and zero writes, and `setMyCommands` byte-identical
   with the switch on and off (N2)
-- `python3 tests/web_console_p3.py` → **980/980** (the N-C legs: the N-C fields
+- `python3 tests/web_console_p3.py` → **984/984** (the N-C legs: the N-C fields
   on an empty history, a habit reported as a proposal while acting is off and
   as a real shortcut once `auto_add` is on, `GET` never writing the counter
   file, the preview naming the page's own templates, a Bearer-less delete 401,
@@ -338,5 +338,5 @@ actually picks something.
   repainting from the answer's own read model, an empty list explaining itself,
   and an unknown template never rendered on the card; both packs carry the new
   copy with the en/zh split asserted)
-- locale packs **2495** · `python3 tests/source_lang_check.py` → 0 CJK ·
+- locale packs **2502** · `python3 tests/source_lang_check.py` → 0 CJK ·
   `python3 deploy/check_publish.py` → READY (0)

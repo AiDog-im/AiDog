@@ -136,10 +136,15 @@ window (or press Ctrl+C) to stop it.
 
 First five minutes
 ------------------
-  1. Settings -> Model: paste a model API key (or pick a local endpoint).
-  2. Chat: say hello. That is the whole product.
-  3. Settings -> Bot & Service: optional Telegram bot.
-  4. Help: every command, and the documentation links.
+  1. The console opens on Settings -> Access: press CREATE MY KEY once.
+     It writes a random console token into secrets.env inside this folder
+     and unlocks this browser. (Later, to rotate it, edit that file and
+     paste the new value in the same card.)
+  2. Settings -> Model: paste a model API key, or click a preset — a local
+     server (Ollama, LM Studio, the keyless gateway) needs no key.
+  3. Chat: say hello. That is the whole product.
+  4. Settings -> Bot & Service: optional Telegram bot.
+  5. Help: every command, and the documentation links.
 
 What is (and is not) bundled
 ----------------------------

@@ -87,7 +87,7 @@ the bot menu stays byte-identical.
   byte-identical; a forgotten message never crossing; the age buckets; and
   the Telegram `/pick` list, receipt, `pk:` button, stale rule and
   group-chat refusal with zero writes)
-- `python3 tests/web_console_p3.py` → **980/980** (car B-4 legs: the
+- `python3 tests/web_console_p3.py` → **984/984** (car B-4 legs: the
   session list names the terminal and the turn count, `continue` without a
   Bearer is 401, an empty source writes nothing, unknown/bad ids are
   404/400, `resume` on a foreign id is 400 naming `continue` and leaves the
@@ -97,7 +97,7 @@ the bot menu stays byte-identical.
   names each row's terminal and turns, OPEN only for console rows,
   CONTINUE HERE posts `{action:'continue', id}` and the transcript is
   reloaded from the server, the zh pack follows, zero page errors)
-- locale packs **2495** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2502** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
 - Standing numbers: core **4702** · smoke **969** · frontend **510** ·
-  packs **2495** · modules **79** · capability docs **64** · LOC **50.7k**.
+  packs **2502** · modules **79** · capability docs **64** · LOC **50.7k**.

@@ -54,6 +54,29 @@ URL even if that person still has not added a model. `--check` keeps its
 headless meaning (it reports the same `wizard:` line and never opens a
 browser).
 
+### 1.2 The console key (v0.5.148)
+
+The folder has no installer, so nothing ever minted `WEB_TOKEN` — and every
+write route (settings, approvals, restarts, credentials) is behind it. Until
+v0.5.148 the green build landed on "press SAVE", and SAVE answered
+`token required` because the browser had no token to send: the product was a
+read-only console with no in-product way out (the Access card's recovery
+command needs an `aidog` CLI this folder does not carry).
+
+Now the console mints its own key:
+
+| Piece | Contract |
+|---|---|
+| `POST /api/setup/token` | mints `secrets.token_urlsafe(32)` and writes it through the existing atomic 0600 slot writer (creates `secrets.env`, preserves every other line, E2-aware). **Only while the slot is empty** — this is first-run bootstrap, never a reset. Already set → 409; locked store → 503; the route requires `Content-Type: application/json`, which forces a CORS preflight so a page on another origin cannot blind-fire it |
+| `GET /api/setup` | gains `can_create_token` (slot empty **and** store readable); the value never appears in this read |
+| Settings → Access | shows `CREATE MY KEY` only when that flag is true; one click writes the file, stores the token in this browser's `localStorage`, and unlocks every write face |
+| `#frStrip` | leads with the key step when the slot is empty (CREATE is the primary action, the model step becomes secondary); after the click the strip switches to the model step on its own |
+
+Honest boundaries: the token crosses the wire once (the browser must store it)
+and never reaches stderr, logs or `/api/secrets` (the slot stays
+presence-only there); rotation stays a file act in `secrets.env`, so a local
+process cannot silently rotate the owner's key.
+
 ## 2. What ships in the bundle (and what must not)
 
 Bundled: the console, the body layer (`overlay/`), the runtime seams
@@ -109,12 +132,18 @@ itself is free and stays free.
 
 | Suite | Result |
 |---|---|
-| `python3 tests/portable_build.py` | **24/24** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker) |
+| `python3 tests/portable_build.py` | **32/32** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log) |
 | CI `Portable builds (green)` | macOS + Windows + Linux folders build and pass their own `--check` |
 | the rest of the gate table | unchanged (the bundle adds no runtime code to the console) |
 
 ## 6. Known limits (honest)
 
+- The console key is created **once**, from the UI, and then lives in
+  `secrets.env` inside the folder. There is no in-product reset: a lost key is
+  recovered with `python3 deploy/aidog_secrets.py shell-env WEB_TOKEN` in that
+  folder (works on the plain file and on an E2-encrypted store), and rotation
+  is editing that file. That is deliberate — a loopback "reset" button would
+  let any local process lock the owner out.
 - The portable folder runs the **console**. The Telegram bot and the scheduled
   legs are operator surfaces and still use `deploy/boot_services.sh` (tmux);
   a portable folder can start them, but tmux is not bundled.

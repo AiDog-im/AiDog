@@ -6825,6 +6825,31 @@ def mutating_suite(*, report=True) -> int:
               and _svc_rows[0].get("required") is False,
               f"row={_svc_rows}")
 
+        # --- §1.1f car T-1: the console key bootstrap, on the live route ---
+        # This fixture console HAS a WEB_TOKEN, so the mint is closed here —
+        # the open leg (201 + the file) belongs to the green build and is
+        # pinned by tests/portable_build.py against the real folder. What
+        # this console can prove is the fail-closed side: the offer is
+        # absent, a mint is refused, and the token stays out of every answer.
+        check("GET /api/setup reports the key slot as set (no offer)",
+              isinstance(setup, dict)
+              and setup.get("can_create_token") is False,
+              f"can_create_token={setup.get('can_create_token') if isinstance(setup, dict) else setup}")
+        _s_tok, _ct_tok, _body_tok = post_raw("/api/setup/token", {})
+        check("POST /api/setup/token is refused once a key exists (409)",
+              _s_tok == 409 and (token or "\x00") not in _body_tok.decode(
+                  "utf-8", "replace"),
+              f"s={_s_tok} {_body_tok[:120]!r}")
+        _s_ct, _, _body_ct = post_raw("/api/setup/token", {},
+                                     ctype="text/plain")
+        check("POST /api/setup/token refuses a non-JSON body (400)",
+              _s_ct == 400, f"s={_s_ct} {_body_ct[:120]!r}")
+        _s_sep, _sep = get("/api/setup/token")
+        check("GET /api/setup/token is not a route (no key surface)",
+              _s_sep in (404, 405) and "token" not in
+              json.dumps(_sep).replace("can_create_token", ""),
+              f"s={_s_sep} {str(_sep)[:120]}")
+
         # --- §1.1 drift guard: server patterns == wizard SLOTS patterns ---
         _wspec = _ilu.spec_from_file_location(
             "aidog_setup_p3_parity",

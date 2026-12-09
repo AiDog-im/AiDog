@@ -136,7 +136,7 @@ counters are process-local and are not a claim about a provider's bill.
   exactly once; and the live Telegram leg: a state question answers with
   zero model calls and one `ZERO_TOKEN` line while the exchange is persisted,
   and a real question still reaches the model exactly once)
-- `python3 tests/web_console_p3.py` → **980/980** (the console legs: a state
+- `python3 tests/web_console_p3.py` → **984/984** (the console legs: a state
   question answers with `iterations=0` / `tool_calls=0` and the roster in
   `done.text` while the fixture model would have said "pong", the exchange is
   persisted as an assistant row, and `GET /api/capabilities` reports the
@@ -144,5 +144,5 @@ counters are process-local and are not a claim about a provider's bill.
 - `python3 tests/frontend_touch4.py` → **471/471** (unchanged — this car adds
   no console control; the lane is a chat behaviour, the switches ride the
   settings document)
-- Standing numbers: core **4559** · smoke **933** · packs **2495** · modules
+- Standing numbers: core **4559** · smoke **933** · packs **2502** · modules
   **73** · capability docs **61** · LOC **47.7k**.

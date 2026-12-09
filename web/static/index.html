@@ -1875,8 +1875,13 @@
            means "not a first run any more" and the strip never appears. -->
       <div class="fr-strip" id="frStrip" hidden role="status">
         <div class="fr-title" data-i18n="fr.title">First start — one thing to do</div>
-        <div class="fr-lead" data-i18n="fr.lead">Connect a model and the console comes alive. Pick a preset in the Model card below, or paste any OpenAI-compatible endpoint — nothing is written until you press SAVE.</div>
+        <div class="fr-lead" id="frLead" data-i18n="fr.lead">Connect a model and the console comes alive. Pick a preset in the Model card below (the keyless local gateway, Ollama, LM Studio or a cloud provider), or paste any OpenAI-compatible endpoint — nothing is written until you press SAVE.</div>
         <div class="ctl-actions">
+          <!-- Car T-1: a folder with no console key (every portable build)
+               gets the REAL first step first — create the key, then the model
+               step becomes the primary action. -->
+          <button class="btn primary" type="button" id="frCreate" hidden
+                  data-i18n="fr.create">CREATE MY KEY</button>
           <button class="btn primary" type="button" id="frGo" data-i18n="fr.go">SHOW ME THE MODEL CARD</button>
           <button class="btn" type="button" id="frSkip" data-i18n="fr.skip">Not now, take me to the overview</button>
         </div>
@@ -3415,7 +3420,7 @@
                language and carries the internal name as a hover title only. -->
           <div class="card" data-setgroup="always" id="accessCard">
             <h2 data-i18n="set.group.access">Access</h2>
-            <div class="stat-note" data-i18n="onb.accessHint">The access token is WEB_TOKEN — the unlock password for this console, written into secrets.env when you installed. Lost it? Run `./aidog secrets shell-env WEB_TOKEN | sed 's/^export WEB_TOKEN=//'` in your install folder shown below and paste the value; a whole `export WEB_TOKEN=…` line is fine too (the console unwraps it automatically). The command reads secrets.env even when the store is encrypted at rest — a plain `grep WEB_TOKEN secrets.env` prints nothing once E2 is on. Paste once and this browser remembers it; after that saving settings, approvals and service restarts all work. It cannot be changed from this page: to rotate it, edit WEB_TOKEN in secrets.env, then paste the new value here.</div>
+            <div class="stat-note" data-i18n="onb.accessHint">Every write on this page (saving settings, approvals, service restarts) is gated by one token, WEB_TOKEN, stored in secrets.env in the folder shown below. When that slot is still empty this card offers CREATE MY KEY — a portable folder starts with no secrets.env at all, so it needs exactly that: one click writes a fresh random token and unlocks this browser. If a token already exists and you lost it, run `python3 deploy/aidog_secrets.py shell-env WEB_TOKEN` in that folder (the `./aidog secrets shell-env WEB_TOKEN` wrapper does the same where it exists) and paste what it prints; a whole `export WEB_TOKEN=…` line is fine too (the console unwraps it automatically). The command reads secrets.env even when the store is encrypted at rest — a plain `grep WEB_TOKEN secrets.env` prints nothing once E2 is on. Paste once and this browser remembers it; after that saving settings, approvals and service restarts all work. Rotation stays a file act: edit WEB_TOKEN in secrets.env, then paste the new value here.</div>
             <!-- Novice recovery (owner ask 2026-11-01): the install folder is
                  PAINTED here from the loopback /api/console facts — a lost-token
                  user sees exactly where to run the grep above. -->
@@ -3434,6 +3439,24 @@
                      data-i18n-ph="ctl.tokenPh"
                      placeholder="paste the access token to unlock saving">
             </div>
+            <!-- Car T-1 (2026-12-10): the portable build has no installer and
+                 ships no secrets.env, so nothing ever minted WEB_TOKEN — the
+                 green product used to dead-end on "token required". This row
+                 is painted ONLY when the server says the slot is empty and the
+                 store is readable (setupData.can_create_token); one click
+                 writes a fresh random token into this folder's secrets.env and
+                 unlocks this browser. Never a reset: with a token present the
+                 row stays hidden and rotation stays a file/CLI act. -->
+            <div class="ctl-row preset-row" id="tokenCreateRow" hidden>
+              <label data-i18n="ctl.tokenCreate">No key in this folder</label>
+              <div class="preset-btns">
+                <button class="btn primary" type="button" id="tokenCreateBtn"
+                        data-i18n="ctl.tokenCreateGo">CREATE MY KEY</button>
+                <span class="save-state" id="tokenCreateState" role="status"></span>
+              </div>
+            </div>
+            <div class="stat-note" id="tokenCreateNote"
+                 data-i18n="onb.tokenCreate" hidden>This folder has no console key yet. CREATE MY KEY writes a new random token into secrets.env here (readable only by your account) and remembers it in this browser — that is all it takes to unlock saving.</div>
             <div class="ctl-actions">
               <button class="btn primary" id="saveBtn" data-i18n="ctl.save">SAVE</button>
               <span class="save-state" id="saveState"></span>

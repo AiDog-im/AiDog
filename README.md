@@ -17,7 +17,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="latest release"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-4818%2F4818-brightgreen?style=flat-square" alt="core tests 4818/4818">
-  <img src="https://img.shields.io/badge/console_smoke-980%2F980-brightgreen?style=flat-square" alt="console smoke 980/980">
+  <img src="https://img.shields.io/badge/console_smoke-984%2F984-brightgreen?style=flat-square" alt="console smoke 984/984">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="permanently free">
 </p>
 
@@ -247,7 +247,7 @@ Every release is cut only after these run green on a clean tree:
 | Suite | Result |
 |---|---|
 | `mycore` core suite | **4818/4818** |
-| Console smoke (live HTTP) | **980/980** (disposable offline console with local model and speech fixtures) |
+| Console smoke (live HTTP) | **984/984** (disposable offline console with local model and speech fixtures) |
 | Skill router | **37/37** |
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |
@@ -260,7 +260,7 @@ Every release is cut only after these run green on a clean tree:
 Catalog scope: **32 registered tools** · **9 exchange venues** · **28
 real-machine E2E suites** — all green.
 
-Locale packs: `en` (default) + `zh`, **2495 keys** each, parity lint in CI;
+Locale packs: `en` (default) + `zh`, **2502 keys** each, parity lint in CI;
 the marketing site ships its own **424-key** bilingual pack.
 
 ## Documentation

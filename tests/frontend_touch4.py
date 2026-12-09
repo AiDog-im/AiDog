@@ -325,6 +325,12 @@ class Api:
         # reads. None keeps the historical default face; the *_fail flags
         # answer 500 so a leg can prove the "couldn't check" path.
         self.setup_doc: dict | None = None
+        # Car T-1: POST /api/setup/token — the verdict, the document, and the
+        # number of calls. The fixture mirrors the real server: after one
+        # successful mint the /api/setup read stops offering the button.
+        self.token_status = 201
+        self.token_doc: dict | None = None
+        self.token_posts: list[str | None] = []   # Content-Type per call
         self.chan_doc: dict | None = None
         self.hist_doc: dict | None = None
         self.setup_fail = False
@@ -501,6 +507,15 @@ class Api:
             return route.fulfill(json=dict(self.settings_doc
                                            if self.settings_doc is not None
                                            else SETTINGS))
+        if method == "POST" and path == "/api/setup/token":
+            self.token_posts.append(route.request.headers.get("content-type"))
+            if self.token_status != 201:
+                return route.fulfill(status=self.token_status,
+                                     json={"error": "already set"})
+            self.setup_doc = dict(self.setup_doc or {}, can_create_token=False)
+            return route.fulfill(status=201, json=dict(
+                self.token_doc or {"ok": True, "token": "fixture-token-abc123",
+                                   "length": 21, "file": "secrets.env"}))
         if method == "GET" and path == "/api/setup":
             # Novice car (B): the checklist's setup face — 500 / default {}
             # / a full doc, chosen per leg.
@@ -2984,6 +2999,193 @@ def test_first_run_landing(browser) -> list[str]:
     return errors
 
 
+# ------------- car T-1 (2026-12-10) · create the console key in place -----
+# A portable folder ships no secrets.env and no `aidog` CLI, so nothing ever
+# minted WEB_TOKEN: every write answered 503 and the first-run strip sent the
+# novice to a SAVE that could not work. The console now offers that one step
+# itself — ONLY while the slot is empty (first-run bootstrap, never a reset).
+SETUP_NO_KEY = dict(SETUP_NOT_READY, can_create_token=True,
+                    items=[dict(it, ok=False, state="empty") if it["id"]
+                           == "web_token" else it
+                           for it in SETUP_NOT_READY["items"]])
+
+
+def test_token_bootstrap(browser) -> list[str]:
+    """The create-key row, proven on the stub of the real route.
+
+    Legs: a folder with no key shows the row and the first-run strip leads
+    with the key step; a folder that already has a key shows neither; the
+    click posts ONE JSON-bodied request with no Authorization header; on
+    success the token lands in this browser's storage, the row disappears
+    from the server's own next read, and the strip switches to the model
+    step; a refusal keeps the row and shows the server's word; both packs
+    carry the copy and zh really translates it; zero page errors.
+    """
+    errors: list[str] = []
+
+    # --- TK1-TK4: the row appears exactly when the server says it may -----
+    api = Api()
+    api.setup_doc = dict(SETUP_NO_KEY)
+    page, errs = open_console(browser, api, view="settings", token=None)
+    errors += errs
+    try:
+        page.wait_for_selector("#tokenCreateRow", state="attached")
+        page.wait_for_timeout(500)
+        snap = page.evaluate("""() => ({
+          row: !document.getElementById('tokenCreateRow').hidden,
+          note: !document.getElementById('tokenCreateNote').hidden,
+          label: (document.querySelector('#tokenCreateRow label') || {})
+                 .textContent.trim(),
+          btn: (document.getElementById('tokenCreateBtn') || {})
+               .textContent.trim(),
+          save: (document.getElementById('saveBtn') || {}).textContent.trim(),
+        })""")
+        check("TK1 a folder with no key offers CREATE MY KEY in Access",
+              snap["row"] and snap["note"]
+              and snap["btn"] == "CREATE MY KEY", str(snap))
+        check("TK2 the row sits beside the unchanged SAVE button",
+              snap["save"] == "SAVE", str(snap))
+        check("TK3 the row's label names the missing thing, not a mechanism",
+              snap["label"].lower().startswith("no key"), str(snap["label"]))
+        page.click("#tokenCreateBtn")
+        page.wait_for_timeout(700)
+        after = page.evaluate("""() => ({
+          token: window.localStorage.getItem('aidog_token') || '',
+          row: !document.getElementById('tokenCreateRow').hidden,
+          state: (document.getElementById('saveState') || {})
+                 .textContent.trim(),
+          door: !!document.querySelector('#chatLog .chat-row.door'),
+        })""")
+        check("TK4 the minted key lands in this browser's storage",
+              after["token"] == "fixture-token-abc123", after["token"][:6])
+        check("TK5 the row disappears on the server's next read",
+              after["row"] is False, str(after["row"]))
+        check("TK6 the state line reports the key as created",
+              "unlocked" in after["state"], after["state"][:80])
+        check("TK7 exactly one POST, sent as application/json",
+              len(api.token_posts) == 1
+              and "application/json" in str(api.token_posts[0]),
+              str(api.token_posts))
+    finally:
+        page.close()
+
+    # --- TK8: a folder that already has a key never shows the row --------
+    api2 = Api()
+    api2.setup_doc = dict(SETUP_READY)
+    page2, errs = open_console(browser, api2, view="settings")
+    errors += errs
+    try:
+        page2.wait_for_selector("#tokenCreateRow", state="attached")
+        page2.wait_for_timeout(400)
+        hidden = page2.evaluate("""() => ({
+          row: document.getElementById('tokenCreateRow').hidden,
+          note: document.getElementById('tokenCreateNote').hidden,
+        })""")
+        check("TK8 a folder that already has a key shows no create row",
+              hidden["row"] and hidden["note"], str(hidden))
+        check("TK9 no POST is ever sent on load", not api2.token_posts,
+              str(api2.token_posts))
+    finally:
+        page2.close()
+
+    # --- TK10-TK12: the first-run strip leads with the key step ----------
+    api3 = Api()
+    api3.setup_doc = dict(SETUP_NO_KEY)
+    page3, errs = open_console(browser, api3, view="overview",
+                               token=None, extra="&firstrun=1")
+    errors += errs
+    try:
+        page3.wait_for_selector("#frStrip", state="visible")
+        page3.wait_for_timeout(600)
+        strip = page3.evaluate("""() => ({
+          create: !document.getElementById('frCreate').hidden,
+          goPrimary: document.getElementById('frGo')
+                     .classList.contains('primary'),
+          lead: document.getElementById('frLead').textContent.trim(),
+        })""")
+        check("TK10 with no key the strip leads with CREATE MY KEY",
+              strip["create"] and not strip["goPrimary"], str(strip)[:200])
+        check("TK11 the lead names the key step, not the model step",
+              "console key" in strip["lead"], strip["lead"][:120])
+        page3.click("#frCreate")
+        page3.wait_for_timeout(900)
+        strip2 = page3.evaluate("""() => ({
+          create: !document.getElementById('frCreate').hidden,
+          goPrimary: document.getElementById('frGo')
+                     .classList.contains('primary'),
+          lead: document.getElementById('frLead').textContent.trim(),
+          token: !!window.localStorage.getItem('aidog_token'),
+        })""")
+        check("TK12 after the click the model step takes over the strip",
+              strip2["token"] and not strip2["create"]
+              and strip2["goPrimary"]
+              and "console key" not in strip2["lead"], str(strip2)[:220])
+    finally:
+        page3.close()
+
+    # --- TK13: a refusal keeps the row and repeats the server's word -----
+    api4 = Api()
+    api4.setup_doc = dict(SETUP_NO_KEY)
+    api4.token_status = 503
+    page4, errs = open_console(browser, api4, view="settings", token=None)
+    errors += errs
+    try:
+        page4.wait_for_selector("#tokenCreateRow", state="attached")
+        page4.wait_for_timeout(500)
+        page4.click("#tokenCreateBtn")
+        page4.wait_for_timeout(700)
+        refused = page4.evaluate("""() => ({
+          row: !document.getElementById('tokenCreateRow').hidden,
+          state: (document.getElementById('saveState') || {})
+                 .textContent.trim(),
+          token: window.localStorage.getItem('aidog_token') || '',
+        })""")
+        check("TK13 a refused mint keeps the row and says why",
+              refused["row"] and not refused["token"]
+              and "already set" in refused["state"], str(refused)[:160])
+    finally:
+        page4.close()
+
+    # --- TK14: both packs carry the copy, zh really translates -----------
+    keys = ("ctl.tokenCreate", "ctl.tokenCreateGo", "ctl.tokenCreating",
+            "ctl.tokenCreated", "onb.tokenCreate", "fr.needKey", "fr.create")
+    packs = {lang: json.loads((ROOT / f"overlay/locales/{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    missing = [f"{lang}:{k}" for lang in packs for k in keys
+               if not str(packs[lang].get(k) or "").strip()]
+    same = [k for k in keys if packs["en"].get(k) == packs["zh"].get(k)]
+    check("TK14 both packs carry the seven new keys", not missing, str(missing))
+    check("TK15 the zh pack really translates them", not same, str(same))
+
+    api5 = Api()
+    api5.setup_doc = dict(SETUP_NO_KEY)
+    page5, errs = open_console(browser, api5, view="settings", lang="zh",
+                               token=None)
+    errors += errs
+    try:
+        page5.wait_for_selector("#tokenCreateRow", state="attached")
+        page5.wait_for_timeout(500)
+        zh = page5.evaluate("""() => ({
+          btn: (document.getElementById('tokenCreateBtn') || {})
+               .textContent.trim(),
+          note: (document.getElementById('tokenCreateNote') || {})
+               .textContent.trim(),
+          raw: /ctl[.]tokenCreate|onb[.]tokenCreate/.test(
+               document.getElementById('accessCard').textContent),
+        })""")
+        check("TK16 the zh card repaints with no raw key on screen",
+              zh["btn"] == packs["zh"]["ctl.tokenCreateGo"]
+              and zh["note"] == packs["zh"]["onb.tokenCreate"]
+              and zh["raw"] is False, str(zh)[:200])
+    finally:
+        page5.close()
+
+    check("TK17 zero page errors across the whole create-key run",
+          not errors, str(errors[:3]))
+    return errors
+
+
 # --------------- 16. HUB finish card + Overview runtime config (UX car) ---
 # Part 1 (HUB): the desktop shell's own finish surfaces must carry the SAME
 #   four lines the shell card prints at the end of every install path -
@@ -5166,6 +5368,7 @@ def main() -> int:
             errors += test_novice_checklist(browser)
             errors += test_provider_presets(browser)
             errors += test_first_run_landing(browser)
+            errors += test_token_bootstrap(browser)
             errors += test_overview_runtime_config(browser)
             errors += test_ledger_contrast(browser)
             errors += test_cred_placeholder(browser)

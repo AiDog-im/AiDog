@@ -637,6 +637,14 @@ except OSError:
 # point below (load_settings, POST /api/settings, _slot_value, voice/image
 # credentials, media listing) follows through these names.
 SECRETS = profile_paths.secrets_path(REPO)
+# Car T-1: the file the console creates on a folder that has none (the portable
+# build ships no secrets.env at all). Comments only — credentials follow.
+FIRST_SECRETS_HEADER = (
+    "# I'm AiDog credentials — created by the console on first start.\n"
+    "# One KEY=value per line; comments live on their own line. The product\n"
+    "# reports slot NAMES only and never prints a value.\n"
+)
+_token_mint_lock = threading.Lock()
 SETTINGS_FILE = profile_paths.settings_path(REPO)
 STATE_FILE = WEB_DIR / ".state.json"  # runtime state (gitignored): boot history
 MAX_BODY = 16384
@@ -1200,7 +1208,8 @@ TG_SLOTS_OPTIONAL_UNDER_CN = ("MYCORE_TG_TOKEN", "AIDOG_TG_ALLOWED_USERS")
 # the row is readable even before the pack carries the translation.
 SETUP_ITEMS: tuple = (
     ("web_token", "WEB_TOKEN", "act.hint.web_token",
-     "console write token: invent any random string of 16+ chars"),
+     "the console write token \u2014 CREATE MY KEY below when this folder has "
+     "none, otherwise paste WEB_TOKEN from secrets.env"),
     ("model_key", "MODEL_API_KEY", "act.hint.model_key",
      "not needed for loopback endpoints"),
     ("tg_token", "MYCORE_TG_TOKEN", "act.hint.tg_token",
@@ -10692,13 +10701,21 @@ def collect_setup() -> dict:
                   "ok": svc_state == "running", "fmt": None,
                   "state": svc_state, "hint": "act.hint.service",
                   "hint_en": "chat service (Telegram bot) state"})
+    # Car T-1: a fresh folder (the portable build has no installer and no
+    # secrets.env at all) can create its own console token from the UI — see
+    # POST /api/setup/token. The flag is honest about the ONE condition the
+    # route enforces: the slot is empty AND the store is readable. Presence
+    # only, never a value.
+    can_create_token = (not read_env_slot("WEB_TOKEN")
+                        and secrets_store.state(SECRETS) != "locked")
     ready = all(i["ok"] for i in items if i["required"])
     # P1-①: `/api/setup` is a loopback read with NO token — the endpoint it
     # reports must carry the same query projection every other settings
     # surface applies. The reachability probe above uses the REAL url.
     endpoint, _redacted = _redact_url_query(base)
     return {"ready": ready, "items": items, "service": svc_state,
-            "model": {"endpoint": endpoint, "reachable": reachable}}
+            "model": {"endpoint": endpoint, "reachable": reachable},
+            "can_create_token": can_create_token}
 
 
 def _tmux_session_exists(name: str) -> bool:
@@ -11297,6 +11314,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._json({"error": "forbidden host"}, 403)
         path = self.path.split("?", 1)[0]
+        if path == "/api/setup/token":
+            return self._handle_setup_token()
         if path == "/api/settings":
             return self._handle_settings_write()
         if path == "/api/memory/forget":
@@ -11449,6 +11468,57 @@ class Handler(BaseHTTPRequestHandler):
                            "store": {"state": st,
                                      "encrypted": st in ("locked", "unlocked"),
                                      "locked": st == "locked"}})
+
+    def _handle_setup_token(self) -> None:
+        """POST /api/setup/token — mint the console token on a fresh folder.
+
+        Car T-1 (2026-12-10): the portable build has no installer and ships no
+        secrets.env, so nothing ever minted WEB_TOKEN — every write route
+        answered 503 and the first-run hand-off dead-ended on "token
+        required". The green build's promise ("no installer") only holds if
+        the console can create its own key.
+
+        Deliberately narrow:
+          * ONLY while the slot is empty — this is first-run bootstrap, not a
+            reset. Once a token exists the owner rotates it in the file/CLI
+            (a loopback "reset" would let any local process lock the owner
+            out);
+          * a JSON content type is required, which makes a browser send a
+            CORS preflight — a page on another origin cannot blind-fire this;
+          * the loopback Host gate from do_POST applies first.
+        The value travels ONCE, in this response, because the browser has to
+        store it; it never reaches stderr, the activation read, or
+        /api/secrets (the slot stays presence-only there).
+        """
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0]
+        if ctype.strip().lower() != "application/json":
+            return self._json({"error": "content-type must be "
+                                        "application/json"}, 400)
+        with _token_mint_lock:
+            if read_env_slot("WEB_TOKEN"):
+                return self._json({"error": "already configured — the console "
+                                            "token exists; paste it in the "
+                                            "Access card"}, 409)
+            if secrets_store.state(SECRETS) == "locked":
+                return self._json({"error": "store locked — secrets.env is "
+                                            "encrypted and the passphrase is "
+                                            "unavailable"}, 503)
+            tok = secrets.token_urlsafe(32)      # 43 chars: ^\S{16,}$
+            try:
+                if not SECRETS.exists():
+                    SECRETS.parent.mkdir(parents=True, exist_ok=True)
+                    _atomic_write(SECRETS,
+                                  FIRST_SECRETS_HEADER.encode("utf-8"),
+                                  chmod=0o600)
+                write_env_slot("WEB_TOKEN", tok)
+            except (OSError, SecretsStoreError) as e:
+                # type name only: the path is already public (the card paints
+                # the folder) and the value must never reach an error line.
+                return self._json({"error": "could not write secrets.env "
+                                            f"({type(e).__name__})"}, 500)
+        sys.stderr.write(f"console token created (len={len(tok)})\n")
+        self._json({"ok": True, "token": tok, "file": SECRETS.name,
+                    "length": len(tok)}, 201)
 
     def _handle_secrets_write(self) -> None:
         """POST /api/secrets — set/clear one allowlisted slot.

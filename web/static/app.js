@@ -4238,6 +4238,85 @@ async function refreshCompanion() {
    recovery copy itself is not new — `onb.accessHint` in the Access card
    already explains where WEB_TOKEN lives and that a whole
    `export WEB_TOKEN=…` line can be pasted. */
+/* --- Car T-1 (2026-12-10): create the console key from the UI -------- *
+   Why: a portable folder ships no secrets.env and no `aidog` CLI, so the
+   installer was the ONLY thing that ever minted WEB_TOKEN — every write route
+   answered 503 and the green build's "press SAVE" hand-off was a dead end.
+   The server allows the mint ONLY while the slot is empty (first-run
+   bootstrap, never a reset); this paints that one button when it says so. */
+function paintTokenCreate() {
+  const row = document.getElementById("tokenCreateRow");
+  if (!row) return;
+  const note = document.getElementById("tokenCreateNote");
+  const can = !!(setupData && setupData.can_create_token === true);
+  row.hidden = !can;
+  if (note) note.hidden = !can;
+}
+
+/* The first-run strip leads with the REAL first step: with no console key,
+   SAVE cannot work yet — so CREATE comes first and the model step becomes
+   secondary. Called from frLand and from every renderSetup repaint. */
+function paintFirstRun() {
+  const strip = document.getElementById("frStrip");
+  if (!strip || strip.hidden) return;
+  const can = !!(setupData && setupData.can_create_token === true);
+  const btn = document.getElementById("frCreate");
+  const go = document.getElementById("frGo");
+  const lead = document.getElementById("frLead");
+  if (btn) btn.hidden = !can;
+  if (go) go.classList.toggle("primary", !can);
+  if (lead) {
+    lead.textContent = can
+      ? t("fr.needKey",
+          "This folder has no console key yet \u2014 CREATE MY KEY writes a " +
+          "random one into secrets.env here and unlocks this browser. Then " +
+          "connect a model below and the console comes alive.")
+      : t("fr.lead",
+          "Connect a model and the console comes alive. Pick a preset in the " +
+          "Model card below, or paste any OpenAI-compatible endpoint \u2014 " +
+          "nothing is written until you press SAVE.");
+  }
+}
+
+async function createConsoleToken() {
+  const state = document.getElementById("saveState");
+  const inline = document.getElementById("tokenCreateState");
+  const say = (txt, ok) => {
+    [state, inline].forEach(el => {
+      if (!el) return;
+      el.className = "save-state" + (ok ? "" : " err");
+      el.textContent = txt;
+    });
+  };
+  const btn = document.getElementById("tokenCreateBtn");
+  const frBtn = document.getElementById("frCreate");
+  [btn, frBtn].forEach(b => { if (b) b.disabled = true; });
+  say(t("ctl.tokenCreating", "creating\u2026"), true);
+  try {
+    const res = await fetch("/api/setup/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (!res.ok || !body || typeof body.token !== "string" || !body.token) {
+      say((body && body.error) || ("HTTP " + res.status));
+      return;
+    }
+    localStorage.setItem(TOKEN_KEY, body.token);
+    chatTokenHint();                 // the chat door goes away immediately
+    say(t("ctl.tokenCreated",
+          "key created \u2014 this browser is unlocked"), true);
+    beep(880, 0.06);
+    refreshSetup();                  // checklist + strip follow the server truth
+  } catch (e) {
+    say(String(e).slice(0, 80));
+  } finally {
+    [btn, frBtn].forEach(b => { if (b) b.disabled = false; });
+  }
+}
+
 function focusTokenCard() {
   setView("settings", true);
   requestAnimationFrame(() => {
@@ -10524,6 +10603,8 @@ function actChipText(state) {
 
 function renderSetup() {
   paintChanTgRow();             // car I: the Channels TG row tracks setupData
+  paintTokenCreate();           // T-1: the create-key row follows the server truth
+  paintFirstRun();              // T-1: and so does the first-run strip's lead
   const card = document.getElementById("actCard");
   if (!card) return;
   const service = document.getElementById("actService");
@@ -10720,6 +10801,7 @@ function frLand() {
     return;
   }
   if (strip) strip.hidden = false;
+  paintFirstRun();                      // T-1: key step before the model step
   setView("settings", true);
   const p = new URLSearchParams(location.search);
   p.delete("firstrun");
@@ -16877,6 +16959,12 @@ if (actRecheckEl) actRecheckEl.addEventListener("click", refreshSetup);
 /* green-build first run: two plain exits — to the Model card, or out of the way */
 const frGoEl = document.getElementById("frGo");
 if (frGoEl) frGoEl.addEventListener("click", () => actFix("model_endpoint"));
+/* Car T-1: the key step is a real step now — one click, then the strip's lead
+   switches to the model step on its own (paintFirstRun follows /api/setup). */
+const frCreateEl = document.getElementById("frCreate");
+if (frCreateEl) frCreateEl.addEventListener("click", createConsoleToken);
+const tokenCreateBtnEl = document.getElementById("tokenCreateBtn");
+if (tokenCreateBtnEl) tokenCreateBtnEl.addEventListener("click", createConsoleToken);
 const frSkipEl = document.getElementById("frSkip");
 if (frSkipEl) frSkipEl.addEventListener("click", () => {
   const strip = document.getElementById("frStrip");
