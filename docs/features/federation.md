@@ -120,9 +120,8 @@ byte-identical). The card prints the honest limits on its face: no anonymity, a
 courier sees metadata, the cryptography is not audited, the allow-list IS the
 spam defense, and the listener only exists while the console runs.
 
-**Not shipped in F3:** a QR renderer (pairing is one pasteable line today — a
-local QR is a later polish, and it will never call a QR service) and the
-Telegram courier leg of F4 (the `.aidog` file leg is already shipped).
+**Not shipped in F3:** nothing that F3 promised — the QR symbol and the
+Telegram courier leg it deferred both shipped in v0.5.145 (F5 and F4 below).
 
 ## What the phase does NOT ship (and the honest limits it inherits)
 
@@ -147,20 +146,71 @@ a courier) sees timing, sizes and the two addresses. There is no anonymity,
   states that no tool may be called because a peer asked; nothing received can
   name a tool, a path, a credential slot or a setting.
 
-## The courier, phase F4 (shipped with F1)
+## Phase F5 — the QR symbol and DNS discovery (shipped v0.5.145)
+
+**A pairing line is hard to retype and impossible to read aloud**, so the
+console draws it — and draws it HERE. `mycore/qr.py` is a stdlib QR encoder
+(byte mode, ECC M, versions 1–16: GF(256) Reed-Solomon, the interleaving
+rules, and all eight masks scored by ISO/IEC 18004 §8.8.2). The console
+receives the symbol's ROWS from the server it already trusts and renders them
+as ONE inline SVG path — there is no image, no URL, no third-party service,
+and nothing about the invitation (an address, a public key and a host hint)
+ever leaves the machine. `/peer qr` in Telegram renders the same symbol as a
+PNG through `mycore.qr.png()` (8-bit greyscale with the quiet zone) and
+answers a word — never a partial code — when the payload does not fit.
+
+The encoder is verified against an independent implementation in the
+developer's environment only (`python-qrcode`, dev-only, never a
+dependency): 384/384 symbols are bit-identical. Two goldens pin the whole
+pipeline (115-byte invitation → version 7, 45×45, mask 2; `"a"` → version 1,
+21×21).
+
+**Discovery is a hint, never a pairing.** `mycore/feddns.py` asks DNS for
+`_aidog.<domain>` TXT, one UDP packet, and parses exactly one record kind:
+`v=1; addr=aidog:…; host=…; port=…`. A record carries **no key**, so nothing
+it says can create a peer — the card marks a candidate `paired` only when this
+install already paired that address, and the one button it can enable
+rewrites that peer's dial host. Every refusal is one word
+(`nxdomain`/`servfail`/`timeout`/`no_resolver`/`bad_record`/…), and the
+answer names the record it asked for — the owner's own domain — while never
+echoing a value it refused.
+
+## The courier, phase F4 (shipped v0.5.145)
 
 When neither side can accept an inbound connection, a message becomes a
 **sealed envelope file** — the same AEAD frame, one canonical JSON object,
 `.aidog` suffix, 0600, bounded at 64 KB — that any path the owner already
 trusts can carry (a USB stick, an email attachment, a Telegram DM to the
-peer's bot). `save_envelope` / `load_envelope` are refusal-only: a wrong
-suffix, an empty or oversized file, a non-`fed/1` document and an unreadable
-path are four distinct refusals, never "best effort", and the product
-brokers no delivery, holds no queue and never sees the plaintext.
+peer's bot). The product brokers no delivery, holds no queue and never sees
+the plaintext.
+
+`mycore/courier.py` is the policy layer over those primitives, and it is
+deliberately thin: it opens no socket and speaks no HTTP, it has no retry
+loop (a retry loop is the beginning of a broker), and it never echoes a text,
+a key or a path. Sealing needs the peer's **pinned public half**, so a peer
+that was never pinned answers `no_key` — the honest answer, because guessing
+the recipient is how you mail a stranger. Both directions are fail-soft and
+refuse by word from a closed 20-word vocabulary.
+
+| Surface | What the owner does |
+|---|---|
+| console, FRIENDS card | SEAL A LETTER writes one `.aidog` into the outbox; the OUTBOX list shows `{name, bytes, age}` and OPEN delivers one the owner carried here |
+| Telegram, `/peer save <id> <text>` | seals into the outbox and names the file |
+| Telegram, `/peer envelope <id> <text>` | seals and sends the `.aidog` as a document |
+| Telegram, a forwarded `.aidog` | opened and delivered into that peer's thread as the same untrusted block (`<<peer … untrusted: true>>`) the wire lane writes |
+
+The lane is a setting (`mycore.federation.courier` = `off` | `file` |
+`telegram`; `email` parses but this build cannot carry it, and says so):
+the chat legs refuse with `courier_off`/`courier_other` when the owner picked
+another lane, and the console legs read the same gate. An envelope that
+arrives while the lane is off is named, never silently dropped. Delivery is
+idempotent — the envelope id is remembered, so opening the same letter twice
+answers `duplicate` — and the inbound leg never routes an envelope into a
+model turn: it lands as data, exactly like a wire delivery.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4627/4627** (the `federation` lane: the
+- `python3 -m mycore.tests.run` → **4745/4745** (the `federation` lane: the
   RFC 7748 public-key/shared-secret/single-scalar vectors and the zero-point
   refusal; the RFC 8439 block vector, the AEAD ciphertext+tag vector, and the
   tamper/tampered-AAD/truncation refusals; the RFC 5869 HKDF vector; the
@@ -172,8 +222,12 @@ brokers no delivery, holds no queue and never sees the plaintext.
   (empty/oversized/bad recipient); the settings grammar (defaults OFF, a valid
   round trip, twelve refusals, zero echo, `safe_config` naming the field,
   `settings_block`), the reachability rule, the audit line (8-char prefix,
-  never a key), and the F1 AST boundary — no socket/urllib/http/ssl/subprocess)
-- `python3 tests/web_console_p3.py` → **956/956** (the `GET/POST
+  never a key), and the phase boundary — **two** modules may open a socket
+  (`fedlink` TCP, `feddns` UDP) and nothing else may touch
+  socket/urllib/http/ssl/subprocess; `mycore.courier` is proven to open
+  neither socket nor HTTP, and `test_qr` pins the encoder against
+  independent vectors and two goldens)
+- `python3 tests/web_console_p3.py` → **980/980** (the `GET/POST
   /api/federation` legs: the loopback read model and its nine-field grammar,
   no key material in any read, a Bearer-gated `generate` that mints one
   identity and never returns the private half, `save` refusing a bad block by
@@ -181,16 +235,26 @@ brokers no delivery, holds no queue and never sees the plaintext.
   without echoing it and 409-ing a repeat, `policy` bounded to
   `manual | auto`, a paired peer really OPENING the listener and `remove`
   closing it, and `send` answering honest words — `no_host`, `unknown_peer`,
-  empty/over-limit text, `connect` on a closed port — instead of a success)
-- `python3 tests/frontend_touch4.py` → **471/471** (legs FE1–FE24: the
+  empty/over-limit text, `connect` on a closed port — instead of a success;
+  the F5 legs — the symbol's rows/quiet zone, the only word an absent
+  identity answers, one UDP query and its words, `host` on a paired peer
+  only; and the F4 legs — `seal` + `open` through the outbox, a bare file
+  name (a path is 400), `missing`/`duplicate`/`unknown_peer`, and both
+  actions refusing by word when the lane is `off`/`telegram`)
+- `python3 tests/frontend_touch4.py` → **523/523** (legs FE1–FE24: the
   FRIENDS card — address + COPY, GENERATE only without an identity, pairing by
   paste, the policy chip, one explicit SEND with the server's word on failure,
   the read-only thread that renders the untrusted block verbatim, the honest
-  limits, one whole-block save, no key in the card's HTML, both packs)
+  limits, one whole-block save, no key in the card's HTML, both packs;
+  FE25–FE37: the QR as one inline SVG path whose dark modules equal the
+  server's symbol, ENLARGE, DISCOVER's words and its one button; FE38–FE50:
+  the courier — an empty outbox that says so, SEAL posting one letter, the
+  receipt naming file and size (never the text), OPEN posting a bare name,
+  and the zh pack translating the section)
 - `mycore/tests/run.py` also covers the transport itself: two in-process
   instances over a real loopback socket, and each refusal (wrong static,
   downgraded prologue, replayed frame, oversized text, rate limit, unpaired
   address, `enabled:false` binding nothing)
-- locale packs **2418** keys each; `python3 tests/source_lang_check.py` → 0 CJK
-- Standing numbers: core **4627** · smoke **956** · frontend **497** ·
-  packs **2418** · modules **76** · capability docs **64** · LOC **49.2k**.
+- locale packs **2487** keys each; `python3 tests/source_lang_check.py` → 0 CJK
+- Standing numbers: core **4745** · smoke **980** · frontend **523** ·
+  packs **2487** · modules **79** · capability docs **64** · LOC **50.5k**.

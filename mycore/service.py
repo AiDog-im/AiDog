@@ -975,6 +975,9 @@ class ChatService:
 
     Injection seams (offline tests, no network/credentials):
         transport=  TgClient transport stub (token still via polling_token())
+        mp_transport= the multipart half of that stub (photos, documents,
+                    voice) — a stub that only covers sendMessage leaves every
+                    upload pointing at the real network
         chat=       override for the model callable (same pattern as
                     loop.run_turn's `chat` argument); when set, no ChatClient
                     is constructed and no endpoint is contacted
@@ -987,7 +990,8 @@ class ChatService:
 
     def __init__(self, state_dir: str | Path, allowlist,
                  *, dry_run: bool = False,
-                 transport=None, chat=None, repo: str | Path | None = None,
+                 transport=None, mp_transport=None, chat=None,
+                 repo: str | Path | None = None,
                  channels=None,
                  now=lambda: time.time(), sleep=time.sleep,
                  max_poll_errors: int = MAX_POLL_ERRORS,
@@ -1087,10 +1091,12 @@ class ChatService:
         # tg._require if one is ever reached).
         if self.channel_only:
             self.tg = TgClient(token=None, token_env=POLL_BOT_ENV,
-                               transport=transport)
+                               transport=transport,
+                               mp_transport=mp_transport)
         else:
             self.tg = TgClient(token=TgClient.polling_token(),
-                               token_env=POLL_BOT_ENV, transport=transport)
+                               token_env=POLL_BOT_ENV, transport=transport,
+                               mp_transport=mp_transport)
         self.registry = build_registry(
             state_dir=self.state,
             disabled=resolve_disabled_tools(self._settings_doc()),
@@ -2177,6 +2183,14 @@ class ChatService:
             raw_name = med.get("file_name")
             if not isinstance(raw_name, str) or not raw_name.strip():
                 raw_name = file_path.rsplit("/", 1)[-1]
+            if str(raw_name).lower().endswith(".aidog"):
+                # Car F4 (2026-12-10): an ENVELOPE, not a file to read. It is
+                # opened here and delivered into the sender's thread; it is
+                # never saved into the inbox and never handed to the model as
+                # text (the payload is ciphertext, and a courier letter is
+                # data, not a file to grep).
+                self._handle_envelope_document(chat_id, data, tid)
+                return
             saved = self._save_inbox(raw_name, data)
         except Exception as e:  # noqa: BLE001 — one bad document must not kill the loop
             reason = _scrub_paths(str(e)).strip()[:120] or type(e).__name__
@@ -2208,6 +2222,55 @@ class ChatService:
             self._tw = None          # nothing to deliver — drop any preview
         self._drain_photos(chat_id, tid)
         self._drain_files(chat_id, tid)
+
+    def _handle_envelope_document(self, chat_id: int, data: bytes,
+                                  tid: int | None) -> None:
+        """One forwarded `.aidog` envelope -> its peer's thread (car F4).
+
+        Fail-soft by contract: every outcome is one honest line and nothing
+        raises into the poll loop. The refusal is the module's own WORD wrapped
+        in a sentence — never a decrypted fragment, never a key, never the
+        sender's text back into the chat (the thread row is the record)."""
+        from . import courier as couriermod
+        from . import federation as fedmod
+        block = fedmod.settings_block(self._settings_doc())
+        gate = couriermod.telegram_allowed(block)
+        if gate:
+            self.log.write("COURIER_IN", f"chat={redact_chat(chat_id)}",
+                           f"ok=0 word={gate}",
+                           f"bytes={len(data) if data else 0}")
+            self._send(chat_id,
+                       self._t("courier.inbound.leg",
+                               leg=couriermod.courier_leg(block)),
+                       thread_id=tid)
+            return
+        try:
+            result = couriermod.open_raw(block, data)
+        except Exception as e:  # noqa: BLE001 — one bad file, one line
+            self.log.write("COURIER_IN", f"chat={redact_chat(chat_id)}",
+                           "ok=0 word=error", f"err={type(e).__name__}")
+            self._send(chat_id,
+                       self._t("courier.inbound.err",
+                               reason=self._courier_word("shape")),
+                       thread_id=tid)
+            return
+        self.log.write("COURIER_IN", f"chat={redact_chat(chat_id)}",
+                       f"ok={int(bool(result.get('ok')))}",
+                       f"word={result.get('reason') or 'ok'}",
+                       f"bytes={len(data) if data else 0}")
+        if not result.get("ok"):
+            self._send(chat_id,
+                       self._t("courier.inbound.err",
+                               reason=self._courier_word(result.get("reason"))),
+                       thread_id=tid)
+            return
+        addr = str(result.get("addr") or "")
+        self._send(chat_id,
+                   self._t("courier.inbound.ok",
+                           name=str(result.get("name") or "-"),
+                           addr=addr[len(fedmod.ADDRESS_PREFIX):][:8],
+                           chars=len(str(result.get("text") or ""))),
+                   thread_id=tid)
 
     def _save_inbox(self, raw_name: str, data: bytes) -> Path:
         """Persist a received file under <state>/inbox/ (file car) — the
@@ -2873,7 +2936,7 @@ class ChatService:
             # `say <prefix> <text>` (one message, because the OWNER typed it).
             # Answered, never published: setMyCommands stays byte-identical
             # (N2), which is also why it is in BOT_COMMANDS_UNPUBLISHED.
-            return self._peer_command(chat_id, arg)
+            return self._peer_command(chat_id, arg, thread_id=thread_id)
         # Car N-A: the five new published entries. Each is a SECOND WAY TO
         # ASK an existing capability (design N10) — no new gate, no new
         # permission, no new budget.
@@ -3263,7 +3326,8 @@ class ChatService:
         self._menu_edit(cid, mid, (prev + "\n\n" if prev else "") + receipt,
                         None, remove_markup=True)
 
-    def _peer_command(self, chat_id: int | str, arg: str) -> str:
+    def _peer_command(self, chat_id: int | str, arg: str,
+                      thread_id: int | None = None) -> str:
         """`/peer` — cross-instance federation from the chat (car F, F3).
 
         Three sub-commands, each with exactly one job:
@@ -3271,6 +3335,15 @@ class ChatService:
             /peer                     list my peers (read only)
             /peer add <invitation>    paste ONE aidog:v1:pair line
             /peer say <prefix> <text> send one message to ONE peer
+            /peer qr                  my pairing line as a photo (car F5)
+            /peer envelope <id> <text>  seal it and send the .aidog as a file
+            /peer save <id> <text>      seal it into the outbox (carry it
+                                        yourself)
+
+        `qr` renders the invitation LOCALLY (`mycore.qr`, no QR service) and
+        sends the image with the line as its caption, so a phone on the other
+        side can scan it and a desktop can copy the caption. It writes
+        nothing; without an identity it says so instead of inventing one.
 
         `list` writes nothing. `add` appends one peer row through the ONE
         settings writer (the console card and this command share it), so the
@@ -3310,6 +3383,41 @@ class ChatService:
                     n=summary["rows"]))
             lines.append(self._t("cmd.peer.help"))
             return "\n".join(lines)
+        if sub == "qr":
+            mine = fedmod.load_identity()
+            if mine is None:
+                return self._t("cmd.peer.qrNoId")
+            try:
+                line = fedmod.invite(
+                    mine, block.get("my_name") or fedmod.DEFAULT_MY_NAME,
+                    block.get("advertise_host") or "")
+            except fedmod.FedError:
+                return self._t("cmd.peer.qrNoId")
+            from . import qr as qrmod
+            try:
+                image = qrmod.png(qrmod.encode(line), scale=8)
+            except qrmod.QrError as e:
+                # too long for a symbol: the pasteable line is the fallback,
+                # and the refusal names itself (never a half-drawn code)
+                return self._t("cmd.peer.qrFail", reason=str(e) or "refused",
+                               line=line)
+            if self.dry_run:
+                self.log.write("DRYRUN_SEND_PHOTO",
+                               f"chat={redact_chat(chat_id)}",
+                               f"name=peer-qr bytes={len(image)}")
+                return self._t("cmd.peer.qrDry", bytes=len(image))
+            try:
+                self.tg.send_photo(chat_id, image, caption=line,
+                                   thread_id=thread_id)
+            except Exception as e:  # noqa: BLE001 — a photo never kills the loop
+                self.log.write("SEND_PHOTO_FAIL",
+                               f"chat={redact_chat(chat_id)}",
+                               "name=peer-qr",
+                               f"err={type(e).__name__}")
+                return self._t("cmd.peer.qrSend", reason=type(e).__name__)
+            self.log.write("PEER_QR", f"chat={redact_chat(chat_id)}",
+                           f"bytes={len(image)}")
+            return ""                       # the caption IS the answer
         if sub == "add":
             try:
                 info = fedmod.parse_invitation(rest)
@@ -3326,7 +3434,10 @@ class ChatService:
                 return self._t("cmd.peer.addFull", n=fedmod.PEERS_MAX)
             rows.append({"addr": info["addr"], "name": info["name"],
                          "policy": "manual", "host": info["host"],
-                         "added": int(self._now())})
+                         "added": int(self._now()),
+                         # the PUBLIC half, so a courier letter can be sealed
+                         # offline; re-checked against the address on read
+                         "key": fedmod.peer_key_text(info["public"])})
             try:
                 self._write_settings_partition("federation",
                                                dict(block, peers=rows))
@@ -3363,7 +3474,83 @@ class ChatService:
                 return self._t("cmd.peer.sayOk", name=row.get("name") or prefix)
             return self._t("cmd.peer.sayErr",
                            reason=str(result.get("reason") or "?"))
+        if sub in ("envelope", "save"):
+            # Car F4 (2026-12-10): the COURIER legs. Neither side has to be
+            # reachable at the same moment — the message becomes one sealed
+            # `.aidog` file that travels through a channel the owner already
+            # trusts. `envelope` hands that file to Telegram (the chat that
+            # is already open); `save` only writes it into the outbox and
+            # says where, for a stick / an email / a carrier pigeon.
+            bits = rest.split(None, 1)
+            if len(bits) < 2 or not bits[1].strip():
+                return self._t("cmd.peer.help")
+            prefix, text = bits[0], bits[1].strip()
+            rows = [r for r in (block.get("peers") or [])
+                    if short(r.get("addr") or "") == prefix]
+            if not rows:
+                return self._t("cmd.peer.unknown")
+            if len(rows) > 1:
+                return self._t("cmd.peer.ambig")
+            row = rows[0]
+            from . import courier as couriermod
+            gate = (couriermod.telegram_allowed(block) if sub == "envelope"
+                    else couriermod.file_allowed(block))
+            if gate:
+                return self._t("cmd.peer.envErr",
+                               reason=self._courier_word(gate))
+            sealed = couriermod.save_for_peer(
+                block, str(row.get("addr") or ""), text)
+            self.log.write("PEER_ENVELOPE", f"chat={redact_chat(chat_id)}",
+                           f"prefix={prefix}",
+                           f"ok={int(bool(sealed.get('ok')))}",
+                           f"reason={sealed.get('reason') or '-'}",
+                           f"bytes={sealed.get('bytes') or 0}")
+            if not sealed.get("ok"):
+                return self._t("cmd.peer.envErr",
+                               reason=self._courier_word(sealed.get("reason")))
+            if sub == "save":
+                return self._t("cmd.peer.envSaveOk",
+                               name=sealed.get("name") or "",
+                               bytes=sealed.get("bytes") or 0,
+                               path=sealed.get("path") or "")
+            if self.dry_run:
+                self.log.write("DRYRUN_SEND_DOC",
+                               f"chat={redact_chat(chat_id)}",
+                               "name=peer-envelope",
+                               f"bytes={sealed.get('bytes') or 0}")
+                return self._t("cmd.peer.envDry",
+                               bytes=sealed.get("bytes") or 0)
+            caption = self._t(
+                "cmd.peer.envCaption",
+                name=str(row.get("name") or prefix),
+                addr=short(str(row.get("addr") or "")))
+            try:
+                self.tg.send_document(chat_id, sealed.get("path") or "",
+                                      filename=sealed.get("name") or "",
+                                      caption=caption, thread_id=thread_id)
+            except Exception as e:  # noqa: BLE001 — a file never kills the loop
+                self.log.write("SEND_DOC_FAIL",
+                               f"chat={redact_chat(chat_id)}",
+                               "name=peer-envelope",
+                               f"err={type(e).__name__}")
+                return self._t("cmd.peer.envSend", reason=type(e).__name__,
+                               path=sealed.get("path") or "")
+            self.log.write("PEER_ENVELOPE_SENT",
+                           f"chat={redact_chat(chat_id)}",
+                           f"prefix={prefix}",
+                           f"bytes={sealed.get('bytes') or 0}")
+            return self._t("cmd.peer.envOk",
+                           name=str(row.get("name") or prefix),
+                           bytes=sealed.get("bytes") or 0)
         return self._t("cmd.peer.help")
+
+    def _courier_word(self, word: object) -> str:
+        """One courier refusal rendered as a sentence, keeping the module's
+        own word visible (a novice reads the sentence, a bug report needs the
+        word). An unknown word falls back to itself and never to a blank."""
+        key = str(word or "?").strip()
+        text = self._t(f"courier.word.{key}")
+        return text if text and text != f"courier.word.{key}" else key
 
     def _voice_command(self, chat_id: int | str, arg: str) -> str:
         """`/voice` — who the dog sounds like (car N-D, voice_cast_design 2.4).

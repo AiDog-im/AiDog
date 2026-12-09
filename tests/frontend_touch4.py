@@ -382,6 +382,16 @@ class Api:
         self.fed_doc: dict | None = None
         self.fed_posts: list[dict] = []
         self.fed_gets = 0
+        # Car F (F5): the DISCOVER answer. Default = one candidate for a
+        # peer that is NOT paired, so the card must say so rather than offer
+        # a button that could never work.
+        self.fed_discover: dict = {
+            "ok": False, "word": "nxdomain", "name": "_aidog.example.com",
+            "candidates": []}
+        # Car F4: the courier outbox the card lists (names + sizes only) and
+        # the one letter a SEAL leg writes into it.
+        self.fed_outbox: list[dict] = []
+        self.fed_seal_refusal: dict | None = None
         # Car B-7: GET /api/migrate fixture (None keeps the historical {}
         # face) + every POST body, so a leg can prove what the card sent.
         self.mig_doc: dict | None = None
@@ -422,6 +432,35 @@ class Api:
         if action == "generate":
             self.fed_doc = fed_doc()
             return route.fulfill(json=dict(self.fed_doc, ok=True))
+        if action == "discover":
+            # The console's answer shape (mycore.feddns.discover + `paired`).
+            return route.fulfill(json=dict(self.fed_discover,
+                                           domain=doc.get("domain")))
+        if action == "host":
+            rows = [dict(r, host=doc.get("host"))
+                    if r.get("addr") == doc.get("addr") else r
+                    for r in ((self.fed_doc or {}).get("peers") or [])]
+            self.fed_doc = fed_doc(peers=rows)
+            return route.fulfill(json=dict(self.fed_doc, ok=True))
+        if action == "seal":
+            if self.fed_seal_refusal:
+                refusal = dict(self.fed_seal_refusal)
+                return route.fulfill(
+                    status=int(refusal.pop("status", 400)), json=refusal)
+            # The console's answer shape: name + size + fingerprint + the
+            # outbox, NEVER the read model and never the text it just sealed.
+            name = ("peer-" + FED_PEER_ID + "-0123456789abcdef.aidog")
+            self.fed_outbox = [{"name": name, "bytes": 260, "age_s": 0}]
+            return route.fulfill(json={"ok": True, "name": name, "bytes": 260,
+                                       "fp": "0123abcd",
+                                       "outbox": list(self.fed_outbox)})
+        if action == "open":
+            self.fed_doc = fed_doc(peers=[dict(FED_PEER)],
+                                   outbox=list(self.fed_outbox))
+            return route.fulfill(json=dict(
+                self.fed_doc, ok=True,
+                opened={"name": doc.get("name"), "addr": FED_PEER_ADDR,
+                        "chars": 18}))
         if action == "save":
             block = doc.get("block") if isinstance(doc.get("block"),
                                                    dict) else {}
@@ -5144,6 +5183,8 @@ def main() -> int:
             errors += test_chat_caps_card(browser)
             errors += test_token_door(browser, Api())
             errors += test_federation_card(browser)
+            errors += test_federation_pairing_offline(browser)
+            errors += test_fed_letters_offline(browser)
             errors += test_migrate_card(browser)
             errors += test_backup_scope(browser)
         finally:
@@ -5151,6 +5192,340 @@ def main() -> int:
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
           + ("" if not errors else f"; page errors: {errors[:3]}"))
     return 1 if (FAILED or errors) else 0
+
+# ----------------- car F (F5) · pairing off the wire --------------------
+# Two additions to the card, and one rule behind both of them: the invite
+# never leaves this machine for pairing. The symbol is drawn from rows the
+# server built, and a DNS record is a HINT (it carries no key), so the only
+# button a candidate can enable is the one that fills a PAIRED peer's host.
+def test_federation_pairing_offline(browser) -> list[str]:
+    symbol = fed_symbol(FED_MY_INVITE)
+    dark = sum(row.count("1") for row in symbol["rows"])
+    span = symbol["size"] + 4
+
+    api = fed_api()
+    page, errors = open_console(browser, api, view="settings")
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_selector("#fedCard")
+        page.wait_for_timeout(500)
+
+        drawn = page.evaluate("""() => {
+          const box = document.getElementById('fedQr');
+          const svg = box ? box.querySelector('svg') : null;
+          const path = svg ? svg.querySelector('path') : null;
+          const btn = document.getElementById('fedQrBig');
+          return {
+            svg: !!svg,
+            dark: path ? (path.getAttribute('d') || '').split('M').length - 1
+                       : -1,
+            viewBox: svg ? (svg.getAttribute('viewBox') || '') : '',
+            rects: svg ? svg.querySelectorAll('rect').length : -1,
+            imgs: box ? box.querySelectorAll('img').length : -1,
+            html: box ? box.innerHTML.slice(0, 400) : '',
+            button: btn ? (btn.textContent || '').trim() : '',
+            hidden: btn ? btn.hidden : null,
+          };
+        }""")
+        check("FE25 the card draws the invitation as an SVG, one path of dark "
+              "modules",
+              drawn.get("svg") is True and drawn.get("dark") == dark
+              and drawn.get("rects") == 1, str(drawn)[:220])
+        check("FE26 the symbol is the served one: same size, a quiet zone, no "
+              "image and no URL",
+              drawn.get("viewBox") == f"0 0 {span} {span}"
+              and drawn.get("imgs") == 0
+              and "http" not in str(drawn.get("html")), str(drawn)[:220])
+        check("FE27 the ENLARGE button is offered while a symbol exists",
+              drawn.get("hidden") is False
+              and drawn.get("button") == "ENLARGE", str(drawn.get("button")))
+        page.click("#fedQrBig")
+        page.wait_for_timeout(200)
+        big = page.evaluate("""() => {
+          const box = document.getElementById('fedQr');
+          return {big: box.classList.contains('is-big'),
+                  label: (document.getElementById('fedQrBig').textContent
+                          || '').trim(),
+                  svgs: box.querySelectorAll('svg').length};
+        }""")
+        check("FE28 ENLARGE grows the same symbol and flips its own label",
+              big.get("big") is True and big.get("label") == "SHRINK"
+              and big.get("svgs") == 1, str(big))
+        page.click("#fedQrBig")
+        page.wait_for_timeout(150)
+
+        # --- FE29: no identity -> say so, never an invented code ---------
+        api.fed_doc = fed_doc(key_present=False, peers=[], address="")
+        page.evaluate("() => refreshFederation()")
+        page.wait_for_timeout(400)
+        bare = page.evaluate("""() => {
+          const box = document.getElementById('fedQr');
+          const btn = document.getElementById('fedQrBig');
+          return {svg: box.querySelectorAll('svg').length,
+                  text: (box.textContent || '').trim(),
+                  hidden: !!btn && btn.hidden};
+        }""")
+        check("FE29 without an identity the QR area asks for one and offers no "
+              "code",
+              bare.get("svg") == 0 and bare.get("hidden") is True
+              and "identity" in str(bare.get("text")).lower(), str(bare))
+
+        # --- FE30: a domain that answers nothing is a WORD --------------
+        api.fed_doc = fed_doc()
+        page.evaluate("() => refreshFederation()")
+        page.wait_for_timeout(300)
+        page.fill("#fedDomain", "example.com")
+        page.click("#fedDiscoverBtn")
+        page.wait_for_timeout(700)
+        asked = fed_api_posts(api, "discover")
+        miss = page.evaluate(
+            "() => (document.getElementById('fedDiscover').textContent || '')"
+            ".trim()")
+        check("FE30 DISCOVER posts {action, domain} exactly once",
+              asked == [{"action": "discover", "domain": "example.com"}],
+              str(asked))
+        check("FE31 an empty answer shows the server's own word",
+              "nxdomain" in miss and "example.com" in miss, repr(miss))
+
+        # --- FE32: a candidate for an UNPAIRED address offers no button --
+        api.fed_discover = {
+            "ok": True, "word": "", "domain": "example.com",
+            "name": "_aidog.example.com",
+            "candidates": [{
+                "addr": "aidog:MNPQ2345MNPQ2345MNPQ2345MN",
+                "host": "other.example", "port": 42167,
+                "dial": "other.example:42167", "paired": False,
+                "record": "v=1; addr=aidog:MNPQ...; host=other.example; "
+                          "port=42167"}]}
+        page.click("#fedDiscoverBtn")
+        page.wait_for_timeout(700)
+        cand = page.evaluate("""() => {
+          const box = document.getElementById('fedDiscover');
+          const row = box.querySelector('[data-fed-cand]');
+          return {text: (box.textContent || '').trim(),
+                  use: box.querySelectorAll('[data-fed-use]').length,
+                  dial: row ? row.textContent.indexOf('other.example:42167')
+                              >= 0 : false};
+        }""")
+        check("FE32 an unpaired candidate names its address, offers NO button "
+              "and says why",
+              cand.get("use") == 0 and cand.get("dial") is True
+              and "pairing line" in str(cand.get("text")).lower(), str(cand))
+
+        # --- FE33: a candidate for a PAIRED address writes that host ----
+        api.fed_discover = {
+            "ok": True, "word": "", "domain": "example.com",
+            "name": "_aidog.example.com",
+            "candidates": [{
+                "addr": FED_PEER_ADDR, "host": "new.example", "port": 4242,
+                "dial": "new.example:4242", "paired": True,
+                "record": "v=1; addr=aidog:WXYZ...; host=new.example; "
+                          "port=4242"}]}
+        page.click("#fedDiscoverBtn")
+        page.wait_for_timeout(700)
+        page.click("#fedDiscover [data-fed-use]")
+        page.wait_for_timeout(700)
+        wrote = fed_api_posts(api, "host")
+        check("FE33 USE THIS HOST posts {action: host, addr, host} for the "
+              "paired peer only",
+              wrote == [{"action": "host", "addr": FED_PEER_ADDR,
+                         "host": "new.example:4242"}], str(wrote))
+        meta = page.evaluate(
+            "(id) => ((document.querySelector('[data-fed-peer=\"' + id "
+            "+ '\"] [data-fed-meta]') || {}).textContent || '')", FED_PEER_ID)
+        check("FE34 the card repaints from the write's own read model",
+              "rows" in str(meta), str(meta))
+        check("FE35 the FRIENDS card's F5 legs raise zero page errors",
+              not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # --- FE36: the zh pack translates both new blocks -------------------
+    api = fed_api()
+    page, errors2 = open_console(browser, api, view="settings", lang="zh")
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_selector("#fedCard")
+        page.wait_for_timeout(500)
+        zh = page.evaluate("""() => {
+          const card = document.getElementById('fedCard');
+          return {keys: /fed[.]/.test(card.textContent),
+                  heads: Array.from(card.querySelectorAll('.sub-head'))
+                            .map(h => (h.textContent || '').trim()),
+                  label: ((document.getElementById('fedQrBig') || {})
+                          .textContent || '').trim(),
+                  hint: (document.querySelector('#fedCard [data-i18n=\"fed.qrHint\"]')
+                         || {}).textContent || ''};
+        }""")
+        heads = [h for h in (zh.get("heads") or []) if h]
+        check("FE36 the zh pack translates the QR and DISCOVER headings",
+              zh.get("keys") is False
+              and FED_ZH["fed.qrHead"] in heads
+              and FED_ZH["fed.discoverHead"] in heads
+              and zh.get("label") == FED_ZH["fed.qrBig"]
+              and zh.get("hint") == FED_ZH["fed.qrHint"], str(zh))
+        check("FE37 the zh card raises zero page errors", not errors2,
+              str(errors2[:3]))
+    finally:
+        page.close()
+    return errors + errors2
+
+
+# ------------------ car F (F4) · letters (the courier half) --------------
+def test_fed_letters_offline(browser) -> list[str]:
+    """The console's courier lane: one sealed letter out, one carried letter
+    in. What is asserted is what the OWNER can be misled about — an empty
+    outbox that looks full, a SEAL that posts nothing, a letter sent to the
+    wrong friend, an OPEN that posts a path instead of a name, and a note
+    that claims a delivery the server never made."""
+    errors: list[str] = []
+    api = fed_api()
+    page, page_errors = open_console(browser, api, view="settings")
+    errors += page_errors
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_selector("#fedCard")
+        page.wait_for_timeout(400)
+
+        # ---- an empty outbox says so (and offers no button) ------------
+        api.fed_doc = fed_doc(peers=[dict(FED_PEER)], outbox=[])
+        page.evaluate("() => refreshFederation()")
+        page.wait_for_timeout(300)
+        empty = page.evaluate("""() => ({
+          empty: !!document.querySelector('[data-fed-outbox-empty]'),
+          open: document.querySelectorAll('[data-fed-open]').length,
+          to: Array.from((document.getElementById('fedLetterTo') || {options: []})
+                          .options).map(o => o.textContent.trim()),
+        })""")
+        check("FE38 an empty outbox says so and offers no OPEN button",
+              empty.get("empty") is True and empty.get("open") == 0,
+              str(empty))
+        check("FE39 the letter box lists the friends by NAME, never an address",
+              empty.get("to") == ["Bob"], str(empty))
+
+        # ---- SEAL with nothing typed posts NOTHING --------------------
+        before = len(api.fed_posts)
+        page.evaluate("""() => {
+          const box = document.getElementById('fedLetterText');
+          if (box) box.value = '';
+          document.getElementById('fedSealBtn').click();
+        }""")
+        page.wait_for_timeout(350)
+        msg = page.evaluate("() => (document.getElementById('fedSealMsg')"
+                            " || {}).textContent || ''")
+        check("FE40 SEAL with an empty letter posts nothing and says why",
+              len(api.fed_posts) == before and msg.strip() != "", msg)
+
+        # ---- SEAL one letter: one POST, one file, one sentence --------
+        api.fed_posts = []
+        page.evaluate("""() => {
+          const sel = document.getElementById('fedLetterTo');
+          sel.value = sel.options[0].value;
+          document.getElementById('fedLetterText').value =
+            'carried by hand, do not phone home';
+          document.getElementById('fedSealBtn').click();
+        }""")
+        page.wait_for_timeout(800)
+        sealed = fed_api_posts(api, "seal")
+        check("FE41 SEAL sends ONE seal post to the friend the box names",
+              len(sealed) == 1 and sealed[0].get("addr") == FED_PEER_ADDR
+              and sealed[0].get("text") == "carried by hand, do not phone home",
+              str(sealed)[:200])
+        after = page.evaluate("""() => ({
+          msg: (document.getElementById('fedSealMsg') || {}).textContent || '',
+          text: (document.getElementById('fedLetterText') || {}).value || '',
+          rows: document.querySelectorAll('[data-fed-outbox]').length,
+          name: ((document.querySelector('[data-fed-outbox]') || {})
+                  .getAttribute('data-fed-outbox') || ''),
+          opens: document.querySelectorAll('[data-fed-open]').length,
+          body: (document.getElementById('fedOutbox') || {}).textContent || '',
+        })""")
+        check("FE42 the sealed letter lands in the outbox list by NAME",
+              after.get("rows") == 1 and after.get("opens") == 1
+              and str(after.get("name")).endswith(".aidog")
+              and "260" in str(after.get("body")), str(after)[:220])
+        check("FE43 the receipt names the file and the size, never the text",
+              "aidog" in str(after.get("msg"))
+              and "260" in str(after.get("msg"))
+              and "do not phone home" not in str(after.get("msg")),
+              str(after.get("msg")))
+        check("FE44 the letter box is cleared after a successful seal",
+              str(after.get("text")) == "", str(after.get("text")))
+
+        # ---- OPEN posts the NAME, then reports the delivery -----------
+        api.fed_posts = []
+        page.click("[data-fed-open]")
+        page.wait_for_timeout(800)
+        opened = fed_api_posts(api, "open")
+        report = page.evaluate("() => (document.getElementById('fedSealMsg')"
+                               " || {}).textContent || ''")
+        check("FE45 OPEN posts one bare file NAME (never a path)",
+              len(opened) == 1
+              and opened[0].get("name") == ("peer-" + FED_PEER_ID
+                                            + "-0123456789abcdef.aidog")
+              and "/" not in str(opened[0].get("name")), str(opened)[:220])
+        check("FE46 OPEN reports the delivered length in characters",
+              "18" in report, report)
+
+        # ---- a refused seal renders the server's own word -------------
+        api.fed_posts = []
+        api.fed_seal_refusal = {"status": 400, "ok": False,
+                                "error": "no_key", "word": "no_key"}
+        page.evaluate("""() => {
+          document.getElementById('fedLetterText').value = 'x';
+          const sel = document.getElementById('fedLetterTo');
+          sel.value = sel.options[0].value;
+          document.getElementById('fedSealBtn').click();
+        }""")
+        page.wait_for_timeout(600)
+        msg = page.evaluate("() => (document.getElementById('fedSealMsg')"
+                            " || {}).textContent || ''")
+        check("FE47 a refused seal shows the server's word, not a success",
+              "no_key" in msg and "sealed" not in msg.lower(), msg)
+        api.fed_seal_refusal = None
+        check("FE48 the courier legs raise zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+
+    # ---- FE49/FE50: the zh pack translates the courier section --------
+    api = fed_api()
+    api.fed_doc = fed_doc(peers=[dict(FED_PEER)],
+                          outbox=[{"name": "peer-" + FED_PEER_ID
+                                   + "-0123456789abcdef.aidog",
+                                   "bytes": 260, "age_s": 5}])
+    page2, errors2 = open_console(browser, api, view="settings", lang="zh")
+    errors += errors2
+    try:
+        page2.click('.set-tier-btn[data-tier="advanced"]')
+        page2.wait_for_selector("#fedCard")
+        page2.wait_for_timeout(500)
+        zh = page2.evaluate("""() => {
+          const card = document.getElementById('fedCard');
+          return {
+            keys: /fed[.]/.test(card.textContent),
+            heads: Array.from(card.querySelectorAll('.sub-head'))
+                      .map(h => (h.textContent || '').trim()),
+            seal: (document.getElementById('fedSealBtn') || {}).textContent || '',
+            hint: (document.querySelector('#fedCard [data-i18n="fed.lettersHint"]')
+                    || {}).textContent || '',
+            open: (document.querySelector('[data-fed-open]') || {})
+                    .textContent || '',
+          };
+        }""")
+        heads = [h for h in (zh.get("heads") or []) if h]
+        check("FE49 the zh pack translates the LETTERS heading, hint and button",
+              zh.get("keys") is False
+              and FED_ZH["fed.lettersHead"] in heads
+              and zh.get("seal") == FED_ZH["fed.seal"]
+              and zh.get("hint") == FED_ZH["fed.lettersHint"], str(zh))
+        check("FE50 the zh pack translates the outbox OPEN button too",
+              zh.get("open") == FED_ZH["fed.openLetter"]
+              and not errors, f"{zh.get('open')!r} {errors[:2]}")
+    finally:
+        page2.close()
+    return errors
+
 
 # ------------------ car F (F3) · the FRIENDS card (federation) -----------
 # The read model's own shape, copied from `mycore/federation.py` +
@@ -5176,9 +5551,27 @@ FED_PEER = {"addr": FED_PEER_ADDR, "name": "Bob", "policy": "manual",
             "rows": 3, "last": 1765300123}
 
 
+def fed_symbol(invite: str) -> dict:
+    """The read model's QR field, built by the REAL encoder.
+
+    The console only forwards rows, so the fixture must not invent them: a
+    fake matrix would let a card that mistranslates the bits pass. An absent
+    invitation answers the same word the server answers."""
+    import sys
+    if str(ROOT) not in sys.path:            # the fixture uses the REAL encoder
+        sys.path.insert(0, str(ROOT))
+    from mycore import qr as qr_mod          # noqa: PLC0415 — frontend-only
+    if not invite:
+        return {"word": "no_identity", "size": 0, "mask": -1, "version": 0,
+                "rows": []}
+    symbol = qr_mod.encode(invite)
+    return {"word": "", "size": symbol["size"], "mask": symbol["mask"],
+            "version": symbol["version"], "rows": symbol["rows"]}
+
+
 def fed_doc(*, peers=None, block_over=None, error="", address=FED_MY_ADDR,
             key_present=True, listening=True, bound="127.0.0.1:42167",
-            audit=None):
+            audit=None, outbox=None):
     """One truthful read model. `peers` are the STORED rows (no rows/last);
     `block_over` patches the switches the card writes back."""
     stored = [dict(FED_PEER)] if peers is None else list(peers)
@@ -5192,10 +5585,12 @@ def fed_doc(*, peers=None, block_over=None, error="", address=FED_MY_ADDR,
         "config_error": error,
         "address": address if key_present else "",
         "invite": FED_MY_INVITE if key_present else "",
+        "qr": fed_symbol(FED_MY_INVITE if key_present else ""),
         "key_present": key_present,
         "peers": list(stored),
         "listening": listening,
         "bound": bound if listening else "",
+        "outbox": list(outbox or []),
         "audit": list(audit if audit is not None else [
             "2026-12-09T01:02:03Z dir=out peer=" + FED_PEER_ID
             + " kind=text bytes=512 outcome=sent"]),

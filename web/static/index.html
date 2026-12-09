@@ -3060,6 +3060,20 @@
             <div class="stat-note" id="fedInvite"
                  style="font-family:var(--mono);overflow-wrap:anywhere;">–</div>
 
+            <!-- Car F (F5): the pairing QR. The symbol is built by
+                 mycore.qr in THIS process — no QR service ever sees the
+                 line — and drawn from the rows GET /api/federation returns.
+                 Nothing here is an image URL, so nothing can be cached,
+                 proxied or screenshotted off-machine. -->
+            <div class="sub-head"><span data-i18n="fed.qrHead">PAIRING QR</span></div>
+            <div class="fed-qr" id="fedQr"></div>
+            <div class="ctl-actions">
+              <button class="btn tiny" id="fedQrBig" type="button" hidden
+                      data-i18n="fed.qrBig">ENLARGE</button>
+              <span class="stat-note" id="fedQrMsg" role="status"></span>
+            </div>
+            <div class="stat-note" data-i18n="fed.qrHint">drawn on this machine: no QR service, no upload — scan it with the other install's camera, or hand over the line above</div>
+
             <div class="sub-head"><span data-i18n="fed.pairHead">PAIR A FRIEND</span></div>
             <div class="ctl-row">
               <input type="text" id="fedPairInput" maxlength="2048"
@@ -3070,6 +3084,22 @@
                       data-i18n="fed.pair">PAIR</button>
             </div>
             <div class="ctl-actions"><span class="save-state" id="fedPairMsg" role="status"></span></div>
+
+            <!-- Car F (F5): discovery, the OPTIONAL path of design D3. A TXT
+                 record on a domain the owner already controls names an
+                 address and where it dials; it carries no key, so it can
+                 never pair anybody. The card says so on its face. -->
+            <div class="sub-head"><span data-i18n="fed.discoverHead">FIND BY DOMAIN</span></div>
+            <div class="ctl-row">
+              <input type="text" id="fedDomain" maxlength="253"
+                     autocomplete="off" spellcheck="false"
+                     data-i18n-ph="fed.discoverPh"
+                     placeholder="a domain you trust, e.g. example.com">
+              <button class="btn" id="fedDiscoverBtn" type="button"
+                      data-i18n="fed.discover">DISCOVER</button>
+            </div>
+            <div class="stat-note" data-i18n="fed.discoverHint">asks DNS for that domain's _aidog. TXT record — it says where an install dials, never who it is: the pairing line still has to come from its owner</div>
+            <div id="fedDiscover"></div>
 
             <div class="sub-head"><span data-i18n="fed.peersHead">FRIENDS</span></div>
             <div id="fedPeers"></div>
@@ -3118,11 +3148,33 @@
                 <option value="file">file</option>
               </select>
             </div>
+            <div class="stat-note" data-i18n="fed.courierHint">the courier carries a SEALED message when neither side can be reached at the same moment: "telegram" adds /peer envelope (sends the .aidog file) and accepts a forwarded .aidog here; "file" adds /peer save (writes it into the outbox for a stick or an email).</div>
             <div class="ctl-actions">
               <button class="btn primary" id="fedSave" type="button"
                       data-i18n="fed.save">SAVE FRIENDS</button>
               <span class="save-state" id="fedSaveMsg" role="status"></span>
             </div>
+
+            <div class="sub-head"><span data-i18n="fed.lettersHead">LETTERS (COURIER)</span></div>
+            <div class="stat-note" data-i18n="fed.lettersHint">a sealed letter is one .aidog file: carry it however you both agreed — the product never delivers it for you. OPEN delivers one into that friend's thread as untrusted text.</div>
+            <div class="ctl-row">
+              <label data-i18n="fed.letterTo">To</label>
+              <select id="fedLetterTo"></select>
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="fed.letterText">Letter</label>
+              <input type="text" id="fedLetterText" maxlength="8000"
+                     autocomplete="off" spellcheck="false"
+                     data-i18n-ph="fed.letterPh"
+                     placeholder="one sealed message">
+            </div>
+            <div class="ctl-actions">
+              <button class="btn" id="fedSealBtn" type="button"
+                      data-i18n="fed.seal">SEAL A LETTER</button>
+              <span class="save-state" id="fedSealMsg" role="status"></span>
+            </div>
+            <div class="sub-head"><span data-i18n="fed.outboxHead">OUTBOX</span></div>
+            <div id="fedOutbox"></div>
             <div class="stat-note" id="fedTokenHint" hidden data-i18n="fed.needToken">writes are locked — paste the access token in the Access card first</div>
             <div class="stat-note" id="fedConfigError" hidden></div>
             <div class="stat-note" id="fedListen"></div>

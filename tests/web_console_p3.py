@@ -2895,6 +2895,204 @@ def mutating_suite(*, report=True) -> int:
               _fedlink.thread_view(_fed_dir, _other_addr) == []
               and _fedlink.thread_summary(_fed_dir, _other_addr)
               == {"rows": 0, "last": 0})
+        # --- Car F (F5): the pairing symbol and DNS discovery ----------
+        # The QR is built INSIDE this process (mycore.qr) and arrives as
+        # rows: no image URL, so nothing can be cached, proxied or handed to
+        # a QR service. The strongest leg below re-encodes the invitation the
+        # SAME answer carries and demands the identical matrix.
+        from mycore import qr as _qrmod          # noqa: PLC0415 — smoke-only
+        s, fd = get("/api/federation")
+        _sym = fd.get("qr") or {}
+        _rows = _sym.get("rows") or []
+        check("GET /api/federation carries the pairing symbol as rows",
+              s == 200 and _sym.get("word") == ""
+              and isinstance(_rows, list) and _rows
+              and _sym.get("size") == len(_rows)
+              and all(len(r) == _sym.get("size")
+                      and set(r) <= {"0", "1"} for r in _rows),
+              f"got {s} {str(_sym)[:200]}")
+        check("the symbol names one of the eight masks and a real version",
+              _sym.get("mask") in range(8)
+              and 1 <= int(_sym.get("version") or 0) <= 16,
+              str({k: _sym.get(k) for k in ("mask", "version")}))
+        _rebuild = _qrmod.encode(fd.get("invite") or "")
+        check("the rows ARE the served invitation's own symbol",
+              _rebuild["rows"] == _rows
+              and _rebuild["version"] == _sym.get("version")
+              and _rebuild["mask"] == _sym.get("mask"))
+        check("the symbol is not an image URL and carries no key material",
+              _sym.get("url") is None and "base64:" not in json.dumps(_sym)
+              and "private" not in json.dumps(_sym).lower(),
+              str(_sym)[:120])
+        # discovery: one Bearer for one UDP query; every answer a WORD.
+        s, dd = post("/api/federation",
+                     {"action": "discover", "domain": "example.invalid"}, None)
+        check("discover without a Bearer -> 401", s == 401, f"got {s} {dd}")
+        s, dd = post("/api/federation", {"action": "discover",
+                                        "domain": ""}, token)
+        check("discover refuses an empty domain -> 400",
+              s == 400 and "domain" in str(dd), f"got {s} {str(dd)[:140]}")
+        s, dd = post("/api/federation", {"action": "discover",
+                                        "domain": "exa mple.com"}, token)
+        check("discover refuses a domain with a space -> 400", s == 400,
+              f"got {s} {str(dd)[:140]}")
+        s, dd = post("/api/federation", {"action": "discover",
+                                        "domain": "a" * 300 + ".com"}, token)
+        check("discover refuses a 300-char domain -> 400", s == 400,
+              f"got {s} {str(dd)[:140]}")
+        s, dd = post("/api/federation", {"action": "discover",
+                                        "domain": "example.invalid"}, token)
+        # `.invalid` is reserved (RFC 6761): any working resolver answers
+        # NXDOMAIN, and a box with no resolver answers no_resolver. Both are
+        # honest words, so the leg asserts the CONTRACT, not the network.
+        check("discover answers a word and never a candidate it invented",
+              s == 200 and dd.get("ok") is False
+              and dd.get("word") in {"nxdomain", "servfail", "refused",
+                                     "no_record", "timeout", "unreachable",
+                                     "no_resolver"}
+              and dd.get("candidates") == [],
+              f"got {s} {str(dd)[:200]}")
+        check("discover names the record it asked for (_aidog. prefix)",
+              str(dd.get("name") or "").startswith("_aidog."),
+              str(dd.get("name")))
+        # `host` — the one write discovery can feed. It can only rewrite a
+        # PAIRED peer's dial hint, so a record can never create a peer.
+        _dave = _fed.generate_identity()
+        _dave_pub = _fedfc.public_key(_dave[0])
+        _dave_addr = _fed.address_of(_dave_pub)
+        _dave_line = _fed.invite({"private": _dave[0], "public": _dave_pub,
+                                  "address": _dave_addr}, "Dave", "")
+        post("/api/federation", {"action": "pair", "invite": _dave_line}, token)
+        s, body = post("/api/federation",
+                       {"action": "host", "addr": _dave_addr,
+                        "host": "home.example:42167"}, token)
+        _dave_row = {}
+        for row in body.get("peers") or []:
+            if row.get("addr") == _dave_addr:
+                _dave_row = row
+        check("host sets a paired peer's dial hint (what DISCOVER found)",
+              s == 200 and _dave_row.get("host") == "home.example:42167",
+              f"got {s} {str(_dave_row)[:160]}")
+        s, body = post("/api/federation",
+                       {"action": "host", "addr": _dave_addr,
+                        "host": "two tokens"}, token)
+        check("host refuses a value that is not one token -> 400",
+              s == 400 and "host" in str(body), f"got {s} {str(body)[:140]}")
+        s, body = post("/api/federation",
+                       {"action": "host",
+                        "addr": _fed.address_of(b"\x03" * 32),
+                        "host": "home.example"}, token)
+        check("host on an unpaired address -> 404 (a record cannot pair)",
+              s == 404, f"got {s} {body}")
+        post("/api/federation", {"action": "remove", "addr": _dave_addr}, token)
+        # --- Car F4: the courier's console half (seal / open) -----------
+        # One sealed .aidog file is the whole message; the console may WRITE
+        # one into the outbox and READ one the owner carried here. Nothing
+        # in this lane puts a byte on a wire, so the legs below pin the
+        # refusals (wrong lane, path instead of name, missing file, a letter
+        # from an address that is not a peer, the same letter twice) and the
+        # one delivery.
+        from mycore import courier as _cour      # noqa: PLC0415 — smoke-only
+        _erin = _fed.generate_identity()
+        _erin_pub = _fedfc.public_key(_erin[0])
+        _erin_addr = _fed.address_of(_erin_pub)
+        _erin_line = _fed.invite({"private": _erin[0], "public": _erin_pub,
+                                  "address": _erin_addr}, "Erin", "")
+        post("/api/federation", {"action": "pair", "invite": _erin_line}, token)
+        _outbox = _cour.outbox_dir()
+        _pre = ({p.name for p in _outbox.glob("*.aidog")}
+                if _outbox.is_dir() else set())
+
+        def _lane(leg: str) -> None:
+            _cfg_now = dict((get("/api/federation")[1].get("config") or {}))
+            _cfg_now["courier"] = leg
+            post("/api/federation", {"action": "save", "block": _cfg_now},
+                 token)
+
+        _lane("file")
+        s, body = post("/api/federation",
+                       {"action": "seal", "addr": _erin_addr,
+                        "text": "smoke letter"}, token)
+        _sealed_name = str(body.get("name") or "")
+        check("seal writes ONE envelope into the outbox and names it",
+              s == 200 and _sealed_name.endswith(".aidog")
+              and int(body.get("bytes") or 0) > 0
+              and any(r.get("name") == _sealed_name
+                      for r in body.get("outbox") or []),
+              f"got {s} {str(body)[:200]}")
+        check("an outbox row is a name, a size and an age — nothing else",
+              all(set(r) == {"name", "bytes", "age_s"}
+                  for r in body.get("outbox") or [])
+              and "base64:" not in json.dumps(body.get("outbox") or [])
+              and all(_erin_addr not in str(r.get("name"))
+                      for r in body.get("outbox") or []),
+              str(body.get("outbox"))[:160])
+        s, body = post("/api/federation",
+                       {"action": "open", "name": _sealed_name}, token)
+        check("open refuses a letter whose sender is not a peer -> 400",
+              s == 400 and body.get("word") == "unknown_peer",
+              f"got {s} {str(body)[:160]}")
+        s, body = post("/api/federation",
+                       {"action": "open", "name": "../../etc/passwd"}, token)
+        check("open refuses a PATH where it wants an outbox name -> 400",
+              s == 400 and "name" in str(body), f"got {s} {str(body)[:140]}")
+        s, body = post("/api/federation", {"action": "open", "name": "x.txt"},
+                       token)
+        check("open refuses a file that is not an envelope name -> 400",
+              s == 400, f"got {s} {str(body)[:140]}")
+        s, body = post("/api/federation",
+                       {"action": "open",
+                        "name": "peer-00000000-smoke.aidog"}, token)
+        check("open of a missing envelope -> 404 (a word, not a traceback)",
+              s == 404 and body.get("word") == "missing",
+              f"got {s} {str(body)[:140]}")
+        # Now a real letter FROM Erin TO me, carried into the outbox by hand.
+        _my_pub = _fed.parse_invitation(_my_invite)["public"]
+        _erin_env = _fed.seal_envelope(
+            {"private": _erin[0], "public": _erin_pub, "address": _erin_addr},
+            _my_pub, _my_addr, "carried over a stick")
+        _carried = _outbox / "peer-smoke-erin.aidog"
+        _fed.save_envelope(_carried, _erin_env)
+        try:
+            s, body = post("/api/federation",
+                           {"action": "open", "name": _carried.name}, token)
+            _opened = body.get("opened") or {}
+            check("open delivers a carried letter into the sender's thread",
+                  s == 200 and _opened.get("addr") == _erin_addr
+                  and _opened.get("chars") == len("carried over a stick"),
+                  f"got {s} {str(body)[:200]}")
+            _erin_row = {}
+            for row in body.get("peers") or []:
+                if row.get("addr") == _erin_addr:
+                    _erin_row = row
+            check("the delivered letter shows up as an untrusted row",
+                  int(_erin_row.get("rows") or 0) >= 1
+                  and "untrusted" in json.dumps(_erin_row.get("thread") or []),
+                  str(_erin_row)[:200])
+            s, body = post("/api/federation",
+                           {"action": "open", "name": _carried.name}, token)
+            check("opening the SAME letter twice -> 400 duplicate",
+                  s == 400 and body.get("word") == "duplicate",
+                  f"got {s} {str(body)[:140]}")
+        finally:
+            for _p in _outbox.glob("*.aidog"):
+                if _p.name not in _pre:
+                    _p.unlink(missing_ok=True)
+        _lane("telegram")
+        s, body = post("/api/federation",
+                       {"action": "seal", "addr": _erin_addr,
+                        "text": "wrong lane"}, token)
+        check("seal refuses while the courier is set to telegram -> 400",
+              s == 400 and body.get("word") == "courier_other",
+              f"got {s} {str(body)[:160]}")
+        _lane("off")
+        s, body = post("/api/federation",
+                       {"action": "open", "name": "peer-00000000-x.aidog"},
+                       token)
+        check("open refuses while the courier is off -> 400 courier_off",
+              s == 400 and body.get("word") == "courier_off",
+              f"got {s} {str(body)[:160]}")
+        post("/api/federation", {"action": "remove", "addr": _erin_addr}, token)
         # leave the block OFF again for the legs that follow
         post("/api/federation", {"action": "save", "block": {
             "enabled": False, "listen_host": "127.0.0.1",

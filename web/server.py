@@ -9541,6 +9541,22 @@ def _last_turn_age(now: float) -> float | None:
     return age
 
 
+def _peer_fingerprint(row: dict) -> str:
+    """8 hex of the pinned public half's hash, or "" when none is stored.
+
+    A fingerprint names WHICH key without carrying it: the card prints it
+    beside the peer so two installs can compare out loud."""
+    from mycore import fedcrypto
+    from mycore import federation as fedmod
+    public = fedmod.peer_public({"peers": [row]}, str(row.get("addr") or ""))
+    if public is None:
+        return ""
+    try:
+        return fedcrypto.fingerprint(public)[:8]
+    except Exception:  # noqa: BLE001 — a display extra never breaks a card
+        return ""
+
+
 def collect_federation() -> dict:
     """GET /api/federation — the FRIENDS card read model (loopback, no auth,
     the same trust class as GET /api/companion and /api/menu).
@@ -9586,6 +9602,22 @@ def collect_federation() -> dict:
                 cfg.get("advertise_host") or "")
         except fedmod.FedError:
             invite = ""
+    # The invitation as a QR symbol, built HERE and never handed to a
+    # renderer service (privacy rule: an address, a public key and a host
+    # hint never leave this machine for pairing). The card draws the rows;
+    # a payload that does not fit answers a word and the text line stands.
+    qr = {"word": "", "size": 0, "mask": -1, "version": 0, "rows": []}
+    if not invite:
+        qr["word"] = "no_identity"
+    else:
+        from mycore import qr as qr_mod
+        try:
+            symbol = qr_mod.encode(invite)
+            qr.update({"size": symbol["size"], "mask": symbol["mask"],
+                       "version": symbol["version"],
+                       "rows": symbol["rows"]})
+        except qr_mod.QrError as e:            # a word, never a partial code
+            qr["word"] = str(e) or "refused"
     fedlink.ensure(cfg)          # a peer added from Telegram reaches the wire
     live = fedlink.status()
     directory = fedmod.state_dir()
@@ -9597,6 +9629,12 @@ def collect_federation() -> dict:
                       "policy": row.get("policy") or "manual",
                       "host": row.get("host") or "",
                       "added": int(row.get("added") or 0),
+                      # The pinned public half is a PUBLIC value, and the
+                      # card must send it back on SAVE or a courier would
+                      # silently lose the ability to seal. `fp` is what the
+                      # card may SHOW: 8 hex of its hash, never the key.
+                      "key": row.get("key") or "",
+                      "fp": _peer_fingerprint(row),
                       "rows": summary["rows"], "last": summary["last"],
                       "thread": fedlink.thread_view(
                           directory, str(row.get("addr") or ""))})
@@ -9605,13 +9643,43 @@ def collect_federation() -> dict:
         "config_error": config_error,
         "address": identity["address"] if identity else "",
         "invite": invite,
+        "qr": qr,
         "key_present": identity is not None,
         "peers": peers,
         "listening": bool(live.get("listening")),
         "bound": live.get("bound") or "",
         "audit": live.get("audit") or [],
+        # The courier's outbox (car F4): sealed letters waiting for the owner
+        # to carry them. Names and sizes only — the files are ciphertext and
+        # nothing here reads them.
+        "outbox": collect_courier_outbox(),
         "read_only": True,
     }
+
+
+def collect_courier_outbox(limit: int = 20) -> list:
+    """The last few sealed letters in the courier outbox, newest first.
+
+    A name, a size and an age. No key, no address, no body: the file IS the
+    message, and the console only lists it — opening one is an explicit
+    POST."""
+    from mycore import courier as couriermod
+    try:
+        folder = couriermod.outbox_dir()
+        rows = [p for p in folder.glob(f"*{couriermod.SUFFIX}")
+                if p.is_file()]
+    except OSError:
+        return []
+    now = time.time()
+    out = []
+    for path in sorted(rows, key=lambda p: p.name):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        out.append({"name": path.name, "bytes": int(st.st_size),
+                    "age_s": max(0, int(now - st.st_mtime))})
+    return out[-limit:][::-1]
 
 
 def collect_migrate(source: str = "auto") -> dict:
@@ -14388,7 +14456,11 @@ class Handler(BaseHTTPRequestHandler):
           pair      paste one invitation line -> one peer row
           remove    drop one peer
           policy    manual | auto for one peer
+          host      set one peer's dial host (what DISCOVER found)
+          discover  resolve `_aidog.<domain>` TXT -> candidates (a HINT)
           send      one message right now, because the owner pressed SEND
+          seal      one message as a sealed .aidog file in the outbox (F4)
+          open      one .aidog file the owner carried here, into the thread
 
         Every write re-matches the listener to the block that just landed
         (off closes the port, a new peer opens it). No branch echoes a key,
@@ -14402,11 +14474,14 @@ class Handler(BaseHTTPRequestHandler):
         from mycore import fedlink
         action = doc.get("action")
         if not isinstance(action, str) or action not in (
-                "generate", "save", "pair", "remove", "policy", "send"):
+                "generate", "save", "pair", "remove", "policy", "host",
+                "discover", "send", "seal", "open"):
             return self._json(
                 {"error": "validation failed",
                  "details": ["action must be one of: generate | save | pair "
-                             "| remove | policy | send"]}, 400)
+                             "| remove | policy | host | discover | send | "
+                             "seal | open"]},
+                400)
         if action == "generate":
             if fedmod.load_identity() is not None:
                 return self._json({"error": "an identity already exists"}, 409)
@@ -14417,6 +14492,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": type(e).__name__}, 503)
             sys.stderr.write("federation identity generated\n")
             return self._json(dict(collect_federation(), ok=True))
+
         try:
             stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -14450,6 +14526,36 @@ class Handler(BaseHTTPRequestHandler):
                 return True
             return False
 
+        if action == "discover":
+            # Car F (F5): `_aidog.<domain>` TXT -> a HINT, never a pairing.
+            # The DNS record carries no key, so nothing here can create a
+            # peer row: it names an address and where that address says it
+            # dials. A record for an address this install already paired is
+            # marked `paired`, which is exactly what the card's USE THIS HOST
+            # button consumes. One query, one UDP packet (mycore.feddns).
+            domain = doc.get("domain")
+            if not isinstance(domain, str) or not domain.strip() \
+                    or len(domain) > 253 or any(c.isspace() for c in domain):
+                return self._json(
+                    {"error": "validation failed",
+                     "details": ["domain must be one hostname, ascii, at "
+                                 "most 253 chars"]}, 400)
+            from mycore import feddns
+            try:
+                found = feddns.discover(domain)
+            except Exception as e:  # noqa: BLE001 — a socket never breaks a card
+                sys.stderr.write("federation discover failed "
+                                 f"err={type(e).__name__}\n")
+                return self._json({"ok": False, "word": "internal",
+                                   "candidates": []}, 502)
+            paired = {str(r.get("addr")) for r in (cfg.get("peers") or [])}
+            for row in found.get("candidates") or []:
+                row["paired"] = row.get("addr") in paired
+            sys.stderr.write("federation discover "
+                             f"ok={int(bool(found.get('ok')))} "
+                             f"word={found.get('word') or '-'} "
+                             f"n={len(found.get('candidates') or [])}\n")
+            return self._json(found)          # `ok`/`word` carries the verdict
         if action == "save":
             block = doc.get("block")
             if not isinstance(block, dict):
@@ -14486,7 +14592,12 @@ class Handler(BaseHTTPRequestHandler):
                                  "supported"]}, 400)
             rows.append({"addr": info["addr"], "name": info["name"],
                          "policy": "manual", "host": info["host"],
-                         "added": int(time.time())})
+                         "added": int(time.time()),
+                         # Car F4: the PUBLIC half rides along so a courier
+                         # letter can be sealed offline. It is checked against
+                         # the address on every read (federation.parse_config),
+                         # so a tampered file cannot redirect a letter.
+                         "key": fedmod.peer_key_text(info["public"])})
             if not persist(dict(cfg, peers=rows)):
                 return
             sys.stderr.write(f"federation pair prefix={info['addr'][6:14]}\n")
@@ -14521,6 +14632,94 @@ class Handler(BaseHTTPRequestHandler):
             if not persist(dict(cfg, peers=rows)):
                 return
             return self._json(dict(collect_federation(), ok=True))
+        if action == "host":
+            addr = doc.get("addr")
+            host = doc.get("host")
+            if bad_addr(addr):
+                return
+            if not isinstance(host, str):
+                return self._json({"error": "validation failed",
+                                   "details": ["host must be a string"]}, 400)
+            clean_host = host.strip()
+            if clean_host and (len(clean_host) > fedmod.HOST_MAX
+                               or any(c.isspace() for c in clean_host)):
+                return self._json(
+                    {"error": "validation failed",
+                     "details": ["host must be one token of at most "
+                                 f"{fedmod.HOST_MAX} chars"]}, 400)
+            current = cfg.get("peers") or []
+            if not any(r.get("addr") == addr for r in current):
+                return self._json({"error": "not found"}, 404)
+            rows = [dict(r, host=clean_host) if r.get("addr") == addr else r
+                    for r in current]
+            if not persist(dict(cfg, peers=rows)):
+                return
+            sys.stderr.write(f"federation host prefix={addr[6:14]} "
+                             f"set={int(bool(clean_host))}\n")
+            return self._json(dict(collect_federation(), ok=True))
+        if action in ("seal", "open"):
+            # Car F4 — the courier's console half. `seal` writes ONE
+            # envelope file into the outbox; `open` reads ONE file the owner
+            # carried here and delivers it into the sender's thread as the
+            # same untrusted block the wire lane writes. Neither branch
+            # sends anything: the product brokers no delivery.
+            from mycore import courier as couriermod
+            if action == "seal":
+                addr = doc.get("addr")
+                text = doc.get("text")
+                if bad_addr(addr):
+                    return
+                if not isinstance(text, str) or not text.strip():
+                    return self._json(
+                        {"error": "validation failed",
+                         "details": ["text must be one non-empty letter"]},
+                        400)
+                gate = couriermod.file_allowed(cfg)
+                if gate:
+                    return self._json({"ok": False, "error": gate,
+                                       "word": gate}, 400)
+                sealed = couriermod.save_for_peer(cfg, addr, text)
+                if not sealed.get("ok"):
+                    reason = str(sealed.get("reason") or "write")
+                    code = 400 if reason in ("off", "no_identity",
+                                             "unknown_peer", "no_key",
+                                             "empty_text", "too_long",
+                                             "seal") else 502
+                    return self._json({"ok": False, "error": reason,
+                                       "word": reason}, code)
+                sys.stderr.write("federation seal prefix=%s bytes=%d\n"
+                                 % (addr[6:14], int(sealed.get("bytes") or 0)))
+                return self._json({"ok": True, "name": sealed.get("name"),
+                                   "bytes": int(sealed.get("bytes") or 0),
+                                   "fp": sealed.get("fp") or "",
+                                   "outbox": collect_courier_outbox()})
+            name = doc.get("name")
+            if not isinstance(name, str) or not name \
+                    or len(name) > 120 or "/" in name or "\\" in name \
+                    or name.startswith(".") or not name.endswith(
+                        couriermod.SUFFIX):
+                return self._json(
+                    {"error": "validation failed",
+                     "details": ["name must be one file name from the "
+                                 "outbox, never a path"]}, 400)
+            gate = couriermod.file_allowed(cfg)
+            if gate:
+                return self._json({"ok": False, "error": gate,
+                                   "word": gate}, 400)
+            opened = couriermod.open_file(cfg, couriermod.outbox_dir() / name)
+            if not opened.get("ok"):
+                reason = str(opened.get("reason") or "shape")
+                code = 404 if reason == "missing" else 400
+                return self._json({"ok": False, "error": reason,
+                                   "word": reason}, code)
+            sys.stderr.write("federation open prefix=%s bytes=%d\n"
+                             % (str(opened.get("addr") or "")[6:14],
+                                len(str(opened.get("text") or ""))))
+            payload = dict(collect_federation(), ok=True)
+            payload["opened"] = {"name": name,
+                                 "addr": opened.get("addr"),
+                                 "chars": len(str(opened.get("text") or ""))}
+            return self._json(payload)
         # send
         addr = doc.get("addr")
         text = doc.get("text")

@@ -6899,6 +6899,212 @@ function fedRenderPeers() {
   if (empty) empty.hidden = rows.length > 0;
 }
 
+/* ------------------------- car F (F5): the pairing QR -------------------
+   The server hands back the symbol's ROWS (mycore.qr built them in this
+   process, from the invitation it already has). Nothing here fetches an
+   image: there is no URL to log, cache or proxy, which is the whole reason
+   the encoder lives in the product instead of behind a QR service. */
+let fedQrBig = false;
+
+function fedQrSvg(rows) {
+  const n = rows.length;
+  const ns = "http://www.w3.org/2000/svg";
+  const quiet = 2;                      // a scanner needs a light margin
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 " + (n + quiet * 2) + " " + (n + quiet * 2));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  const board = document.createElementNS(ns, "rect");
+  board.setAttribute("width", String(n + quiet * 2));
+  board.setAttribute("height", String(n + quiet * 2));
+  board.setAttribute("fill", "#ffffff");
+  svg.appendChild(board);
+  let path = "";
+  rows.forEach((row, y) => {
+    for (let x = 0; x < n; x++) {
+      if (row.charAt(x) === "1") {
+        path += "M" + (x + quiet) + " " + (y + quiet) + "h1v1h-1z";
+      }
+    }
+  });
+  const ink = document.createElementNS(ns, "path");
+  ink.setAttribute("d", path);
+  ink.setAttribute("fill", "#001633");
+  svg.appendChild(ink);
+  return svg;
+}
+
+function fedRenderQr() {
+  const box = document.getElementById("fedQr");
+  if (!box) return;
+  const d = fedRecord();
+  const q = (d.qr && typeof d.qr === "object") ? d.qr : {};
+  const rows = Array.isArray(q.rows) ? q.rows : [];
+  const word = typeof q.word === "string" ? q.word : "";
+  const big = document.getElementById("fedQrBig");
+  box.textContent = "";
+  box.classList.toggle("is-big", fedQrBig);
+  if (!rows.length) {
+    const line = document.createElement("div");
+    line.className = "stat-note";
+    line.textContent = word === "no_identity" || !word
+      ? t("fed.qrNoId",
+          "generate an identity first — there is nothing to encode yet")
+      : t("fed.qrWord", "no code: {w} — hand over the line above instead")
+          .replace("{w}", word);
+    box.appendChild(line);
+    if (big) {
+      big.hidden = true;
+      big.textContent = t("fed.qrBig", "ENLARGE");
+    }
+    return;
+  }
+  box.appendChild(fedQrSvg(rows));
+  if (big) {
+    big.hidden = false;
+    big.textContent = fedQrBig ? t("fed.qrSmall", "SHRINK")
+                               : t("fed.qrBig", "ENLARGE");
+  }
+}
+
+function fedToggleQr() {
+  fedQrBig = !fedQrBig;
+  fedRenderQr();
+}
+
+/* ------------------- car F (F5): discovery, the hint path ---------------
+   One Bearer request, one UDP query on the server side. A candidate is a
+   HINT: the record carries no key, so the only button it can enable is the
+   one that fills a PAIRED peer's host. An unpaired address says so. */
+let fedFound = new Map();       // 8-char prefix -> {addr, dial}
+
+async function fedDiscover() {
+  const input = document.getElementById("fedDomain");
+  const box = document.getElementById("fedDiscover");
+  if (!box) return;
+  const domain = input ? String(input.value || "").trim() : "";
+  const say = (kind, line) => {
+    box.textContent = "";
+    const el = document.createElement("div");
+    el.className = "stat-note" + (kind === "err" ? " warn" : "");
+    el.textContent = line;
+    box.appendChild(el);
+  };
+  if (!domain) {
+    say("err", t("fed.discoverEmpty", "type a domain first"));
+    return;
+  }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    say("err", t("cred.needToken",
+                 "access token required — set it in Access"));
+    return;
+  }
+  say("", t("fed.discoverWorking", "asking DNS\u2026"));
+  let doc = null;
+  try {
+    const res = await fetch("/api/federation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ action: "discover", domain: domain }),
+    });
+    doc = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      say("err", badTokenText());
+      return;
+    }
+    if (!res.ok) {
+      say("err", String((doc && (doc.error || doc.word)) || ("HTTP " + res.status)));
+      return;
+    }
+  } catch (e) {
+    say("err", t("fed.err", "console unreachable — try again"));
+    return;
+  }
+  fedRenderDiscover(doc, domain);
+}
+
+function fedRenderDiscover(doc, domain) {
+  const box = document.getElementById("fedDiscover");
+  if (!box) return;
+  fedFound.clear();
+  box.textContent = "";
+  const word = doc && typeof doc.word === "string" ? doc.word : "";
+  const rows = (doc && Array.isArray(doc.candidates)) ? doc.candidates : [];
+  if (!doc || doc.ok !== true || !rows.length) {
+    const el = document.createElement("div");
+    el.className = "stat-note warn";
+    el.textContent = t("fed.discoverWord", "nothing found for {domain}: {w}")
+      .replace("{domain}", domain)
+      .replace("{w}", word || "no_record");
+    box.appendChild(el);
+    return;
+  }
+  rows.forEach(cand => {
+    const addr = String(cand.addr || "");
+    const id = fedShortAddr(addr);
+    const dial = String(cand.dial || "");
+    const paired = cand.paired === true;
+    if (id) fedFound.set(id, { addr: addr, dial: dial });
+    const row = document.createElement("div");
+    row.className = "ctl-row";
+    row.dataset.fedCand = id;
+    row.style.flexWrap = "wrap";
+    row.style.justifyContent = "flex-start";
+
+    const idEl = document.createElement("span");
+    idEl.style.fontFamily = "var(--mono)";
+    idEl.style.fontSize = "var(--fs-sub)";
+    idEl.style.letterSpacing = ".06em";
+    idEl.textContent = id || "?";
+    row.appendChild(idEl);
+
+    const where = document.createElement("span");
+    where.className = "stat-note";
+    where.style.margin = "0";
+    where.style.overflowWrap = "anywhere";
+    where.textContent = dial || t("fed.discoverNoHost", "no dial address published");
+    row.appendChild(where);
+
+    if (paired && dial) {
+      const use = document.createElement("button");
+      use.type = "button";
+      use.className = "btn";
+      use.dataset.fedUse = id;
+      use.textContent = t("fed.discoverUse", "USE THIS HOST");
+      row.appendChild(use);
+    } else {
+      const note = document.createElement("span");
+      note.className = "stat-note";
+      note.style.margin = "0";
+      note.textContent = t("fed.discoverNotPaired",
+        "not paired — the address still has to arrive with its pairing line");
+      row.appendChild(note);
+    }
+    box.appendChild(row);
+
+    const raw = document.createElement("div");
+    raw.className = "stat-note";
+    raw.dataset.fedRecord = id;
+    raw.style.fontFamily = "var(--mono)";
+    raw.style.overflowWrap = "anywhere";
+    raw.textContent = t("fed.discoverRecord", "published: {record}")
+      .replace("{record}", String(cand.record || ""));
+    raw.hidden = !String(cand.record || "");
+    box.appendChild(raw);
+  });
+}
+
+async function fedUseHost(id) {
+  const hit = fedFound.get(String(id || ""));
+  if (!hit || !hit.dial) return;
+  const doc = await postFederation(
+    { action: "host", addr: hit.addr, host: hit.dial }, "fedPairMsg",
+    t("fed.discoverUsed", "host set — SEND will dial it"));
+  if (doc) beep(880, 0.06);
+}
+
 function fedCountText(value, maxChars) {
   return t("fed.sendCount", "{n} / {max}")
     .replace("{n}", String(String(value || "").length))
@@ -6917,7 +7123,10 @@ function fedRenderToken() {
 function fedRepaint(doc, keepSwitches) {
   fedData = (doc && typeof doc === "object") ? doc : {};
   fedRenderId();
+  fedRenderQr();
   fedRenderPeers();
+  fedRenderLetterTo();
+  fedRenderOutbox();
   fedRenderListen();
   fedRenderErrors();
   fedRenderAudit();
@@ -6930,7 +7139,10 @@ function fedRepaint(doc, keepSwitches) {
 function renderFederation() {
   if (!fedData) return;      // never fetched: the static copy stands
   fedRenderId();
+  fedRenderQr();
   fedRenderPeers();
+  fedRenderLetterTo();
+  fedRenderOutbox();
   fedRenderListen();
   fedRenderErrors();
   fedRenderAudit();
@@ -7164,6 +7376,137 @@ function fedSyncComposer(peerId) {
   }
 }
 
+/* ------------------- car F (F4): letters, the courier half --------------
+   A letter is ONE sealed .aidog file. This console can WRITE one into the
+   outbox and READ one the owner carried here; it never transports anything
+   (the product brokers no delivery) and it never renders a body — opening a
+   letter delivers it into that friend's thread as untrusted text, which is
+   where the owner reads it like any other peer message. */
+function fedRenderLetterTo() {
+  const sel = document.getElementById("fedLetterTo");
+  if (!sel) return;
+  const rows = Array.isArray(fedRecord().peers) ? fedRecord().peers : [];
+  const keep = String(sel.value || "");
+  sel.textContent = "";
+  rows.forEach(row => {
+    const id = fedShortAddr(String(row.addr || ""));
+    if (!id) return;
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = String(row.name || "") || t("fed.unnamed", "unnamed");
+    sel.appendChild(opt);
+  });
+  if (keep && rows.some(r => fedShortAddr(String(r.addr || "")) === keep)) {
+    sel.value = keep;
+  }
+  sel.disabled = !rows.length;
+}
+
+function fedAgeText(sec) {
+  const n = Math.max(0, Number(sec) || 0);
+  if (n < 90) return t("fed.ageNow", "{n}s ago").replace("{n}", String(n));
+  if (n < 5400) return t("fed.ageMin", "{n}m ago")
+    .replace("{n}", String(Math.round(n / 60)));
+  if (n < 172800) return t("fed.ageHour", "{n}h ago")
+    .replace("{n}", String(Math.round(n / 3600)));
+  return t("fed.ageDay", "{n}d ago").replace("{n}", String(Math.round(n / 86400)));
+}
+
+function fedRenderOutbox() {
+  const box = document.getElementById("fedOutbox");
+  if (!box) return;
+  const rows = Array.isArray(fedRecord().outbox) ? fedRecord().outbox : [];
+  box.textContent = "";
+  if (!rows.length) {
+    const line = document.createElement("div");
+    line.className = "stat-note";
+    line.dataset.fedOutboxEmpty = "1";
+    line.textContent = t("fed.outboxEmpty",
+      "the outbox is empty — SEAL A LETTER writes one sealed file here");
+    box.appendChild(line);
+    return;
+  }
+  rows.forEach(row => {
+    const name = String(row.name || "");
+    if (!name) return;
+    const el = document.createElement("div");
+    el.className = "ctl-row";
+    el.dataset.fedOutbox = name;
+    el.style.flexWrap = "wrap";
+    el.style.justifyContent = "flex-start";
+
+    const label = document.createElement("span");
+    label.style.fontFamily = "var(--mono)";
+    label.style.fontSize = "var(--fs-sub)";
+    label.style.overflowWrap = "anywhere";
+    label.textContent = name;
+    el.appendChild(label);
+
+    const meta = document.createElement("span");
+    meta.className = "stat-note";
+    meta.style.margin = "0";
+    meta.textContent = t("fed.outboxRow", "{bytes} bytes \u00b7 {when}")
+      .replace("{bytes}", String(Number(row.bytes) || 0))
+      .replace("{when}", fedAgeText(row.age_s));
+    el.appendChild(meta);
+
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "btn";
+    open.dataset.fedOpen = name;
+    open.textContent = t("fed.openLetter", "OPEN");
+    open.disabled = !fedHasToken();
+    el.appendChild(open);
+    box.appendChild(el);
+  });
+}
+
+async function fedSeal() {
+  const sel = document.getElementById("fedLetterTo");
+  const box = document.getElementById("fedLetterText");
+  const key = sel ? String(sel.value || "") : "";
+  const addr = fedAddrOf(key);
+  const text = box ? String(box.value || "").trim() : "";
+  if (!addr) {
+    fedNote("fedSealMsg", "err", t("fed.letterEmpty",
+                                   "pick a friend first"));
+    return;
+  }
+  if (!text) {
+    fedNote("fedSealMsg", "err", t("fed.letterEmpty",
+                                   "the letter is empty"));
+    return;
+  }
+  const doc = await postFederation({ action: "seal", addr: addr, text: text },
+                                   "fedSealMsg", "");
+  // A refusal ALWAYS comes back 4xx, so reaching here with ok !== true means
+  // something answered without sealing — never dress that up as a receipt.
+  if (!doc || doc.ok !== true || !doc.name) return;
+  if (box) box.value = "";
+  await refreshFederation();
+  if (Array.isArray(doc.outbox)) {
+    fedData = Object.assign({}, fedRecord(), { outbox: doc.outbox });
+    fedRenderOutbox();
+  }
+  fedNote("fedSealMsg", "", t("fed.sealed",
+    "sealed {bytes} bytes as {name} — carry it to your friend")
+    .replace("{bytes}", String(Number(doc.bytes) || 0))
+    .replace("{name}", String(doc.name || "")));
+  beep(880, 0.06);
+}
+
+async function fedOpenLetter(name) {
+  if (!name) return;
+  const doc = await postFederation({ action: "open", name: String(name) },
+                                   "fedSealMsg", "");
+  if (!doc) return;
+  const chars = Number((doc.opened || {}).chars) || 0;
+  fedNote("fedSealMsg", "", t("fed.opened",
+    "delivered — {chars} characters landed in that friend's thread")
+    .replace("{chars}", String(chars)));
+  beep(880, 0.06);
+}
+
 function fedPeerClick(e) {
   const el = e.target;
   if (!el || !el.dataset) return;
@@ -7214,6 +7557,25 @@ function wireFederation() {
        () => fedCopy("invite"));
   once(document.getElementById("fedPairBtn"), "click", fedPair);
   once(document.getElementById("fedSave"), "click", fedSave);
+  once(document.getElementById("fedSealBtn"), "click", fedSeal);
+  const outbox = document.getElementById("fedOutbox");
+  if (outbox && !outbox.dataset.wired) {
+    outbox.dataset.wired = "1";
+    outbox.addEventListener("click", (e) => {
+      const el = e.target;
+      if (el && el.dataset && el.dataset.fedOpen) fedOpenLetter(el.dataset.fedOpen);
+    });
+  }
+  once(document.getElementById("fedQrBig"), "click", fedToggleQr);
+  once(document.getElementById("fedDiscoverBtn"), "click", fedDiscover);
+  const found = document.getElementById("fedDiscover");
+  if (found && !found.dataset.wiredClick) {
+    found.dataset.wiredClick = "1";
+    found.addEventListener("click", (e) => {
+      const el = e.target;
+      if (el && el.dataset && el.dataset.fedUse) fedUseHost(el.dataset.fedUse);
+    });
+  }
   const peers = document.getElementById("fedPeers");
   if (peers && !peers.dataset.wired) {
     peers.dataset.wired = "1";

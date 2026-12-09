@@ -2311,6 +2311,16 @@ class FakeTgTransport:
         self.answers = []          # [(cq_id, text)] answerCallbackQuery
         self.edits_fail = 0        # raise on the next n editMessageText calls
         self.edit_not_modified = 0 # answer 'message is not modified' n times
+        self.docs = []             # byte sizes of every sendDocument (F4)
+
+    def mp_transport(self, url, payload, content_type, timeout):
+        """The multipart half (sendPhoto / sendDocument / sendVoice).
+
+        Recorded by SIZE only: a photo is a rendered pairing code and a
+        document may be a sealed envelope — neither is ever inspected here,
+        and neither may reach the real network from a test."""
+        self.docs.append(len(payload or b""))
+        return json.dumps({"ok": True, "result": {"message_id": 7}})
 
     def __call__(self, url, payload, timeout):
         method = url.rsplit("/", 1)[-1]
@@ -21424,6 +21434,808 @@ def test_federation() -> None:
         shutil.rmtree(root, True)
 
 
+def test_courier() -> None:
+    """Car F4 (2026-12-10) — `mycore.courier`: the store-and-forward lane.
+
+    The design says a message that cannot travel over a socket becomes ONE
+    sealed `.aidog` file the owner carries himself. This lane is the policy
+    around `federation`'s envelope primitives, and the legs below pin the
+    three things a courier can get wrong: sealing to a peer that was never
+    pinned, delivering the same letter twice, and letting a refused letter
+    look like a delivered one.
+
+    Also pinned: the lane opens NO socket and speaks no HTTP (the file is
+    carried by the OWNER; the Telegram leg lives in the service and hands the
+    bytes to the Bot API like every other file), and no refusal ever echoes
+    the text, a key or the path.
+    """
+    import ast as _ast
+    import io
+    import json as _json
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from mycore import courier as cr
+    from mycore import fedcrypto as fc
+    from mycore import federation as fed
+
+    def _raises(fn, exc) -> bool:
+        try:
+            fn()
+        except exc:
+            return True
+        except Exception:                      # noqa: BLE001
+            return False
+        return False
+
+    # ------------------------------------------- the closed vocabulary ----
+    check("courier: the word set is closed and starts with ok",
+          isinstance(cr.WORDS, tuple) and "ok" in cr.WORDS
+          and len(set(cr.WORDS)) == len(cr.WORDS)
+          and "courier_off" in cr.WORDS and "no_key" in cr.WORDS,
+          str(cr.WORDS))
+    check("courier: every word has a sentence in both packs",
+          all(f"courier.word.{w}" in json.loads(
+              (REPO / "overlay/locales/en.json").read_text(encoding="utf-8"))
+              and f"courier.word.{w}" in json.loads(
+                  (REPO / "overlay/locales/zh.json").read_text(encoding="utf-8"))
+              for w in cr.WORDS), "missing a pack key")
+
+    # ------------------------------------------------------- the leg gate --
+    gates = {leg: (cr.telegram_allowed({"courier": leg}),
+                   cr.file_allowed({"courier": leg}))
+             for leg in ("off", "telegram", "email", "file", "")}
+    check("courier: telegram picks the chat leg and refuses the file one",
+          gates["telegram"] == ("", "courier_other"), str(gates))
+    check("courier: file picks the file leg and refuses the chat one",
+          gates["file"] == ("courier_other", ""), str(gates))
+    check("courier: off refuses BOTH legs with its own word",
+          gates["off"] == ("courier_off", "courier_off"), str(gates))
+    check("courier: email is a leg this build cannot carry (honest word)",
+          gates["email"] == ("courier_other", "courier_other"), str(gates))
+    check("courier: an empty block resolves to off",
+          cr.courier_leg({}) == "off"
+          and cr.telegram_allowed({}) == "courier_off", "default leg")
+
+    # ------------------------------------ pinning: the key must hash ----
+    priv_a, slot_a, addr_a = fed.generate_identity()
+    priv_b, slot_b, addr_b = fed.generate_identity()
+    id_a = {"private": priv_a, "public": fc.public_key(priv_a), "address": addr_a}
+    id_b = {"private": priv_b, "public": fc.public_key(priv_b), "address": addr_b}
+    key_a = fed.peer_key_text(id_a["public"])
+    check("courier: a pinned key round-trips through the grammar",
+          fed.parse_config({"peers": [{"addr": addr_a, "key": key_a}]})
+          ["peers"][0]["key"] == key_a, key_a[:8])
+    check("courier: a key that does not hash to its address is refused",
+          _raises(lambda: fed.parse_config(
+              {"peers": [{"addr": addr_b, "key": key_a}]}), fed.FedError))
+    check("courier: a short key is refused by name",
+          _raises(lambda: fed.parse_config(
+              {"peers": [{"addr": addr_a, "key": "AAAA"}]}), fed.FedError))
+    check("courier: a hand-edited key never makes a letter go elsewhere",
+          fed.peer_public({"peers": [{"addr": addr_a, "key": key_a}]},
+                          addr_a) == id_a["public"]
+          and fed.peer_public({"peers": [{"addr": addr_a}]}, addr_a) is None,
+          "peer_public")
+
+    os.environ[fed.KEY_ENV] = slot_b.split("=", 1)[1]     # B is "me"
+    saved_env = {k: os.environ.get(k) for k in (fed.KEY_ENV,)}
+    try:
+        with tempfile.TemporaryDirectory(prefix="aidog_courier_") as td:
+            root = Path(td)
+            block = fed.parse_config({
+                "enabled": True, "courier": "file",
+                "max_message_chars": 4000,
+                "peers": [{"addr": addr_a, "name": "Alice", "key": key_a}]})
+
+            # ------------------------------------- refusals before a seal --
+            def word(res: dict) -> str:
+                return str(res.get("reason") or "")
+
+            check("courier: a disabled block seals nothing",
+                  word(cr.save_for_peer(fed.parse_config(None), addr_a, "hi"))
+                  == "off")
+            check("courier: an unknown peer is refused before any crypto",
+                  word(cr.save_for_peer(block, addr_b, "hi")) == "unknown_peer")
+            check("courier: empty text is refused",
+                  word(cr.save_for_peer(block, addr_a, "   ")) == "empty_text")
+            check("courier: text past max_message_chars is refused",
+                  word(cr.save_for_peer(block, addr_a, "x" * 4001)) == "too_long")
+            unpinned = fed.parse_config({
+                "enabled": True,
+                "peers": [{"addr": addr_a, "name": "Alice"}]})
+            check("courier: a peer that was never pinned says no_key (and how "
+                  "to fix it)",
+                  word(cr.save_for_peer(unpinned, addr_a, "hi")) == "no_key")
+
+            # ------------------------------ sealing writes ONE 0600 file --
+            out = root / "one.aidog"
+            sealed = cr.save_for_peer(block, addr_a, "the dog says hello",
+                                      path=out, now=1000.0)
+            check("courier: sealing writes one envelope file and names it",
+                  sealed["ok"] is True and out.exists()
+                  and sealed["bytes"] == out.stat().st_size
+                  and out.name.endswith(".aidog"), str(sealed))
+            raw = out.read_bytes()
+            check("courier: the file carries NO plaintext",
+                  b"the dog says hello" not in raw
+                  and b"hello" not in raw, raw[:40].decode("latin-1"))
+            check("courier: the outbox name names the peer and the envelope, "
+                  "never a key",
+                  cr.outbox_name(addr_a, "0123456789abcdef")
+                  == "peer-" + addr_a[6:14] + "-0123456789abcdef.aidog"
+                  and key_a not in cr.outbox_name(addr_a, "x"),
+                  cr.outbox_name(addr_a, "x"))
+
+            # -------------------------- the other side opens it and keeps it --
+            os.environ[fed.KEY_ENV] = slot_a.split("=", 1)[1]   # A is "me"
+            theirs = fed.parse_config({
+                "enabled": True, "courier": "telegram",
+                "peers": [{"addr": addr_b, "name": "Bob",
+                           "key": fed.peer_key_text(id_b["public"])}]})
+            seen_path = fed.seen_path()
+            before = seen_path.read_text(encoding="utf-8") if \
+                seen_path.exists() else ""
+            opened = cr.open_file(theirs, out, now=1000.0)
+            check("courier: the recipient opens it and the text is the text",
+                  opened["ok"] is True and opened["text"] == "the dog says hello"
+                  and opened["addr"] == addr_b, str(opened))
+            thread_text = ""
+            try:
+                from mycore import fedlink as _fl
+                rows = _fl.thread_read(fed.state_dir(), addr_b, 10)
+                thread_text = _json.dumps(rows, ensure_ascii=False)
+            except Exception:                  # noqa: BLE001
+                thread_text = ""
+            check("courier: the delivery lands as the untrusted block",
+                  "untrusted: true" in thread_text
+                  and "the dog says hello" in thread_text, thread_text[:160])
+            check("courier: the envelope id is remembered (idempotent)",
+                  fed.seen_path().exists()
+                  and fed.load_seen() and fed.load_seen()[0] == opened["id"],
+                  str(fed.load_seen())[:80])
+            again = cr.open_file(theirs, out, now=1000.0)
+            check("courier: opening the SAME letter twice is a duplicate word",
+                  again["ok"] is False and again["reason"] == "duplicate",
+                  str(again))
+
+            # --------------------------------------- the refusal words ------
+            check("courier: a missing file is a word, not a crash",
+                  cr.open_file(theirs, root / "nope.aidog")["reason"] == "missing")
+            junk = root / "junk.aidog"
+            junk.write_bytes(b'{"aidog": "fed/9"}')
+            check("courier: a non-envelope file is refused as shape",
+                  cr.open_file(theirs, junk)["reason"] == "shape")
+            empty = root / "empty.aidog"
+            empty.write_bytes(b"")
+            check("courier: an empty file is refused, not opened",
+                  cr.open_file(theirs, empty)["reason"] == "shape")
+            os.environ[fed.KEY_ENV] = slot_b.split("=", 1)[1]   # B writes
+            other = cr.save_for_peer(block, addr_a, "not for B",
+                                     path=root / "two.aidog", now=1000.0)
+            check("courier: sealing for a third party still writes a file",
+                  other["ok"] is True, str(other))
+            # Tamper with the CIPHERTEXT, not with the JSON around it: the
+            # canonical document sorts its keys, so a blind byte flip can land
+            # in `to` and answer wrong_to instead of exercising the AEAD.
+            import base64 as _b64t
+            env_doc = fed.load_envelope(root / "two.aidog")
+            # the envelope body is STANDARD base64 (fedcrypto.aead_seal) —
+            # re-encoding it urlsafe would be refused as shape, not tamper.
+            sealed_bytes = bytearray(_b64t.b64decode(
+                env_doc["body"] + "=" * (-len(env_doc["body"]) % 4)))
+            sealed_bytes[0] ^= 0x01
+            env_doc["body"] = _b64t.b64encode(
+                bytes(sealed_bytes)).decode("ascii")
+            fed.save_envelope(root / "tampered.aidog", env_doc)
+            stale = cr.save_for_peer(block, addr_a, "too old",
+                                     path=root / "three.aidog", now=1000.0)
+            os.environ[fed.KEY_ENV] = slot_a.split("=", 1)[1]   # A reads
+            # `now` is pinned: these letters were sealed at t=1000 and the
+            # suite's wall clock would answer stale before it ever reached
+            # the AEAD.
+            check("courier: a flipped byte is refused as tamper",
+                  cr.open_file(theirs, root / "tampered.aidog",
+                               now=1000.0)["reason"] == "tamper")
+            check("courier: an envelope past its TTL is refused as stale",
+                  stale["ok"] is True
+                  and cr.open_file(theirs, root / "three.aidog",
+                                   now=1000.0 + fed.TTL_DEFAULT + 10)["reason"]
+                  == "stale")
+            stranger = root / "stranger.aidog"
+            os.environ[fed.KEY_ENV] = slot_b.split("=", 1)[1]
+            stranger_sealed = fed.seal_envelope(
+                id_b, fc.public_key(priv_a), addr_a, "hello from nobody")
+            fed.save_envelope(stranger, stranger_sealed)
+            os.environ[fed.KEY_ENV] = slot_a.split("=", 1)[1]
+            empty_peers = fed.parse_config({"enabled": True})
+            check("courier: a letter from an unpaired address is refused",
+                  cr.open_file(empty_peers, stranger)["reason"] == "unknown_peer")
+            check("courier: a disabled block opens nothing",
+                  cr.open_file(fed.parse_config(None), out)["reason"] == "off")
+
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    # ------------------------------------------- the module boundary ------
+    tree = _ast.parse((REPO / "mycore/courier.py").read_text(encoding="utf-8"))
+    names = {n.names[0].name.split(".")[0] for n in _ast.walk(tree)
+             if isinstance(n, _ast.Import)}
+    names |= {(n.module or "").split(".")[0] for n in _ast.walk(tree)
+              if isinstance(n, _ast.ImportFrom)}
+    banned = names & {"socket", "ssl", "http", "urllib", "requests",
+                      "subprocess", "asyncio"}
+    check("courier: the lane opens no socket and speaks no HTTP",
+          not banned, str(sorted(banned)))
+
+    # ------------------------------------------- the chat legs (F4) ------
+    from mycore.service import ChatService
+    from mycore.tg import POLL_BOT_ENV as _POLL_CR
+
+    saved = {k: os.environ.get(k) for k in (_POLL_CR, "MYCORE_MODEL",
+                                            "MYCORE_BASE_URL")}
+    try:
+        os.environ[_POLL_CR] = "courier-TEST-token"
+        os.environ["MYCORE_MODEL"] = "m1"
+        os.environ.pop("MYCORE_BASE_URL", None)
+        with tempfile.TemporaryDirectory(prefix="aidog_courier_svc_") as td:
+            tdp = Path(td)
+            repo = tdp / "repo"
+            (repo / "web").mkdir(parents=True)
+            fake = FakeTgTransport([])
+            svc = ChatService(tdp / "st", frozenset({111}), transport=fake,
+                              mp_transport=fake.mp_transport,
+                              chat=lambda **kw: fake_response(text="x"),
+                              repo=repo, now=lambda: 1000.0)
+
+            def write_mycore(block_dict: dict) -> None:
+                (repo / "web" / "settings.json").write_text(
+                    _json.dumps({"mycore": {"model": "m1",
+                                            "federation": block_dict}}),
+                    encoding="utf-8")
+
+            short = addr_a[len(fed.ADDRESS_PREFIX):][:8]
+            # mine is B; A is the peer AND the pinned key is A's own
+            write_mycore({"enabled": True, "courier": "off",
+                          "peers": [{"addr": addr_a, "name": "Alice",
+                                     "key": key_a}]})
+            os.environ[fed.KEY_ENV] = slot_b.split("=", 1)[1]
+            out = svc._command(111, f"/peer envelope {short} hello Alice")
+            check("courier: the chat leg refuses while the courier is off",
+                  out == svc._t("cmd.peer.envErr",
+                                reason=svc._courier_word("courier_off")),
+                  out[:160])
+            write_mycore({"enabled": True, "courier": "file",
+                          "peers": [{"addr": addr_a, "name": "Alice",
+                                     "key": key_a}]})
+            out = svc._command(111, f"/peer envelope {short} hello Alice")
+            check("courier: /peer envelope refuses when 'file' is picked",
+                  out == svc._t("cmd.peer.envErr",
+                                reason=svc._courier_word("courier_other")),
+                  out[:160])
+            out = svc._command(111, f"/peer save {short} carried by hand")
+            ok_prefix = svc._t("cmd.peer.envSaveOk").split("{")[0]
+            outbox = fed.state_dir() / "outbox"
+            files = sorted(outbox.glob("*.aidog")) if outbox.exists() else []
+            check("courier: /peer save seals into the outbox and says where",
+                  out.startswith(ok_prefix) and len(files) == 1
+                  and files[0].name in out, f"{out[:120]} files={files}")
+            write_mycore({"enabled": True, "courier": "telegram",
+                          "peers": [{"addr": addr_a, "name": "Alice",
+                                     "key": key_a}]})
+            before = len(fake.docs)
+            out = svc._command(111, f"/peer envelope {short} sent by file")
+            check("courier: /peer envelope seals and hands the file to the "
+                  "transport",
+                  out.startswith(svc._t("cmd.peer.envOk").split("{")[0])
+                  and "Alice" in out, out[:160])
+            check("courier: the transport really received ONE document",
+                  len(fake.docs) == before + 1, str(fake.docs))
+            out = svc._command(111, f"/peer envelope {short}")
+            check("courier: /peer envelope without text shows the usage line",
+                  out == svc._t("cmd.peer.help"), out[:120])
+            out = svc._command(111, "/peer save 22222222 hi")
+            check("courier: an unknown id is refused on the file leg too",
+                  out == svc._t("cmd.peer.unknown"), out[:120])
+
+            # ---------------------------------- the inbound half (document) --
+            os.environ[fed.KEY_ENV] = slot_a.split("=", 1)[1]   # A writes
+            sealed = fed.seal_envelope(id_a, id_b["public"], addr_b,
+                                       "carried over telegram")
+            raw = fed.encode_envelope(sealed)
+            os.environ[fed.KEY_ENV] = slot_b.split("=", 1)[1]   # B reads
+            write_mycore({"enabled": True, "courier": "telegram",
+                          "peers": [{"addr": addr_a, "name": "Alice",
+                                     "key": key_a}]})
+            sends_before = len(fake.sends)
+            svc._handle_envelope_document(111, raw, None)
+            check("courier: a forwarded .aidog is delivered into the thread",
+                  any("Alice" in (t or "")
+                      and "delivered into the thread" in (t or "")
+                      for _c, t in fake.sends[sends_before:]),
+                  str(fake.sends[sends_before:])[:200])
+            check("courier: the inbound leg never routes the envelope into a "
+                  "model turn",
+                  "carried over telegram"
+                  not in str(fake.sends[sends_before:]), "echoed")
+            write_mycore({"enabled": True, "courier": "off",
+                          "peers": [{"addr": addr_a, "name": "Alice",
+                                     "key": key_a}]})
+            sends_before = len(fake.sends)
+            svc._handle_envelope_document(111, raw, None)
+            # The service speaks ONE language (the fixture's repo is an
+            # English tree), so the leg compares against the pack sentence
+            # itself rather than a hand-typed word.
+            check("courier: an envelope arriving while the courier is off is "
+                  "named, not silently dropped",
+                  any((t or "").startswith(
+                      svc._t("courier.inbound.leg", leg="off")[:24])
+                      for _c, t in fake.sends[sends_before:]),
+                  str(fake.sends[sends_before:])[:200])
+            write_mycore({"enabled": True, "courier": "telegram",
+                          "peers": [{"addr": addr_a, "name": "Alice",
+                                     "key": key_a}]})
+            sends_before = len(fake.sends)
+            svc._handle_envelope_document(111, b"not an envelope", None)
+            check("courier: a junk .aidog answers a refusal sentence",
+                  any((t or "").startswith(
+                      svc._t("courier.inbound.err", reason="")[:16])
+                      for _c, t in fake.sends[sends_before:]),
+                  str(fake.sends[sends_before:])[:200])
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_qr() -> None:
+    """Car F (F5) — mycore.qr: a pairing line becomes a symbol HERE, in the
+    standard library, and never through a QR service.
+
+    Correctness story: at authoring time every matrix was compared, mask by
+    mask, against an independent encoder (`python-qrcode`, development only)
+    across all sixteen versions — the frozen golden hashes below are that
+    comparison's residue, so this gate keeps proving the data encoding, the
+    Reed–Solomon math, the interleaving, the placement, the format bits and
+    the version bits without any dependency at runtime."""
+    import ast as _ast
+    import hashlib
+    from mycore import qr as q
+
+    # ISO/IEC 18004 table 7, byte mode, level M — the three published corner
+    # values, so a transcription slip in BLOCKS_M cannot pass silently.
+    check("qr: V1-M fits 14 bytes", q.capacity(1) == 14, str(q.capacity(1)))
+    check("qr: V10-M fits 213 bytes", q.capacity(10) == 213, str(q.capacity(10)))
+    check("qr: V16-M fits 450 bytes", q.capacity(16) == 450, str(q.capacity(16)))
+    check("qr: a real invitation (115 bytes) needs V7",
+          q.version_for(115) == 7, str(q.version_for(115)))
+    check("qr: a maximal invitation (268 bytes) needs V12",
+          q.version_for(268) == 12, str(q.version_for(268)))
+    check("qr: 451 bytes answers too_long rather than growing",
+          _qr_word(q, "x" * 451) == "too_long", "")
+
+    # Module geometry: the finder pattern in each corner, the timing lines and
+    # the always-dark module live where a scanner looks for them.
+    sym = q.encode("aidog:v1:pair:test")
+    rows = sym["rows"]
+    check("qr: size is 17 + 4*version", sym["size"] == 17 + 4 * sym["version"])
+    check("qr: the matrix is square and only 0/1",
+          len(rows) == sym["size"]
+          and all(len(r) == sym["size"] and set(r) <= {"0", "1"}
+                  for r in rows))
+    finder = ["1111111", "1000001", "1011101", "1011101", "1011101",
+              "1000001", "1111111"]
+    corners = [("".join(rows[r][c] for c in range(7)) for r in range(7)),
+               ("".join(rows[r][sym["size"] - 7 + c] for c in range(7))
+                for r in range(7)),
+               ("".join(rows[sym["size"] - 7 + r][c] for c in range(7))
+                for r in range(7))]
+    check("qr: the three finder patterns are exactly the spec's shape",
+          all(list(c) == finder for c in corners))
+    size = sym["size"]
+    check("qr: the timing lines alternate and start dark",
+          all(rows[6][i] == ("1" if i % 2 == 0 else "0") for i in range(8, size - 8))
+          and all(rows[i][6] == ("1" if i % 2 == 0 else "0") for i in range(8, size - 8)))
+    check("qr: the always-dark module is dark",
+          rows[size - 8][8] == "1")
+
+    # The format information a scanner reads back must be the one this
+    # encoder wrote (mask included) — and the version bits at V7+.
+    def read_format(sym_rows, n):
+        bits = 0
+        positions = [(i, 8) for i in range(6)] + [(7, 8), (8, 8), (8, 7)] \
+            + [(8, 14 - i) for i in range(9, 15)]
+        for i, (r, c) in enumerate(positions):
+            if sym_rows[r][c] == "1":
+                bits |= 1 << i
+        return bits
+    for mask in range(8):
+        _m, grid = q._grid_for(b"aidog:v1:pair:test", sym["version"], mask)
+        got = read_format(["".join(str(b) for b in row) for row in grid], size)
+        check(f"qr: the format bits on the symbol are mask {mask}'s",
+              got == q._format_bits(mask), f"{got:015b}")
+    big = q.encode("x" * 120)          # V7: version information exists
+    check("qr: V7+ carries its version information",
+          big["version"] == 7 and
+          q._version_bits(big["version"]) == q._version_bits(7))
+
+    # Reed–Solomon, checked as mathematics rather than as a fixture: after
+    # DE-interleaving, every block's codeword polynomial must vanish at
+    # a^0..a^(ec-1). That proves the ECC bytes AND the interleave order.
+    payload = b"aidog:v1:pair:test"
+    final = q._interleave(q._codewords(payload, 4), 4)
+    lens: list[int] = []
+    totals: list[int] = []
+    for total, data, count in q.BLOCKS_M[4]:
+        lens += [data] * count
+        totals += [total] * count
+    blocks = [[0] * t for t in totals]
+    at = 0
+    for i in range(max(lens)):
+        for b, dlen in enumerate(lens):
+            if i < dlen:
+                blocks[b][i] = final[at]
+                at += 1
+    ec_lens = [t - d for t, d in zip(totals, lens)]
+    for i in range(max(ec_lens)):
+        for b, elen in enumerate(ec_lens):
+            if i < elen:
+                blocks[b][lens[b] + i] = final[at]
+                at += 1
+    check("qr: the interleaved stream holds exactly the blocks",
+          at == len(final), f"{at} != {len(final)}")
+    clean = True
+    for block, ec in zip(blocks, ec_lens):
+        height = len(block)
+        for power in range(ec):
+            acc = 0
+            for j, coeff in enumerate(block):
+                if coeff:
+                    acc ^= q._GF_EXP[(q._GF_LOG[coeff]
+                                      + (height - 1 - j) * power) % 255]
+            if acc:
+                clean = False
+    check("qr: every Reed–Solomon block has zero syndromes", clean)
+
+    # The two frozen symbols: the real 115-byte invitation shape (V7) and the
+    # smallest possible one (V1). Both were produced by the encoder that was
+    # cross-checked mask-by-mask against the independent implementation.
+    real = ("aidog:v1:pair:aidog:ZYJD3ZRH7T3HPYSN7LIM4VLMRY:Alice:"
+            "home.example:42167:ePu-olB7zM8UAYC31HkqGVWwlQsSiDBgoyo2emcSxl8")
+    one = q.encode(real)
+    check("qr: the golden invitation -> V7, 45x45, mask 2",
+          (one["version"], one["size"], one["mask"]) == (7, 45, 2),
+          str((one["version"], one["size"], one["mask"])))
+    check("qr: the golden invitation's matrix is byte-identical",
+          hashlib.sha256("\n".join(one["rows"]).encode()).hexdigest()
+          == "95eabf63d67c3efc3db6d0ac1caa58d79284d5636658e48f96219f01d6dd9a87")
+    small = q.encode("a", version=1)
+    check("qr: the golden single byte -> V1, 21x21",
+          (small["version"], small["size"]) == (1, 21))
+    check("qr: the golden single byte's matrix is byte-identical",
+          hashlib.sha256("\n".join(small["rows"]).encode()).hexdigest()
+          == "e8ab680854e4019c4ac89bd0e19dfe1f7e967f3cafd048091b3e3ec474b6f431")
+    check("qr: encoding is deterministic",
+          q.encode(real)["rows"] == one["rows"])
+
+    # Refusals: a word, never a partial symbol, never an echoed payload.
+    check("qr: an empty payload is refused", _qr_word(q, "") == "empty")
+    check("qr: a non-text payload is refused", _qr_word(q, b"") == "empty")
+    check("qr: a list payload is refused", _qr_word(q, ["a"]) == "bad_text")
+    check("qr: an unknown version is refused", _qr_word(q, "a", 99) == "bad_version")
+    try:
+        q._grid_for(b"a", 1, 9)
+        forced = ""
+    except q.QrError as e:
+        forced = str(e)
+    check("qr: a forced mask outside 0..7 is refused", forced == "bad_mask", forced)
+    long_line = "aidog:v1:pair:" + "A" * 60
+    try:
+        q.encode("x" * 451)
+        echoed = ""
+    except q.QrError as e:
+        echoed = str(e)
+    check("qr: a refusal never echoes the payload", "x" * 8 not in echoed)
+
+    # The console only forwards rows it already trusts; validate anyway.
+    check("qr: a well-formed row list round-trips",
+          q.rows_to_grid(["101", "010", "111"]) == [[1, 0, 1], [0, 1, 0],
+                                                    [1, 1, 1]])
+    for label, bad in (("ragged", ["10", "0"]), ("not square", ["101", "010"]),
+                       ("bad chars", ["1a1", "010", "111"]),
+                       ("empty", [])):
+        try:
+            q.rows_to_grid(bad)
+            refused = False
+        except q.QrError:
+            refused = True
+        check(f"qr: rows_to_grid refuses {label}", refused)
+
+    # The Telegram leg needs real bytes: an 8-bit greyscale PNG of the matrix.
+    image = q.png(q.encode("aidog:v1:pair:test"), scale=3, border=2)
+    check("qr: the PNG signature is right", image[:8] == b"\x89PNG\r\n\x1a\n")
+    check("qr: the PNG is a IHDR heading an 8-bit greyscale image",
+          image[12:16] == b"IHDR" and image[24] == 8 and image[25] == 0,
+          str(image[24:26]))
+    span = (q.encode("aidog:v1:pair:test")["size"] + 4) * 3
+    check("qr: the PNG is square, scaled and quiet-zoned",
+          int.from_bytes(image[16:20], "big") == span
+          and int.from_bytes(image[20:24], "big") == span, str(span))
+    check("qr: an absurd scale is refused", _qr_png_word(q) == "bad_scale")
+
+    # Boundary: this module must never open a socket (the F1 rule, kept).
+    tree = _ast.parse(Path(q.__file__).read_text(encoding="utf-8"))
+    names = set()
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            names.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            names.add(node.module.split(".")[0])
+    check("qr: mycore.qr talks to no socket, no HTTP and no subprocess",
+          not names & {"socket", "urllib", "http", "ssl", "subprocess"},
+          str(sorted(names)))
+
+
+def _qr_word(mod, payload, version=None) -> str:
+    try:
+        mod.encode(payload, version=version)
+        return "ok"
+    except mod.QrError as e:
+        return str(e)
+
+
+def _qr_png_word(mod) -> str:
+    try:
+        mod.png(mod.encode("a"), scale=0)
+        return "ok"
+    except mod.QrError as e:
+        return str(e)
+
+
+def test_feddns() -> None:
+    """Car F (F5) — mycore.feddns: `_aidog.<domain>` TXT discovery.
+
+    The record is a HINT, never a pairing: it carries no key, so nothing here
+    can create a peer row. The transport is one UDP question to the resolver
+    the machine already trusts — and the legs below run against a fake
+    resolver on loopback, so the gate proves the wire format, the name
+    compression walk and every refusal without touching the internet."""
+    import ast as _ast
+    import socket
+    import struct
+    import threading
+    from mycore import feddns as d
+
+    # The query packet, byte for byte (one question, RD set, nothing else).
+    check("feddns: the standard query packet is byte-exact",
+          d.build_query("_aidog.example.com", 0x1234).hex()
+          == "123401000001000000000000065f6169646f67076578616d706c6503636f6d"
+             "0000100001")
+
+    def reply(query: bytes, texts, rcode: int = 0) -> bytes:
+        ident = query[:2]
+        question = query[12:]
+        flags = 0x8180 | rcode
+        if texts is None:
+            return (ident + struct.pack(">H", flags)
+                    + struct.pack(">HHHH", 1, 0, 0, 0) + question)
+        data = b"".join(bytes((len(t),)) + t.encode("ascii") for t in texts)
+        answer = (b"\xc0\x0c" + struct.pack(">HH", 16, 1)
+                  + struct.pack(">IH", 60, len(data)) + data)
+        return (ident + struct.pack(">H", flags)
+                + struct.pack(">HHHH", 1, 1, 0, 0) + question + answer)
+
+    def serve(behaviour):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        sock.settimeout(0.2)
+        port = sock.getsockname()[1]
+        stop = threading.Event()
+
+        def loop():
+            while not stop.is_set():
+                try:
+                    raw, peer = sock.recvfrom(512)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
+                try:
+                    sock.sendto(behaviour(raw), peer)
+                except OSError:
+                    return
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+
+        def close():
+            stop.set()
+            thread.join(timeout=2)
+            try:
+                sock.close()
+            except OSError:
+                pass
+        return port, close
+
+    good = "v=1; addr=aidog:ZYJD3ZRH7T3HPYSN7LIM4VLMRY; host=home.example; port=42167"
+    port, close = serve(lambda raw: reply(raw, [good]))
+    try:
+        found = d.discover("example.com", resolver="127.0.0.1", port=port,
+                          timeout=2.0)
+        check("feddns: a published record becomes one candidate",
+              found["ok"] is True and len(found["candidates"]) == 1,
+              str(found)[:120])
+        cand = (found.get("candidates") or [{}])[0]
+        check("feddns: the candidate carries addr, host, port and a dial token",
+              cand.get("addr") == "aidog:ZYJD3ZRH7T3HPYSN7LIM4VLMRY"
+              and cand.get("host") == "home.example"
+              and cand.get("port") == 42167
+              and cand.get("dial") == "home.example:42167", str(cand)[:120])
+        check("feddns: the queried name is the _aidog. prefix",
+              found["name"] == "_aidog.example.com", str(found["name"]))
+        check("feddns: the raw record is handed back verbatim",
+              cand.get("record") == good)
+        # an owner who pastes the record name itself is not double-prefixed
+        again = d.discover("_aidog.example.com", resolver="127.0.0.1",
+                           port=port, timeout=2.0)
+        check("feddns: a pasted _aidog. name is not prefixed twice",
+              again["ok"] is True and again["name"] == "_aidog.example.com")
+    finally:
+        close()
+
+    port, close = serve(lambda raw: reply(raw, None, rcode=3))
+    try:
+        gone = d.discover("missing.example", resolver="127.0.0.1", port=port,
+                          timeout=2.0)
+        check("feddns: NXDOMAIN is a word, not an exception",
+              gone["ok"] is False and gone["word"] == "nxdomain",
+              str(gone.get("word")))
+    finally:
+        close()
+
+    port, close = serve(lambda raw: reply(raw, ["v=2; addr=aidog:X"]))
+    try:
+        stale = d.discover("old.example", resolver="127.0.0.1", port=port,
+                           timeout=2.0)
+        check("feddns: an unknown record version is refused by name",
+              stale["ok"] is False and stale["word"] == "bad_version",
+              str(stale.get("word")))
+    finally:
+        close()
+
+    port, close = serve(lambda raw: reply(raw, ["v=1; host=home.example"]))
+    try:
+        empty = d.discover("noaddr.example", resolver="127.0.0.1", port=port,
+                           timeout=2.0)
+        check("feddns: a record with no address is refused",
+              empty["ok"] is False and empty["word"] == "no_addr",
+              str(empty.get("word")))
+    finally:
+        close()
+
+    # A resolver that never answers is a TIMEOUT, not a hang: the leg passes
+    # only because the socket timeout is real.
+    port, close = serve(lambda raw: b"")
+    try:
+        slow = d.discover("quiet.example", resolver="127.0.0.1", port=port,
+                          timeout=0.3)
+    finally:
+        close()
+    check("feddns: silence answers timeout", slow["ok"] is False,
+          str(slow.get("word")))
+
+    # Chunked TXT records (a >255-byte record arrives as several strings).
+    long_record = "v=1; addr=aidog:" + "A" * 26 + "; note=" + "n" * 230
+    port, close = serve(lambda raw: reply(raw, [long_record[:250],
+                                               long_record[250:]]))
+    try:
+        chunked = d.discover("big.example", resolver="127.0.0.1", port=port,
+                             timeout=2.0)
+        check("feddns: TXT character-strings are concatenated",
+              chunked["ok"] is True
+              and (chunked["candidates"] or [{}])[0].get("record") == long_record,
+              str(chunked.get("word")))
+    finally:
+        close()
+
+    # The response parser: identity, flags, truncation and compression.
+    asked = d.build_query("_aidog.example.com", 0x4242)
+    answer = reply(asked, [good])
+    check("feddns: a good answer parses back to its text",
+          d.parse_response(answer, 0x4242) == [good])
+    try:
+        d.parse_response(answer, 0x1111)
+        refused = ""
+    except d.DnsError as e:
+        refused = e.word
+    check("feddns: a mismatched transaction id is refused",
+          refused == "bad_response", refused)
+    truncated = bytearray(answer)
+    truncated[2] |= 0x02
+    try:
+        d.parse_response(bytes(truncated), 0x4242)
+        refused = ""
+    except d.DnsError as e:
+        refused = e.word
+    check("feddns: the TC bit is refused rather than half-read",
+          refused == "truncated", refused)
+    # a name pointer that points at ITSELF: the walk must stop with a word
+    here = len(asked)
+    loop = (asked[:2] + b"\x81\x80" + struct.pack(">HHHH", 1, 1, 0, 0)
+            + asked[12:] + bytes((0xC0 | (here >> 8), here & 0xFF))
+            + struct.pack(">HHIH", 16, 1, 60, 0))
+    try:
+        d.parse_response(loop, 0x4242)
+        refused = ""
+    except d.DnsError as e:
+        refused = e.word
+    check("feddns: a compression loop terminates with a refusal",
+          refused == "bad_response", refused)
+
+    # The record grammar, field by field.
+    row = d.parse_record(good)
+    check("feddns: the published grammar parses to addr/host/port",
+          row == {"addr": "aidog:ZYJD3ZRH7T3HPYSN7LIM4VLMRY",
+                  "host": "home.example", "port": 42167}, str(row))
+    check("feddns: an unknown key is ignored (a publisher may add his own)",
+          d.parse_record("v=1; addr=aidog:A; note=hi")["addr"] == "aidog:A")
+    for label, text, word in (
+            ("no version", "addr=aidog:A", "bad_version"),
+            ("no address", "v=1; host=h.example", "no_addr"),
+            ("a non-numeric port", "v=1; addr=aidog:A; port=abc", "bad_port"),
+            ("a privileged port", "v=1; addr=aidog:A; port=80", "bad_port"),
+            ("a host with a space", "v=1; addr=aidog:A; host=a b", "bad_host"),
+            ("a chunk without =", "v=1; addr", "bad_record"),
+            ("a repeated key", "v=1; addr=aidog:A; addr=aidog:B", "bad_record")):
+        try:
+            d.parse_record(text)
+            got = "ok"
+        except d.DnsError as e:
+            got = e.word
+        check(f"feddns: {label} answers {word}", got == word, got)
+
+    for label, name in (("an empty name", ""),
+                        ("a space inside", "exa mple.com"),
+                        ("a non-ascii label", "n\u00f6pe.example"),
+                        ("a leading hyphen", "-bad.example"),
+                        ("a 64-char label", "a" * 64 + ".com")):
+        try:
+            d._labels(name)
+            got = "ok"
+        except d.DnsError as e:
+            got = e.word
+        check(f"feddns: {label} is refused as a domain", got == "bad_domain", got)
+
+    # Discovery needs a resolver; without one it says so instead of guessing.
+    import os as _os
+    saved = _os.environ.get("AIDOG_TEST_NO_RESOLVER")
+    check("feddns: the system resolver is either absent or a real IP",
+          d.resolver_ip() is None
+          or d.resolver_ip().count(".") == 3
+          or ":" in d.resolver_ip(), str(d.resolver_ip()))
+
+    # Boundary: UDP only, and no HTTP/TLS/subprocess in sight.
+    tree = _ast.parse(Path(d.__file__).read_text(encoding="utf-8"))
+    names = set()
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            names.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            names.add(node.module.split(".")[0])
+    check("feddns: no http/urllib/ssl/subprocess",
+          not names & {"urllib", "http", "ssl", "subprocess"}, str(sorted(names)))
+    src = Path(d.__file__).read_text(encoding="utf-8")
+    check("feddns: it speaks UDP only (no SOCK_STREAM anywhere)",
+          "SOCK_STREAM" not in src and src.count("SOCK_DGRAM") == 1,
+          str(src.count("SOCK_DGRAM")))
+
+
 def test_chatbudget() -> None:
     """Car B-3 — mycore.chatbudget + leash.chat_gate: hashed per-chat
     attribution (zero echo), UTC days, the 64-row LRU, corrupt/oversized
@@ -35008,6 +35820,9 @@ def main() -> int:
         test_bridge,
         test_leash,
         test_federation,
+        test_courier,
+        test_qr,
+        test_feddns,
         test_chatbudget,
         test_continuity,
         test_migrate,

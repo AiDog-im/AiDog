@@ -3454,3 +3454,14 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 .chat-door-acts { display: flex; gap: 8px; align-items: center; }
 .chat-door-x { margin-left: auto; line-height: 1; }
 #imgState .btn, #vsState .btn { margin-left: 6px; vertical-align: middle; }
+
+/* car F (F5): the pairing QR. A symbol is scanned off a screen, so it keeps
+   a light quiet zone, crisp edges and full-contrast ink — the only place in
+   this skin where a pure #fff / #001633 pair is mandatory rather than
+   stylistic. Sized for a phone camera at arm's length, ENLARGE for a
+   desktop-to-phone scan. */
+.fed-qr { margin: 8px 0 4px; display: flex; align-items: center; gap: 12px; }
+.fed-qr svg { width: 168px; height: 168px; border-radius: var(--r-md);
+  border: 1px solid var(--line-solid); background: #ffffff; }
+.fed-qr.is-big svg { width: 320px; height: 320px; }
+@media (max-width: 720px) { .fed-qr.is-big svg { width: 240px; height: 240px; } }

@@ -212,6 +212,32 @@ def parse_invitation(text: str) -> dict:
 
 # -------------------------------------------------------------- settings ----
 
+def peer_key_text(public: bytes) -> str:
+    """The pinned half as the SAME base64url the invitation carries."""
+    return base64.urlsafe_b64encode(bytes(public)).decode("ascii").rstrip("=")
+
+
+def parse_peer_key(text: object, addr: str) -> bytes:
+    """A pinned public half must HASH to the address it is stored under.
+
+    That check is what makes the field safe to hand-edit: a key that does not
+    belong to the address is refused by name, so a tampered settings file can
+    never make this install seal a message to a stranger."""
+    if not isinstance(text, str) or not text or len(text) > 64:
+        raise FedError("mycore.federation.peers key must be a base64url "
+                       "32-byte public half")
+    try:
+        public = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except (binascii.Error, ValueError):
+        raise FedError("mycore.federation.peers key must be a base64url "
+                       "32-byte public half") from None
+    if len(public) != 32:
+        raise FedError("mycore.federation.peers key must be 32 bytes")
+    if address_of(public) != str(addr or ""):
+        raise FedError("mycore.federation.peers key does not match its address")
+    return public
+
+
 def parse_config(block: object) -> dict:
     """`mycore.federation` grammar (first error, shape only, zero echo)."""
     clean = {"enabled": DEFAULT_SETTINGS["enabled"],
@@ -306,8 +332,16 @@ def parse_config(block: object) -> dict:
                         or any(c.isspace() for c in host):
                     raise FedError("mycore.federation.peers host must be one "
                                    f"token of at most {HOST_MAX} chars")
-                peers.append({"addr": addr, "name": name, "policy": policy,
-                              "host": host, "added": int(item.get("added") or 0)})
+                key = item.get("key", "")
+                if key:
+                    parse_peer_key(key, addr)      # raises, names the field
+                row = {"addr": addr, "name": name, "policy": policy,
+                       "host": host, "added": int(item.get("added") or 0)}
+                if key:
+                    # Only a PINNED peer carries the field, so a block that
+                    # never pinned one round-trips byte-identically.
+                    row["key"] = str(key)
+                peers.append(row)
             clean["peers"] = peers
     return clean
 
@@ -334,6 +368,19 @@ def peer_row(block: dict, addr: str) -> dict | None:
         if row.get("addr") == addr:
             return row
     return None
+
+
+def peer_public(block: dict, addr: str) -> bytes | None:
+    """The pinned public half of one peer, or None when this install never
+    stored it (a peer paired before car F-COURIER can still DIAL: the
+    handshake hands the key over and verifies its hash)."""
+    row = peer_row(block, addr)
+    if not row or not row.get("key"):
+        return None
+    try:
+        return parse_peer_key(row["key"], str(row.get("addr") or ""))
+    except FedError:
+        return None
 
 
 def reachable(block: dict) -> bool:
