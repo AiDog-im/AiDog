@@ -160,7 +160,7 @@ brokers no delivery, holds no queue and never sees the plaintext.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4497/4497** (the `federation` lane: the
+- `python3 -m mycore.tests.run` → **4559/4559** (the `federation` lane: the
   RFC 7748 public-key/shared-secret/single-scalar vectors and the zero-point
   refusal; the RFC 8439 block vector, the AEAD ciphertext+tag vector, and the
   tamper/tampered-AAD/truncation refusals; the RFC 5869 HKDF vector; the
@@ -173,7 +173,7 @@ brokers no delivery, holds no queue and never sees the plaintext.
   round trip, twelve refusals, zero echo, `safe_config` naming the field,
   `settings_block`), the reachability rule, the audit line (8-char prefix,
   never a key), and the F1 AST boundary — no socket/urllib/http/ssl/subprocess)
-- `python3 tests/web_console_p3.py` → **923/923** (the `GET/POST
+- `python3 tests/web_console_p3.py` → **933/933** (the `GET/POST
   /api/federation` legs: the loopback read model and its nine-field grammar,
   no key material in any read, a Bearer-gated `generate` that mints one
   identity and never returns the private half, `save` refusing a bad block by
@@ -182,7 +182,7 @@ brokers no delivery, holds no queue and never sees the plaintext.
   `manual | auto`, a paired peer really OPENING the listener and `remove`
   closing it, and `send` answering honest words — `no_host`, `unknown_peer`,
   empty/over-limit text, `connect` on a closed port — instead of a success)
-- `python3 tests/frontend_touch4.py` → **459/459** (legs FE1–FE24: the
+- `python3 tests/frontend_touch4.py` → **471/471** (legs FE1–FE24: the
   FRIENDS card — address + COPY, GENERATE only without an identity, pairing by
   paste, the policy chip, one explicit SEND with the server's word on failure,
   the read-only thread that renders the untrusted block verbatim, the honest
@@ -191,6 +191,6 @@ brokers no delivery, holds no queue and never sees the plaintext.
   instances over a real loopback socket, and each refusal (wrong static,
   downgraded prologue, replayed frame, oversized text, rate limit, unpaired
   address, `enabled:false` binding nothing)
-- locale packs **2357** keys each; `python3 tests/source_lang_check.py` → 0 CJK
-- Standing numbers: core **4497** · smoke **923** · frontend **459** ·
-  packs **2357** · modules **73** · capability docs **60** · LOC **47.1k**.
+- locale packs **2389** keys each; `python3 tests/source_lang_check.py` → 0 CJK
+- Standing numbers: core **4559** · smoke **933** · frontend **471** ·
+  packs **2389** · modules **74** · capability docs **61** · LOC **47.7k**.

@@ -556,6 +556,7 @@ from mycore import menuusage  # noqa: E402  (car N-B: the local action counter)
 from mycore import tokenecon  # noqa: E402  (car A-5: zero-token facts + lazy tools)
 from mycore import presence  # noqa: E402  (car A-6: the companion's one state)
 from mycore import memorylog  # noqa: E402  (batch 4-3: the memory revision timeline)
+from mycore import continuity as continuity_mod  # noqa: E402  (car B-4: cross-terminal pick-up)
 from mycore import secrets_store  # noqa: E402  (E2: secrets.env at-rest state)
 from mycore.assembly import (build_system_stack,  # noqa: E402
                               resolve_context_dirs, resolve_user_rules,
@@ -7176,6 +7177,17 @@ def resume_chat_session(sid: str) -> tuple[int, dict]:
     except FileNotFoundError as e:
         _audit("not_found")
         return 404, {"error": "not found", "details": [str(e)]}
+    # Car B-4 (docs/design/cross_terminal_continuity_design.md D3): the X20
+    # move stays for the console's OWN sessions. A foreign id (a Telegram
+    # chat, an archive of one) is refused here — resuming it would MOVE the
+    # thread out of the terminal that owns it — and the answer names the
+    # action that copies instead (`{action:'continue'}`).
+    if continuity_mod.classify(sid) != continuity_mod.CONSOLE:
+        _audit("foreign")
+        return 400, {"error": "validation failed",
+                     "details": ["not a console session — use action "
+                                 "'continue' (it copies the latest turns and "
+                                 "leaves the original where it is)"]}
     try:
         same_live = target == active.resolve()
     except OSError:
@@ -7255,6 +7267,88 @@ def resume_chat_session(sid: str) -> tuple[int, dict]:
 
 
 # ------------------------------------- car C1 (A-2): rewind / fork ----------
+def _pick_age_phrase(seconds: object) -> str:
+    """English age phrase for the console receipt (server copy is English by
+    policy; the Telegram side uses packs — `continuity.age_parts`.)"""
+    unit, n = continuity_mod.age_parts(seconds)
+    return {"now": "just now", "min": f"{n} min ago", "hour": f"{n} h ago",
+            "day": f"{n} d ago"}.get(unit, "just now")
+
+
+def chat_continue(sid: str) -> tuple[int, dict]:
+    """POST /api/chat {action:'continue', id} — car B-4 (cross-terminal
+    pick-up; docs/design/cross_terminal_continuity_design.md 3.2).
+
+    Distinct from X20 `resume` on purpose:
+
+      * `resume` MOVES a console session into the live slot (the file-level
+        switch the console owns);
+      * `continue` COPIES another terminal's latest turns into the LIVE
+        console session and leaves the source exactly where it is.
+
+    The rules (which rows, which caps, which sources, D31) live in
+    `mycore.continuity`; this function only maps the module's machine reason
+    onto HTTP and writes the English receipt row. It never rotates, never
+    deletes, and opens the source for reading only. One stderr audit line per
+    attempt (sanitized id, no content, no credentials)."""
+    root = chat_sessions_dir()
+    audit_id = re.sub(r"[^A-Za-z0-9._/-]", "?", str(sid))[:96]
+
+    def _audit(result: str) -> None:
+        sys.stderr.write(f"chat continue id={audit_id} result={result}\n")
+
+    planned = continuity_mod.plan(root, sid, exclude=CHAT_SESSION_NAME,
+                                 now=time.time())
+    if not planned.get("ok"):
+        reason = str(planned.get("reason") or "")
+        _audit(reason or "unknown")
+        if reason == "bad_id":
+            return 400, {"error": "validation failed",
+                         "details": ["id must be a session id from "
+                                     "GET /api/sessions"]}
+        if reason == "not_found":
+            return 404, {"error": "not found",
+                         "details": ["no session with that id"]}
+        if reason == "same":
+            return 200, {"ok": True, "bridged": False, "reason": "same",
+                         "note": "that is this very conversation"}
+        if reason == "nothing_to_carry":
+            return 200, {"ok": True, "bridged": False,
+                         "reason": "nothing_to_carry",
+                         "note": "nothing readable (or everything in it was "
+                                 "forgotten) — nothing was written"}
+        if reason in ("channel", "other"):
+            return 400, {"error": "validation failed",
+                         "details": ["only the console and your own Telegram "
+                                     "chats can be picked up"]}
+        return 503, {"error": "continuation unavailable",
+                     "details": ["the conversation or its forget ledger could "
+                                 "not be read; nothing was written"]}
+    where = "the console" if planned.get("terminal") == continuity_mod.CONSOLE \
+        else f"a Telegram chat \u2026{continuity_mod.short_id(planned.get('id'))}"
+    n = planned.get("turns") or 0
+    receipt = (f"Picked up {'1 turn' if n == 1 else f'{n} turns'} from {where} "
+               f"({_pick_age_phrase(planned.get('age_sec'))}). "
+               "The original stays there.\n"
+               f"Where it stopped: {planned.get('preview') or ''}")
+    try:
+        continuity_mod.apply(chat_session_path(), planned, receipt,
+                             now=time.time())
+    except OSError as e:
+        _audit("write_failed")
+        sys.stderr.write(f"chat continue write err={type(e).__name__}\n")
+        return 500, {"error": "continuation failed",
+                     "details": ["the transcript could not be written; "
+                                 "nothing was changed"]}
+    _audit("ok")
+    return 200, {"ok": True, "bridged": True, "id": str(sid),
+                 "terminal": planned.get("terminal"),
+                 "turns": n, "rows": planned.get("rows"),
+                 "chars": planned.get("chars"),
+                 "truncated_rows": planned.get("truncated_rows"),
+                 "receipt": receipt}
+
+
 def rewind_chat_session(msg_id: object) -> tuple[int, dict]:
     """POST /api/chat {action:'rewind', id} — message-level edit-resend.
     Truncates the LIVE console session to `messages[:id]` (the selected
@@ -12964,7 +13058,9 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_chat(self) -> None:
         """POST /api/chat — one streamed agent turn (same loop/stack/session
         contract as the TG pipeline), or {action:'clear'} to archive,
-        or {action:'resume', id} (X20) to switch the live session.
+        or {action:'resume', id} (X20) to switch the live session,
+        or {action:'continue', id} (car B-4) to COPY another terminal's
+        latest turns into this one (the source keeps its own thread).
 
         Events: meta {model} · delta {text} · tool {name, ok} ·
                 progress {server, tool, message, progress} (MCP progress,
@@ -13009,6 +13105,29 @@ class Handler(BaseHTTPRequestHandler):
                                                "id from GET /api/sessions)"]},
                                   400)
             code, payload = resume_chat_session(sid.strip())
+            return self._json(payload, code)
+        if doc.get("action") == "continue":
+            # Car B-4: pick up another TERMINAL's latest turns (a copy, never
+            # a move — see chat_continue). Same bearer gate as every /api/chat
+            # write, and the SAME run slot: a bridge must never interleave
+            # with a live turn over this transcript.
+            sid = doc.get("id")
+            if not isinstance(sid, str) or not sid.strip():
+                sys.stderr.write("chat continue id=- result=no_id\n")
+                return self._json({"error": "validation failed",
+                                   "details": ["id is required (a session "
+                                               "id from GET /api/sessions)"]},
+                                  400)
+            key = chat_turn_key()
+            if not claim_chat_turn(key):
+                return self._json({"error": "chat_busy",
+                                   "details": ["a turn is running in this "
+                                               "chat — wait for it to finish"]},
+                                  409)
+            try:
+                code, payload = chat_continue(sid.strip())
+            finally:
+                release_chat_turn(key)
             return self._json(payload, code)
         if doc.get("action") in ("rewind", "fork"):
             # Car C1 (A-2): message-level rewind/fork — dispatched BEFORE the

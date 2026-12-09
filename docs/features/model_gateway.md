@@ -247,12 +247,12 @@ ADD/dedup/chips/bar, checkbox skip, 32 cap, zh/en repaint, reload restores).
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **4497/4497** ·
-  `python3 tests/web_console_p3.py` → **923/923** · `python3
+- **Standing gates**: `python3 -m mycore.tests.run` → **4559/4559** ·
+  `python3 tests/web_console_p3.py` → **933/933** · `python3
   tests/frontend_touch4.py` → **250/250** (legs EC1–EC8: the per-endpoint cap
   pair renders, prefills a declared value, stays empty when inheriting, is
   read-only on the primary row, ships ONLY declared caps, and keeps an
-  explicit 0 distinct from a cleared field) · locale packs **2357** keys per
+  explicit 0 distinct from a cleared field) · locale packs **2389** keys per
   pack.
 
 ## Deliberately not in this car

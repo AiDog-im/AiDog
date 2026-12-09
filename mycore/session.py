@@ -395,6 +395,58 @@ LIST_LIMIT_DEFAULT = 200
 LIST_LIMIT_MAX = 500
 SCAN_CAP = 1 << 20                  # chars read per file for summary/search
 SUMMARY_MAX = 120                   # summary excerpt length
+
+# ------------------------------------------- which terminal owns a session ---
+# Car B-4 (docs/design/cross_terminal_continuity_design.md D6/D7): the session
+# list and the cross-terminal bridge must agree on WHAT a session id IS, so
+# the rule lives here once — `mycore.continuity` and the console both call
+# `terminal_of`. Naming a column is not a security decision: `channel` is
+# never offered as a bridge source because a `<route>:<sender>` key may belong
+# to somebody else.
+TERMINAL_CONSOLE = "console"
+TERMINAL_TELEGRAM = "telegram"
+TERMINAL_CHANNEL = "channel"
+TERMINAL_OTHER = "other"
+_ARCHIVE_PREFIX = "archive/"
+_STAMP_RE = re.compile(r"\.\d+$")
+_TOPIC_RE = re.compile(r"\d+:\d+")
+
+
+def session_stem(sid: object) -> str:
+    """The file stem of a session id, archive level stripped."""
+    s = str(sid or "")
+    return s[len(_ARCHIVE_PREFIX):] if s.startswith(_ARCHIVE_PREFIX) else s
+
+
+def session_base(sid: object) -> str:
+    """The conversation stem without archive stamps: one thread keeps ONE
+    identity wherever it lives (`web.1733`, `web.1733.1`, `archive/…`)."""
+    s = session_stem(sid)
+    while _STAMP_RE.search(s):
+        s = _STAMP_RE.sub("", s)
+    return s
+
+
+def terminal_of(sid: object) -> str:
+    """Which surface a session id belongs to:
+
+        console  = the console's live/archived conversation (`web`, `web.<s>`)
+        telegram = a chat id (digits) or a forum topic (`<chat>:<thread>`)
+        channel  = `<route>:<sender>` (another network, possibly another person)
+        other    = anything else (fixtures, future surfaces)
+
+    Classification only — it never decides access, and it never touches the
+    filesystem."""
+    base = session_base(sid)
+    if not base:
+        return TERMINAL_OTHER
+    if base == "web":
+        return TERMINAL_CONSOLE
+    if base.isdigit() or _TOPIC_RE.fullmatch(base):
+        return TERMINAL_TELEGRAM
+    if ":" in base:
+        return TERMINAL_CHANNEL
+    return TERMINAL_OTHER
 # id grammar: one or two path segments (the second is the archive/ level),
 # each starting alnum — "..", absolute paths and separators cannot match.
 _SID_RE = re.compile(
@@ -1094,6 +1146,24 @@ def _hit_sources(digests: list[str], repo=None) -> list[dict]:
     return out
 
 
+def _row_extra(sid: str, docs: list[dict],
+               suppression: "memforget.ChannelSuppression | None" = None) -> dict:
+    """The two B-4 columns every session row carries: WHICH terminal owns it
+    and HOW MANY owner turns it holds (user rows still visible under D31).
+
+    `turns` counts what is on disk inside the scan window (`_scan_docs`), so
+    a row with `partial: true` is a lower bound and the list says so."""
+    turns = 0
+    for doc in docs:
+        if doc.get("role") != "user" or not _msg_text(doc).strip():
+            continue
+        if suppression is not None and not suppression.empty \
+                and suppression.suppresses_digest(message_digest(doc)):
+            continue
+        turns += 1
+    return {"terminal": terminal_of(sid), "turns": turns}
+
+
 def list_sessions(directory: str | Path, *, q: str | None = None,
                   limit: int = LIST_LIMIT_DEFAULT,
                   offset: int = 0) -> dict:
@@ -1148,7 +1218,8 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
                 break
             docs, partial = _scan_docs(path)
             row: dict = {"id": sid, "when": _mtime(path), "size": _size(path),
-                         "summary": _summary_of(docs, suppression)}
+                         "summary": _summary_of(docs, suppression),
+                         **_row_extra(sid, docs, suppression)}
             if partial:
                 row["partial"] = True
             rows.append(row)
@@ -1173,7 +1244,8 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
                 continue
             docs, partial = _scan_docs(path)
             row = {"id": sid, "when": when, "size": size,
-                   "summary": _summary_of(docs, suppression)}
+                   "summary": _summary_of(docs, suppression),
+                   **_row_extra(sid, docs, suppression)}
             if partial:
                 row["partial"] = True
             row["hits"] = len(visible)
@@ -1202,7 +1274,8 @@ def list_sessions(directory: str | Path, *, q: str | None = None,
             if len(rows) >= end:
                 continue
             row = {"id": sid, "when": _mtime(path), "size": _size(path),
-                   "summary": _summary_of(docs, suppression)}
+                   "summary": _summary_of(docs, suppression),
+                   **_row_extra(sid, docs, suppression)}
             if partial:
                 row["partial"] = True
             row["hits"] = len(visible)

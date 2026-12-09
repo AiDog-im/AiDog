@@ -287,7 +287,7 @@ actually picks something.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4497/4497** (the `adaptive_menu` lane: the
+- `python3 -m mycore.tests.run` → **4559/4559** (the `adaptive_menu` lane: the
   published order and the two caps, the closed unpublished set, both packs
   describing every name, every page inside the transport bounds with a
   re-parsable payload, the More page's ten read-only commands each answering,
@@ -322,14 +322,14 @@ actually picks something.
   the command's own words, a stale fingerprint and an out-of-range slot each
   refused with `menu.stale` and zero writes, and `setMyCommands` byte-identical
   with the switch on and off (N2)
-- `python3 tests/web_console_p3.py` → **923/923** (the N-C legs: the N-C fields
+- `python3 tests/web_console_p3.py` → **933/933** (the N-C legs: the N-C fields
   on an empty history, a habit reported as a proposal while acting is off and
   as a real shortcut once `auto_add` is on, `GET` never writing the counter
   file, the preview naming the page's own templates, a Bearer-less delete 401,
   five refusals outside the registry that leave the file untouched, a real
   delete answering `{ok, template, n}` with the shortcut gone AND held back, a
   repeat delete idempotent, and the action vocabulary still closed)
-- `python3 tests/frontend_touch4.py` → **459/459** (legs NC1–NC14: one row per
+- `python3 tests/frontend_touch4.py` → **471/471** (legs NC1–NC14: one row per
   shortcut with its name, count and DELETE, the shortcuts line counting the
   derived list rather than the counters, the proposal naming the habit and its
   frequency while `auto_add` is off and going silent when it is on, PREVIEW
@@ -338,5 +338,5 @@ actually picks something.
   repainting from the answer's own read model, an empty list explaining itself,
   and an unknown template never rendered on the card; both packs carry the new
   copy with the en/zh split asserted)
-- locale packs **2357** · `python3 tests/source_lang_check.py` → 0 CJK ·
+- locale packs **2389** · `python3 tests/source_lang_check.py` → 0 CJK ·
   `python3 deploy/check_publish.py` → READY (0)

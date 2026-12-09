@@ -14158,9 +14158,17 @@ function renderSessions(q) {
   } else {
     list.innerHTML = rows.map(s => {
       const sid = String(s.id || "");
-      const bits = [sid,
+      // Car B-4: WHICH terminal owns the row, and how many of its own turns
+      // it holds. A console row says "console" once (its id already does).
+      const term = String(s.terminal || "other");
+      const termLabel = term === "console" ? ""
+        : t("sess.terminal." + term, term);
+      const turnsTxt = (s.turns == null) ? ""
+        : (s.turns === 1 ? t("sess.turns.one", "1 turn")
+          : t("sess.turns", "{n} turns").replace("{n}", s.turns));
+      const bits = [termLabel, sid,
         s.when ? new Date(s.when * 1000).toLocaleString() : "",
-        fmtBytes(s.size)];
+        fmtBytes(s.size), turnsTxt];
       const hits = (s.hits != null) ? ` · ${s.hits} hit(s)` : "";
       const partial = s.partial ? " · " + t("sess.partial", "partial scan") : "";
       const exp = fmt => `<button class="btn" type="button" ` +
@@ -14168,11 +14176,21 @@ function renderSessions(q) {
         `aria-label="${escapeHtml("export session " + sid + " as " + fmt)}" ` +
         `style="padding:2px 9px;font-size:var(--fs-sub);">${fmt.toUpperCase()}</button>`;
       // X20: make THIS row the live chat session (the server answers an
-      // honest no-op when it already is one).
-      const open = `<button class="btn" type="button" ` +
-        `data-sess-open="${escapeHtml(sid)}" ` +
-        `aria-label="${escapeHtml("open session " + sid + " as the live chat session")}" ` +
-        `style="padding:2px 9px;font-size:var(--fs-sub);">${t("sess.openBtn", "OPEN")}</button>`;
+      // honest no-op when it already is one). Car B-4: only a CONSOLE row may
+      // be opened — opening another terminal's row would MOVE its thread here.
+      // A foreign row offers CONTINUE HERE instead: it copies the latest
+      // turns and leaves the original where it is.
+      const own = term === "console";
+      const open = own
+        ? `<button class="btn" type="button" ` +
+          `data-sess-open="${escapeHtml(sid)}" ` +
+          `aria-label="${escapeHtml("open session " + sid + " as the live chat session")}" ` +
+          `style="padding:2px 9px;font-size:var(--fs-sub);">${t("sess.openBtn", "OPEN")}</button>`
+        : `<button class="btn" type="button" ` +
+          `data-sess-cont="${escapeHtml(sid)}" ` +
+          `title="${escapeHtml(t("sess.contTitle", "Copy this conversation's latest turns into this chat — the original stays where it is"))}" ` +
+          `aria-label="${escapeHtml("continue session " + sid + " here (copy)")}" ` +
+          `style="padding:2px 9px;font-size:var(--fs-sub);">${t("sess.contBtn", "CONTINUE HERE")}</button>`;
       return `<div class="sess-row"><div class="ctl-row">` +
         `<label style="flex:1;min-width:0;overflow-wrap:anywhere;">` +
         `${escapeHtml(bits.filter(Boolean).join(" · "))}` +
@@ -14278,6 +14296,55 @@ async function sessionResume(id) {
     refreshSessions(q, sessOffset);        // the opened row is now live
     say("", t("sess.opened", "session opened ✓"));
     chatNote("ok", t("sess.opened", "session opened ✓"));
+  } catch (e) {
+    say("err", t("cron.fail", "request failed — ") +
+      String((e && e.message) || e).slice(0, 80));
+  }
+}
+
+/* Car B-4: CONTINUE HERE — copy another terminal's latest turns into the
+   LIVE console session. The server owns every rule (which rows, the caps,
+   the forget filter, the receipt row); this client only reloads what the
+   server wrote, so the owner sees exactly what the model sees. Nothing is
+   moved and nothing is deleted: the source conversation stays listed. */
+async function sessionContinue(id) {
+  const msg = document.getElementById("sessMsg");
+  const say = (kind, text) => {
+    if (msg) { msg.className = "save-state " + kind; msg.textContent = text; }
+  };
+  if (chatBusy) {                   // never append under a live turn
+    say("err", t("chat.qBusy", "wait for the current turn"));
+    return;
+  }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    say("err", t("chat.needToken", "access token required (set it in Settings)"));
+    return;
+  }
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ action: "continue", id }) });
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 401) {
+      say("err", t("chat.badToken", "401 · unauthorized")); return;
+    }
+    if (!r.ok) {
+      say("err", String((body.details || [body.error || "error"])[0] || ""));
+      return;
+    }
+    if (body.bridged === false) {   // honest server no-op
+      say("", body.note || t("sess.continued", "continued ✓"));
+      chatNote("ok", String(body.note || t("sess.continued", "continued ✓")));
+      return;
+    }
+    await chatReload();             // history + context repaint from the file
+    const q = ((document.getElementById("sessSearch") || {}).value || "").trim();
+    refreshSessions(q, sessOffset); // the source row must still be there
+    say("", t("sess.continued", "continued ✓"));
+    chatNote("ok", t("sess.continued", "continued ✓"));
   } catch (e) {
     say("err", t("cron.fail", "request failed — ") +
       String((e && e.message) || e).slice(0, 80));
@@ -14461,6 +14528,8 @@ if (sessListEl) sessListEl.addEventListener("click", e => {
   }
   const o = e.target.closest("[data-sess-open]");       // X20 resume
   if (o) { sessionResume(o.getAttribute("data-sess-open")); return; }
+  const c = e.target.closest("[data-sess-cont]");       // car B-4: copy
+  if (c) { sessionContinue(c.getAttribute("data-sess-cont")); return; }
   const b = e.target.closest("[data-sess-exp]");
   if (b) sessionExport(b.getAttribute("data-sess-exp"),
                        b.getAttribute("data-sess-fmt"));

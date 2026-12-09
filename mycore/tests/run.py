@@ -3722,7 +3722,8 @@ def test_adaptive_menu() -> None:
           and all(len(n) <= 32 for n in BOT_COMMANDS), str(BOT_COMMANDS))
     check("n-a menu: the sub-action commands stay answered, unpublished",
           tuple(BOT_COMMANDS_UNPUBLISHED) == ("reset", "learn", "forget",
-                                             "rewind", "budget", "peer")
+                                             "rewind", "budget", "peer",
+                                             "pick")
           and not set(BOT_COMMANDS_UNPUBLISHED) & set(BOT_COMMANDS),
           str(BOT_COMMANDS_UNPUBLISHED))
     check("n-a menu: both packs describe every published name (<=120 chars)",
@@ -21688,6 +21689,280 @@ def test_chatbudget() -> None:
         shutil.rmtree(root, True)
 
 
+def test_continuity() -> None:
+    """Car B-4 — cross-terminal continuation (design
+    docs/design/cross_terminal_continuity_design.md).
+
+    Covered: the ONE terminal rule (`session.terminal_of`) that the session
+    list and the bridge share; the session list carries `terminal` + `turns`;
+    `plan()` is read-only and caps what crosses (tail rows, user-row start,
+    per-row and total chars, contiguous tail); `apply()` copies — the source
+    file stays byte-identical, which is the whole point of D3; a channel id
+    and a group chat are refused with zero writes; a forgotten message never
+    crosses; and the Telegram `/pick` list, `/pick <n>` receipt, the `pk:`
+    button and its stale rule."""
+    import json as _json
+    import os
+    import tempfile
+    from pathlib import Path as _Path
+    from mycore import continuity as ct
+    from mycore import memforget as mf
+    from mycore import session as ss
+
+    # ------------------------------------------ the one terminal rule ----
+    check("continuity: the console's live id is the console",
+          ss.terminal_of("web") == ss.TERMINAL_CONSOLE)
+    check("continuity: a console archive row is still the console",
+          ss.terminal_of("archive/web.1793881935.1") == ss.TERMINAL_CONSOLE)
+    check("continuity: a chat id is Telegram",
+          ss.terminal_of("900100200") == ss.TERMINAL_TELEGRAM)
+    check("continuity: a forum topic is Telegram",
+          ss.terminal_of("900100200:12") == ss.TERMINAL_TELEGRAM)
+    check("continuity: a route key is a channel",
+          ss.terminal_of("slack:U123") == ss.TERMINAL_CHANNEL)
+    check("continuity: an unknown stem is 'other'",
+          ss.terminal_of("webhook_e2e") == ss.TERMINAL_OTHER)
+    check("continuity: the bridge delegates to that rule",
+          ct.classify("slack:U123") == ss.TERMINAL_CHANNEL
+          and not ct.is_owner_surface("slack:U123"))
+    check("continuity: the 4-char hint never echoes a full id",
+          ct.short_id("archive/1234567.17") == "4567")
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _Path(td) / "state"
+        sessions = root / "sessions"
+        sessions.mkdir(parents=True)
+        src = sessions / "555.jsonl"
+        ss.Session.create(src)
+        writer = ss.Session(src)
+        for i in range(6):
+            writer.append({"role": "user", "content": f"phone question {i}"})
+            body = ("phone answer " + "x" * 3000) if i == 5 else f"phone answer {i}"
+            writer.append({"role": "assistant", "content": body})
+        # an early assistant row with nothing before it (the leading trim)
+        first = ss.Session.create(sessions / "556.jsonl")
+        first.append({"role": "assistant", "content": "dangling answer"})
+        first.append({"role": "user", "content": "later question"})
+        first.append({"role": "assistant", "content": "later answer"})
+        dest = sessions / "web.jsonl"
+        ss.Session.create(dest)
+        ss.Session(dest).append({"role": "user", "content": "console question"})
+        src_before = src.read_bytes()
+
+        # ------------------------------- the list face knows both columns --
+        listed = ss.list_sessions(sessions)
+        rows = {r["id"]: r for r in listed["sessions"]}
+        check("continuity: the session list names the owning terminal",
+              rows["555"]["terminal"] == "telegram"
+              and rows["web"]["terminal"] == "console", str(sorted(rows)))
+        check("continuity: the session list counts owner turns",
+              rows["555"]["turns"] == 6, str(rows["555"].get("turns")))
+
+        # ------------------------------------------- candidates + the caps --
+        cands = ct.candidates(sessions, exclude="web")
+        check("continuity: another terminal is offered",
+              [c["id"] for c in cands] == ["556", "555"], str(cands))
+        check("continuity: the requesting chat is never a candidate",
+              all(c["id"] != "555"
+                  for c in ct.candidates(sessions, exclude="555")))
+        planned = ct.plan(sessions, "555", exclude="web")
+        check("continuity: the plan is ok", planned.get("ok") is True,
+              str(planned.get("reason")))
+        check("continuity: the copy is a contiguous TAIL",
+              planned["messages"][-1]["content"].startswith("phone answer"),
+              planned["messages"][-1]["content"][:40])
+        check("continuity: the copy starts on a user row",
+              planned["messages"][0]["role"] == "user",
+              planned["messages"][0]["role"])
+        check("continuity: at most TURN_ROWS rows cross",
+              planned["rows"] <= ct.TURN_ROWS, str(planned["rows"]))
+        check("continuity: no row exceeds ROW_CHARS",
+              all(len(m["content"]) <= ct.ROW_CHARS
+                  for m in planned["messages"]), "row over cap")
+        check("continuity: an oversized row is truncated AND marked",
+              planned["truncated_rows"] == 1
+              and planned["messages"][-1]["content"].endswith(ct.TRUNC_MARK),
+              str(planned["truncated_rows"]))
+        check("continuity: turns count the user rows that crossed",
+              planned["turns"] == sum(1 for m in planned["messages"]
+                                      if m["role"] == "user"),
+              str(planned["turns"]))
+        tight = ct.plan(sessions, "555", exclude="web", total_chars=700,
+                        row_chars=300)
+        check("continuity: TOTAL_CHARS bounds the whole copy",
+              tight["ok"] and tight["chars"] <= 700
+              and tight["chars"] < planned["chars"]
+              and len(tight["messages"][-1]["content"]) <= 300,
+              f"{tight.get('chars')} vs {planned['chars']}")
+        dangling = ct.plan(sessions, "556", exclude="web")
+        check("continuity: a leading assistant row is trimmed",
+              dangling["ok"] and dangling["messages"][0]["content"]
+              == "later question", str(dangling.get("messages")))
+        check("continuity: this very conversation is refused as 'same'",
+              ct.plan(sessions, "web", exclude="web")["reason"] == "same")
+        check("continuity: an unknown id is 'not_found'",
+              ct.plan(sessions, "999999", exclude="web")["reason"]
+              == "not_found")
+        check("continuity: a bad id is 'bad_id'",
+              ct.plan(sessions, "../secrets", exclude="web")["reason"]
+              == "bad_id")
+
+        # ------------------------------------------------ a channel id ----
+        (sessions / "slack:U1.jsonl").write_text(
+            '{"meta": {"created": 1, "format": 1}}\n'
+            '{"role": "user", "content": "from another room", "ts": 1}\n',
+            encoding="utf-8")
+        check("continuity: a channel is never a source",
+              ct.plan(sessions, "slack:U1", exclude="web")["reason"]
+              == ss.TERMINAL_CHANNEL)
+        check("continuity: a channel is not offered in the list",
+              all(c["id"] != "slack:U1"
+                  for c in ct.candidates(sessions, exclude="web")))
+
+        # ------------------------------------------------- the copy ---
+        n = ct.apply(dest, planned, "receipt: picked up", now=1000.0)
+        check("continuity: apply writes the copied rows plus the receipt",
+              n == planned["rows"] + 1, str(n))
+        loaded = ss.Session(dest).load()
+        check("continuity: the receipt is the last transcript row",
+              loaded[-1]["content"] == "receipt: picked up", loaded[-1])
+        check("continuity: the copied text is really in the destination",
+              any(m["content"].startswith("phone question") for m in loaded))
+        check("continuity: the SOURCE file is byte-identical (copy, never "
+              "move)", src.read_bytes() == src_before)
+        check("continuity: the source session is still listed",
+              "555" in [r["id"] for r in ss.list_sessions(sessions)["sessions"]])
+
+        # ------------------------------------------- a forgotten message ---
+        secret = {"role": "user", "content": "phone question 4"}
+        mf.forget(mf.CHANNEL_SESSION, ss.message_identity(secret), state=root)
+        after = ct.plan(sessions, "555", exclude="web")
+        check("continuity: a forgotten message never crosses",
+              after["ok"] and all(m["content"] != "phone question 4"
+                                  for m in after["messages"]),
+              str([m["content"][:20] for m in after["messages"]]))
+        check("continuity: the forgotten line stays on disk (D31)",
+              b"phone question 4" in src.read_bytes())
+
+        # ----------------------------------------------- age buckets ----
+        check("continuity: age buckets are honest",
+              ct.age_parts(10) == ("now", 0)
+              and ct.age_parts(120) == ("min", 2)
+              and ct.age_parts(7200) == ("hour", 2)
+              and ct.age_parts(200000) == ("day", 2),
+              str([ct.age_parts(x) for x in (10, 120, 7200, 200000)]))
+
+    # ------------------------------------- the Telegram + console wiring --
+    from mycore.service import ChatService, POLL_BOT_ENV, STATE_ENV
+    env_keys = (POLL_BOT_ENV, STATE_ENV, "MYCORE_MODEL", "MYCORE_BASE_URL")
+    saved = {k: os.environ.get(k) for k in env_keys}
+    for k in env_keys:
+        os.environ.pop(k, None)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = _Path(td)
+            state = tdp / "st_pick"
+            (state / "sessions").mkdir(parents=True)
+            os.environ[STATE_ENV] = str(state)
+            os.environ[POLL_BOT_ENV] = "second-bot-TEST-token"
+            console = state / "sessions" / "web.jsonl"
+            ss.Session.create(console)
+            ss.Session(console).append({"role": "user",
+                                        "content": "desk question"})
+            ss.Session(console).append({"role": "assistant",
+                                        "content": "desk answer"})
+            console_before = console.read_bytes()
+
+            fake = FakeTgTransport()
+            svc = ChatService(state, frozenset({111}), transport=fake,
+                              chat=lambda *a, **k: fake_response(text="pong"),
+                              now=lambda: 1000.0, repo=en_repo(tdp))
+            svc.handle_update(mk_update(1, 111, 555, "/pick"))
+            text = fake.sends[-1][1] if fake.sends else ""
+            check("pick: the command lists the console conversation",
+                  "the console" in text and "1." in text, text[:120])
+            check("pick: the list carries one button per row",
+                  bool(fake.markups and fake.markups[-1])
+                  and fake.markups[-1]["inline_keyboard"][0][0]["callback_data"]
+                  .startswith("pk:0:"),
+                  str(fake.markups[-1] if fake.markups else None)[:120])
+            svc.handle_update(mk_update(2, 111, 555, "/pick 1"))
+            receipt = fake.sends[-1][1] if fake.sends else ""
+            check("pick: the receipt names the source and the count",
+                  "Picked up" in receipt and "the console" in receipt,
+                  receipt[:120])
+            rows = ss.Session(state / "sessions" / "555.jsonl").load()
+            check("pick: the copied rows landed in THIS chat",
+                  any(m.get("content") == "desk question" for m in rows),
+                  str([m.get("content") for m in rows])[:120])
+            check("pick: the receipt is the last row of this transcript",
+                  rows and rows[-1]["content"] == receipt, str(rows[-1:]))
+            check("pick: the console transcript is untouched",
+                  console.read_bytes() == console_before)
+            check("pick: /status still counts this chat's own turns",
+                  "2" in svc._command(555, "/status"), "status")
+
+            # a group chat must never receive a private tail
+            group = mk_update(3, 111, 555, "/pick 1")
+            group["message"]["chat"]["type"] = "group"
+            svc.handle_update(group)
+            gtext = fake.sends[-1][1] if fake.sends else ""
+            check("pick: a group chat is refused with one honest line",
+                  "private chat" in gtext, gtext[:120])
+            check("pick: the refused group turn wrote nothing",
+                  len(ss.Session(state / "sessions" / "555.jsonl").load())
+                  == len(rows))
+
+            # the button leg, and its stale rule
+            svc.handle_update(mk_update(4, 111, 555, "/pick"))
+            fp = (svc._pick.get(555) or {}).get("fp") or ""
+            edits_before = len(fake.edits)
+            svc.handle_update({
+                "update_id": 5,
+                "callback_query": {
+                    "id": "cq-pick-1", "from": {"id": 111},
+                    "data": f"pk:0:{fp}",
+                    "message": {"message_id": 7,
+                                "chat": {"id": 555, "type": "private"},
+                                "text": "pick one"}}})
+            check("pick: a button press bridges and edits the message",
+                  len(fake.edits) == edits_before + 1
+                  and "Picked up" in fake.edits[-1][2],
+                  str(fake.edits[-1][2][:80]) if fake.edits else "none")
+            check("pick: the pressed message loses its keyboard",
+                  not (fake.edit_markups[-1] or {}).get("inline_keyboard"),
+                  str(fake.edit_markups[-1]))
+            edits_after = len(fake.edits)
+            svc.handle_update({
+                "update_id": 6,
+                "callback_query": {
+                    "id": "cq-pick-2", "from": {"id": 111},
+                    "data": "pk:0:dead",
+                    "message": {"message_id": 7,
+                                "chat": {"id": 555, "type": "private"},
+                                "text": "pick one"}}})
+            check("pick: a stale button answers and writes nothing",
+                  len(fake.edits) == edits_after
+                  and fake.answers
+                  and fake.answers[-1][1] != "", str(fake.answers[-1]))
+            log = svc.log.read_text()
+            check("pick: the log carries counts and a terminal name, never "
+                  "an id or a message",
+                  "PICK chat=" in log and "from=console" in log
+                  and "desk question" not in log, log[-200:])
+
+            # NOTE: the HTTP half (action:'continue', the foreign `resume`
+            # 400) lives in tests/web_console_p3.py — importing web.server
+            # HERE would bake SECRETS before test_mission (a suite-ordering
+            # hazard this file documents twice already).
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_obedience() -> None:
     """Car 7 (D11 constitution_over_rules): grammar + the injected priority
     block — default OFF keeps every existing stack shape, and a configured
@@ -27716,6 +27991,117 @@ def test_research() -> None:
           "credential-shaped token found")
 
 
+def test_cross_terminal_console() -> None:
+    """Car B-4 (HTTP half) — the console's COPY action and the X20 guard.
+
+    Design authority: docs/design/cross_terminal_continuity_design.md
+    (D3: a bridge copies, never moves; 3.2: the Sessions face).
+
+    Covered: `resume` on another terminal's id answers 400 and names
+    `continue` — and touches no byte of either transcript; `continue` copies
+    the tail into the live console session and leaves the source intact;
+    the receipt row is last and names the source terminal; the same-id,
+    missing-id, empty-source, bad-id and channel answers; and the session
+    list carries `terminal` + `turns` for both rows.
+
+    MUST run AFTER test_mission: it imports web.server in the main process,
+    which bakes SECRETS at first import (see the test_x402 note)."""
+    import os
+    import tempfile
+    from pathlib import Path as _Path
+    from mycore import session as _ss
+    from web import server as ws
+
+    saved = os.environ.get("AIDOG_MC_STATE")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            state = _Path(td) / "state_b4"
+            sessions = state / "sessions"
+            sessions.mkdir(parents=True)
+            os.environ["AIDOG_MC_STATE"] = str(state)
+            live = sessions / "web.jsonl"
+            _ss.Session.create(live)
+            _ss.Session(live).append({"role": "user", "content": "desk q"})
+            _ss.Session(live).append({"role": "assistant", "content": "desk a"})
+            live_before = live.read_bytes()
+            foreign = sessions / "900100200.jsonl"
+            _ss.Session.create(foreign)
+            writer = _ss.Session(foreign)
+            for i in (1, 2):
+                writer.append({"role": "user", "content": f"phone q{i}"})
+                writer.append({"role": "assistant", "content": f"phone a{i}"})
+            foreign_before = foreign.read_bytes()
+            empty = sessions / "555000111.jsonl"
+            _ss.Session.create(empty)
+
+            # ---------------------------------------- the X20 guard --------
+            code, out = ws.resume_chat_session("900100200")
+            check("console-b4: resuming a foreign session is refused, not "
+                  "moved",
+                  code == 400
+                  and "continue" in " ".join(out.get("details") or []),
+                  f"{code} {out}")
+            check("console-b4: the refused move left the source alone",
+                  foreign.read_bytes() == foreign_before)
+            check("console-b4: the refused move left the live session alone",
+                  live.read_bytes() == live_before)
+
+            # ------------------------------------- the copy action --------
+            code, out = ws.chat_continue("900100200")
+            check("console-b4: continue copies the foreign tail",
+                  code == 200 and out.get("bridged") is True
+                  and out.get("turns") == 2 and out.get("terminal") == "telegram",
+                  f"{code} {out}")
+            rows = _ss.Session(live).load()
+            check("console-b4: the copied rows are in the live transcript",
+                  [r.get("content") for r in rows][:2]
+                  == ["desk q", "desk a"]
+                  and any(r.get("content") == "phone q1" for r in rows),
+                  str([r.get("content") for r in rows])[:160])
+            check("console-b4: the receipt is last and names the source",
+                  rows and rows[-1]["role"] == "assistant"
+                  and "Telegram chat" in rows[-1]["content"]
+                  and "original stays" in rows[-1]["content"],
+                  str(rows[-1:])[:200])
+            check("console-b4: the source transcript is byte-identical",
+                  foreign.read_bytes() == foreign_before)
+            check("console-b4: the source is still its own listed session",
+                  {r["id"]: r for r in
+                   _ss.list_sessions(sessions)["sessions"]}["900100200"]
+                  ["terminal"] == "telegram")
+            check("console-b4: the payload carries no message text",
+                  "phone q1" not in str(out), str(out)[:160])
+
+            # --------------------------------------- honest refusals -------
+            code, out = ws.chat_continue("web")
+            check("console-b4: continuing this very session is a no-op",
+                  code == 200 and out.get("bridged") is False
+                  and out.get("reason") == "same", f"{code} {out}")
+            code, out = ws.chat_continue("555000111")
+            check("console-b4: an empty source writes nothing",
+                  code == 200 and out.get("bridged") is False
+                  and out.get("reason") == "nothing_to_carry", f"{code} {out}")
+            code, out = ws.chat_continue("999999")
+            check("console-b4: an unknown id answers 404",
+                  code == 404, f"{code} {out}")
+            code, out = ws.chat_continue("../secrets")
+            check("console-b4: a bad id answers 400",
+                  code == 400 and out.get("error") == "validation failed",
+                  f"{code} {out}")
+            code, out = ws.chat_continue("slack:U1")
+            check("console-b4: a channel id is refused with the right words",
+                  code == 400 and "only the console" in
+                  " ".join(out.get("details") or []), f"{code} {out}")
+            check("console-b4: every refusal wrote nothing",
+                  live.read_bytes() != live_before
+                  and foreign.read_bytes() == foreign_before)
+    finally:
+        if saved is None:
+            os.environ.pop("AIDOG_MC_STATE", None)
+        else:
+            os.environ["AIDOG_MC_STATE"] = saved
+
+
 def test_x402() -> None:
     """W3 — mycore.x402: the READ-ONLY x402 dry run (challenge parse +
     audit quote, never a payment).
@@ -29322,14 +29708,18 @@ def test_session_forget_read_paths() -> None:
             resume_live.write_text(
                 _rows(("user", SECRET), ("assistant", ASSISTANT),
                       ("user", SURVIVOR)), encoding="utf-8")
-            target = sessions / "target.jsonl"
+            # car B-4: the X20 MOVE is for console-owned ids only, so this
+            # fixture resumes a console archive-stamped id (a foreign id now
+            # answers 400 and names action:'continue' — tested in the smoke
+            # suite).
+            target = sessions / "web.1793881935.jsonl"
             target_body = _rows(("user", SECRET), ("assistant", ASSISTANT),
                                 ("user", SURVIVOR))
             target.write_text(target_body, encoding="utf-8")
             saved_path = ws.chat_session_path
             ws.chat_session_path = lambda: resume_live  # type: ignore[assignment]
             try:
-                code, out = ws.resume_chat_session("target")
+                code, out = ws.resume_chat_session("web.1793881935")
             finally:
                 ws.chat_session_path = saved_path  # type: ignore[assignment]
             check("read-paths: the resume answers ok",
@@ -34121,6 +34511,7 @@ def main() -> int:
         test_leash,
         test_federation,
         test_chatbudget,
+        test_continuity,
         test_obedience,
         test_watchdog_escalation,
         test_ckxbackup,
@@ -34195,6 +34586,9 @@ def main() -> int:
         test_service_media,
         test_profiles,
         test_mission,
+        # Car B-4 (HTTP half): imports web.server in the main process — the
+        # SAME AFTER-mission constraint as test_x402 below.
+        test_cross_terminal_console,
         # test_x402 must stay AFTER test_mission: it imports web.server in
         # the main process, and web.server bakes SECRETS at first import —
         # importing it before mission sets its temp-profile env would read

@@ -155,6 +155,7 @@ from . import chatbudget
 from . import checkpoint
 from . import cli
 from . import checkin as checkin_mod
+from . import continuity as continuity_mod
 from . import conversation as conversation_mod
 from . import decision
 from . import envslots
@@ -265,7 +266,7 @@ BOT_COMMAND_MAX_NAME = 32             # Telegram's own per-name cap
 # lock test pins this difference as a closed set, so a new command can
 # never quietly go unpublished.
 BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind",
-                                   "budget", "peer")
+                                   "budget", "peer", "pick")
 
 # Car N-B (docs/design/adaptive_menu_design.md 2.3): the CLOSED set of command
 # names the usage counter may record. It is the two tuples above — published
@@ -482,6 +483,29 @@ def _menu_usage_id(kind: object, arg: object) -> str:
 # so a hand-made callback can never write something the settings gate would
 # refuse (and nothing here writes anything until it passed that gate).
 PRO_CB_PREFIX = "pro"
+
+# Car B-4 (docs/design/cross_terminal_continuity_design.md 3.1): a button on
+# the /pick list carries a POSITION plus the fingerprint of the list it was
+# drawn from — a press on a stale list answers the "out of date" line and
+# writes nothing (the same stale rule the adaptive menu follows):
+#   pk:<index>:<4 hex>
+PICK_CB_PREFIX = "pk"
+
+
+def parse_pick_callback(data: object) -> tuple[int, str] | None:
+    """`pk:<index>:<4 hex>` -> (index, fingerprint), or None for anything
+    else. Untrusted input: only this parser reads it."""
+    if not isinstance(data, str) or not data.startswith(PICK_CB_PREFIX + ":"):
+        return None
+    parts = data.split(":")
+    if len(parts) != 3:
+        return None
+    _prefix, raw_idx, fp = parts
+    if not raw_idx.isascii() or not raw_idx.isdigit():
+        return None
+    if len(fp) != 4 or any(c not in "0123456789abcdef" for c in fp):
+        return None
+    return int(raw_idx), fp
 
 def parse_proactive_callback(data: object) -> tuple[str, str] | None:
     """`pro:<action>:<slug>` -> (action, slug), or None for anything else.
@@ -995,6 +1019,9 @@ class ChatService:
         self._started = now()
         self._stop = False
         self._deny_stamp: dict[str, float] = {}
+        self._pick: dict[object, dict] = {}   # car B-4: last /pick list
+        #   per chat {names: [session ids], fp: 4 hex}. In memory only:
+        #   a restart makes every old button stale, never wrong.
         self._reflect_check = 0.0       # last evolution cron evaluation (clock)
         self._cron_check = 0.0          # last scheduler evaluation (clock)
         self._mission_check = 0.0       # last mission tick evaluation (clock)
@@ -1669,6 +1696,11 @@ class ChatService:
             # tag rule below. It never repaints a menu page.
             self._handle_proactive_callback(cq_id, cid, mid, msg, data)
             return
+        if isinstance(data, str) and data.startswith(PICK_CB_PREFIX + ":"):
+            # Car B-4: a /pick button. Its own grammar (pk:...), the SAME
+            # allowlist gate above; it never repaints a menu page.
+            self._handle_pick_callback(cq_id, cid, mid, msg, data)
+            return
         parsed = parse_menu_callback(data)
         if parsed is None:
             self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
@@ -1965,8 +1997,11 @@ class ChatService:
         try:
             if text.startswith("/"):
                 self._kb = None
+                ctype = chat.get("type")
                 reply = self._command(cid, text, reply_text=reply_text,
-                                      thread_id=tid)
+                                      thread_id=tid,
+                                      chat_type=ctype if isinstance(ctype, str)
+                                      else "")
                 kb = self._kb            # a command may attach the inline menu
                 self._kb = None
             else:
@@ -2722,7 +2757,12 @@ class ChatService:
 
     def _command(self, chat_id: int | str, text: str,
                  reply_text: str | None = None,
-                 thread_id: int | None = None) -> str:
+                 thread_id: int | None = None,
+                 chat_type: str = "") -> str:
+        """`chat_type` (car B-4) is Telegram's `chat.type` verbatim —
+        `private`, `group`, `supergroup`, `channel` — or "" when the caller
+        does not know it (a channel route key, a test). Only the branches
+        that must refuse a shared room read it."""
         parts = text.split()
         name = parts[0][1:].split("@", 1)[0].lower()   # strip "/" and "@botname"
         arg = " ".join(parts[1:]).strip()
@@ -2756,6 +2796,10 @@ class ChatService:
                     else self._t("cmd.reset.empty"))
         if name == "rewind":
             return self._rewind_command(chat_id, arg, reply_text)
+        if name == "pick":
+            # car B-4: pick up a conversation from ANOTHER terminal. A
+            # sub-action of /sessions (answered, never published — N2).
+            return self._pick_command(chat_id, arg, chat_type=chat_type)
         if name == "model":
             cfg = self._model_for_chat(chat_id)
             if not arg:
@@ -3034,7 +3078,190 @@ class ChatService:
             self._t("cmd.sessions.title"),
             self._t("cmd.sessions.this", turns=turns),
             self._t("cmd.sessions.archived", n=archived),
-            self._t("cmd.sessions.how")])
+            self._t("cmd.sessions.how"),
+            self._t("cmd.sessions.pick")])
+
+    # ------------------------------------- cross-terminal pick-up (car B-4) --
+    def _pick_command(self, chat_id: int | str, arg: str,
+                      chat_type: str = "") -> str:
+        """`/pick` — pick up a conversation from ANOTHER terminal.
+
+        Design authority: docs/design/cross_terminal_continuity_design.md.
+
+            /pick            up to three recent conversations, one button each
+            /pick <n>        bridge the n-th row of the list just shown
+            /pick <id>       bridge an explicit session id (web, a chat id)
+
+        The bridge COPIES (design D3): the source transcript is opened for
+        reading only, so the terminal it belongs to keeps its own thread.
+        Only a PRIVATE chat may be the destination (D6): the copied tail may
+        hold things said to the dog in private, and a group has other
+        readers. A channel route (`<route>:<sender>`, a string key) is
+        refused for the same reason — with one line, zero writes.
+
+        Nothing here reads a credential: the module carries user/assistant
+        TEXT rows and the receipt sentence. Log lines carry counts and the
+        source TERMINAL name only, never a session id or a message."""
+        if isinstance(chat_id, str) or (chat_type and chat_type != "private"):
+            self.log.write("PICK_REFUSE", f"chat={redact_chat(chat_id)}",
+                           "reason=not_private")
+            return self._t("pick.privateOnly")
+        words = arg.strip().split()
+        if not words:
+            return self._pick_list(chat_id)
+        return self._pick_bridge(chat_id, words[0], via="command")
+
+    def _pick_list(self, chat_id: int | str) -> str:
+        """The list face: up to three other owner conversations, newest
+        first, plus the buttons. Builds the in-memory fingerprint the
+        buttons carry; writes nothing."""
+        try:
+            rows = continuity_mod.candidates(self.sessions, exclude=str(chat_id),
+                                             now=self._now())
+        except OSError:
+            rows = []
+        if not rows:
+            self._pick.pop(chat_id, None)
+            return self._t("pick.none")
+        names = [str(r.get("id") or "") for r in rows]
+        fp = menu_model_fp(",".join(names))
+        self._pick[chat_id] = {"names": names, "fp": fp}
+        lines = [self._t("pick.title"), ""]
+        buttons: list[list[dict]] = []
+        for i, row in enumerate(rows):
+            where = self._pick_where(row)
+            age = self._pick_age(self._now() - float(row.get("when") or 0))
+            lines.append(self._t("pick.row", n=i + 1, where=where, age=age,
+                                 turns=self._pick_turns(row.get("turns")),
+                                 preview=row.get("preview") or ""))
+            lines.append("")
+            buttons.append([{"text": self._t("pick.btn", n=i + 1,
+                                              where=where),
+                             "callback_data": f"{PICK_CB_PREFIX}:{i}:{fp}"}])
+        lines.append(self._t("pick.hint"))
+        self._kb = {"inline_keyboard": buttons}
+        return "\n".join(lines).strip()
+
+    def _pick_where(self, row: dict) -> str:
+        """The episode name a list row / receipt shows. A Telegram source
+        names its LAST FOUR digits so two chats never look alike; the console
+        needs no id at all."""
+        if row.get("terminal") == continuity_mod.CONSOLE:
+            return self._t("pick.where.console")
+        return self._t("pick.where.telegram",
+                       hint=continuity_mod.short_id(row.get("id")))
+
+    def _pick_age(self, seconds: object) -> str:
+        unit, n = continuity_mod.age_parts(seconds)
+        return self._t("pick.age." + unit, n=n)
+
+    def _pick_turns(self, turns: object) -> str:
+        """`12 turns` / `1 turn` — plural-free wording in the packs, and a
+        count that is never invented (a non-int reads as 0)."""
+        n = turns if isinstance(turns, int) and not isinstance(turns, bool) \
+            and turns > 0 else 0
+        return self._t("pick.turns.one" if n == 1 else "pick.turns", n=n)
+
+    def _pick_resolve(self, chat_id: int | str, target: str) -> str:
+        """`/pick 2` -> the 2nd row of the list THIS chat was last shown;
+        anything else is an explicit session id. A stale or absent list
+        falls back to a fresh candidates() read, so a restarted service still
+        answers `/pick 1` with the newest conversation."""
+        names = (self._pick.get(chat_id) or {}).get("names") or []
+        if not (isinstance(target, str) and target.isascii()
+                and target.isdigit()):
+            return target
+        idx = int(target)
+        if 1 <= idx <= len(names):
+            return names[idx - 1]
+        try:
+            rows = continuity_mod.candidates(self.sessions,
+                                             exclude=str(chat_id),
+                                             now=self._now())
+        except OSError:
+            rows = []
+        if 1 <= idx <= len(rows):
+            return str(rows[idx - 1].get("id") or "")
+        return target
+
+    def _pick_reason(self, planned: dict) -> str:
+        key = {"same": "pick.self", "not_found": "pick.missing",
+               "bad_id": "pick.missing", "nothing_to_carry": "pick.nothing",
+               "unavailable": "pick.unavailable",
+               "channel": "pick.unsupported",
+               "other": "pick.unsupported"}.get(
+                   str(planned.get("reason") or ""), "pick.missing")
+        return self._t(key)
+
+    def _pick_bridge(self, chat_id: int | str, target: str, *,
+                     via: str = "command") -> str:
+        """Copy one conversation's tail into THIS chat and answer with the
+        receipt. The receipt is also the transcript row (design D5), so the
+        model and the owner read the same seam."""
+        sid = self._pick_resolve(chat_id, target) if via == "command" \
+            else str(target)
+        try:
+            planned = continuity_mod.plan(self.sessions, sid,
+                                          exclude=str(chat_id),
+                                          now=self._now())
+        except OSError:
+            planned = {"ok": False, "reason": "unavailable"}
+        if not planned.get("ok"):
+            self.log.write("PICK_REFUSE", f"chat={redact_chat(chat_id)}",
+                           f"reason={planned.get('reason') or 'unknown'}")
+            return self._pick_reason(planned)
+        where = self._pick_where(planned)
+        age = self._pick_age(planned.get("age_sec"))
+        receipt = self._t("pick.done",
+                          turns=self._pick_turns(planned.get("turns")),
+                          where=where, age=age,
+                          preview=planned.get("preview") or "")
+        try:
+            continuity_mod.apply(self._session_path(chat_id), planned,
+                                 receipt, now=self._now())
+        except OSError:
+            self.log.write("PICK_ERR", f"chat={redact_chat(chat_id)}",
+                           "phase=write")
+            return self._t("pick.writeFail")
+        self.log.write("PICK", f"chat={redact_chat(chat_id)}",
+                       f"via={via}",
+                       f"from={planned.get('terminal')}",
+                       f"rows={planned.get('rows')}",
+                       f"turns={planned.get('turns')}")
+        return receipt
+
+    def _handle_pick_callback(self, cq_id: str, cid: int, mid: int,
+                              msg: dict, data: object) -> None:
+        """One pressed /pick button. The list fingerprint must still match
+        what this chat was shown; anything else is answered as stale and
+        writes NOTHING (a button must never pick whatever moved into that
+        slot). On success the pressed message is edited to carry the receipt
+        and the keyboard is detached (a one-shot control must not linger)."""
+        parsed = parse_pick_callback(data)
+        if parsed is None:
+            self.log.write("PICK_REJECT", f"chat={redact_chat(cid)}",
+                           "reason=bad_callback")
+            self._answer(cq_id, self._t("pick.badPick"))
+            return
+        idx, fp = parsed
+        cache = self._pick.get(cid) or {}
+        names = cache.get("names") or []
+        if not names or cache.get("fp") != fp or not 0 <= idx < len(names):
+            self.log.write("PICK_REJECT", f"chat={redact_chat(cid)}",
+                           "reason=stale")
+            self._answer(cq_id, self._t("pick.badPick"))
+            return
+        chat = msg.get("chat") if isinstance(msg.get("chat"), dict) else {}
+        ctype = chat.get("type") if isinstance(chat.get("type"), str) else ""
+        if ctype and ctype != "private":
+            self._answer(cq_id, self._t("pick.privateOnly"))
+            return
+        self._answer(cq_id)
+        receipt = self._pick_bridge(cid, names[idx], via="callback")
+        self._pick.pop(cid, None)
+        prev = msg.get("text") if isinstance(msg.get("text"), str) else ""
+        self._menu_edit(cid, mid, (prev + "\n\n" if prev else "") + receipt,
+                        None, remove_markup=True)
 
     def _peer_command(self, chat_id: int | str, arg: str) -> str:
         """`/peer` — cross-instance federation from the chat (car F, F3).

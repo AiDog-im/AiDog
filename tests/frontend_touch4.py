@@ -343,6 +343,10 @@ class Api:
         # historical {} face (the list then says "unavailable"); an int is
         # the TOTAL the paged face reports, so a leg can drive the pager.
         self.sessions_total: int | None = None
+        # Car B-4: an explicit session fixture (None keeps the generated
+        # paging rows) so a leg can hand the card a console row, a Telegram
+        # row and a channel row with their own `terminal`/`turns`.
+        self.sessions_doc: list[dict] | None = None
         self.session_queries: list[str] = []
         # Car P-A2: GET /api/voice (the cast catalog the CONVERSATION card's
         # two selects are filled from) and GET /api/proactive (the budget /
@@ -480,6 +484,14 @@ class Api:
             self.posts.append(doc)
             if doc.get("action") in ("clear", "rewind", "fork"):
                 return route.fulfill(json={"ok": True})
+            if doc.get("action") == "continue":
+                # Car B-4: the copy action answers JSON (no stream) — the
+                # client reloads the transcript from what the server wrote.
+                return route.fulfill(json={
+                    "ok": True, "bridged": True,
+                    "id": doc.get("id"), "terminal": "telegram",
+                    "turns": 2, "rows": 4, "chars": 40,
+                    "receipt": "Picked up 2 turns from a Telegram chat"})
             if self.chat_401:
                 return route.fulfill(status=401, json={"error": "unauthorized"})
             if self.chat_429 is not None:
@@ -510,6 +522,11 @@ class Api:
                 json={"ok": True, "changed": True, "settings": doc})
         if method == "GET" and path == "/api/sessions":
             self.session_queries.append(url.query)
+            if self.sessions_doc is not None:
+                rows = [dict(r) for r in self.sessions_doc]
+                return route.fulfill(json={
+                    "sessions": rows, "count": len(rows),
+                    "truncated": False, "limit": len(rows), "offset": 0})
             if self.sessions_total is None:
                 return route.fulfill(json={})
             query = urllib.parse.parse_qs(url.query)
@@ -4312,6 +4329,105 @@ def test_habits_card(browser) -> list[str]:
     return errors + errors2
 
 
+# ------------------ 18b. cross-terminal pick-up (car B-4) --------------
+def test_cross_terminal_card(browser) -> list[str]:
+    """Car B-4 — the Sessions card names the OWNING terminal and offers the
+    right verb per row.
+
+    Design authority: docs/design/cross_terminal_continuity_design.md 3.2.
+    A console row keeps OPEN (the X20 move it owns); a Telegram or channel
+    row shows CONTINUE HERE (a copy) and never OPEN, so the UI cannot offer
+    to move a thread out of the terminal that owns it. The copy button posts
+    {action:'continue', id}, then the transcript is reloaded from the server
+    (a new /api/chat/history read) — the client never appends rows itself.
+    Both packs label the column and the verb.
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    rows_doc = [
+        {"id": "web", "when": 1700000000, "size": 2048,
+         "summary": "desk summary", "terminal": "console", "turns": 4},
+        {"id": "900100200", "when": 1700000100, "size": 4096,
+         "summary": "phone summary", "terminal": "telegram", "turns": 2},
+        {"id": "slack:U1", "when": 1700000200, "size": 512,
+         "summary": "room summary", "terminal": "channel", "turns": 7},
+    ]
+
+    def turns_text(lang: str, n: int) -> str:
+        key = "sess.turns.one" if n == 1 else "sess.turns"
+        return packs[lang][key].replace("{n}", str(n))
+
+    api = Api()
+    api.sessions_doc = list(rows_doc)
+    page, errs = open_console(browser, api, view="chat", width=1440)
+    errors += errs
+    page.wait_for_selector("#sessList .sess-row")
+    rows = page.locator("#sessList .sess-row")
+    check("B4-1 every stubbed session renders one row", rows.count() == 3,
+          str(rows.count()))
+    owned = page.locator('[data-sess-open="web"]')
+    foreign = page.locator('[data-sess-cont="900100200"]')
+    channel = page.locator('[data-sess-cont="slack:U1"]')
+    check("B4-2 the console row keeps OPEN and offers no copy",
+          owned.count() == 1
+          and page.locator('[data-sess-cont="web"]').count() == 0)
+    check("B4-3 a Telegram row offers CONTINUE HERE, never OPEN",
+          foreign.count() == 1
+          and page.locator('[data-sess-open="900100200"]').count() == 0,
+          str(foreign.count()))
+    check("B4-4 a channel row offers the copy too (a channel is never a "
+          "destination, but it can be read)",
+          channel.count() == 1, str(channel.count()))
+    check("B4-5 the copy button carries the pack label and the honest title",
+          foreign.inner_text().strip() == packs["en"]["sess.contBtn"]
+          and foreign.get_attribute("title") == packs["en"]["sess.contTitle"],
+          foreign.inner_text())
+    check("B4-6 the row names the owning terminal and counts its turns",
+          packs["en"]["sess.terminal.telegram"] in rows.nth(1).inner_text()
+          and turns_text("en", 2) in rows.nth(1).inner_text()
+          and turns_text("en", 4) in rows.nth(0).inner_text(),
+          rows.nth(1).inner_text())
+    check("B4-7 the console row does not repeat the word console",
+          packs["en"]["sess.terminal.console"]
+          not in rows.nth(0).inner_text(), rows.nth(0).inner_text())
+
+    # the copy: one POST, then a transcript reload from the server
+    history_before = len(api.history_queries)
+    foreign.click()
+    page.wait_for_timeout(500)
+    posted = [d for d in api.posts if d.get("action") == "continue"]
+    check("B4-8 CONTINUE HERE posts the copy action with the row's id",
+          posted == [{"action": "continue", "id": "900100200"}], str(posted))
+    check("B4-9 the transcript is reloaded from the server, not patched",
+          len(api.history_queries) > history_before,
+          f"{history_before} -> {len(api.history_queries)}")
+    check("B4-10 the copy is acknowledged in the card's own line",
+          packs["en"]["sess.continued"]
+          in (page.locator("#sessMsg").inner_text() or ""),
+          page.locator("#sessMsg").inner_text())
+    page.close()
+
+    api_zh = Api()
+    api_zh.sessions_doc = list(rows_doc)
+    page, errs = open_console(browser, api_zh, view="chat", lang="zh")
+    errors += errs
+    page.wait_for_selector("#sessList .sess-row")
+    zh_cont = page.locator('[data-sess-cont="900100200"]')
+    check("B4-11 zh: the verb and the column follow the pack",
+          zh_cont.inner_text().strip() == packs["zh"]["sess.contBtn"]
+          and packs["zh"]["sess.terminal.telegram"]
+          in page.locator("#sessList .sess-row").nth(1).inner_text()
+          and turns_text("zh", 2)
+          in page.locator("#sessList .sess-row").nth(1).inner_text(),
+          zh_cont.inner_text())
+    page.close()
+    check("B4-12 zero page errors across the cross-terminal run",
+          not errors, str(errors[:3]))
+    return errors
+
+
 # ------------------------- 18. sessions pager (v0.5.135) --------------
 def test_sessions_paging(browser) -> list[str]:
     """v0.5.135 — the session list is ONE ordering sliced by the server.
@@ -4955,6 +5071,7 @@ def main() -> int:
             errors += test_proactive_card(browser)
             errors += test_habits_card(browser)
             errors += test_sessions_paging(browser)
+            errors += test_cross_terminal_card(browser)
             errors += test_footer_site_link(browser, Api())
             errors += test_companion_strip(browser, Api())
             errors += test_tokenecon_card(browser)

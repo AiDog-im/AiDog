@@ -5297,6 +5297,77 @@ def mutating_suite(*, report=True) -> int:
               s == 400 and isinstance(body, dict)
               and body.get("error") == "validation failed",
               f"got {s} {str(body)[:140]}")
+
+    # --- car B-4: cross-terminal pick-up over the REAL endpoints ----------
+    # A Telegram transcript in this install's sessions directory is the
+    # source; the console COPIES its tail (D3). The console session bytes are
+    # snapshotted and restored so this block cannot reshape a later leg.
+    from mycore.service import state_dir as _b4_state
+    from mycore.session import Session as _B4Session
+    _b4_sessions = _b4_state() / "sessions"
+    _b4_live = _b4_sessions / "web.jsonl"
+    _b4_live_before = _b4_live.read_bytes() if _b4_live.is_file() else b""
+    _b4_src = _b4_sessions / "900100200.jsonl"
+    _B4Session.create(_b4_src)
+    _b4_writer = _B4Session(_b4_src)
+    _b4_writer.append({"role": "user", "content": "phone question B4"})
+    _b4_writer.append({"role": "assistant", "content": "phone answer B4"})
+    _b4_src_before = _b4_src.read_bytes()
+
+    s, body = get("/api/sessions?limit=200&offset=0")
+    _b4_rows = ({r.get("id"): r for r in (body.get("sessions") or [])}
+                if isinstance(body, dict) else {})
+    check("car B-4 GET /api/sessions names the owning terminal and its turns",
+          _b4_rows.get("900100200", {}).get("terminal") == "telegram"
+          and _b4_rows.get("900100200", {}).get("turns") == 1
+          and _b4_rows.get("web", {}).get("terminal") == "console",
+          str({k: (v.get("terminal"), v.get("turns"))
+               for k, v in _b4_rows.items()})[:200])
+
+    s, body = post("/api/chat", {"action": "continue", "id": "900100200"},
+                    None)
+    check("car B-4 POST /api/chat continue without a Bearer -> 401",
+          s == 401, f"got {s}")
+    _B4Session.create(_b4_sessions / "555000999.jsonl")     # empty source
+    s, body = post("/api/chat", {"action": "continue", "id": "555000999"},
+                    token)
+    check("car B-4 continue on an empty source writes nothing",
+          s == 200 and isinstance(body, dict)
+          and body.get("bridged") is False
+          and body.get("reason") == "nothing_to_carry",
+          f"got {s} {str(body)[:160]}")
+    s, body = post("/api/chat", {"action": "continue", "id": "999999"}, token)
+    check("car B-4 continue on an unknown id -> 404", s == 404, f"got {s}")
+    s, body = post("/api/chat", {"action": "continue", "id": "bad/../id"},
+                    token)
+    check("car B-4 continue on a bad id -> 400",
+          s == 400 and isinstance(body, dict)
+          and body.get("error") == "validation failed", f"got {s}")
+    s, body = post("/api/chat", {"action": "resume", "id": "900100200"},
+                    token)
+    check("car B-4 resume on a foreign id -> 400 that names continue",
+          s == 400 and isinstance(body, dict)
+          and "continue" in " ".join(body.get("details") or []),
+          f"got {s} {str(body)[:160]}")
+    check("car B-4 the refused resume left the source byte-identical",
+          _b4_src.read_bytes() == _b4_src_before)
+    s, body = post("/api/chat", {"action": "continue", "id": "900100200"},
+                    token)
+    check("car B-4 continue copies the tail and answers the receipt",
+          s == 200 and isinstance(body, dict) and body.get("bridged") is True
+          and body.get("turns") == 1
+          and "Telegram chat" in str(body.get("receipt")),
+          f"got {s} {str(body)[:200]}")
+    check("car B-4 the source survives the copy (a copy, never a move)",
+          _b4_src.read_bytes() == _b4_src_before)
+    s, hist = get("/api/chat/history?limit=20")
+    _b4_contents = ([m.get("content") for m in (hist.get("messages") or [])]
+                    if isinstance(hist, dict) else [])
+    check("car B-4 the copied rows are in the console transcript",
+          "phone question B4" in _b4_contents
+          and "phone answer B4" in _b4_contents, str(_b4_contents[-4:])[:200])
+    if _b4_live_before:
+        _b4_live.write_bytes(_b4_live_before)     # restore: later legs untouched
     caps_doc = Path(__file__).resolve().parent.parent / \
         "docs/features/capabilities.md"
     check("capabilities feature doc exists",

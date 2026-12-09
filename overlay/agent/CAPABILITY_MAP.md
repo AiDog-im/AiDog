@@ -55,7 +55,10 @@ anything here.
   profiles, mission board, sniff findings, community, and the approval
   cards where your proposals land.
 - **Telegram channel**: the owner's pocket surface — talk, get alerts from
-  the watchdog and missions, receive speak-rules findings.
+  the watchdog and missions, receive speak-rules findings. `/pick` picks
+  up the latest turns of a conversation from ANOTHER terminal (a copy —
+  the original stays where it is); the console's Sessions card shows
+  which terminal owns each row and offers the same verb.
 - **The scheduler (cron)**: your automatic legs — prompts and jobs the
   owner schedules; quiet hours and digest caps protect his attention.
 - **The watchdog**: a supervisor outside you; it restarts the service,
