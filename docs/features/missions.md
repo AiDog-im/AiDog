@@ -132,8 +132,18 @@ budget guardrails as the backstop):
   `_origin_deliver` as the single implementation): `origin(route:target or
   chat id)` → env/slot `MYCORE_WD_CHAT` → **log only** (`delivered=none`).
   Mission reports send no hooks (the observation event `mission_tick` was
-  added in train 3, §8); a console `stop` final report **is not sent to the
-  bot** (the response carries it back inline).
+  added in train 3, §8).
+- **A console `stop` still reaches the phone (car A-1, v0.5.147).** The web
+  process seals the mission but never talks to a chat, so it leaves
+  `report_pending` behind; the service leg delivers the four-section final
+  report on its next tick through the SAME fallback chain, prepending any
+  progress fragments still queued (a stopped mission is terminal — nothing
+  else would ever flush them). Mark-first: the flag is cleared and persisted
+  BEFORE the send, so a crash loses one report and never duplicates one.
+  `POST /api/mission {action:'stop'}` answers with
+  `report: {queued: true, destination: fallback|none}` — and when the
+  destination is `none` the console says so instead of promising a report
+  that could only be logged.
 - **Zero credential echo**: all outbound reports pass through the single
   exit `mycore.mission.scrub()` — token/bearer/`sk-` shapes and absolute
   machine paths are replaced with placeholders (E2E sentinel scans find zero

@@ -156,7 +156,25 @@ job.origin (the chat that asked)  ──►  service._send
 ```
 
 `MYCORE_WD_CHAT` is the operator-provisioned slot the watchdog alerts use
-(integer chat id; garbage → log-only, fail-soft). Every fire writes one
+(integer chat id; garbage → log-only, fail-soft).
+
+**The dead end is now loud (car A-1, v0.5.147).** A log-only fire used to be
+invisible unless you read `service.log`, so a reminder could quietly reach
+nobody for weeks. Three additions close that, all of them facts:
+
+| Surface | What it says | Where the fact lives |
+|---|---|---|
+| `GET /api/cron` row + console list | `destination` = `origin` \| `fallback` \| `none` — where the NEXT fire would go, decided before you rely on it | `scheduler.destination_of(job, fallback_ok)` — pure, reads no config |
+| same row | `last_delivery` + `lost_count` — where the LAST fire actually went, and how many went nowhere | `scheduler.note_delivery` (cap 9999) |
+| list header + create answer | `lost` total, and a create `warning` when `destination == none` (the job is still created — the registry is the owner's) | `collect_cron` / `cron_create` |
+| `/cron list` | the same lost count per row, in chat | `cmd.cron.lost` |
+
+The registry is written only when something CHANGED (a lost fire, or a
+recovery from lost) — a healthy loop adds no writes, `mark_fired` already
+persists. Callers that lack the slot (CLI, tool) pass `fallback_ok=False`,
+so they never promise a destination this process cannot check.
+
+Every fire also writes one
 `CRON_FIRE id=… kind=… type=… delivered=… preview=…` line to `service.log`
 (preview path-scrubbed, ≤ 80 chars — same redaction class as `MODEL_ERR`).
 `prompt` jobs map model stops to the same honest chat lines as regular

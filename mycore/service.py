@@ -231,6 +231,7 @@ AUTO_UPDATE_CHECK_SEC = 600.0          # G2 auto-apply leg throttle (seconds)
 TYPING_INTERVAL_SEC = 4.0               # TG typing heartbeat (5s Telegram TTL)
 TYPING_FAIL_MAX = 5                     # consecutive failed beats before the beat gives up (owner 2026-11-13)
 CHANNEL_POLL_SEC = 30                   # channel inbound leg cadence (seconds)
+FLEET_SWEEP_SEC = 300                   # dead-owner fleet rows swept this often
 VOICE_MAX_SECONDS = 60                  # TG voice/audio cap before STT (car 4c)
 VOICE_MAX_BYTES = 5_000_000             # download cap before STT (5MB, car 4c)
 INBOX_MAX_BYTES = 5_000_000             # document download cap before save
@@ -1037,6 +1038,7 @@ class ChatService:
         self._prosearch_check = 0.0     # last outer-web search leg evaluation
         self._pipe_check = 0.0          # last acquisition-pipeline pass (clock)
         self._ledger_check = 0.0        # last daily usage-report evaluation (D2)
+        self._fleet_sweep = 0.0         # last dead-run sweep (car A-2)
         self._auto_update_check = 0.0    # last auto-apply leg evaluation (G2)
         self._hold_state: dict[str, str] = {}   # car 7: gate log dedupe (leg -> code)
         self._tw: _Typewriter | None = None      # backlog: THIS turn's TG preview
@@ -1302,6 +1304,7 @@ class ChatService:
                 self._maybe_release_check(once=once)  # car G: daily release notice (skipped in --once tooling)
                 self._maybe_auto_update(once=once)  # G2: daily auto-apply (off by default, skipped in --once)
                 self._maybe_poll_channels()    # channel leg (throttled, fail-soft)
+                self._maybe_sweep_fleets()     # car A-2: dead-owner run rows
                 if once and not updates:
                     break                          # nothing pending: exit 0
                 for upd in updates:
@@ -4032,6 +4035,36 @@ class ChatService:
         except Exception as e:  # noqa: BLE001 — a reflect failure never kills the loop
             self.log.write("REFLECT_ERR", f"err={type(e).__name__}")
 
+    def _maybe_sweep_fleets(self) -> None:
+        """Car A-2: resolve clone rows whose owning process is gone.
+
+        The startup reconciliation only runs when the SERVICE restarts, but a
+        console-only restart (or a hard kill) can cut a run off just as well,
+        and the board then shows it `running` forever. An ownership-aware
+        sweep every FLEET_SWEEP_SEC closes that: a row whose recorded pid is
+        still alive is skipped, so the service never ends its own live work.
+        Fail-soft (one sanitized line), pause-aware (an automatic
+        non-essential leg), and free when the ledger is inactive."""
+        nowt = self._now()
+        if nowt - self._fleet_sweep < FLEET_SWEEP_SEC:
+            return
+        self._fleet_sweep = nowt
+        ok, code, ctx = self._gate(turns=False)
+        self._leash_hold("fleet_sweep", "" if ok else code, ctx)
+        if not ok:
+            return
+        try:
+            cut_off = fleet_mod.resolve_interrupted(now=nowt)
+        except Exception as e:  # noqa: BLE001 — a sweep never kills the loop
+            self.log.write("FLEET_INTERRUPT_ERR", f"err={type(e).__name__}")
+            return
+        if cut_off:
+            self.log.write("FLEET_INTERRUPTED", f"n={len(cut_off)}",
+                           "runs=" + ",".join(
+                               f"{r.get('fleet')}.{r.get('clone')}"
+                               f":{r.get('task_digest')}"
+                               for r in cut_off[:8]))
+
     def _maybe_ledger(self) -> None:
         """D2 ledger leg: one anonymous usage report per UTC day (owner
         collect-by-default ruling, docs/design/usage_ledger_design.md).
@@ -4188,6 +4221,11 @@ class ChatService:
                     state = ""
                 if j.get("paused"):
                     state += self._t("cmd.cron.markPaused")
+                # car A-1: a fire that went nowhere is a fact on the job, and
+                # it rides the list row (the log line alone is not an answer).
+                if j.get("last_delivery") == "none":
+                    state += self._t("cmd.cron.lost",
+                                     n=scheduler.lost_of(j))
                 nf = scheduler.next_fire(j, now)
                 delta = scheduler.fmt_delta(nf, now)
                 lines.append(
@@ -4542,6 +4580,7 @@ class ChatService:
                                f"kind={job.get('kind', '?')}",
                                f"type={job.get('type', '?')}",
                                f"delivered={label}", f"preview={preview}")
+                self._note_cron_delivery(job, label, jobs, path, nowt)
         except Exception as e:  # noqa: BLE001 — a fire failure never kills the loop
             self.log.write("CRON_ERR", f"err={type(e).__name__}")
 
@@ -4580,6 +4619,36 @@ class ChatService:
                        f"kind={job.get('kind', '?')}",
                        f"consumed={int(consume)}",
                        f"delivered={label}", f"preview={preview}")
+        self._note_cron_delivery(job, label, jobs, path, nowt)
+
+    def _note_cron_delivery(self, job: dict, label: str, jobs: list[dict],
+                            path, nowt: float) -> None:
+        """Record the observed delivery of one fire (car A-1). A fire that
+        went nowhere used to leave only `delivered=none` inside a log line;
+        now the fact lands ON THE JOB (`last_delivery` / `lost_count`), so
+        the console row and `/cron list` can say it out loud. Persist is
+        best-effort: a read-only registry must not fail a delivery.
+
+        A write happens when the fire was LOST (the counter moved) or when
+        the label CHANGED (recovery: the row must stop claiming the last
+        fire went nowhere) — a steady stream of healthy fires writes
+        nothing, because `mark_fired` already persists the registry."""
+        prev = job.get("last_delivery")
+        if not scheduler.note_delivery(job, label, nowt):
+            if prev == job.get("last_delivery"):
+                return                      # steady state: nothing new to say
+            try:
+                scheduler.save_jobs(path, jobs)
+            except OSError:
+                pass
+            return
+        try:
+            scheduler.save_jobs(path, jobs)
+        except OSError:
+            pass
+        self.log.write("CRON_LOST", f"id={job.get('id', '?')}",
+                       f"kind={job.get('kind', '?')}",
+                       f"lost={job.get(scheduler.LOST_KEY)}")
 
     # ---------------------------------------------------------- proactive ---
     def _proactive_cfg(self) -> dict:
@@ -5129,6 +5198,16 @@ class ChatService:
         except OSError:
             return
         missions = doc.get("missions") or []
+        # car A-1: a console `stop` seals the mission inside the WEB process,
+        # which never talks to a chat; it leaves `report_pending` behind and
+        # the four-section final report is delivered HERE, so stopping from
+        # the browser reaches the phone exactly like a bot-side stop. Runs
+        # BEFORE the active-mission early return, because a stopped mission
+        # is terminal by construction.
+        pending = [m for m in missions
+                   if isinstance(m, dict) and m.get("report_pending")]
+        if pending:
+            self._deliver_pending_reports(doc, pending, path)
         active = [m for m in missions
                   if m.get("state") in mission_mod.ACTIVE_STATES]
         if not active:
@@ -5159,6 +5238,39 @@ class ChatService:
         # (payload = id/state/progress only — zero-echo, scrubbed upstream)
         for rec in active:
             self._mission_tick_hook(rec)
+
+    def _deliver_pending_reports(self, doc: dict, recs: list[dict],
+                                 path: Path) -> None:
+        """Deliver the final report a console `stop` asked for (car A-1).
+
+        Mark-first, same contract as the cron leg: the flag is cleared and
+        persisted BEFORE delivery, so a crash loses one report and never
+        duplicates one. Any progress fragments still sitting in the throttle
+        queue are prepended — a stopped mission is terminal, so nothing else
+        would ever flush them. Delivery is best-effort by design (a chat
+        failure is an honest label on the event, never an exception)."""
+        for rec in recs:
+            try:
+                text = mission_mod.fmt_final(rec, done=False)
+                queued = [str(x) for x in (rec.get("report_queue") or []) if x]
+                if queued:
+                    text = "\n".join([*queued, text])
+                    rec["report_queue"] = []
+                rec.pop("report_pending", None)
+                try:
+                    mission_mod.save(path, doc)
+                except OSError:
+                    pass
+                label = self._mission_deliver(rec, text)
+                mission_mod.append_event(path, rec.get("id", ""), "report",
+                                         {"event": "final",
+                                          "delivered": label,
+                                          "via": "console stop"})
+                self.log.write("MISSION_FINAL", f"id={rec.get('id', '?')}",
+                               "via=console_stop", f"delivered={label}")
+            except Exception as e:  # noqa: BLE001 — one bad record, one line
+                self.log.write("MISSION_ERR", f"id={rec.get('id', '?')}",
+                               f"err={type(e).__name__}")
 
     def _observe_approvals(self, doc: dict, rec: dict, path: Path,
                            nowt: float, quiet_hours: str,
@@ -6272,8 +6384,9 @@ def main(argv: list[str] | None = None) -> int:
     # never reported as completed, never silently dropped — and the service
     # log surfaces what was cut off so the owner can re-delegate it
     # deliberately (`mycore.fleet.interrupted_runs`). AFTER the pidfile
-    # gate on purpose: only the single instance may reconcile, so a live
-    # sibling process's runs are never mis-resolved. Reconciliation never
+    # gate on purpose (car A-2 keeps it safe anyway: a row whose recorded
+    # pid is still alive is skipped, so the console's own live runs are
+    # never mis-resolved when both processes reconcile). Reconciliation never
     # blocks startup (fail-soft, one honest log line).
     try:
         cut_off = fleet_mod.resolve_interrupted()

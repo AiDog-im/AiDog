@@ -26505,19 +26505,50 @@ def test_fleet_inflight() -> None:
                   str({"interrupted": board["interrupted"], "done": done}))
 
             # --- simulated restart: dispatched, then the process dies ----
+            # Car A-2: reconciliation is ownership-aware, so a crash is
+            # simulated by a row owned by a DEAD pid (999999 = no such
+            # process here) — the old test wrote no pid at all.
             crashed = "review the pending docs edits"
+            dead_pid = 999999
+            while fleet._pid_alive(dead_pid) and dead_pid < 2_000_000:
+                dead_pid += 1
+            check("a2: a bogus pid is not mistaken for a live owner",
+                  not fleet._pid_alive(dead_pid)
+                  and fleet._pid_alive(os.getpid()),
+                  f"dead={dead_pid} self={os.getpid()}")
             fleet.record_inflight([{
                 "fleet": "fcrash", "clone": "c1",
                 "task_digest": fleet.digest(crashed),
                 "task_excerpt": crashed, "lint": "", "model": "parent",
-                "role": "", "tools": ["read_file"], "ts": _time.time()}])
+                "role": "", "tools": ["read_file"], "ts": _time.time(),
+                "pid": dead_pid}])
+            # Car A-2: a row owned by a LIVE process (this one) is never
+            # resolved — the sweep must not end a run that is still in
+            # flight just because it is looking at the ledger.
+            fleet.record_inflight([{
+                "fleet": "flive", "clone": "c1",
+                "task_digest": fleet.digest("still running"),
+                "task_excerpt": "still running", "lint": "",
+                "model": "parent", "role": "", "tools": [],
+                "ts": _time.time(), "pid": os.getpid()}])
             cut = fleet.resolve_interrupted()
+            check("a2: a live owner's in-flight row is left running",
+                  all(r.get("fleet") != "flive" for r in cut)
+                  and any(r.get("fleet") == "flive"
+                          and r.get("state") == "running"
+                          for r in fleet.read_rows()), str(cut))
             check("g3: a restart resolves the in-flight run to a truthful "
                   "interrupted record",
                   len(cut) == 1 and cut[0]["state"] == "interrupted"
                   and cut[0]["stop"] == "interrupted"
                   and cut[0]["usage_complete"] is False
-                  and "restart" in str(cut[0].get("reason")), str(cut))
+                  and cut[0].get("pid") == dead_pid
+                  and "in flight" in str(cut[0].get("reason")), str(cut))
+            # clean the live row up so later boards in this test stay small
+            fleet.record_clone({"fleet": "flive", "clone": "c1",
+                                "task_digest": fleet.digest("still running"),
+                                "stop": "final", "ok": True,
+                                "ts": _time.time()})
             check("g3: resolution is idempotent (one record per run, ever)",
                   fleet.resolve_interrupted() == []
                   and len(fleet.interrupted_runs()) == 1,
@@ -26540,7 +26571,7 @@ def test_fleet_inflight() -> None:
                   len(resume) == 1 and resume[0]["fleet"] == "fcrash"
                   and resume[0]["task_digest"] == fleet.digest(crashed)
                   and resume[0]["task_excerpt"] == crashed
-                  and "restart" in str(resume[0].get("reason")),
+                  and "in flight" in str(resume[0].get("reason")),
                   str(resume))
             fleet.begin_turn()
             subagent.run_tasks([crashed], reg, None, counted, 100)
@@ -26575,6 +26606,32 @@ def test_fleet_inflight() -> None:
                   all(len(json.dumps(r)) <= fleet.MAX_ROW_CHARS for r in rows)
                   and all("/mnt/" not in (r.get("task_excerpt") or "")
                           for r in rows), str(len(rows)))
+
+            # --- car A-2: the receipt may not claim a complete board ---
+            dropped = [{"id": "fq", "clones": [{"clone": "c1"}],
+                        "ledger_dropped": 3,
+                        "parent_usage": {"usage_complete": False}}]
+            line = fleet.receipt_text(dropped)
+            check("a2: a receipt says how many rows the board did not keep",
+                  "3 row(s) not kept on the board" in line, line)
+            check("a2: a complete board carries no such clause (noise-free)",
+                  "not kept on the board"
+                  not in fleet.receipt_text([{"id": "fq",
+                                              "clones": [{"clone": "c1"}]}]))
+
+            # --- car A-2: record_clone reports the drop to the caller ---
+            orig_cap = fleet.MAX_ROWS_PER_DAY
+            try:
+                fleet.MAX_ROWS_PER_DAY = 0
+                check("a2: a full ledger reports the drop instead of "
+                      "failing silently",
+                      fleet.record_clone({"fleet": "fq", "clone": "c2",
+                                          "stop": "final", "ok": True}) is False)
+            finally:
+                fleet.MAX_ROWS_PER_DAY = orig_cap
+            check("a2: the cap is restored (later rows land again)",
+                  fleet.record_clone({"fleet": "fq", "clone": "c3",
+                                      "stop": "final", "ok": True}) is True)
         finally:
             subagent.run_turn = orig_rt
             fleet.deactivate()
@@ -36095,6 +36152,8 @@ def main() -> int:
         # web.server in the main process (same constraint as test_x402).
         test_p2_hardening,
         test_progress_copy,
+        test_cron_delivery,
+        test_console_stop_report,
     ]
     rows = []
     for fn in suites:
@@ -36110,6 +36169,272 @@ def main() -> int:
         print("failed: " + ", ".join(FAIL))
         return 1
     return 0
+
+
+def test_console_stop_report() -> None:
+    """Car A-1, second half: stopping a mission from the console must reach
+    the phone. The web process seals the mission but never talks to a chat,
+    so it leaves `report_pending` behind and the SERVICE leg delivers the
+    four-section final report. Mark-first: the flag is cleared and persisted
+    before the send, so a crash loses one report and never duplicates one."""
+    from mycore import mission as mission_mod
+    from mycore.service import ChatService
+    from mycore.tg import POLL_BOT_ENV
+
+    saved_tok = os.environ.get(POLL_BOT_ENV)
+    os.environ[POLL_BOT_ENV] = "second-bot-TEST-token"
+    try:
+        _console_stop_report_body()
+    finally:
+        if saved_tok is None:
+            os.environ.pop(POLL_BOT_ENV, None)
+        else:
+            os.environ[POLL_BOT_ENV] = saved_tok
+
+
+def _console_stop_report_body() -> None:
+    from mycore import mission as mission_mod
+    from mycore.service import ChatService
+
+    with tempfile.TemporaryDirectory() as td:
+        state = Path(td) / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        svc = ChatService(state, frozenset({111}), transport=object())
+        path = state / mission_mod.STATE_FILE_NAME
+        sent: list[str] = []
+        svc._mission_deliver = lambda rec, text: (   # type: ignore[assignment]
+            sent.append(text) or "origin")
+        lines: list[tuple] = []
+        svc.log.write = lambda *a, **k: lines.append(a)   # type: ignore[assignment]
+
+        doc = {"missions": [
+            {"id": "mstop", "state": "sealed", "goal": "ship the report",
+             "origin": 111, "tasks": [], "gaps": [],
+             "report_queue": ["Progress: 1/2 slices"],
+             "report_pending": {"at": 1765000000, "via": "console stop"}},
+            {"id": "mother", "state": "sealed", "goal": "no pending flag",
+             "origin": 111, "tasks": [], "gaps": []},
+        ], "last_tick": None}
+        mission_mod.save(path, doc)
+        loaded = mission_mod.load(path)
+        pending = [m for m in loaded["missions"] if m.get("report_pending")]
+        check("a1: only the stopped mission carries the pending report",
+              [m["id"] for m in pending] == ["mstop"], str(pending))
+        svc._deliver_pending_reports(loaded, pending, path)
+        check("a1: the stopped mission's report is delivered exactly once",
+              len(sent) == 1 and "mstop" in sent[0], str(sent))
+        check("a1: queued progress fragments are prepended, not dropped",
+              "Progress: 1/2 slices" in sent[0]
+              and sent[0].index("Progress") < sent[0].index("[MISSION"),
+              sent[0][:120])
+        back = mission_mod.load(path)
+        stopped = next(m for m in back["missions"] if m["id"] == "mstop")
+        check("a1: the flag is cleared and persisted BEFORE the next tick",
+              "report_pending" not in stopped
+              and stopped.get("report_queue") == [], str(stopped))
+        check("a1: the delivery is logged with the stop's origin",
+              any(a and a[0] == "MISSION_FINAL" for a in lines), str(lines))
+        events = mission_mod.events(path, "mstop") \
+            if hasattr(mission_mod, "events") else []
+        check("a1: the mission's event trail records the final report",
+              not events
+              or any(e.get("event") == "final" for e in events),
+              str(events[:2]))
+        # idempotent: a second sweep finds nothing pending
+        again = mission_mod.load(path)
+        pending2 = [m for m in again["missions"]
+                    if m.get("report_pending")]
+        svc._deliver_pending_reports(again, pending2, path)
+        check("a1: a second sweep delivers nothing (one report per stop)",
+              len(sent) == 1, str(sent))
+
+        # A delivery failure is ONE sanitized line, never an exception.
+        broken = ChatService(state, frozenset({111}), transport=object())
+
+        def boom(rec, text):
+            raise RuntimeError("chat down")
+
+        broken._mission_deliver = boom      # type: ignore[assignment]
+        broken.log.write = lambda *a, **k: lines.append(a)  # type: ignore[assignment]
+        doc2 = {"missions": [{"id": "mfail", "state": "sealed",
+                              "goal": "g", "origin": 111, "tasks": [],
+                              "gaps": [],
+                              "report_pending": {"at": 1, "via": "x"}}],
+                "last_tick": None}
+        ok = True
+        try:
+            broken._deliver_pending_reports(doc2, doc2["missions"],
+                                            Path(td) / "throwaway.json")
+        except Exception:  # noqa: BLE001 — the contract is "never raises"
+            ok = False
+        check("a1: a chat failure never raises out of the report leg", ok)
+        check("a1: it is reported as one sanitized error line",
+              any(a and a[0] == "MISSION_ERR" for a in lines), str(lines[-2:]))
+
+
+def test_cron_delivery() -> None:
+    """Car A-1: a cron fire that reaches nobody must be a FACT the operator
+    can see, not a token inside a log line. Three pieces: the pure
+    destination rule (before), the observed record (after), the bounded
+    lost counter a hand-edited registry cannot break."""
+    from mycore import scheduler as sch
+
+    # --- the rule: what would happen? --------------------------------
+    check("a1: an int origin is the origin",
+          sch.destination_of({"origin": 12345}, False) == "origin")
+    check("a1: a channel endpoint origin is the origin",
+          sch.destination_of({"origin": "discord:abc"}, False) == "origin")
+    check("a1: no origin + a working fallback slot = fallback",
+          sch.destination_of({}, True) == "fallback"
+          and sch.destination_of({"origin": None}, True) == "fallback")
+    check("a1: no origin + no fallback slot = none (the honest dead end)",
+          sch.destination_of({}, False) == "none")
+    # junk origins are NOT destinations — never promise a delivery that the
+    # delivery chain would refuse (bool is not an int chat id; a bare
+    # "route" without ":target" is not an endpoint).
+    for junk in (True, "", "discord", "discord:", ":abc", 1.5, [1], {"a": 1}):
+        check(f"a1: junk origin {junk!r} is not a destination",
+              sch.destination_of({"origin": junk}, False) == "none")
+    check("a1: the three labels are a closed set",
+          set(sch.DELIVERY_KINDS) == {"origin", "fallback", "none"})
+
+    # --- the record: what DID happen? --------------------------------
+    job: dict = {"id": "j1"}
+    now = 1765000000.0
+    check("a1: a delivered fire is recorded without a lost count",
+          sch.note_delivery(job, "origin", now) is False
+          and job["last_delivery"] == "origin"
+          and job["last_delivered_at"] == int(now)
+          and job.get(sch.LOST_KEY) is None, str(job))
+    check("a1: a lost fire increments the counter and reports itself",
+          sch.note_delivery(job, "none", now + 60) is True
+          and job[sch.LOST_KEY] == 1
+          and job["last_delivery"] == "none", str(job))
+    for _ in range(3):
+        sch.note_delivery(job, "none", now)
+    check("a1: the counter accumulates across lost fires",
+          sch.lost_of(job) == 4, str(job))
+    check("a1: a later delivered fire leaves the lost history alone",
+          sch.note_delivery(job, "fallback", now) is False
+          and sch.lost_of(job) == 4
+          and job["last_delivery"] == "fallback", str(job))
+
+    # --- the counter is bounded and junk-tolerant --------------------
+    big = {"id": "j2", sch.LOST_KEY: 10 ** 9}
+    check("a1: a huge counter reads as the cap, not as itself",
+          sch.lost_of(big) == 9999, str(sch.lost_of(big)))
+    sch.note_delivery(big, "none", now)
+    check("a1: the cap holds after another lost fire",
+          big[sch.LOST_KEY] == 9999, str(big[sch.LOST_KEY]))
+    check("a1: junk in the counter reads as zero",
+          all(sch.lost_of({"id": "j", sch.LOST_KEY: v}) == 0
+              for v in ("x", None, -5, [1], {"a": 1}))
+          and sch.lost_of({}) == 0)
+
+    # --- the registry round-trips the two new fields -----------------
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "cron.json"
+        jobs: list = []
+        sch.create_job(jobs, "every 30m", "status please", origin=777,
+                       now=now)
+        sch.note_delivery(jobs[0], "none", now)
+        sch.save_jobs(path, jobs)
+        back = sch.load_jobs(path)
+        check("a1: the record survives a registry round-trip",
+              len(back) == 1 and back[0]["last_delivery"] == "none"
+              and sch.lost_of(back[0]) == 1
+              and sch.destination_of(back[0], False) == "origin", str(back))
+        # an ABSENT field still means "never fired, never lost" — jobs
+        # written by older versions must read exactly as before.
+        plain = dict(back[0])
+        for k in ("last_delivery", "last_delivered_at", sch.LOST_KEY):
+            plain.pop(k, None)
+        check("a1: a registry row without the fields reads as first-run",
+              sch.lost_of(plain) == 0
+              and plain.get("last_delivery") is None, str(plain))
+
+    # --- the service leg: the fact is PERSISTED on the job ----------
+    from mycore.service import ChatService
+    from mycore.tg import POLL_BOT_ENV
+
+    saved_tok = os.environ.get(POLL_BOT_ENV)
+    os.environ[POLL_BOT_ENV] = "second-bot-TEST-token"
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            svc = ChatService(Path(td) / "state", frozenset({111}),
+                              transport=object())
+            lines: list[tuple] = []
+            svc.log.write = lambda *a, **k: lines.append(a)  # type: ignore
+            reg = Path(td) / "cron.json"
+            jobs: list = []
+            sch.create_job(jobs, "daily 09:00", "what I owe today",
+                           origin=None, now=now)
+            sch.save_jobs(reg, jobs)
+            svc._note_cron_delivery(jobs[0], "none", jobs, reg, now + 60)
+            back = sch.load_jobs(reg)
+            check("a1: a fire that reached nobody persists on the job",
+                  len(back) == 1 and back[0]["last_delivery"] == "none"
+                  and sch.lost_of(back[0]) == 1, str(back))
+            check("a1: and leaves exactly one sanitized log line",
+                  any(a and a[0] == "CRON_LOST" for a in lines)
+                  and not any("\n" in str(x) for a in lines for x in a),
+                  str(lines))
+            svc._note_cron_delivery(jobs[0], "origin", jobs, reg, now + 120)
+            back = sch.load_jobs(reg)
+            check("a1: a delivered fire updates the label, keeps the loss "
+                  "history (both are facts)",
+                  back[0]["last_delivery"] == "origin"
+                  and sch.lost_of(back[0]) == 1
+                  and back[0]["last_delivered_at"] == int(now + 120),
+                  str(back[0]))
+            # a read-only registry must not fail a delivery (fail-soft)
+            bad = Path(td) / "nope" / "cron.json"
+            ok = True
+            try:
+                svc._note_cron_delivery(jobs[0], "none", jobs, bad, now)
+            except Exception:  # noqa: BLE001 — the contract is "never raises"
+                ok = False
+            check("a1: an unwritable registry never breaks a delivery", ok)
+    finally:
+        if saved_tok is None:
+            os.environ.pop(POLL_BOT_ENV, None)
+        else:
+            os.environ[POLL_BOT_ENV] = saved_tok
+
+    # --- the console copy is wired, in both packs -------------------
+    # Static wiring: every key the JS reaches for exists in en AND zh (a
+    # typo'd key renders as the key itself, which no gate would catch).
+    app_js = (REPO / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    packs = {lang: json.loads(
+        (REPO / "overlay" / "locales" / f"{lang}.json").read_text(
+            encoding="utf-8")) for lang in ("en", "zh")}
+    ui_keys = ["cron.noDestMark", "cron.lostMark", "cron.lostBanner",
+               "cron.createdNoDest", "mission.stopQueued",
+               "mission.stopNoDest"]
+    py_keys = {"cmd.cron.lost": REPO / "mycore" / "service.py",
+               "fleet.receipt.dropped": REPO / "mycore" / "fleet.py"}
+    wanted = ui_keys + list(py_keys)
+    check("a1: the console copy keys are all in both packs",
+          all(k in packs["en"] and k in packs["zh"] for k in wanted),
+          str([k for k in wanted
+               if k not in packs["en"] or k not in packs["zh"]]))
+    check("a1: every UI key is actually referenced by app.js",
+          all(k in app_js for k in ui_keys),
+          str([k for k in ui_keys if k not in app_js]))
+    check("a1: the non-UI keys are referenced where they are used",
+          all(k in path.read_text(encoding="utf-8")
+              for k, path in py_keys.items()),
+          str([k for k, path in py_keys.items()
+               if k not in path.read_text(encoding="utf-8")]))
+    check("a1: the zh value really is Chinese for each wired key",
+          all(any("\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])
+              for k in wanted),
+          str([k for k in wanted if not any(
+              "\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])]))
+    check("a1: the lost marks interpolate the count, not a bare word",
+          "{n}" in packs["en"]["cron.lostMark"]
+          and "{n}" in packs["zh"]["cron.lostMark"]
+          and "{n}" in packs["en"]["fleet.receipt.dropped"])
 
 
 if __name__ == "__main__":

@@ -95,13 +95,13 @@ Let `<host>` be the machine running AiDog, `<user>` your login there.
 
 ## 5. Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **4772/4772** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **4818/4818** ·
   `python3 tests/web_console_p3.py` → **980/980** · `python3
   tests/frontend_touch4.py` → **250/250** (legs M1–M8: installability head +
   first paint at 390/320 in both packs; legs SA1–SA7: safe-area insets on
   every edge-anchored surface, emulated 24px insets add no sideways scroll on
   either axis, and the Add-to-Home-Screen hint shows in a tab, hides when
-  already installed, and is translated) · locale packs **2487** keys per pack.
+  already installed, and is translated) · locale packs **2495** keys per pack.
 - The server-side half of installability is pinned in the smoke suite
   (`W1-3`: manifest 200 + shape, both icons 200 PNG, head metas, hint ships
   hidden), so a broken static route cannot be masked by a browser stub.

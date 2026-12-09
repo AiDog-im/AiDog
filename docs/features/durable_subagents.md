@@ -21,17 +21,25 @@ process.
   credential-lint contract as every other ledger row). No second store, no
   daemon, no scheduler: the ledger the fleet board already reads is the
   durable store.
-- **Honest restart behaviour.** On service startup — after the
-  single-instance pidfile is held, so only one process may reconcile —
-  `mycore.fleet.resolve_interrupted()` resolves every recorded run that was
-  still in flight with no terminal record to a truthful **`interrupted`**
-  row: it states that the service restarted while the run was in flight and
-  that the outcome is unknown. Such a run is never left claiming to be
-  running, never reported as completed and never silently dropped. The
-  reconciliation is idempotent (one record per run, ever) and fail-soft
-  (a ledger problem logs one honest line, never blocks startup). The
-  service log carries `FLEET_INTERRUPTED n=<count> runs=<fleet>.<clone>:<digest>`
+- **Honest restart behaviour.** `mycore.fleet.resolve_interrupted()` resolves
+  every recorded run that was still in flight with no terminal record to a
+  truthful **`interrupted`** row: it states that the process owning the run
+  ended while it was in flight and that the outcome is unknown. Such a run is
+  never left claiming to be running, never reported as completed and never
+  silently dropped. The reconciliation is idempotent (one record per run,
+  ever) and fail-soft (a ledger problem logs one honest line, never blocks
+  startup). The log carries `FLEET_INTERRUPTED n=<count> runs=<fleet>.<clone>:<digest>`
   so the owner can see exactly what was cut off.
+- **Ownership, not timing (car A-2, v0.5.147).** Every in-flight row now
+  records its owner `pid`, and a row whose pid is **still alive** is skipped
+  — never resolved. That single rule is what lets ANY process reconcile at
+  ANY time without inventing an interruption for someone else's live run:
+  the service reconciles at startup and again on a `FLEET_SWEEP_SEC` (300s)
+  sweep inside the poll loop, and the console reconciles once at its own
+  startup (chat turns and their `delegate` fan-outs run in the console
+  process). Rows written by an older version carry no pid and keep the old
+  start-only semantics. A dead pid is named in the row's reason; PID reuse
+  can DELAY one reconciliation, it can never invent one.
 - **Surfaced.** The Stream board (`GET /api/fleet`) renders an interrupted
   run as its own clone card: status **Failed** with the terminal reason
   **Interrupted by restart**, no tokens claimed (usage stays `Unknown`).
@@ -53,17 +61,17 @@ process.
   explicit `delegate` call with the same brief from the parent's context;
   carrying a live transcript across a restart is the persistent-squad
   design that D7 ruled **not scheduled**.
-- **Reconciliation happens only at service startup.** The service is the
-  single instance (pidfile gate), so it is the only process allowed to
-  resolve runs — a console process never reconciles, because it could
-  otherwise mark another process's live run as interrupted. A run cut off
-  while only the console restarted stays `running` on disk (invisible to
-  the board, never shown as completed) until the next service start
-  resolves it.
-- **A concurrent one-shot CLI dispatch started before the service can be
-  resolved as interrupted at that startup** — the record says "no terminal
-  record before the next start", which is exactly what was observed; if it
-  finishes afterwards, its terminal row still wins on the board.
+- **Reconciliation is ownership-based, so every process may run it.** A
+  console-only restart used to leave its own cut-off runs `running` on disk
+  until someone restarted the service (invisible to the board, never shown
+  as completed); with the pid rule the next sweep resolves them, and the
+  price is honest: a machine that cannot enumerate processes (an exotic
+  platform, a permission error) treats "unknown" as **alive** and resolves
+  nothing — staying silent beats inventing an interruption.
+- **A one-shot CLI dispatch whose process exits while the run is still
+  recorded** is resolved with the dead pid in its reason — that is what was
+  observed; if it finishes afterwards, its terminal row still wins on the
+  board.
 - **"No record" is still possible.** The row is written fail-soft: a
   disabled, full (2000 rows/day) or contended ledger writes nothing and
   the dispatch proceeds — the honest absence the board already labels, not
@@ -84,6 +92,6 @@ process.
   re-delegate with a new run id; two runs never collide (distinct ids, one
   terminal record per clone); every row stays within the ledger's size and
   lint contracts.
-- **Standing gates**: `python3 -m mycore.tests.run` → **4772/4772** ·
-  `python3 tests/web_console_p3.py` → **980/980** · locale packs **2487**
+- **Standing gates**: `python3 -m mycore.tests.run` → **4818/4818** ·
+  `python3 tests/web_console_p3.py` → **980/980** · locale packs **2495**
   keys per pack.

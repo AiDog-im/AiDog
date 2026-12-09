@@ -10006,7 +10006,14 @@ function renderCronList() {
     });
     return;
   }
-  el.innerHTML = cronData.jobs.map(j => {
+  const lostJobs = cronData.jobs.filter(j => j && j.last_delivery === "none");
+  const lostNote = lostJobs.length
+    ? `<div class="stat-note" style="color:var(--warn,#b45309);">` +
+      escapeHtml(t("cron.lostBanner",
+        "{n} job(s) fired with nowhere to deliver — check the chat target")
+        .replace("{n}", String(lostJobs.length))) + `</div>`
+    : "";
+  el.innerHTML = lostNote + cronData.jobs.map(j => {
     const job = (j && typeof j === "object") ? j : {};
     const spec = String(job.spec || "");
     const title = String(job.text || spec);
@@ -10026,6 +10033,15 @@ function renderCronList() {
     if (job.paused) meta.push(t("cron.pausedMark", "paused"));
     if (job.catchup === "off") meta.push(t("cron.catchupOff", "catch-up off"));
     if (job.run_queued) meta.push(t("cron.runQueued", "run queued"));
+    // car A-1: a job that cannot reach a chat, or whose last fire went
+    // nowhere, says so ON THE ROW — a silent reminder must never look healthy.
+    if (job.destination === "none" && !job.done) {
+      meta.push(t("cron.noDestMark", "nowhere to deliver"));
+    }
+    if (job.last_delivery === "none") {
+      meta.push(t("cron.lostMark", "last fire went nowhere ×{n}")
+        .replace("{n}", String(job.lost_count || 1)));
+    }
     const jid = String(job.id || "");
     const btn = (action, label, hint, value) =>
       `<button class="btn" type="button" data-cron-action="${action}" ` +
@@ -10167,8 +10183,15 @@ async function cronCreate() {
       if (el) el.value = v;
     };
     set("cronName", ""); set("cronSpec", ""); set("cronPrompt", "");
-    msg.className = "save-state";
-    msg.textContent = t("cron.created", "created ✓");
+    if (job && typeof job === "object" && job.destination === "none") {
+      msg.className = "save-state err";
+      msg.textContent = t("cron.createdNoDest",
+        "created ✓ — but nowhere to deliver: connect a chat or set the " +
+        "fallback chat, or this job will only write a log line");
+    } else {
+      msg.className = "save-state";
+      msg.textContent = t("cron.created", "created ✓");
+    }
   } catch (e) {
     msg.className = "save-state err";
     msg.textContent = t("cron.fail", "request failed — ") +
@@ -11511,9 +11534,21 @@ async function missionAction(action) {
     }
     if (msg) {
       msg.className = "save-state";
-      msg.textContent = action === "start"
-        ? t("mission.started", "mission started ✓")
-        : t("save.ok", "saved ✓");
+      if (action === "stop") {
+        // car A-1: the console cannot reach a chat; the final report is
+        // queued for the service leg. Say where it goes — or that it can
+        // only be written to the log.
+        const r = (body && body.report) || {};
+        msg.textContent = r.destination === "none"
+          ? t("mission.stopNoDest",
+              "stopped — final report stays in the log (no chat target)")
+          : t("mission.stopQueued",
+              "stopped — final report is on its way to the chat");
+      } else {
+        msg.textContent = action === "start"
+          ? t("mission.started", "mission started ✓")
+          : t("save.ok", "saved ✓");
+      }
     }
     beep(880, 0.06);
   } catch (e) {

@@ -71,7 +71,7 @@ owner of an AI dog.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4772/4772** (the `presence:` lane, 35
+- `python3 -m mycore.tests.run` → **4818/4818** (the `presence:` lane, 35
   legs: the closed state/reason/fact sets, totality over non-dict inputs,
   the normaliser refusing a bool as a count and a NaN/negative age, every
   state reachable, every precedence rule, unknown `brain` never claiming
@@ -91,7 +91,7 @@ owner of an AI dog.
   (never a raw key) and AA, GO lands on a VISIBLE focused `#tokenInput` in
   Settings, dismiss restores the empty state, a 401 re-opens the door, and
   a tokened console never shows one)
-- locale packs **2487** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2495** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
 - Standing numbers: core **4702** · smoke **969** · frontend **510** ·
-  packs **2487** · modules **79** · capability docs **64** · LOC **50.5k**.
+  packs **2495** · modules **79** · capability docs **64** · LOC **50.7k**.

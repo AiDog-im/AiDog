@@ -227,9 +227,50 @@ def record_inflight(rows: list[dict]) -> int:
             continue
         doc = dict(row)
         doc["state"] = "running"
+        # car A-2: the OWNER pid, so any process can later ask "is this run
+        # still in flight?" instead of assuming that only a service restart
+        # can have interrupted it.
+        doc.setdefault("pid", os.getpid())
         if record_clone(doc):
             written += 1
     return written
+
+
+def _pid_alive(pid: object) -> bool:
+    """Is this PID a live process on THIS machine (car A-2)?
+
+    Used to tell "a run is still in flight" from "the process that owned it
+    is gone". Unknown answers True on purpose: resolving a live clone would
+    invent an interruption that never happened, while leaving a dead one
+    `running` only delays honesty (the next sweep tries again)."""
+    try:
+        n = int(pid)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    if n <= 0:
+        return False
+    if os.name == "nt":                    # no signal 0 on Windows
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32       # type: ignore[attr-defined]
+            handle = k32.OpenProcess(0x1000, False, n)   # QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+                return bool(ok) and code.value == 259   # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001 — unknown -> assume alive
+            return True
+    try:
+        os.kill(n, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True                        # EPERM and friends: assume alive
+    return True
 
 
 def _ledger_pairs() -> tuple[list[dict], set[tuple[str, str]]]:
@@ -263,12 +304,19 @@ def _ledger_pairs() -> tuple[list[dict], set[tuple[str, str]]]:
 def resolve_interrupted(now: float | None = None) -> list[dict]:
     """Honest restart behaviour (car G3): append an `interrupted` record
     for every recorded run that was in flight with no terminal record.
-    Called ONCE at service startup AFTER the single-instance pidfile is
-    held, so no second service can own the same run. A resolved run is
-    never left claiming to be running, never reported as completed and
-    never dropped: the record states that the service restarted while the
-    run was in flight and that its outcome is unknown. Idempotent (a second
-    call appends nothing); a later terminal row still wins on the board.
+    A resolved run is never left claiming to be running, never reported as
+    completed and never dropped: the record states that the process that
+    owned the run ended while it was in flight and that its outcome is
+    unknown. Idempotent (a second call appends nothing); a later terminal
+    row still wins on the board.
+
+    Car A-2: a row whose owning `pid` is STILL ALIVE is skipped, not
+    resolved — that is what makes the call safe from ANY process at ANY
+    time (the console reconciles at its own startup and the service sweeps
+    periodically, so a run cut off by a console-only restart no longer sits
+    on disk pretending to run). Rows written before `pid` existed keep the
+    old start-only semantics; a dead pid is resolved with its number in the
+    reason. PID reuse can delay one reconciliation — it cannot invent one.
     Returns the records it appended; empty when the ledger is inactive or
     nothing was in flight."""
     running, resolved = _ledger_pairs()
@@ -278,6 +326,8 @@ def resolve_interrupted(now: float | None = None) -> list[dict]:
         key = (str(row.get("fleet") or ""), str(row.get("clone") or ""))
         if key in resolved:
             continue
+        if _pid_alive(row.get("pid")):
+            continue                       # genuinely in flight: not ours to end
         resolved.add(key)          # one interruption record per run, ever
         rec = {"fleet": key[0], "clone": key[1], "state": "interrupted",
                "stop": "interrupted",
@@ -286,9 +336,10 @@ def resolve_interrupted(now: float | None = None) -> list[dict]:
                "lint": row.get("lint"), "model": row.get("model"),
                "role": row.get("role"), "tools": row.get("tools"),
                "ts": row.get("ts"), "ended": stamp,
+               "pid": row.get("pid"),
                "usage_complete": False, "tool_calls": 0,
-               "reason": "service restart while this run was in flight "
-                         "(no terminal record before the next start)"}
+               "reason": ("process ended while this run was in flight "
+                          "(no terminal record was ever written)")}
         if record_clone(rec):
             out.append(rec)
     return out
@@ -360,10 +411,17 @@ def take_fleets(origin: str) -> list[dict]:
     _local.fleets = []
     for fleet_rec in pending:
         fleet_rec["origin"] = str(origin or "")[:32]
+        dropped = 0
         for row in fleet_rec.get("clones") or []:
             row["fleet"] = fleet_rec.get("id", "")
             row["origin"] = fleet_rec["origin"]
-            record_clone(row)
+            if not record_clone(row):
+                dropped += 1
+        # car A-2: a full/contended ledger drops rows by design, but the
+        # receipt must not then claim the board is complete — the count
+        # travels with the fleet so the line can say it.
+        if dropped:
+            fleet_rec["ledger_dropped"] = dropped
     return pending
 
 
@@ -553,6 +611,13 @@ def receipt_text(fleets: list[dict], t=None,
             body = ""
     if not body:
         body = _default_receipt(key, kw)
+    dropped = sum(int(f.get("ledger_dropped") or 0) for f in fleets
+                  if isinstance(f, dict))
+    dropped_clause = ""
+    if dropped:
+        dropped_clause = _sub_clause(
+            "fleet.receipt.dropped", t, {"n": dropped},
+            f" \u00b7 {dropped} row(s) not kept on the board (ledger full)")
     claims = ""
     if agg["clones"]:
         try:
@@ -561,7 +626,7 @@ def receipt_text(fleets: list[dict], t=None,
             claims = ""
         if not claims:
             claims = " · clone claims are self-reported (unverified)"
-    return body + claims
+    return body + claims + dropped_clause
 
 
 def _default_receipt(key: str, kw: dict) -> str:

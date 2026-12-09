@@ -445,6 +445,55 @@ def mark_fired(job: dict, now: float) -> None:
     job["last_fired"] = now
 
 
+# ------------------------------------------------------------- destination --
+DELIVERY_KINDS = ("origin", "fallback", "none")
+LOST_KEY = "lost_count"
+
+
+def destination_of(job: dict, fallback_ok: bool) -> str:
+    """Where this job's output WOULD go, as a fact the operator can be told
+    BEFORE they rely on it (car A-1). `origin` = the chat id or channel
+    endpoint the job was created from (an int, or a "route:target" str);
+    `fallback` = the MYCORE_WD_CHAT fallback the delivery chain uses when
+    origin is absent; `none` = neither, so a fire can only write a log line.
+
+    `fallback_ok` is the caller's answer about the environment (the service
+    validates the slot, the console reads the same slot) — the scheduler
+    itself reads no config, so this stays a pure function of (job, fact)."""
+    origin = job.get("origin")
+    if isinstance(origin, int) and not isinstance(origin, bool):
+        return "origin"
+    if isinstance(origin, str):
+        route, sep, dest = origin.partition(":")
+        if sep and route and dest:
+            return "origin"
+    return "fallback" if fallback_ok else "none"
+
+
+def lost_of(job: dict) -> int:
+    """Bounded count of fires that went nowhere (`lost_count`, 0 when
+    absent or junk — a hand-edited registry never breaks a reader)."""
+    try:
+        n = int(job.get(LOST_KEY) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(n, 9999))
+
+
+def note_delivery(job: dict, label: str, now: float) -> bool:
+    """Record the OBSERVED delivery of the last fire (mutates; caller
+    persists). Returns True when that fire went nowhere — the case that used
+    to leave only a `delivered=none` token inside a log line nobody reads.
+    The counter is bounded so a long-lived job cannot grow the registry."""
+    label = str(label or "none")[:24]
+    job["last_delivery"] = label
+    job["last_delivered_at"] = int(now)
+    if label != "none":
+        return False
+    job[LOST_KEY] = max(0, min(lost_of(job) + 1, 9999))
+    return True
+
+
 # --------------------------------------------------------------- registry ---
 def default_jobs_path() -> Path:
     return pp.state_dir(REPO) / STATE_FILE_NAME

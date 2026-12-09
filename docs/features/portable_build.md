@@ -118,6 +118,12 @@ itself is free and stays free.
 - The portable folder runs the **console**. The Telegram bot and the scheduled
   legs are operator surfaces and still use `deploy/boot_services.sh` (tmux);
   a portable folder can start them, but tmux is not bundled.
+- **A portable TG bot is deliberately NOT shipped** (owner-delegated ruling,
+  2026-12-09): the portable contract is "double-click, nothing installed,
+  nothing resident". A bot is a resident process with a credential and a
+  service lifetime — bundling one would break that contract for everyone to
+  serve the few who want both. Standard install gives you the bot; a portable
+  folder gives you the console. They are different promises, not a gap.
 - No auto-update: `aidog update` needs git. A portable folder is updated by
   replacing it (keep `state/` and `profiles/` and the next version finds them).
 - The desktop HUD shell is a separate optional download

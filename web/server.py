@@ -8376,6 +8376,21 @@ def collect_modeltier() -> dict:
         return out
 
 
+def _fallback_chat_ok() -> bool:
+    """Does this install have a fallback delivery chat (MYCORE_WD_CHAT)?
+
+    The service owns the delivery chain; the console only reports what the
+    chain would do. Same slot, same validation (`^-?[0-9]+$`), env wins over
+    the secrets file — a console that guessed differently from the service
+    would be a second, lying grammar. Never raises."""
+    try:
+        from mycore import envslots as _envslots   # noqa: PLC0415
+        raw = _envslots.wd_chat_target().strip()
+    except Exception:  # noqa: BLE001 — an unreadable slot reads as "none"
+        return False
+    return bool(raw) and raw.lstrip("-").isdigit()
+
+
 def cron_row(job: dict, now: float | None = None) -> dict:
     """One display row for GET /api/cron AND the create response — the SAME
     fixed field whitelist for both, so a console-created job and a CLI/NL job
@@ -8395,6 +8410,14 @@ def cron_row(job: dict, now: float | None = None) -> dict:
         "source": str(job.get("source", "")),
         "origin": job.get("origin")
                   if isinstance(job.get("origin"), (int, str)) else None,
+        # car A-1: where the next fire WOULD go (origin / fallback / none)
+        # and what the LAST fire actually did (label + lost counter). A job
+        # that can only write a log line says so on its row instead of
+        # looking healthy until the owner notices a missing reminder.
+        "destination": _scheduler.destination_of(job, _fallback_chat_ok()),
+        "last_delivery": (str(job.get("last_delivery"))
+                          if job.get("last_delivery") else None),
+        "lost_count": _scheduler.lost_of(job),
         "created_at": job.get("created_at"),
         "last_fired": job.get("last_fired"),
         "done": bool(job.get("done")),
@@ -8421,7 +8444,11 @@ def collect_cron() -> dict:
         jobs = _scheduler.load_jobs(_scheduler.default_jobs_path())
         now = time.time()
         rows = [cron_row(job, now) for job in jobs]
-        return {"jobs": rows, "count": len(rows)}
+        # car A-1: how many jobs have fired without a destination at least
+        # once — the card states it at the top instead of leaving the owner
+        # to spot a missing reminder.
+        lost = sum(1 for row in rows if row.get("lost_count"))
+        return {"jobs": rows, "count": len(rows), "lost": lost}
     except Exception as e:  # noqa: BLE001 — catalog must not break the console
         sys.stderr.write(f"cron list failed err={type(e).__name__}\n")
         return {"jobs": [], "count": 0}
@@ -10839,7 +10866,15 @@ def cron_create(name: str, schedule: str, prompt: str,
         return 500, {"error": f"persist failed: {type(e).__name__}"}
     sys.stderr.write(f"cron create ok kind={job.get('kind')} "
                      f"type={job.get('type')}\n")
-    return 200, {"ok": True, "job": cron_row(job)}
+    row = cron_row(job)
+    payload = {"ok": True, "job": row}
+    # car A-1: a job with nowhere to deliver is still created (fail-soft —
+    # the registry is the owner's, not ours to refuse), but the answer says
+    # it out loud so the console can warn instead of promising a reminder.
+    if row.get("destination") == "none":
+        payload["warning"] = ("no destination — this job can only write a "
+                              "log line until a chat target is configured")
+    return 200, payload
 
 
 def cron_control(action: str, job_id: str,
@@ -12578,6 +12613,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 mission.transition(rec, target, now, evidence=evidence,
                                    reason=f"{action} via api")
+                if action == "stop":
+                    # car A-1: this process never talks to a chat, so the
+                    # final report is QUEUED here and delivered by the chat
+                    # service's mission leg (same four sections a bot-side
+                    # stop sends). A crash between the two loses one report,
+                    # never duplicates one.
+                    rec["report_pending"] = {"at": now, "via": "console stop"}
                 mission.save(path, reg)
             except mission.MissionError as e:
                 return self._json({"error": "conflict",
@@ -12589,8 +12631,15 @@ class Handler(BaseHTTPRequestHandler):
                                  {"to": target, "via": "api"})
             sys.stderr.write(f"mission {action} id={rec['id']} "
                              f"state={target}\n")
-            return self._json({"ok": True,
-                               "mission": mission.public_row(rec)})
+            payload = {"ok": True, "mission": mission.public_row(rec)}
+            if action == "stop":
+                # honest about the second half: the phone gets the final
+                # report only if this install has a destination for it.
+                payload["report"] = {
+                    "queued": True,
+                    "destination": ("fallback" if _fallback_chat_ok()
+                                    else "none")}
+            return self._json(payload)
 
     # ------------------------------------------ Wave 6 delta2: X13/X17 faces ---
     def _handle_artifacts_get(self) -> None:
@@ -15744,6 +15793,19 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s %s\n" % (datetime.now().strftime("%H:%M:%S"), fmt % args))
 
 
+def _startup_fleet_reconcile() -> None:
+    """Resolve runs this machine can prove are dead (car A-2). Fail-soft: one
+    sanitized stderr line, never a boot delay, never a value."""
+    try:
+        from mycore import fleet as _fleet   # noqa: PLC0415 — lazy import
+        cut_off = _fleet.resolve_interrupted()
+    except Exception as e:  # noqa: BLE001 — boot must not depend on a ledger
+        sys.stderr.write(f"fleet reconcile failed err={type(e).__name__}\n")
+        return
+    if cut_off:
+        sys.stderr.write(f"fleet reconcile resolved={len(cut_off)}\n")
+
+
 def main() -> None:
     # v0.5.55: console-run chat legs meter into the same state-dir log the
     # service writes (per-day files, O_APPEND-safe across both processes).
@@ -15781,6 +15843,14 @@ def main() -> None:
     # one sanitized stderr line, never a boot delay.
     threading.Thread(target=_startup_fedlink, daemon=True,
                      name="fed-link").start()
+    # Car A-2: durable-subagent reconciliation from THIS process too. The web
+    # console runs chat turns (and therefore `delegate` fan-outs) in its own
+    # process, so a console-only restart used to leave those runs claiming to
+    # be in flight until someone restarted the SERVICE. Ownership-aware:
+    # a row whose recorded pid is still alive is never touched, so this can
+    # never mis-resolve the service's live work.
+    threading.Thread(target=_startup_fleet_reconcile, daemon=True,
+                     name="fleet-reconcile").start()
     print(f"I'm AiDog console -> http://{HOST}:{PORT}/  (loopback only, {VERSION})")
     srv.serve_forever()
 

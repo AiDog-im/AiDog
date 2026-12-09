@@ -83,10 +83,15 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
   profile (it can truncate a paid call mid-flight).
 - A tool-less, model-less leg (sniff sweep, evolution mark, the zero-token
   lane) spends nothing and is never blocked.
-- The counter is **per instance** and **per profile**; it counts what the
-  provider REPORTED — a provider that omits usage gives no count (the call is
-  still counted; the tokens are not guessed). A spend outside this process
-  (the desktop HUD, a second profile) is outside this counter.
+- The counter is **per profile**, not per process: `chatbudget.json` lives in
+  the profile's state dir and every process on that profile (the chat
+  service, the web console, a desktop HUD running the same profile) adds to
+  the same file, so their spend IS counted. What is outside it: a **second
+  profile** (its own file) and a **lost concurrent update** — an atomic
+  replace prevents a torn read, and two writers racing can only under-count,
+  never invent spend. It counts what the provider REPORTED: a provider that
+  omits usage gives no count (the call is still counted; the tokens are not
+  guessed).
 
 ## Surfaces
 
@@ -103,7 +108,7 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4772/4772** (the `chatbudget` lane: key
+- `python3 -m mycore.tests.run` → **4818/4818** (the `chatbudget` lane: key
   hashing is 16 hex and the file never carries the id, the record/used
   roundtrip, absent counts never fabricated, bad keys and bad numbers refused
   without a write, day rollover, the 64-chat LRU with its one drop line and
@@ -127,7 +132,7 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
   for an unreadable read, a save that writes the whole `chat_caps` block, the
   zh repaint keeping the numbers exact, and the over-cap banner on the chat
   surface in both packs with zero page errors)
-- locale packs **2487** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2495** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
 - Standing numbers: core **4702** · smoke **969** · frontend **510** ·
-  packs **2487** · modules **79** · capability docs **64** · LOC **50.5k**.
+  packs **2495** · modules **79** · capability docs **64** · LOC **50.7k**.
