@@ -103,7 +103,7 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4620/4620** (the `chatbudget` lane: key
+- `python3 -m mycore.tests.run` → **4627/4627** (the `chatbudget` lane: key
   hashing is 16 hex and the file never carries the id, the record/used
   roundtrip, absent counts never fabricated, bad keys and bad numbers refused
   without a write, day rollover, the 64-chat LRU with its one drop line and
@@ -129,5 +129,5 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
   surface in both packs with zero page errors)
 - locale packs **2418** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
-- Standing numbers: core **4620** · smoke **956** · frontend **497** ·
-  packs **2418** · modules **76** · capability docs **63** · LOC **49.1k**.
+- Standing numbers: core **4627** · smoke **956** · frontend **497** ·
+  packs **2418** · modules **76** · capability docs **64** · LOC **49.2k**.

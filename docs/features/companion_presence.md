@@ -71,7 +71,7 @@ owner of an AI dog.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4620/4620** (the `presence:` lane, 35
+- `python3 -m mycore.tests.run` → **4627/4627** (the `presence:` lane, 35
   legs: the closed state/reason/fact sets, totality over non-dict inputs,
   the normaliser refusing a bool as a count and a NaN/negative age, every
   state reachable, every precedence rule, unknown `brain` never claiming
@@ -93,5 +93,5 @@ owner of an AI dog.
   a tokened console never shows one)
 - locale packs **2418** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
-- Standing numbers: core **4620** · smoke **956** · frontend **497** ·
-  packs **2418** · modules **76** · capability docs **63** · LOC **49.1k**.
+- Standing numbers: core **4627** · smoke **956** · frontend **497** ·
+  packs **2418** · modules **76** · capability docs **64** · LOC **49.2k**.

@@ -645,6 +645,43 @@ def test_compact() -> None:
     out, n3 = compact(fat_tail, 100, keep_tail=1)
     check("compact: fat tail kept (not deleted)", len(out) == len(fat_tail) and n3 == 0)
 
+    # Car D-06 (measured on the only long real session: consolidation used to
+    # swallow every marker, leaving 3 of 38 user statements on the wire).
+    # Shape: a many-turn dialogue whose protected tail alone is over budget —
+    # the fold loop cannot reach the budget, so consolidation runs.
+    d6 = [{"role": "system", "content": "s"}]
+    for i in range(12):
+        d6.append({"role": "user", "content": f"fact-{i}: the spare port is {19000 + i}"})
+        d6.append({"role": "assistant", "content": f"noted {19000 + i} " + "detail " * 40})
+    for i in range(6):
+        d6.append({"role": "assistant", "content": f"tail {i} " + "bulk " * 900})
+    d6.append({"role": "user", "content": "what was the spare port?"})
+    out6, n6 = compact(d6, 24000)
+    wire6 = "\n".join(str(m.get("content")) for m in out6)
+    check("compact: consolidation still folds the bulk", n6 > 10 and len(out6) < len(d6),
+          f"folded={n6} rows={len(out6)}/{len(d6)}")
+    check("compact: newest user statement survives consolidation", "19011" in wire6)
+    import importlib
+    _cmp = importlib.import_module("mycore.compact")   # `compact` here is the function
+    user_marks = [m for m in out6 if _cmp._marker_origin(m) == "user"]
+    check("compact: user markers pinned inside their own bounds",
+          1 <= len(user_marks) <= _cmp.USER_KEEP_MARKERS
+          and sum(len(m["content"]) for m in user_marks) <= _cmp.USER_KEEP_CHARS,
+          f"kept={len(user_marks)} chars={sum(len(m['content']) for m in user_marks)}")
+    merged = [m for m in out6 if _cmp._marker_origin(m) == "" and _cmp._is_marker(m)]
+    check("compact: everything else is ONE merged line",
+          len(merged) == 1 and merged[0]["content"].startswith("[compacted "),
+          str([m["content"][:40] for m in merged]))
+    check("compact: the merged line is never re-folded",
+          "[compacted [compacted" not in "".join(m["content"] for m in out6))
+    check("compact: payload still below the source", measure(out6) < measure(d6),
+          f"{measure(out6)} vs {measure(d6)}")
+    check("compact: marker origin parsed from the marker text",
+          _cmp._marker_origin({"role": "system",
+                               "content": "[compacted user turn #3: hi]"}) == "user"
+          and _cmp._marker_origin({"role": "system",
+                                   "content": "[compacted 9 turns: a; b]"}) == "")
+
 
 def test_session() -> None:
     from mycore.session import Session

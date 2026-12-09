@@ -287,7 +287,7 @@ actually picks something.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4620/4620** (the `adaptive_menu` lane: the
+- `python3 -m mycore.tests.run` → **4627/4627** (the `adaptive_menu` lane: the
   published order and the two caps, the closed unpublished set, both packs
   describing every name, every page inside the transport bounds with a
   re-parsable payload, the More page's ten read-only commands each answering,

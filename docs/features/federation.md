@@ -160,7 +160,7 @@ brokers no delivery, holds no queue and never sees the plaintext.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4620/4620** (the `federation` lane: the
+- `python3 -m mycore.tests.run` → **4627/4627** (the `federation` lane: the
   RFC 7748 public-key/shared-secret/single-scalar vectors and the zero-point
   refusal; the RFC 8439 block vector, the AEAD ciphertext+tag vector, and the
   tamper/tampered-AAD/truncation refusals; the RFC 5869 HKDF vector; the
@@ -192,5 +192,5 @@ brokers no delivery, holds no queue and never sees the plaintext.
   downgraded prologue, replayed frame, oversized text, rate limit, unpaired
   address, `enabled:false` binding nothing)
 - locale packs **2418** keys each; `python3 tests/source_lang_check.py` → 0 CJK
-- Standing numbers: core **4620** · smoke **956** · frontend **497** ·
-  packs **2418** · modules **76** · capability docs **63** · LOC **49.1k**.
+- Standing numbers: core **4627** · smoke **956** · frontend **497** ·
+  packs **2418** · modules **76** · capability docs **64** · LOC **49.2k**.

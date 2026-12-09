@@ -45,6 +45,18 @@ KEEP_MAX_LINE_CHARS = 120    # per preserved line
 KEEP_MAX_CHARS = 3 * KEEP_MAX_LINE_CHARS
 KEEP_LABEL = " | keep: "
 
+# Car D-06 (2026-12-09, measured): consolidation used to merge EVERY marker —
+# the user's own statements included — into one 460-char line. On the only
+# long real session (39 user turns) that state began at turn 17 and left 1 of
+# 16 earlier statements on the wire, then 3 of 38 at the last turn: the fold
+# kept the *constraints* but lost what the user actually said. The newest
+# user-derived markers now survive consolidation as their own rows, bounded by
+# a count and a char budget, so the overage is a constant (< ~1k chars) and the
+# module's honest-overflow policy still covers it.
+USER_KEEP_MARKERS = 6       # newest user markers kept out of the merge
+USER_KEEP_CHARS = 900       # total content chars those markers may spend
+_MARKER_ROLE_RE = re.compile(r"^\[compacted (\w+) turn #\d+: ")
+
 
 def estimate_tokens(messages: list[dict], ratio: float | None = None) -> int:
     """Token estimate for one payload: `measure()` (chars) scaled by `ratio`.
@@ -194,6 +206,16 @@ def _is_marker(m: object) -> bool:
             and m["content"].startswith("[compacted "))
 
 
+def _marker_origin(m: object) -> str:
+    """The role a single folded turn came from ('user' / 'assistant' / 'tool'),
+    or '' for an already-consolidated marker (`[compacted N turns: …]`) whose
+    origins were lost. Consolidation uses this to keep the user's own words."""
+    if not _is_marker(m):
+        return ""
+    hit = _MARKER_ROLE_RE.match(m["content"])
+    return hit.group(1) if hit else ""
+
+
 def compact(messages: list[dict], budget_chars: int,
             keep_tail: int = KEEP_TAIL_TURNS) -> tuple[list[dict], int]:
     """Fold oldest non-system turns until `measure() <= budget_chars`.
@@ -267,37 +289,75 @@ def compact(messages: list[dict], budget_chars: int,
     if measure(result) > budget_chars:
         hi = len(result) - keep_tail
         idxs = [i for i in range(hi) if _is_marker(result[i])]
-        if len(idxs) >= 2:
-            snippets = []
-            keeps: list[str] = []
-            for i in idxs:
-                s = result[i]["content"]
-                s = s[len("[compacted "):-1] if s.endswith("]") else s
-                # split the constraint clause off FIRST so it can never be
-                # swallowed by the snippet cap below (D7: keep it verbatim)
-                if KEEP_LABEL in s:
-                    s, keep = s.split(KEEP_LABEL, 1)
-                    if keep.strip():
-                        keeps.append(keep.strip())
-                # "user turn: xxx" -> keep the payload part, strip any nesting
-                payload = s.split(": ", 1)[1] if ": " in s else s
-                snippets.append(payload[len("[compacted "):] if payload.startswith("[compacted ") else payload)
-            joined = "; ".join(snippets)
-            if len(joined) > 460:
-                joined = joined[:460] + "…"
-            body = "[compacted %d turns: %s" % (len(idxs), joined)
-            if keeps:
-                kept = " / ".join(keeps)
-                if len(kept) > KEEP_MAX_CHARS:
-                    kept = kept[:KEEP_MAX_CHARS] + "…"
-                body += KEEP_LABEL + kept
-            merged = {"role": SUMMARY_ROLE, "content": body + "]"}
-            removed = set(idxs[1:])
-            result = [merged if i == idxs[0] else m
-                      for i, m in enumerate(result) if i not in removed]
-            folded += len(idxs) - 1
+        # D-06: the newest user-derived markers stay intact (bounded by
+        # USER_KEEP_MARKERS / USER_KEEP_CHARS, newest first) and only the rest
+        # is merged — a long session must never run with none of the user's
+        # earlier words on the wire. The budget pays for the pins: when the
+        # remaining rows cannot afford them, the oldest pin rejoins the merge
+        # (the reachable-budget contract outranks recency).
+        pinned: list[int] = []          # newest first
+        spent = 0
+        for i in reversed(idxs):
+            if _marker_origin(result[i]) != "user":
+                continue
+            size = len(result[i].get("content") or "")
+            if len(pinned) >= USER_KEEP_MARKERS or spent + size > USER_KEEP_CHARS:
+                break
+            pinned.append(i)
+            spent += size
+        while True:
+            keep = set(pinned)
+            merge = [i for i in idxs if i not in keep]
+            if len(merge) >= 2:
+                cand = _consolidated(result, merge)
+                if not pinned or measure(cand) <= budget_chars:
+                    result = cand
+                    folded += len(merge) - 1
+                    break
+            if not pinned:
+                break               # nothing mergeable and no pin left to release
+            pinned.pop()            # oldest pin rejoins the merge next pass
 
     return result, folded
+
+
+def _consolidated(rows: list[dict], merge: list[int]) -> list[dict]:
+    """`rows` with `merge` collapsed into one marker at the first position."""
+    merged = _merge_markers(merge, rows)
+    removed = set(merge[1:])
+    return [merged if i == merge[0] else m
+            for i, m in enumerate(rows) if i not in removed]
+
+
+def _merge_markers(merge: list[int], result: list[dict]) -> dict:
+    """One consolidated marker for the given row indexes (order preserved).
+    Constraint lines (` | keep: …`) are collected from EVERY merged marker and
+    appended in one clause (D7: a negation survives even the merge), while the
+    snippet itself is capped so the line can never grow unbounded."""
+    snippets = []
+    keeps: list[str] = []
+    for i in merge:
+        s = result[i]["content"]
+        s = s[len("[compacted "):-1] if s.endswith("]") else s
+        # split the constraint clause off FIRST so it can never be
+        # swallowed by the snippet cap below (D7: keep it verbatim)
+        if KEEP_LABEL in s:
+            s, keep = s.split(KEEP_LABEL, 1)
+            if keep.strip():
+                keeps.append(keep.strip())
+        # "user turn: xxx" -> keep the payload part, strip any nesting
+        payload = s.split(": ", 1)[1] if ": " in s else s
+        snippets.append(payload[len("[compacted "):] if payload.startswith("[compacted ") else payload)
+    joined = "; ".join(snippets)
+    if len(joined) > 460:
+        joined = joined[:460] + "…"
+    body = "[compacted %d turns: %s" % (len(merge), joined)
+    if keeps:
+        kept = " / ".join(keeps)
+        if len(kept) > KEEP_MAX_CHARS:
+            kept = kept[:KEEP_MAX_CHARS] + "…"
+        body += KEEP_LABEL + kept
+    return {"role": SUMMARY_ROLE, "content": body + "]"}
 
 
 def summarize_choice(doc: dict) -> str:
