@@ -103,7 +103,7 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4745/4745** (the `chatbudget` lane: key
+- `python3 -m mycore.tests.run` → **4772/4772** (the `chatbudget` lane: key
   hashing is 16 hex and the file never carries the id, the record/used
   roundtrip, absent counts never fabricated, bad keys and bad numbers refused
   without a write, day rollover, the 64-chat LRU with its one drop line and

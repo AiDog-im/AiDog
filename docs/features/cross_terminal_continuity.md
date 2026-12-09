@@ -80,7 +80,7 @@ the bot menu stays byte-identical.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4745/4745** (the `continuity` lane: the
+- `python3 -m mycore.tests.run` → **4772/4772** (the `continuity` lane: the
   terminal rule for every id shape; the list columns; the tail/per-row/total
   caps and the user-row start; `same` / `not_found` / `bad_id` / channel
   refusals; `apply()` writing rows plus the receipt while the source stays

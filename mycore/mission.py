@@ -204,6 +204,7 @@ ZH = {
     "next": "\u4e0b\u4e00\u6b65",
     "task_done": "\u5b50\u4efb\u52a1\u5b8c\u6210",
     "progress": "\u8fdb\u5ea6",
+    "progress_of": "\u8fdb\u5ea6 {d} / \u5171 {t}",
     "continue": "\u7ee7\u7eed",
     "report_progress": "\u6574\u7406\u5b8c\u6210\u62a5\u544a",
     "plan_ready": "\u8ba1\u5212\u5c31\u7eea",
@@ -235,7 +236,7 @@ ZH = {
     "sec_gaps": "\u964d\u7ea7 gaps",
     "sec_open": "\u672a\u7adf",
     "sec_next": "\u5efa\u8bae",
-    "tasks_done": "{d}/{t} \u5b50\u4efb\u52a1",
+    "tasks_done": "{d} / \u5171 {t} \u5b50\u4efb\u52a1",
     "pending_note": "{n} \u4e2a\u5b50\u4efb\u52a1\u672a\u5b8c\u6210",
     "none": "\u65e0",
     "suggest_gaps": "\u8865\u9f50\u5df2\u767b\u8bb0\u7f3a\u53e3\u5bf9\u5e94\u7684\u80fd\u529b\u540e\u53ef\u7ee7\u7eed",
@@ -930,7 +931,8 @@ def apply_slice(mission_: dict, marks: dict, now: float, *,
                 "kind": "task_done", "level": "INFO",
                 "fact": ZH["task_done"] + f" [{target.get('id')}] "
                         + str(target.get("text", ""))[:160],
-                "impact": f"{ZH['progress']} {done_n}/{len(tasks)}",
+                "impact": ZH["progress_of"].format(
+                    d=done_n, t=len(tasks)),
                 "next": (ZH["continue"] + " " + str(nxt.get("id")))
                         if nxt is not None else ZH["report_progress"]})
     # degraded entry (car 2): a NEW gap on the still-unfinished current

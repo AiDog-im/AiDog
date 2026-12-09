@@ -1675,7 +1675,7 @@ function renderStatus() {
   document.getElementById("svcSummary").textContent =
     (up === panels.length ? t("svc.all", "All systems nominal")
                           : t("svc.degraded", "System degraded")) +
-    " · " + t("svc.sub", "{n}/5 online").replace("{n}", up) +
+    " · " + t("svc.sub", "{n} of 5 online").replace("{n}", up) +
     " · " + (statusData.version || "") +
     // Car F: active profile name (bare noun, no locale key); absent/empty
     // field = default profile = pre-car-F output, byte for byte.
@@ -4578,7 +4578,7 @@ async function chatQueueSendNow(text) {
     const b = chatBubble("user", text);
     if (b.parentElement && body.id) b.parentElement.dataset.qid = String(body.id);
     chatNote("", t("chat.qQueued",
-      "queued {n}/{max} — it will join the running turn")
+      "queued {n} of {max} — it will join the running turn")
       .replace("{n}", String(body.n)).replace("{max}", String(body.max)));
     return;
   }
@@ -4988,7 +4988,7 @@ async function chatTurn(text) {
         // are still on the server: they ride the NEXT turn — say so rather
         // than leaving the bar to explain itself.
         chatNote("", t("chat.qQueued",
-          "queued {n}/{max} — it will join the running turn")
+          "queued {n} of {max} — it will join the running turn")
           .replace("{n}", String(meta.queued)).replace("{max}", String(CHAT_QUEUE_MAX)));
       }
       if (!meta.text.trim()) bubble.textContent = t("chat.noOutput", "(no output)");
@@ -7106,7 +7106,7 @@ async function fedUseHost(id) {
 }
 
 function fedCountText(value, maxChars) {
-  return t("fed.sendCount", "{n} / {max}")
+  return t("fed.sendCount", "{n} of {max}")
     .replace("{n}", String(String(value || "").length))
     .replace("{max}", String(maxChars));
 }
@@ -11220,7 +11220,7 @@ function renderMissionDetail() {
   const m = missionDetail;
   const prog = (m.progress && typeof m.progress === "object") ? m.progress : {};
   const meta = [String(m.id || ""), String(m.reporting || ""),
-    t("mission.tasks", "tasks {d}/{t}")
+    t("mission.tasks", "tasks {d} of {t}")
       .replace("{d}", String(prog.done == null ? 0 : prog.done))
       .replace("{t}", String(prog.total == null ? 0 : prog.total))]
     .map(escapeHtml).join(" · ");
@@ -11244,11 +11244,11 @@ function renderMissionDetail() {
     ? m.budget_used : {};
   const oneDec = v => String(Math.round(Number(v) * 10) / 10);
   const budHtml = `<div class="md-bud">` +
-    missionBudSeg({ k: "mission.buSlices", f: "slices {u}/{m}" },
+    missionBudSeg({ k: "mission.buSlices", f: "slices {u} of {m}" },
       bu.slices, b.max_slices, v => String(Math.round(v))) +
-    missionBudSeg({ k: "mission.buWall", f: "wall {u}/{m}h" },
+    missionBudSeg({ k: "mission.buWall", f: "wall {u} of {m}h" },
       bu.wall_hours, b.max_wall_hours, oneDec) +
-    missionBudSeg({ k: "mission.buCalls", f: "calls {u}/{m}" },
+    missionBudSeg({ k: "mission.buCalls", f: "calls {u} of {m}" },
       bu.daily_calls, b.max_daily_model_calls, v => String(Math.round(v))) +
     `</div>`;
 
@@ -11294,7 +11294,7 @@ function renderMissionDetail() {
       `<span aria-hidden="true">${x && x.marked ? "✓" : "○"}</span> ` +
       `${escapeHtml(missionTrunc(String((x && x.text) || ""), 160))}</div>`).join("");
     methHtml = `<details class="md-methods"><summary>${escapeHtml(
-      t("mission.methods", "methods {m}/{t} marked")
+      t("mission.methods", "methods {m} of {t} marked")
         .replace("{m}", String(mk)).replace("{t}", String(methods.length)))}` +
       `</summary>${rowsM}`;
     if (blockers.length) {
@@ -11367,7 +11367,7 @@ function renderMission() {
     const meta = [
       String(active.id || ""),
       missionStateLabel(active.state),
-      t("mission.tasks", "tasks {d}/{t}")
+      t("mission.tasks", "tasks {d} of {t}")
         .replace("{d}", String(prog.done == null ? 0 : prog.done))
         .replace("{t}", String(prog.total == null ? 0 : prog.total)),
       String(active.reporting || missionData.reporting || ""),
@@ -12606,7 +12606,7 @@ function renderOrch() {
     const total = remote.length;
     const avail = remote.filter(s => s.available).length;
     rows.push(orchLink("skills", t("orch.skills", "skills installed"),
-      t("orch.skillsAvail", "available {a} / {n}")
+      t("orch.skillsAvail", "available {a} of {n}")
         .replace("{a}", String(avail)).replace("{n}", String(total))));
     rows.push(orchSkillsDetail(remote));
   } else if (Array.isArray(c.skills)) {
@@ -18393,7 +18393,7 @@ function renderAgentBackup() {
   const st = String(q.state || "ok");
   if (num) {
     num.textContent = cap
-      ? t("bk.agentQuotaNum", "{u} / {c} · {s}")
+      ? t("bk.agentQuotaNum", "{u} of {c} · {s}")
           .replace("{u}", used.toLocaleString("en-US"))
           .replace("{c}", cap.toLocaleString("en-US"))
           .replace("{s}", st.toUpperCase())

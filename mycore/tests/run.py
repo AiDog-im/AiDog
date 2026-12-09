@@ -22531,7 +22531,7 @@ def test_chatbudget() -> None:
             "exempt": []}}}}
         out = _svc_mod.ChatService._command(stub, 111, "/budget")
         check("chatbudget: /budget reports this chat's row and its state",
-              "40 / 100 tokens" in out and "1 calls" in out
+              "40 of 100 tokens" in out and "1 calls" in out
               and "OK" in out, out[:200])
         check("chatbudget: /budget writes nothing (one read-only reply)",
               cb.used("tg:111")["tokens"] == 40, str(cb.used("tg:111")))
@@ -29144,7 +29144,7 @@ def test_research() -> None:
           out["status"] == "ok" and rep.startswith("# Deep Research: "),
           rep[:80])
     check("research: the report states its counters and zero model tokens",
-          "rounds 2/2" in rep and "model tokens 0" in rep, rep[:300])
+          "rounds 2 of 2" in rep and "model tokens 0" in rep, rep[:300])
     check("research: every finding line carries URL + access date",
           all(_re.search(r"^\d+\. \".*\" — https?://\S+ "
                          + r"\(accessed " + day + r"\)$", ln)
@@ -35804,6 +35804,144 @@ def test_tokenecon() -> None:
                 os.environ[k] = v
 
 
+def test_progress_copy() -> None:
+    """Car P-1 (progress copy): ONE way to read a fraction of a whole.
+
+    The console used to say `tasks 3/6`, `queued 2/4`, `available 3 / 5` and
+    `{used}/{limit}` — four spellings of one idea, and the Chinese pack even
+    disagreed with itself about the spaces. The rule this suite enforces, in
+    both languages and on every surface a person reads:
+
+      * English: `x of y` — the word, never the slash;
+      * Chinese: `x / \u5171 y` — the denominator is named;
+      * a RATE keeps its slash (`12/min`, `{s}{a}/day`): it is not a part of
+        a whole;
+      * a machine field keeps its ratio (hook env var, log line, tool result
+        payload) — code reads those, not the owner;
+      * a pass count (`4745/4745`, `58/58`) stays: both halves state the same
+        number, so nobody mistakes it for progress;
+      * a LIST of defaults (`40 / 24 / 200`) is not a fraction either.
+    """
+    en = json.loads((REPO / "overlay/locales/en.json").read_text(encoding="utf-8"))
+    zh = json.loads((REPO / "overlay/locales/zh.json").read_text(encoding="utf-8"))
+
+    # A fraction of a whole: placeholder/placeholder, placeholder/digit or
+    # digit/digit. `{n}/min` and `{a}/day` are rates and are left alone; the
+    # two hint keys list independent defaults, not a numerator/denominator.
+    frac = re.compile(r"(?:\{[a-z_]+\}|\d+)\s*/\s*(?:\{[a-z_]+\}|\d+)", re.I)
+    lists = {"mission.budgetHint", "mission.reportCfgHint"}
+
+    # ---- 1. no console pack writes a count as a slash fraction -----------
+    offenders = []
+    for pack, name in ((en, "en"), (zh, "zh")):
+        for k, v in pack.items():
+            if not isinstance(v, str) or k in lists:
+                continue
+            m = frac.search(v)
+            if m:
+                offenders.append(f"{name}:{k}={v}")
+    check("progress copy: no pack value writes a count as a slash fraction",
+          not offenders, "; ".join(offenders[:4]))
+
+    # ---- 2. a literal fraction that survives is a pass count or a clock --
+    lit = re.compile(r"(\d+)\s*/\s*(\d+)")
+    bad = []
+    for pack, name in ((en, "en"), (zh, "zh")):
+        for k, v in pack.items():
+            if not isinstance(v, str) or k in lists:
+                continue
+            for a, b in lit.findall(v):
+                if a == b or (a, b) == ("24", "7"):
+                    continue
+                bad.append(f"{name}:{k}={v}")
+    check("progress copy: a literal fraction is a pass count (N/N) or 24/7",
+          not bad, "; ".join(bad[:4]))
+
+    # ---- 3. the pinned keys read the same way in both languages ----------
+    pinned = {
+        "mission.tasks": ("tasks 3 of 6", "\u4efb\u52a1 3 / \u5171 6",
+                          {"d": 3, "t": 6}),
+        "chat.qQueued": (None, None, {"n": 2, "max": 4}),
+        "orch.skillsAvail": ("available 3 of 5", "\u53ef\u7528 3 / \u5171 5",
+                             {"a": 3, "n": 5}),
+        "mission.buSlices": ("slices 1 of 8", "\u5206\u7247 1 / \u5171 8",
+                             {"u": 1, "m": 8}),
+        "svc.sub": ("2 of 5 online", "2 / \u5171 5 \u5728\u7ebf", {"n": 2}),
+    }
+    for key, (want_en, want_zh, vals) in pinned.items():
+        got = {}
+        for pack in (en, zh):
+            try:
+                got[pack is zh] = pack.get(key, "").format(**vals)
+            except (KeyError, IndexError) as exc:   # a renamed placeholder
+                check(f"progress copy: {key} fills its placeholders", False,
+                      f"{type(exc).__name__}")
+                got = None
+                break
+        if got is None:
+            continue
+        if want_en:
+            check(f"progress copy: {key} reads 'x of y' in English",
+                  got[False] == want_en, got[False])
+        else:
+            check(f"progress copy: {key} keeps the word form in English",
+                  " of " in got[False] and "/" not in got[False], got[False])
+        if want_zh:
+            check(f"progress copy: {key} reads 'x / \u5171 y' in Chinese",
+                  got[True] == want_zh, got[True])
+        else:
+            check(f"progress copy: {key} names its denominator in Chinese",
+                  "\u5171" in got[True], got[True])
+
+    # ---- 4. the console's inline fallbacks cannot drift from the packs ----
+    app = (REPO / "web/static/app.js").read_text(encoding="utf-8")
+    keys = ("mission.tasks", "chat.qQueued", "orch.skillsAvail",
+            "mission.buSlices", "mission.buWall", "mission.buCalls",
+            "mission.methods", "svc.sub", "bk.agentQuotaNum", "fed.sendCount")
+    for key in keys:
+        want = en.get(key, "")
+        found = re.findall(
+            r'"' + re.escape(key) + r'"\s*,\s*(?:f:\s*)?"([^"]*)"', app)
+        check(f"progress copy: {key} inline fallback matches the pack",
+              bool(found) and all(f == want for f in found),
+              f"{found[:2]} vs {want!r}")
+
+    # ---- 5. the site states gates, never progress ------------------------
+    site_bad = []
+    for name in ("en", "zh"):
+        doc = json.loads((REPO / f"site/i18n/{name}.json").read_text(
+            encoding="utf-8"))
+        for k, v in doc.items():
+            if not isinstance(v, str):
+                continue
+            for a, b in lit.findall(v):
+                if a != b and (a, b) != ("24", "7"):
+                    site_bad.append(f"{name}:{k}={a}/{b}")
+    check("progress copy: the site quotes gate counts, not progress",
+          not site_bad, "; ".join(site_bad[:4]))
+
+    # ---- 6. the rule has an inside: machine fields are NOT touched -------
+    svc = (REPO / "mycore/service.py").read_text(encoding="utf-8")
+    check("progress copy: the hook env still carries a plain ratio",
+          'mission_progress=f"{done}/{len(tasks)}"' in svc,
+          "machine field reworded")
+    check("progress copy: the mission prompt still says 'Progress: d/t'",
+          'lines.append(f"Progress: {done_n}/{len(tasks)} subtasks done.")'
+          in (REPO / "mycore/mission.py").read_text(encoding="utf-8"),
+          "model-facing prompt reworded")
+
+    # ---- 7. the mission report the owner sees does use the word form -----
+    from mycore import mission as _mission
+    check("progress copy: the mission event line names its denominator",
+          _mission.ZH["progress_of"].format(d=2, t=6)
+          == "\u8fdb\u5ea6 2 / \u5171 6",
+          _mission.ZH["progress_of"])
+    check("progress copy: the final report section does too",
+          _mission.ZH["tasks_done"].format(d=2, t=6)
+          == "2 / \u5171 6 \u5b50\u4efb\u52a1",
+          _mission.ZH["tasks_done"])
+
+
 def main() -> int:
     # Car A (P8): per-suite accounting — every suite reports its own
     # pass/fail delta so a regression names its suite, not just a total.
@@ -35956,6 +36094,7 @@ def main() -> int:
         # Car B (audit P2): must stay AFTER test_mission — it imports
         # web.server in the main process (same constraint as test_x402).
         test_p2_hardening,
+        test_progress_copy,
     ]
     rows = []
     for fn in suites:

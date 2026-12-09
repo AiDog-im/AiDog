@@ -5115,7 +5115,7 @@ def test_chat_caps_card(browser) -> list[str]:
         page2.wait_for_timeout(600)
         note = page2.inner_text("#chatMsg")
         check("CB8 over the cap -> the chat surface answers the localized line",
-              "daily cap" in note and "120/100" in note.replace(" ", "")
+              "daily cap" in note and "120 of 100" in note
               and "Settings > Control" in note, note[:160])
     finally:
         page2.close()
@@ -5128,7 +5128,7 @@ def test_chat_caps_card(browser) -> list[str]:
         page3.wait_for_timeout(600)
         note_zh = page3.inner_text("#chatMsg")
         check("CB9 the zh banner is the same sentence (pack, not hardcoded)",
-              "\u4f1a\u8bdd" in note_zh and "120/100" in note_zh.replace(" ", ""),
+              "\u4f1a\u8bdd" in note_zh and "120 / \u5171 100" in note_zh,
               note_zh[:160])
         check("CB10 the per-chat legs raise zero page errors",
               not errors and not errors2 and not errors3,

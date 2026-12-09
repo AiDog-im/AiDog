@@ -334,13 +334,13 @@ def run(question: object, *, rounds: object = DEFAULT_ROUNDS,
                      "if any, were still fetched")
     elif day_count >= cap:
         notes.append(f"search skipped: mycore.search daily cap reached "
-                     f"({day_count}/{cap})")
+                     f"({day_count} of {cap})")
 
     r = 0
     while not stopped and allowed_to_search and r < n_rounds:
         if day_count >= cap:
             notes.append(f"search skipped from round {r + 1}: daily cap "
-                         f"reached ({day_count}/{cap})")
+                         f"reached ({day_count} of {cap})")
             break
         wall_left = remaining_wall()
         if wall_left <= 0:
@@ -435,7 +435,7 @@ def build_report(*, question: str, day: str, rounds_run: int, n_rounds: int,
     lines.append(f"# Deep Research: {question}")
     lines.append("")
     lines.append(
-        f"Generated {day} (Asia/Shanghai) · rounds {rounds_run}/{n_rounds} "
+        f"Generated {day} (Asia/Shanghai) · rounds {rounds_run} of {n_rounds} "
         f"· searches {searches} · pages fetched {fetched} · bytes "
         f"{bytes_used} · wall {wall_s:.1f}s · model tokens 0")
     lines.append("")
@@ -476,7 +476,7 @@ def build_report(*, question: str, day: str, rounds_run: int, n_rounds: int,
         unchecked.append(f"{item['url']} — {item['reason']}; not cited above")
     unchecked.extend(notes)
     if day_count >= cap:
-        unchecked.append(f"day ledger: {day_count}/{cap} searches used today "
+        unchecked.append(f"day ledger: {day_count} of {cap} searches used today "
                          "(shared with the profiling search leg)")
     if not unchecked:
         unchecked.append("nothing — every page this run reached was read and "

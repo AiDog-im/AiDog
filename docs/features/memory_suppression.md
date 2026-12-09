@@ -158,7 +158,7 @@ the rule, never the content.
   the admission refusal, ledger hygiene, per-store scope, the curated filter,
   the memory view, restore filtering with a traveling set, and idempotent
   repeats.
-- **Standing gates**: `python3 -m mycore.tests.run` → **4745/4745** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **4772/4772** ·
   `python3 tests/web_console_p3.py` → **980/980** · locale packs **2487** keys
   per pack.
 
