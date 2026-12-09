@@ -80,14 +80,14 @@ the bot menu stays byte-identical.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4588/4588** (the `continuity` lane: the
+- `python3 -m mycore.tests.run` → **4620/4620** (the `continuity` lane: the
   terminal rule for every id shape; the list columns; the tail/per-row/total
   caps and the user-row start; `same` / `not_found` / `bad_id` / channel
   refusals; `apply()` writing rows plus the receipt while the source stays
   byte-identical; a forgotten message never crossing; the age buckets; and
   the Telegram `/pick` list, receipt, `pk:` button, stale rule and
   group-chat refusal with zero writes)
-- `python3 tests/web_console_p3.py` → **941/941** (car B-4 legs: the
+- `python3 tests/web_console_p3.py` → **956/956** (car B-4 legs: the
   session list names the terminal and the turn count, `continue` without a
   Bearer is 401, an empty source writes nothing, unknown/bad ids are
   404/400, `resume` on a foreign id is 400 naming `continue` and leaves the
@@ -97,7 +97,7 @@ the bot menu stays byte-identical.
   names each row's terminal and turns, OPEN only for console rows,
   CONTINUE HERE posts `{action:'continue', id}` and the transcript is
   reloaded from the server, the zh pack follows, zero page errors)
-- locale packs **2414** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2418** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
-- Standing numbers: core **4559** · smoke **933** · frontend **471** ·
-  packs **2414** · modules **74** · capability docs **61** · LOC **47.7k**.
+- Standing numbers: core **4620** · smoke **956** · frontend **497** ·
+  packs **2418** · modules **76** · capability docs **63** · LOC **49.1k**.

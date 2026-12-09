@@ -360,6 +360,98 @@ def check_live_isolation() -> None:
             FIXTURE_PORTS.discard(port)
 
 
+def ckx_cli(token: str, port: int) -> list[str]:
+    """Car CKX-P3 end-to-end: drive the headless CKX leg as a REAL subprocess
+    against this disposable console.
+
+    Returns the PASS/FAIL names it contributed (it calls check() itself, so a
+    failure of the leg is reported with its own name instead of vanishing).
+    Skipped (with a printed line) when no Node >= 20 is on PATH — the honest
+    degradation the product itself makes.
+    """
+    import shutil as _sh
+    import subprocess as _sp
+    node = _sh.which("node")
+    if not node or not (REPO / "deploy/ckx/ckx.mjs").is_file():
+        print("SKIP  ckx portability CLI leg (no node on PATH)")
+        return ["ckx CLI: skipped (no node)"]
+    skills = REPO / "data" / "skills"
+    slug = "p3-cli-portable"
+    body = "# p3 cli portable\n\nbody-marker-CLI-PORTABLE-9f2\n"
+    passphrase = "p3-ckx-passphrase-8c31"
+    state = Path(os.environ.get("TMPDIR", "/tmp")) / "p3-ckx-cli-state"
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "LANG", "LC_ALL")
+           if k in os.environ}
+    env.update(HOME=os.environ.get("HOME", str(REPO / "home")),
+               TMPDIR=os.environ.get("TMPDIR", "/tmp"),
+               PYTHONDONTWRITEBYTECODE="1",
+               AIDOG_WEB_PORT=str(port), WEB_TOKEN=token,
+               AIDOG_CKX_PASSWORD=passphrase, AIDOG_MC_STATE=str(state))
+    names: list[str] = []
+
+    def run(*argv: str) -> tuple[int, str]:
+        proc = _sp.run([sys.executable, "-B", "-m", "mycore.ckxcross", *argv],
+                       cwd=str(REPO), env=env, capture_output=True, text=True,
+                       timeout=180)
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+    skill = skills / slug
+    (skill).mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text(body, encoding="utf-8")
+    (skill / "PROVENANCE.json").write_text(
+        json.dumps({"version": 1, "source_label": "p3-origin"}), encoding="utf-8")
+    try:
+        code, out = run("make", "--include", "skills,settings")
+        art = next((ln.split(": ", 1)[1].strip() for ln in out.splitlines()
+                    if ln.startswith("backup ok: ")), "")
+        ok_make = (code == 0 and art and Path(art).is_file()
+                   and "round-trip True" in out and passphrase not in out)
+        names.append("ckx CLI: make writes one encrypted artifact from the terminal")
+        check(names[-1], ok_make, out[-300:])
+        ok_cipher = bool(art) and body.encode() not in Path(art).read_bytes()
+        names.append("ckx CLI: the artifact carries no plaintext skill body")
+        check(names[-1], ok_cipher, "plaintext in the container")
+        code, out = run("verify", art)
+        names.append("ckx CLI: verify works with no passphrase at all")
+        check(names[-1], code == 0 and "container ok" in out
+              and passphrase not in out, out[-240:])
+        code, out = run("restore", art, "--apply", "skills", "--dry-run")
+        names.append("ckx CLI: --dry-run plans the skills section, writes nothing")
+        check(names[-1], code == 0 and "skills" in out and "dry run:" in out
+              and (skill / "SKILL.md").is_file(), out[-300:])
+        _sh.rmtree(skill)
+        code, out = run("restore", art, "--apply", "skills")
+        restored = skill / "SKILL.md"
+        prov = skill / "PROVENANCE.json"
+        names.append("ckx CLI: restore brings the installed skill back")
+        check(names[-1], code == 0 and "restored:" in out and restored.is_file()
+              and restored.read_text(encoding="utf-8") == body
+              and prov.is_file()
+              and json.loads(prov.read_text(encoding="utf-8")).get("tool")
+              == "aidog backup restore", out[-300:])
+        names.append("ckx CLI: a receipt never echoes the passphrase")
+        check(names[-1], passphrase not in out, "passphrase echoed")
+        code, out = run("restore", art, "--apply", "skills")
+        names.append("ckx CLI: a second restore reports 'already here' and "
+                     "leaves the file alone")
+        # No hard-coded count: this fixture shares data/skills with the other
+        # legs in this suite ("1 already here" was the trap this test first
+        # fell into). What matters is that nothing was written and the file
+        # is byte-identical.
+        check(names[-1], code == 0 and "0 written" in out
+              and "already here" in out
+              and restored.read_text(encoding="utf-8") == body, out[-300:])
+        env["AIDOG_CKX_PASSWORD"] = "p3-not-the-passphrase"
+        code, out = run("restore", art, "--apply", "skills", "--dry-run")
+        names.append("ckx CLI: a wrong passphrase fails honestly (exit 1)")
+        check(names[-1], code == 1 and "wrong passphrase" in out
+              and "p3-not-the-passphrase" not in out, out[-240:])
+    finally:
+        _sh.rmtree(skill, ignore_errors=True)
+        _sh.rmtree(state, ignore_errors=True)
+    return names
+
+
 def mutating_suite(*, report=True) -> int:
     if not BASE or not FIXTURE_PORTS or not SECRETS.is_file():
         raise RuntimeError("the mutating suite requires the disposable console fixture")
@@ -6024,6 +6116,104 @@ def mutating_suite(*, report=True) -> int:
     _bytes_bk = _prod_secrets.read_bytes() if _prod_secrets.exists() else b""
     check("prod secrets.env untouched by the backup lane",
           _bytes_bk == _prod_bytes, f"changed={_bytes_bk != _prod_bytes}")
+
+    # --- 1.2c1 CKX portability (car CKX-P3): the fourth section + the headless
+    # leg. Skills are machine-level user data (data/skills), so they ride the
+    # SAME envelope the browser card writes — one format, two faces. ---
+    check("BACKUP_INCLUDES carries the skills section",
+          _srv.BACKUP_INCLUDES == ("secrets", "settings", "memory", "skills"),
+          str(_srv.BACKUP_INCLUDES))
+    _sk_root = _srv.backup_skills_root()
+    _sk_skill = _sk_root / "p3-portable"
+    _sk_skill.mkdir(parents=True, exist_ok=True)
+    _sk_body = "# p3 portable skill\n\nmarker-SKILL-B8\n"
+    (_sk_skill / "SKILL.md").write_text(_sk_body, encoding="utf-8")
+    (_sk_skill / "PROVENANCE.json").write_text(
+        json.dumps({"version": 1, "source_label": "p3-origin"}),
+        encoding="utf-8")
+    try:
+        if token:
+            s, body = get_auth("/api/backup/export?include=skills", token)
+            _sk_pl = ((body or {}).get("payload") or {}).get("skills") \
+                if isinstance(body, dict) else None
+            check("export include=skills -> the installed skill rides",
+                  s == 200 and isinstance(_sk_pl, dict)
+                  and (_sk_pl.get("p3-portable") or {}).get("skill") == _sk_body
+                  and (_sk_pl.get("p3-portable") or {}).get(
+                      "provenance", {}).get("source_label") == "p3-origin",
+                  f"got {s} {str(_sk_pl)[:160]}")
+            # a "new machine": the folder is gone, the file is what we have
+            _shutil.rmtree(_sk_skill)
+            s, body = post("/api/backup/restore",
+                           {"schema": "aidog.backup.v1", "schemaVersion": "1",
+                            "payload": {"skills": _sk_pl},
+                            "apply": {"skills": True}}, token)
+            _sk_res = (body or {}).get("skills") if isinstance(body, dict) else None
+            _sk_file = _sk_skill / "SKILL.md"
+            _sk_prov = _sk_skill / "PROVENANCE.json"
+            check("restore apply.skills writes the skill + its provenance",
+                  s == 200 and (body or {}).get("ok") is True
+                  and isinstance(_sk_res, dict)
+                  and _sk_res.get("written") == ["p3-portable"]
+                  and _sk_file.is_file()
+                  and _sk_file.read_text(encoding="utf-8") == _sk_body
+                  and _sk_prov.is_file()
+                  and json.loads(_sk_prov.read_text(encoding="utf-8")).get(
+                      "tool") == "aidog backup restore",
+                  f"got {s} {str(_sk_res)[:200]}")
+            _sk_file.write_text("# locally edited\n", encoding="utf-8")
+            s, body = post("/api/backup/restore",
+                           {"schema": "aidog.backup.v1", "schemaVersion": "1",
+                            "payload": {"skills": _sk_pl},
+                            "apply": {"skills": True}}, token)
+            _sk_res = (body or {}).get("skills") if isinstance(body, dict) else None
+            check("restore never overwrites a skill that is already here",
+                  s == 200 and isinstance(_sk_res, dict)
+                  and _sk_res.get("present") == ["p3-portable"]
+                  and _sk_res.get("written") == []
+                  and _sk_file.read_text(encoding="utf-8") == "# locally edited\n",
+                  f"got {s} {str(_sk_res)[:200]}")
+            s, body = post("/api/backup/restore",
+                           {"schema": "aidog.backup.v1", "schemaVersion": "1",
+                            "payload": {"skills": {
+                                "../escape": {"skill": "# x\n"},
+                                "LEAK": {"skill": "# y\n"},
+                                "leaky": {"skill": "api_key = "
+                                                   "sk-live-9f2c1b7a4d3e\n"}}},
+                            "apply": {"skills": True}}, token)
+            _sk_fail = [((f or {}).get("slug"), (f or {}).get("reason"))
+                        for f in (((body or {}).get("skills") or {})
+                                 .get("failed") or [])]
+            check("restore refuses a bad name, a non-slug and a secret shape",
+                  s == 503 and [n for n, _ in _sk_fail]
+                  == ["../escape", "LEAK", "leaky"]
+                  and "invalid skill name" in _sk_fail[0][1]
+                  and "secret shape" in _sk_fail[2][1]
+                  and not (_sk_root.parent / "escape").exists()
+                  and not (_sk_root / "leaky").exists()
+                  and "sk-live-9f2c1b7a4d3e" not in json.dumps(body),
+                  f"got {s} {_sk_fail}")
+            s, body = post("/api/backup/restore",
+                           {"schema": "aidog.backup.v1", "schemaVersion": "1",
+                            "payload": {"skills": []},
+                            "apply": {"skills": True}}, token)
+            check("restore with a non-object skills section -> 400",
+                  s == 400 and any("payload.skills" in str(d)
+                                   for d in (body or {}).get("details", [])),
+                  f"got {s} {str(body)[:160]}")
+            # an OLD envelope (three sections, no skills key) still restores
+            s, body = post("/api/backup/restore",
+                           {"schema": "aidog.backup.v1", "schemaVersion": "1",
+                            "payload": {"settings": {"refresh_sec": 20}},
+                            "apply": {"settings": True}}, token)
+            check("a pre-CKX-P3 envelope (no skills key) still restores",
+                  s == 200 and (body or {}).get("ok") is True
+                  and "skills" not in (body or {}),
+                  f"got {s} {str(body)[:160]}")
+            _port = int(BASE.rsplit(":", 1)[1])
+            ckx_cli(token, _port)
+    finally:
+        _shutil.rmtree(_sk_skill, ignore_errors=True)
 
     # --- 1.2c2 agent backup control face (CKX-P2, car 8) --------------------
     # Lives in its own temp STATE dir (AIDOG_MC_STATE covers both the cron

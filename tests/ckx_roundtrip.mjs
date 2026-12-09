@@ -180,10 +180,17 @@ let childStderr = "";
           r.status === 200 && env.ok === true && env.schema === "aidog.backup.v1" &&
           env.schemaVersion === "1" && Number.isFinite(env.created),
           `${r.status} ${env.schema}`);
-    check("R5 export sections are exactly the three requested",
+    /* Car CKX-P3: the default export carries the FOURTH section (the user's
+       own installed skills) — the same envelope the headless leg and the
+       browser card write. An empty install still sends the key. */
+    check("R5 export sections are exactly the four requested",
           JSON.stringify(Object.keys(payload).sort()) ===
-          JSON.stringify(["memory", "secrets", "settings"]),
+          JSON.stringify(["memory", "secrets", "settings", "skills"]),
           Object.keys(payload).join(","));
+    check("R5 the skills section is an object (empty on a bare install)",
+          payload.skills !== null && typeof payload.skills === "object" &&
+          !Array.isArray(payload.skills),
+          typeof payload.skills);
     check("R5 WEB_TOKEN never rides a backup",
           !(payload.secrets && "WEB_TOKEN" in payload.secrets),
           "WEB_TOKEN present");

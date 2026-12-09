@@ -22806,6 +22806,267 @@ def test_ckxbackup() -> None:
             os.environ[cb.PASSWORD_SLOT] = saved_pw
 
 
+def test_ckxcross() -> None:
+    """Car CKX-P3: the headless CKX portability leg.
+
+    Envelope validation, the counts-only plan, the restore POST body, the
+    honest 400/401/503/2xx mapping, the absent-section partial, the dry-run
+    that writes nothing, status() with seams, and — when a real Node >= 20 is
+    here — one genuine container round-trip (verify / decrypt / wrong
+    passphrase). Zero echo of the passphrase or any section value is
+    asserted on every receipt the module returns."""
+    import contextlib
+    import io as _io
+    from mycore import ckxbackup as cb
+    from mycore import ckxcross as xc
+
+    saved_poster = xc._POSTER
+    saved_open = xc.open_doc
+    saved_tok = cb._web_token
+    saved_pw = os.environ.pop(cb.PASSWORD_SLOT, None)
+    try:
+        # --- 1. envelope validation -----------------------------------------
+        good = {"schema": xc.ENVELOPE_SCHEMA,
+                "schemaVersion": xc.ENVELOPE_VERSION,
+                "payload": {"secrets": {}, "settings": {}, "memory": {},
+                            "skills": {}}}
+        check("ckxcross: a well-formed envelope validates",
+              xc.validate(good) == [], str(xc.validate(good)))
+        check("ckxcross: schema mismatch is a named reason",
+              any("schema must be" in r for r in
+                  xc.validate({**good, "schema": "other"})), "no reason")
+        check("ckxcross: version mismatch is a named reason",
+              any("schemaVersion" in r for r in
+                  xc.validate({**good, "schemaVersion": "9"})), "no reason")
+        check("ckxcross: a non-object payload is refused",
+              xc.validate({**good, "payload": []})[-1].startswith("payload"),
+              "accepted")
+        check("ckxcross: a non-object section is refused",
+              any("payload.skills must be an object" in r for r in
+                  xc.validate({**good, "payload": {"skills": "x"}})),
+              "accepted")
+
+        # --- 2. plan(): counts only, never a value --------------------------
+        payload = {"secrets": {"MODEL_API_KEY": PW_PAYLOAD},
+                   "settings": {"language": "en"},
+                   "memory": {"MEMORY_curated.md": "body " + PW_PAYLOAD},
+                   "skills": {"demo": {"skill": "# demo " + PW_PAYLOAD}},
+                   "tombstones": [{"id": "a"}], "skills_skipped": 2}
+        plan = xc.plan(payload)
+        check("ckxcross: plan counts every section",
+              plan["secrets"]["count"] == 1 and plan["settings"]["count"] == 1
+              and plan["memory"]["count"] == 1 and plan["skills"]["count"] == 1,
+              str(plan))
+        check("ckxcross: plan carries byte counts and the skipped tally",
+              plan["memory"]["bytes"] >= 5 and plan["skills"]["bytes"] >= 7
+              and plan["skills"]["skipped"] == 2, str(plan))
+        check("ckxcross: plan says how many suppression rows travel",
+              plan["memory"].get("tombstones") == 1, str(plan))
+        check("ckxcross: the plan echoes no value",
+              PW_PAYLOAD not in json.dumps(plan), "value leaked")
+
+        # --- 3. restore: the POST body and the honest mapping ---------------
+        with tempfile.TemporaryDirectory() as td:
+            art = Path(td) / "a.ckx"
+            art.write_bytes(b"container-bytes-not-read-here")
+            xc.open_doc = lambda path, passphrase=None, interactive=True: json.loads(
+                json.dumps({"schema": xc.ENVELOPE_SCHEMA,
+                            "schemaVersion": xc.ENVELOPE_VERSION,
+                            "payload": payload}))
+            os.environ.pop(cb.PASSWORD_SLOT, None)
+            cb._web_token = lambda: ""
+            try:
+                xc.restore(art)
+                err = ""
+            except xc.CrossError as e:
+                err = str(e)
+            check("ckxcross: no console token -> honest refusal before any POST",
+                  "WEB_TOKEN" in err and PW_PAYLOAD not in err, err)
+            cb._web_token = lambda: "test-token-not-a-real-one"
+
+            seen: list = []
+
+            def poster(body, token):
+                seen.append((body, token))
+                return 200, {"ok": True,
+                             "secrets": {"set": 1, "names": ["MODEL_API_KEY"],
+                                         "failed": []},
+                             "settings": {"applied": True, "changed": ["language"]},
+                             "memory": {"files": ["MEMORY_curated.md"], "bytes": 4,
+                                        "failed": []},
+                             "skills": {"written": ["demo"], "present": [],
+                                        "failed": []}}
+
+            xc.set_poster_for_tests(poster)
+            out = xc.restore(art)
+            body = seen[-1][0]
+            check("ckxcross: the POST body carries every requested section",
+                  seen[-1][1] == "test-token-not-a-real-one"
+                  and body["apply"] == {"secrets": True, "settings": True,
+                                        "memory": True, "skills": True}
+                  and body["payload"]["tombstones"] == [{"id": "a"}],
+                  str(sorted(body.get("apply") or {})))
+            check("ckxcross: a 200 with every section applied is ok",
+                  out["ok"] is True and out["partial"] is False
+                  and out["applied"] == ["memory", "secrets", "settings", "skills"],
+                  str(out)[:200])
+            check("ckxcross: the restore receipt names the skills that landed",
+                  out["result"]["skills"]["written"] == ["demo"], str(out)[:200])
+            check("ckxcross: the restore receipt echoes no value",
+                  PW_PAYLOAD not in json.dumps(out), "value leaked")
+
+            xc.set_poster_for_tests(
+                lambda body, token: (503, {
+                    "ok": False,
+                    "secrets": {"set": 0, "names": [],
+                                "failed": [{"name": "MODEL_API_KEY",
+                                            "reason": "store locked"}]}}))
+            out = xc.restore(art, ["secrets"])
+            check("ckxcross: a 503 is an honest partial, never a success",
+                  out["ok"] is False and out["partial"] is True
+                  and out["result"]["secrets"]["outcome"] == "partial"
+                  and out["result"]["secrets"]["failed"] == ["store locked"],
+                  str(out)[:220])
+
+            for code, want in ((400, "refused the envelope"),
+                               (401, "refused the token"),
+                               (500, "http 500")):
+                xc.set_poster_for_tests(
+                    lambda body, token, c=code: (c, {"details": ["apply must "]}))
+                try:
+                    xc.restore(art)
+                    err = ""
+                except xc.CrossError as e:
+                    err = str(e)
+                check(f"ckxcross: http {code} maps to one honest reason",
+                      want in err and PW_PAYLOAD not in err, err)
+
+            # absent sections: request memory+skills, the file has only skills
+            xc.open_doc = lambda path, passphrase=None, interactive=True: {
+                "schema": xc.ENVELOPE_SCHEMA,
+                "schemaVersion": xc.ENVELOPE_VERSION,
+                "payload": {"skills": {"demo": {"skill": "# demo\n"}}}}
+            calls = []
+            xc.set_poster_for_tests(
+                lambda body, token: (calls.append(body), (503, {"ok": False,
+                                 "skills": {"written": [], "present": [],
+                                            "failed": [{"slug": "demo",
+                                                        "reason": "persist failed: OSError"}]}}))[1])
+            out = xc.restore(art, ["memory", "skills"])
+            check("ckxcross: a section the file lacks is reported absent",
+                  out["absent"] == ["memory"] and out["apply"] == ["skills"]
+                  and "memory" not in calls[-1]["apply"], str(out)[:200])
+            check("ckxcross: a refused skill is named with its reason",
+                  out["result"]["skills"]["failed"]
+                  == [{"slug": "demo", "reason": "persist failed: OSError"}],
+                  str(out)[:220])
+            xc.open_doc = lambda path, passphrase=None, interactive=True: {
+                "schema": xc.ENVELOPE_SCHEMA,
+                "schemaVersion": xc.ENVELOPE_VERSION, "payload": {"secrets": {}}}
+            try:
+                xc.restore(art, ["skills"])
+                err = ""
+            except xc.CrossError as e:
+                err = str(e)
+            check("ckxcross: a file with none of the requested sections is refused",
+                  "none of the requested" in err, err)
+
+            # dry run: the plan, zero POSTs
+            calls.clear()
+            xc.open_doc = lambda path, passphrase=None, interactive=True: {
+                "schema": xc.ENVELOPE_SCHEMA,
+                "schemaVersion": xc.ENVELOPE_VERSION, "payload": payload}
+            xc.set_poster_for_tests(
+                lambda body, token: (calls.append(body), (200, {"ok": True}))[1])
+            out = xc.restore(art, dry_run=True)
+            check("ckxcross: --dry-run reports the plan and posts nothing",
+                  out["ok"] is True and out["dry_run"] is True and not calls
+                  and "nothing was written" in out["note"], str(out)[:200])
+
+        # --- 4. pre-flight refusals ----------------------------------------
+        try:
+            xc.verify(Path(tempfile.gettempdir()) / "definitely-not-here.ckx")
+            err = ""
+        except xc.CrossError as e:
+            err = str(e)
+        check("ckxcross: a missing file is refused by name", err == "no such file", err)
+        with tempfile.TemporaryDirectory() as td:
+            empty = Path(td) / "empty.ckx"
+            empty.write_bytes(b"")
+            try:
+                xc.verify(empty)
+                err = ""
+            except xc.CrossError as e:
+                err = str(e)
+            check("ckxcross: an empty file is refused", "empty" in err, err)
+
+        # --- 5. the REAL container, when Node >= 20 is here ------------------
+        # The patched decoder above is TEST-ONLY and must be dropped here: a
+        # real-node leg that ran against the stub would be a fake green.
+        xc.open_doc = saved_open
+        if cb.node_status()["ok"] and Path(cb.CKX_CLI).is_file():
+            with tempfile.TemporaryDirectory() as td:
+                raw = json.dumps({"ok": True, "schema": xc.ENVELOPE_SCHEMA,
+                                  "schemaVersion": xc.ENVELOPE_VERSION,
+                                  "created": 1, "payload": payload}).encode()
+                cb.set_export_for_tests(lambda: raw)
+                os.environ[cb.PASSWORD_SLOT] = PW_SENTINEL
+                meta = cb.run_backup(td, include=["secrets", "skills"])
+                art = Path(td) / cb.BACKUP_DIR / Path(meta["file"]).name
+                doc = xc.verify(art)
+                check("ckxcross real: verify accepts a freshly encrypted container",
+                      doc["ok"] is True and doc["container_bytes"] > 0, str(doc))
+                opened = xc.open_doc(art, PW_SENTINEL, interactive=False)
+                check("ckxcross real: the envelope decrypts and validates",
+                      opened["payload"]["skills"]["demo"]["skill"].startswith("# demo")
+                      and PW_PAYLOAD not in json.dumps(xc.plan(opened["payload"])),
+                      "payload shape")
+                try:
+                    xc.open_doc(art, PW_WRONG, interactive=False)
+                    err = ""
+                except xc.CrossError as e:
+                    err = str(e)
+                check("ckxcross real: a wrong passphrase is named, not guessed away",
+                      err == "wrong passphrase", err)
+                os.environ.pop(cb.PASSWORD_SLOT, None)
+                try:
+                    xc.open_doc(art, interactive=False)
+                    err = ""
+                except xc.CrossError as e:
+                    err = str(e)
+                check("ckxcross real: no passphrase and no TTY is an honest refusal",
+                      cb.PASSWORD_SLOT in err and PW_SENTINEL not in err, err)
+                check("ckxcross real: no receipt ever carries the passphrase",
+                      PW_SENTINEL not in json.dumps(xc.plan(payload)), "echo")
+                cb.set_export_for_tests(None)
+
+        # --- 6. status() and the CLI exit codes -----------------------------
+        os.environ[cb.PASSWORD_SLOT] = PW_SENTINEL
+        st = xc.status()
+        check("ckxcross: status reports the env-sourced passphrase presence",
+              st["passphrase"] == {"set": True, "source": "env"}
+              and set(st) == {"node", "passphrase", "quota", "backups",
+                              "console", "vendor"}, str(sorted(st)))
+        check("ckxcross: status never carries the value",
+              PW_SENTINEL not in json.dumps(st), "echo")
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code_help = xc.main([])
+            code_unknown = xc.main(["frobnicate"])
+            code_verify = xc.main(["verify"])
+        text = buf.getvalue()
+        check("ckxcross: the CLI answers usage, 2 for no/unknown verb",
+              code_help == 2 and code_unknown == 2 and code_verify == 2
+              and "usage:" in text and "verify" in text, str(code_help))
+    finally:
+        xc.set_poster_for_tests(saved_poster)
+        xc.open_doc = saved_open
+        cb._web_token = saved_tok
+        os.environ.pop(cb.PASSWORD_SLOT, None)
+        if saved_pw is not None:
+            os.environ[cb.PASSWORD_SLOT] = saved_pw
+
+
 def _td_over(td: str) -> str:
     """Build an oversized meter file for the fail-closed quota leg."""
     from mycore import ckxbackup as cb
@@ -34716,6 +34977,7 @@ def main() -> int:
         test_obedience,
         test_watchdog_escalation,
         test_ckxbackup,
+        test_ckxcross,
         test_settings_models_budget,
         test_loop,
         test_compact,

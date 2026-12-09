@@ -17651,8 +17651,9 @@ function bkScope() {
     const el = document.getElementById(id);
     return !!(el && el.checked);
   };
-  const scope = { secrets: on("bkSec"), settings: on("bkSet"), memory: on("bkMem") };
-  scope.any = scope.secrets || scope.settings || scope.memory;
+  const scope = { secrets: on("bkSec"), settings: on("bkSet"), memory: on("bkMem"),
+                  skills: on("bkSkl") };
+  scope.any = scope.secrets || scope.settings || scope.memory || scope.skills;
   return scope;
 }
 
@@ -17675,6 +17676,13 @@ function bkCounts(payload, scope) {
     const mem = payload.memory || {};
     const bytes = Object.values(mem).reduce((n, v) => n + bkBytes(v), 0);
     bits.push(`${Object.keys(mem).length} ${t("bk.nFiles", "memory files")}` +
+              ` · ${bytes} ${t("bk.nBytes", "bytes")}`);
+  }
+  if (scope.skills) {
+    const skl = payload.skills || {};
+    const bytes = Object.values(skl).reduce(
+      (n, v) => n + bkBytes((v && v.skill) || ""), 0);
+    bits.push(`${Object.keys(skl).length} ${t("bk.nSkills", "installed skills")}` +
               ` · ${bytes} ${t("bk.nBytes", "bytes")}`);
   }
   return bits;
@@ -17722,7 +17730,7 @@ async function bkCreate() {
     return bkSet(msg, t("bk.shortPass", "passphrase must be at least 8 characters"), "err");
   }
   if (pass !== pass2) return bkSet(msg, t("bk.mismatch", "the two passphrases differ"), "err");
-  const include = ["secrets", "settings", "memory"].filter(k => scope[k]).join(",");
+  const include = ["secrets", "settings", "memory", "skills"].filter(k => scope[k]).join(",");
   const btn = document.getElementById("bkCreate");
   if (btn) btn.disabled = true;
   try {
@@ -17788,7 +17796,8 @@ async function bkApply(doc, scope, token, msg, preview) {
     schema: doc.schema,
     schemaVersion: doc.schemaVersion,
     payload: doc.payload,
-    apply: { secrets: scope.secrets, settings: scope.settings, memory: scope.memory },
+    apply: { secrets: scope.secrets, settings: scope.settings, memory: scope.memory,
+             skills: scope.skills },
   };
   let res, out;
   try {
@@ -17812,10 +17821,18 @@ async function bkApply(doc, scope, token, msg, preview) {
                                t("bk.nKeys", "settings keys"));
   if (out.memory) bits.push(`${(out.memory.files || []).length} ` +
                              t("bk.nFiles", "memory files"));
+  if (out.skills) {
+    const w = (out.skills.written || []).length;
+    const p = (out.skills.present || []).length;
+    bits.push(`${w} ${t("bk.nSkillsNew", "skills added")}` +
+              (p ? ` · ${p} ${t("bk.nSkillsHere", "already here")}` : ""));
+  }
   const failed = [].concat(
     ((out.secrets && out.secrets.failed) || []).map(f => `${f.name}: ${f.reason}`),
     (out.settings && out.settings.errors) || [],
-    ((out.memory && out.memory.failed) || []).map(f => `${f.name}: ${f.reason}`));
+    ((out.memory && out.memory.failed) || []).map(f => `${f.name}: ${f.reason}`),
+    ((out.skills && out.skills.failed) || []).map(
+      f => `${f.slug}: ${f.reason}`));
   const head = out.ok ? t("bk.done", "restored")
                       : t("bk.partial", "restored — some parts refused");
   const text = head + ": " + (bits.join(" · ") || "—") +

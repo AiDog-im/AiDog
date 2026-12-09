@@ -388,6 +388,12 @@ class Api:
         self.mig_posts: list[dict] = []
         self.mig_gets = 0
         self.mig_queries: list[str] = []
+        # Car CKX-P3: the BACKUP card's fourth section. Every export `include`
+        # query and every restore POST body is recorded, so a leg can prove
+        # what the PAGE asked for and what it wrote.
+        self.backup_exports: list[str] = []
+        self.backup_posts: list[dict] = []
+        self.backup_restore_doc: dict | None = None
 
     def _fed_write(self, route, doc):
         """The write side, shaped like `web/server.py`: every accepted action
@@ -612,6 +618,37 @@ class Api:
             self.mig_queries.append(url.query)
             return route.fulfill(
                 json=dict(self.mig_doc) if self.mig_doc is not None else {})
+        if path == "/api/backup/export":
+            # Car CKX-P3: the card asks the loopback for the sections its boxes
+            # selected; the fixture answers a tiny envelope with exactly the
+            # requested keys (never a real credential).
+            self.backup_exports.append(url.query)
+            want = []
+            for part in (url.query.split("include=", 1)[1].split("&")[0].split(",")
+                         if "include=" in url.query else []):
+                if part:
+                    want.append(part)
+            payload = {key: {} for key in want}
+            if "memory" in payload:
+                payload["memory"] = {"MEMORY_curated.md": "# fixture memory\n"}
+            if "skills" in payload:
+                payload["skills"] = {"tea": {"skill": "# tea\nbrew it\n"}}
+            return route.fulfill(json={"ok": True, "schema": "aidog.backup.v1",
+                                       "schemaVersion": "1", "created": 1,
+                                       "payload": payload})
+        if path == "/api/backup/restore":
+            if method == "POST":
+                try:
+                    doc = json.loads(route.request.post_data or "{}")
+                except ValueError:
+                    doc = {}
+                self.backup_posts.append(doc)
+                if self.backup_restore_doc is not None:
+                    return route.fulfill(json=dict(self.backup_restore_doc))
+                return route.fulfill(json={"ok": True,
+                                           "skills": {"written": ["tea"],
+                                                      "present": [], "failed": []}})
+            return route.fulfill(json={})
         if path == "/api/menu":
             if method == "POST":
                 try:
@@ -5108,6 +5145,7 @@ def main() -> int:
             errors += test_token_door(browser, Api())
             errors += test_federation_card(browser)
             errors += test_migrate_card(browser)
+            errors += test_backup_scope(browser)
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
@@ -5581,6 +5619,126 @@ MIG_FIXTURE = {
                "max_total_bytes": 4194304},
     "wrote": False,
 }
+
+
+def test_backup_scope(browser) -> list[str]:
+    """Car CKX-P3 · the BACKUP card's fourth section (installed skills).
+
+    The card must offer the section, read it into the scope the page sends
+    (`include=`), count it in the preview and — the one write — carry it in
+    the restore `apply` map. The create leg uses the REAL vendored CKX bundle
+    so the page's own encrypt path is what is proven, and its round-trip
+    self-check must still say so. No value here is real.
+    """
+    api = Api()
+    page, errors = open_console(browser, api, view="settings")
+    try:
+        page.wait_for_selector("#backupCard")
+        page.evaluate("() => localStorage.setItem('aidog_token', 'fixture-token')")
+        shape = page.evaluate("""() => ({
+          boxes: [...document.querySelectorAll('#bkScope input[type=checkbox]')]
+                   .map(el => el.id),
+          skillsChecked: (document.getElementById('bkSkl') || {}).checked,
+          label: (document.querySelector('#bkScope label .bk-box') || {}),
+          skillsLabel: ((document.querySelector('#bkSkl') || {})
+                        .parentElement || {}).textContent,
+          scope: window.bkScope(),
+          counts: window.bkCounts({skills: {tea: {skill: 'abc'}}},
+                                  {secrets: false, settings: false,
+                                   memory: false, skills: true}),
+        })""")
+        check("BK1 the card carries a fourth, checked-by-default skills box",
+              shape.get("boxes") == ["bkSec", "bkSet", "bkMem", "bkSkl"]
+              and shape.get("skillsChecked") is True, str(shape.get("boxes")))
+        check("BK2 the box is labelled from the pack",
+              (shape.get("skillsLabel") or "").strip().lower() == "skills",
+              str(shape.get("skillsLabel")))
+        check("BK3 bkScope reads it and counts it in the preview",
+              shape.get("scope", {}).get("skills") is True
+              and any("skill" in str(c) for c in shape.get("counts") or []),
+              str(shape.get("counts")))
+
+        # --- the page's own create path. The vendored CKX UMD build calls a
+        # licensing endpoint, so a fully offline suite cannot load it (that
+        # is why this leg stubs the SDK): what is proven here is OUR
+        # plumbing — the sections the page asks for and the round-trip gate
+        # that must pass BEFORE a download is offered. The codec itself is
+        # covered by tests/ckx_roundtrip.mjs.
+        page.evaluate("""() => {
+          window.__ckxText = null;
+          window.CKX = {
+            encryptToFile: (t) => { window.__ckxText = t;
+                                    return Promise.resolve(new Uint8Array([1, 2, 3])); },
+            decrypt: () => Promise.resolve({ text: window.__ckxText }),
+          };
+        }""")
+        page.fill("#bkPass", "fixture-passphrase-8")
+        page.fill("#bkPass2", "fixture-passphrase-8")
+        page.click("#bkCreate")
+        page.wait_for_timeout(1200)
+        created = page.evaluate(
+            "() => (document.getElementById('bkMsg') || {}).textContent || ''")
+        check("BK4 CREATE asks the loopback for all four sections",
+              bool(api.backup_exports)
+              and "skills" in (api.backup_exports[-1] or "")
+              and "memory" in (api.backup_exports[-1] or ""),
+              str(api.backup_exports[-3:]))
+        check("BK5 the in-page round-trip still verifies before a download",
+              "round-trip" in created.lower() and "fail" not in created.lower(),
+              created[:160])
+
+        # --- the one write: the restore apply map carries skills ---
+        page.evaluate("""() => window.bkApply(
+            {schema: 'aidog.backup.v1', schemaVersion: '1',
+             payload: {skills: {tea: {skill: '# tea'}}}},
+            window.bkScope(), 'fixture-token',
+            document.getElementById('bkRMsg'),
+            document.getElementById('bkPreview'))""")
+        page.wait_for_timeout(400)
+        body = api.backup_posts[-1] if api.backup_posts else {}
+        check("BK6 the restore POST carries apply.skills",
+              (body.get("apply") or {}).get("skills") is True
+              and body.get("schema") == "aidog.backup.v1", str(body)[:200])
+        msg = page.evaluate(
+            "() => (document.getElementById('bkRMsg') || {}).textContent || ''")
+        check("BK7 the receipt says how many skills landed",
+              "skill" in msg.lower() and "1" in msg, msg[:200])
+
+        # --- a partial restore is rendered as partial, not as success ---
+        api.backup_restore_doc = {
+            "ok": False,
+            "skills": {"written": [], "present": [],
+                       "failed": [{"slug": "leaky",
+                                    "reason": "secret shape: secret-shape"}]}}
+        page.evaluate("""() => window.bkApply(
+            {schema: 'aidog.backup.v1', schemaVersion: '1',
+             payload: {skills: {leaky: {skill: 'api_key = x'}}}},
+            window.bkScope(), 'fixture-token',
+            document.getElementById('bkRMsg'),
+            document.getElementById('bkPreview'))""")
+        page.wait_for_timeout(400)
+        msg = page.evaluate(
+            "() => (document.getElementById('bkRMsg') || {}).textContent || ''")
+        check("BK8 a refused skill is named with the server's reason",
+              "leaky" in msg and "secret shape" in msg, msg[:220])
+    finally:
+        page.close()
+
+    # both packs carry the new keys, and the zh value really is Chinese
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    wanted = ["bk.skills", "bk.nSkills", "bk.nSkillsNew", "bk.nSkillsHere"]
+    check("BK9 every new backup key exists in both packs",
+          all(k in packs["en"] and k in packs["zh"] for k in wanted),
+          str([k for k in wanted
+               if k not in packs["en"] or k not in packs["zh"]]))
+    check("BK10 the zh values really are Chinese and mention skills",
+          all(any("\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])
+              for k in wanted),
+          str([k for k in wanted
+               if not any("\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])]))
+    return errors
 
 
 def test_migrate_card(browser) -> list[str]:

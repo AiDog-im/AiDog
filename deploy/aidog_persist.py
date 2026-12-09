@@ -18,6 +18,15 @@
   ./aidog export [--src DIR] [--persona DIR] [--out DIR] [--tag NAME]
   ./aidog import <tarball> [--dest-profile DIR] [--source-home DIR] [--persona-home DIR]
   ./aidog list [--dir DIR]
+  ./aidog backup status|make|verify|restore  # car CKX-P3: the CKX portability
+                               # bundle without a browser (forwards to
+                               # mycore/ckxcross.py): make = one encrypted
+                               # .ckx, verify = structural check without the
+                               # passphrase, restore = verify -> decrypt in
+                               # memory -> plan/apply on this machine (--dry-run
+                               # writes nothing). Two faces, one format: the
+                               # console card and this CLI write the same
+                               # envelope (`docs/features/ckx_portability.md`).
 
 export bundles the authoritative memory source (+ optional persona) into a
 tarball for transport through the PRIVATE memory repo; import restores it on
@@ -1059,6 +1068,19 @@ def cmd_boot(args: argparse.Namespace) -> int:
     return subprocess.call(argv)
 
 
+def cmd_backup(args: argparse.Namespace) -> int:
+    """`aidog backup status|make|verify|restore` — the CKX portability bundle.
+
+    Forwards verbatim to `mycore.ckxcross.main` (the same module the tests
+    drive directly), so the CLI surface can never drift from the tested one.
+    The passphrase comes from AIDOG_CKX_PASSWORD, then the profile slot, then
+    an interactive prompt — never from argv."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from mycore import ckxcross      # noqa: PLC0415 — repo root on sys.path now
+    return ckxcross.main(list(getattr(args, "rest", None) or []))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="aidog",
@@ -1156,6 +1178,22 @@ def build_parser() -> argparse.ArgumentParser:
     l = sub.add_parser("list", help="list bundles and verify sidecar + manifest hashes")
     l.add_argument("--dir", help=f"bundle dir (default: {DEFAULT_OUT})")
     l.set_defaults(func=cmd_list)
+
+    bk = sub.add_parser(
+        "backup",
+        help="CKX portability bundle, no browser needed: status | make | "
+             "verify <file.ckx> | restore <file.ckx> [--apply a,b] [--dry-run]",
+        description="Forward to mycore/ckxcross.py — the headless leg of the "
+                    "same encrypted envelope the console card writes. "
+                    "restore verifies the container, decrypts IN MEMORY and "
+                    "applies through this machine's own console "
+                    "(POST /api/backup/restore over 127.0.0.1), so the "
+                    "console must be running. The passphrase is read from "
+                    "AIDOG_CKX_PASSWORD, then the profile slot, then a "
+                    "no-echo prompt.")
+    bk.add_argument("rest", nargs=argparse.REMAINDER,
+                    help="verb + flags, forwarded verbatim")
+    bk.set_defaults(func=cmd_backup)
 
     pr = sub.add_parser("profile", help="car F §13.1 multi-profile runtime dirs (list / create / rm)")
     psub = pr.add_subparsers(dest="profile_cmd", required=True)

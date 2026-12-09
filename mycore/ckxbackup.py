@@ -46,6 +46,7 @@ import shutil
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -241,7 +242,30 @@ def quota_reset(state_dir: str | Path | None = None) -> dict:
 
 # ----------------------------------------------------------------- export ----
 
-def _loopback_export() -> bytes:
+def console_base() -> str:
+    """Loopback base URL of THIS machine's console -> `http://127.0.0.1:<port>`.
+
+    Car A2 port chain (mirrors `web/server.py`): env `AIDOG_WEB_PORT` >
+    `web/port.local` > the product default 19167. A value that is present but
+    unusable (not a number, out of range) is an honest refusal, never a guess."""
+    raw = os.environ.get("AIDOG_WEB_PORT", "").strip()
+    try:
+        if raw:
+            port = int(raw)
+        else:
+            try:
+                port = int((REPO / "web" / "port.local")
+                           .read_text(encoding="utf-8").strip())
+            except FileNotFoundError:
+                port = 19167          # the documented product default
+        if not 1024 <= port <= 65535:
+            raise ValueError
+    except (OSError, ValueError):
+        raise CkxError("AIDOG_WEB_PORT / web/port.local is not a valid port number") from None
+    return f"http://127.0.0.1:{port}"
+
+
+def _loopback_export(include: list[str] | tuple[str, ...] | None = None) -> bytes:
     """GET /api/backup/export over 127.0.0.1 -> raw response bytes.
 
     The proxy handler is EXPLICITLY empty: this host sets HTTP_PROXY, and a
@@ -250,16 +274,9 @@ def _loopback_export() -> bytes:
     token = _web_token()
     if not token:
         raise CkxError("WEB_TOKEN slot is not set (console export gate)")
-    try:
-        # Car A2 port chain: env > web/port.local > 19167 (mirrors server.py).
-        port = int(os.environ.get("AIDOG_WEB_PORT", "").strip() or 0)
-        if not port:
-            port = int((REPO / "web" / "port.local").read_text(encoding="utf-8").strip())
-        if not 1024 <= port <= 65535:
-            raise ValueError
-    except (OSError, ValueError):
-        raise CkxError("AIDOG_WEB_PORT / web/port.local is not a valid port number") from None
-    url = f"http://127.0.0.1:{port}/api/backup/export"
+    url = console_base() + "/api/backup/export"
+    if include:
+        url += "?include=" + urllib.parse.quote(",".join(include), safe=",")
     req = urllib.request.Request(
         url, headers={"Authorization": "Bearer " + token,
                       "Accept": "application/json"})
@@ -276,13 +293,15 @@ def _loopback_export() -> bytes:
     return body
 
 
-def export_bytes() -> bytes:
+def export_bytes(include: list[str] | tuple[str, ...] | None = None) -> bytes:
     """The payload to encrypt: the seam when tests install one, else the real
     loopback fetch. Always bytes — no re-serialization, so the round-trip
-    digest is meaningful."""
+    digest is meaningful. The test seam always answers the FULL document (a
+    test never needs the section filter, and keeping the seam zero-argument
+    means every existing caller stays valid)."""
     if _EXPORTER is not None:
         return _EXPORTER()
-    return _loopback_export()
+    return _loopback_export(include)
 
 
 # -------------------------------------------------------------- encryption ---
@@ -313,7 +332,8 @@ def _rel(path: Path) -> str:
         return path.name
 
 
-def run_backup(state_dir: str | Path | None = None) -> dict:
+def run_backup(state_dir: str | Path | None = None,
+               include: list[str] | tuple[str, ...] | None = None) -> dict:
     """Run ONE full backup and return metadata only.
 
     Raises CkxError with a short reason on any failure; the partial
@@ -332,7 +352,7 @@ def run_backup(state_dir: str | Path | None = None) -> dict:
         raise CkxError(f"ckx free-call quota reached ({quota['cap']}) — "
                        f"reset the call meter in the console after checking "
                        f"your plan")
-    payload = export_bytes()            # pre-flight: a failure costs no call
+    payload = export_bytes(include)     # pre-flight: a failure costs no call
 
     root = _state_root(state_dir)
     backups = root / BACKUP_DIR

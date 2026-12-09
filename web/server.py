@@ -23,20 +23,26 @@ Routes:
   POST /api/settings            -> Bearer WEB_TOKEN; validated merge; idempotent
   GET  /api/backup/export       -> Bearer WEB_TOKEN (REQUIRED — there is no
                                    anonymous read here); ?include=
-                                   secrets,settings,memory (default = all
-                                   three) -> {ok, schema, schemaVersion,
+                                   secrets,settings,memory,skills (default =
+                                   all four) -> {ok, schema, schemaVersion,
                                    created, payload}. THE ONLY route in this
                                    server that returns a credential slot
                                    VALUE (CKX-P1 / D4): WEB_TOKEN is never
                                    included, only allow-listed slots ride,
                                    and neither the payload nor this response
-                                   is ever written to a log line
+                                   is ever written to a log line. The
+                                   `skills` section (car CKX-P3) is the user's
+                                   own `data/skills` layer — machine-level,
+                                   bounded, metadata-only provenance
   POST /api/backup/restore      -> Bearer WEB_TOKEN; {schema, schemaVersion,
-                                   payload, apply:{secrets,settings,memory}}
-                                   -> honest per-section result (200 all
-                                   applied · 503 partial, with per-slot /
-                                   per-file reasons · 400 envelope shape or
-                                   schema/version mismatch — nothing written)
+                                   payload, apply:{secrets,settings,memory,
+                                   skills}} -> honest per-section result (200
+                                   all applied · 503 partial, with per-slot /
+                                   per-file / per-skill reasons · 400 envelope
+                                   shape or schema/version mismatch — nothing
+                                   written). The headless leg that posts here
+                                   is mycore/ckxcross.py (docs/features/
+                                   ckx_portability.md)
   GET  /api/backup/agent        -> CKX-P2 agent-backup status: node runtime,
                                    passphrase slot PRESENCE, local call meter,
                                    schedule row, MCP switch (names/numbers only
@@ -1147,7 +1153,7 @@ SECRET_VALUE_MAX = 4096                           # chars, one line
 # never into a log line, an exception or a status string.
 BACKUP_SCHEMA = "aidog.backup.v1"         # envelope marker (the CKX meta id)
 BACKUP_SCHEMA_VERSION = "1"
-BACKUP_INCLUDES = ("secrets", "settings", "memory")
+BACKUP_INCLUDES = ("secrets", "settings", "memory", "skills")
 # Fixed memory slot names — a restore can NEVER address an arbitrary path.
 BACKUP_MEMORY_FILES = ("MEMORY_curated.md", "USER_curated.md",
                        "EVOLUTION_learned.md")
@@ -1439,6 +1445,13 @@ def backup_payload(include) -> dict:
             raise BackupReadError(503, memforget.LEDGER_UNAVAILABLE) from None
         if rows:
             payload["tombstones"] = rows
+    if "skills" in include:
+        skills, skipped = backup_skills_payload()
+        payload["skills"] = skills
+        # Absent when nothing was skipped, so the envelope keeps its old
+        # byte shape for a machine with no unusual skill.
+        if skipped:
+            payload["skills_skipped"] = skipped
     return payload
 
 
@@ -1798,6 +1811,159 @@ def backup_apply_memory(doc: dict, tombstones: list | None = None) -> dict:
     }
     out["warnings"] = warnings
     return out
+
+
+# ------------------------------------- installed skills in the bundle (CKX-P3) --
+# Car CKX-P3 (CKX portability, design `ckx_cross_machine_design.md` D5): the
+# user's own installed-skill layer rides along. `data/skills/<slug>/` is what
+# the one-click gallery and another agent's import write; it is NOT
+# reproducible from the repository, so a bundle that drops it is not a
+# migration. Skills are MACHINE-level (shared by every profile) while the
+# other three sections are profile-scoped — stated in the feature doc, not
+# hidden. The bounds keep one restore inside the 4 MiB body budget the
+# channel already has (memory may take 1.5 MiB, skills at most 1 MiB more).
+BACKUP_SKILLS_MAX = 40                     # one bundle never stages a catalog
+BACKUP_SKILL_MAX_BYTES = 128 * 1024        # one SKILL.md body
+BACKUP_SKILLS_TOTAL_BYTES = 1024 * 1024    # all skill text in one bundle
+BACKUP_PROVENANCE_MAX_BYTES = 4096         # a provenance record is metadata
+# The install folder's own name grammar (mycore.migrate.slugify output plus
+# the gallery's slugs). Deliberately NOT the neighbouring SKILL_SLUG_RE: that
+# one describes extension categories and is stricter; one name, one meaning.
+BACKUP_SKILL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def backup_skills_root() -> Path:
+    """Where one-click installs live: `<repo>/data/skills` (the router's
+    install rung). Resolved from REPO — the console's cwd is not the repo."""
+    return REPO / "data" / "skills"
+
+
+def _backup_provenance_stub(path: Path) -> dict:
+    """A skill's `PROVENANCE.json` as a dict, or {} when absent/unreadable/
+    oversized/not an object. Metadata only — never a reason to fail a backup."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return {}
+    if not raw or len(raw) > BACKUP_PROVENANCE_MAX_BYTES:
+        return {}
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def backup_skills_payload() -> tuple[dict, int]:
+    """-> ({slug: {skill, provenance?}}, skipped_count) for the export.
+
+    Only `SKILL.md` (+ an optional small `PROVENANCE.json`) rides. An entry
+    that is unreadable, not utf-8 or over a cap is SKIPPED and counted — a
+    backup must never fail because one skill is unusual — and the count
+    travels inside the envelope so the restore receipt can say so instead of
+    pretending the bundle is complete."""
+    out: dict = {}
+    skipped = 0
+    root = backup_skills_root()
+    try:
+        entries = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        return out, 0
+    total = 0
+    for child in entries:
+        slug = child.name
+        if not BACKUP_SKILL_SLUG_RE.match(slug):
+            skipped += 1
+            continue
+        body = child / "SKILL.md"
+        if not body.is_file():
+            continue                     # a folder without a body is not a skill
+        try:
+            raw = body.read_bytes()
+        except OSError:
+            skipped += 1
+            continue
+        if (not raw or len(raw) > BACKUP_SKILL_MAX_BYTES
+                or total + len(raw) > BACKUP_SKILLS_TOTAL_BYTES
+                or len(out) >= BACKUP_SKILLS_MAX):
+            skipped += 1
+            continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            skipped += 1
+            continue
+        total += len(raw)
+        row: dict = {"skill": text}
+        prov = _backup_provenance_stub(child / "PROVENANCE.json")
+        if prov:
+            row["provenance"] = prov
+        out[slug] = row
+    return out, skipped
+
+
+def backup_apply_skills(doc: dict) -> dict:
+    """Apply one skills section, slug by slug — the honest partial contract.
+
+    Never overwrites: a slug that already exists in `data/skills` is reported
+    as `present` and left byte-for-byte alone. A body whose lint rules name a
+    secret shape is REFUSED by rule name (a restored skill is model-facing
+    instruction, so publishing a credential through it is exactly the case
+    the import path already refuses). Log lines carry counts and slugs only."""
+    written: list[str] = []
+    present: list[str] = []
+    failed: list[dict] = []
+    root = backup_skills_root()
+    for slug, entry in doc.items():
+        if not isinstance(slug, str) or not BACKUP_SKILL_SLUG_RE.match(slug):
+            failed.append({"slug": str(slug)[:64], "reason": "invalid skill name"})
+            continue
+        if not isinstance(entry, dict):
+            failed.append({"slug": slug, "reason": "invalid entry"})
+            continue
+        text = entry.get("skill")
+        if not isinstance(text, str) or not text.strip():
+            failed.append({"slug": slug, "reason": "empty body"})
+            continue
+        data = text.encode("utf-8")
+        if len(data) > BACKUP_SKILL_MAX_BYTES:
+            failed.append({"slug": slug,
+                           "reason": f"over the {BACKUP_SKILL_MAX_BYTES} byte cap"})
+            continue
+        rules = evolution.lint_text(text)
+        secret = sorted(r for r in rules if r in migrate_mod.SECRET_RULES)
+        if secret:
+            failed.append({"slug": slug,
+                           "reason": "secret shape: " + ", ".join(secret)})
+            continue
+        dest = root / slug
+        if dest.exists():
+            present.append(slug)
+            continue
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            _atomic_write(dest / "SKILL.md", data, chmod=0o644)
+        except OSError as e:  # noqa: BLE001 — type name only
+            failed.append({"slug": slug,
+                           "reason": f"persist failed: {type(e).__name__}"})
+            continue
+        prov = dict(entry.get("provenance") or {}) \
+            if isinstance(entry.get("provenance"), dict) else {}
+        if len(json.dumps(prov).encode("utf-8")) > BACKUP_PROVENANCE_MAX_BYTES:
+            prov = {}
+        prov.update({"restored": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                     "sha256_12": hashlib.sha256(data).hexdigest()[:12],
+                     "tool": "aidog backup restore"})
+        try:
+            _atomic_write(dest / "PROVENANCE.json",
+                          json.dumps(prov, indent=2, sort_keys=True).encode("utf-8"),
+                          chmod=0o644)
+        except OSError:
+            pass                         # the body landed; provenance is metadata
+        written.append(slug)
+    sys.stderr.write(f"backup restore skills written={len(written)} "
+                     f"present={len(present)} failed={len(failed)}\n")
+    return {"written": written, "present": present, "failed": failed}
 
 
 # --------------------------------------------------- mycore runtime probes ---
@@ -11343,6 +11509,8 @@ class Handler(BaseHTTPRequestHandler):
         if apply.get("memory") is True:
             out["memory"] = backup_apply_memory(payload.get("memory") or {},
                                                  payload.get("tombstones"))
+        if apply.get("skills") is True:
+            out["skills"] = backup_apply_skills(payload.get("skills") or {})
         ok = True
         if "secrets" in out:
             ok = ok and not out["secrets"]["failed"]
@@ -11350,6 +11518,8 @@ class Handler(BaseHTTPRequestHandler):
             ok = ok and out["settings"].get("applied") is True
         if "memory" in out:
             ok = ok and not out["memory"]["failed"]
+        if "skills" in out:
+            ok = ok and not out["skills"]["failed"]
         return self._json({"ok": ok, **out}, 200 if ok else 503)
 
     # ---------------------- agent backup control (CKX-P2, car 8) ----------

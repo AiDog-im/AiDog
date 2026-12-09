@@ -526,7 +526,7 @@
              above contributes bk.ckx; the file face adds bk.choose/bk.noFile). -->
         <div class="card span-1">
           <h2 data-i18n="sec.backup">Backup &amp; Restore</h2>
-          <div class="stat-note" data-i18n="bk.hint">one .ckx file holds this console's credentials, settings and memory — encrypted inside this browser, read over the local loopback only</div>
+          <div class="stat-note" data-i18n="bk.hint">one .ckx file holds this console's credentials, settings, memory and installed skills — encrypted inside this browser, read over the local loopback only</div>
           <div class="ctl-actions">
             <button class="btn primary" id="ovBackupOpen" type="button"
                     data-i18n="sess.openBtn">OPEN</button>
@@ -2042,12 +2042,17 @@
                    data-i18n-alt="bk.ckx"
                    loading="lazy" decoding="async" referrerpolicy="no-referrer">
             </a>
-            <div class="stat-note" data-i18n="bk.hint">one .ckx file holds this console's credentials, settings and memory — encrypted inside this browser, read over the local loopback only</div>
+            <div class="stat-note" data-i18n="bk.hint">one .ckx file holds this console's credentials, settings, memory and installed skills — encrypted inside this browser, read over the local loopback only</div>
             <fieldset class="bk-scope" id="bkScope">
               <legend data-i18n="bk.scope">Sections</legend>
               <label class="bk-box"><input type="checkbox" id="bkSec" checked><span data-i18n="bk.secrets">credentials</span></label>
               <label class="bk-box"><input type="checkbox" id="bkSet" checked><span data-i18n="bk.settings">settings</span></label>
               <label class="bk-box"><input type="checkbox" id="bkMem" checked><span data-i18n="bk.memory">memory</span></label>
+              <!-- Car B-8: the user's own installed-skill layer (data/skills).
+                   Skills are machine-level, not per-profile — said in the
+                   feature doc, not hidden.
+              -->
+              <label class="bk-box"><input type="checkbox" id="bkSkl" checked><span data-i18n="bk.skills">skills</span></label>
             </fieldset>
             <div class="ctl-row">
               <label data-i18n="bk.pass">Passphrase</label>
