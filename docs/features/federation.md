@@ -160,7 +160,7 @@ brokers no delivery, holds no queue and never sees the plaintext.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4559/4559** (the `federation` lane: the
+- `python3 -m mycore.tests.run` → **4588/4588** (the `federation` lane: the
   RFC 7748 public-key/shared-secret/single-scalar vectors and the zero-point
   refusal; the RFC 8439 block vector, the AEAD ciphertext+tag vector, and the
   tamper/tampered-AAD/truncation refusals; the RFC 5869 HKDF vector; the
@@ -173,7 +173,7 @@ brokers no delivery, holds no queue and never sees the plaintext.
   round trip, twelve refusals, zero echo, `safe_config` naming the field,
   `settings_block`), the reachability rule, the audit line (8-char prefix,
   never a key), and the F1 AST boundary — no socket/urllib/http/ssl/subprocess)
-- `python3 tests/web_console_p3.py` → **933/933** (the `GET/POST
+- `python3 tests/web_console_p3.py` → **941/941** (the `GET/POST
   /api/federation` legs: the loopback read model and its nine-field grammar,
   no key material in any read, a Bearer-gated `generate` that mints one
   identity and never returns the private half, `save` refusing a bad block by
@@ -191,6 +191,6 @@ brokers no delivery, holds no queue and never sees the plaintext.
   instances over a real loopback socket, and each refusal (wrong static,
   downgraded prologue, replayed frame, oversized text, rate limit, unpaired
   address, `enabled:false` binding nothing)
-- locale packs **2389** keys each; `python3 tests/source_lang_check.py` → 0 CJK
+- locale packs **2414** keys each; `python3 tests/source_lang_check.py` → 0 CJK
 - Standing numbers: core **4559** · smoke **933** · frontend **471** ·
-  packs **2389** · modules **74** · capability docs **61** · LOC **47.7k**.
+  packs **2414** · modules **74** · capability docs **61** · LOC **47.7k**.

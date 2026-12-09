@@ -558,6 +558,7 @@ from mycore import presence  # noqa: E402  (car A-6: the companion's one state)
 from mycore import memorylog  # noqa: E402  (batch 4-3: the memory revision timeline)
 from mycore import continuity as continuity_mod  # noqa: E402  (car B-4: cross-terminal pick-up)
 from mycore import secrets_store  # noqa: E402  (E2: secrets.env at-rest state)
+from mycore import migrate as migrate_mod  # noqa: E402  (car B-7: bring another agent's memory over)
 from mycore.assembly import (build_system_stack,  # noqa: E402
                               resolve_context_dirs, resolve_user_rules,
                               resolve_capability_path, resolve_cast_style,
@@ -9447,6 +9448,22 @@ def collect_federation() -> dict:
     }
 
 
+def collect_migrate(source: str = "auto") -> dict:
+    """GET /api/migrate — the MIGRATE card read model (loopback, no auth).
+
+    Car B-7: an inventory of one other agent's workspace, so the owner can see
+    what would come over BEFORE anything is written. Read-only by
+    construction (``mycore.migrate.scan`` never writes): five file names are
+    opened, configuration files never are, and a refusal names the candidates
+    it tried instead of guessing.
+    """
+    try:
+        return migrate_mod.scan(source or "auto", repo=REPO)
+    except Exception as e:  # noqa: BLE001 — type name only, never a path
+        return {"ok": False, "error": f"scan failed: {type(e).__name__}",
+                "wrote": False}
+
+
 def collect_companion() -> dict:
     """GET /api/companion — the companion strip's ONE state (car A-6).
 
@@ -10959,6 +10976,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(collect_menu())
         if path == "/api/federation":
             return self._json(collect_federation())
+        if path == "/api/migrate":
+            params = (
+                urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                if "?" in self.path else {})
+            return self._json(collect_migrate(
+                (params.get("source") or ["auto"])[0]))
         if path == "/api/companion":
             return self._json(collect_companion())
         if path == "/api/profiling":
@@ -11075,6 +11098,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_menu_post()
         if path == "/api/federation":
             return self._handle_federation_post()
+        if path == "/api/migrate":
+            return self._handle_migrate_post()
         if path == "/api/profiling":
             return self._handle_profiling_post()
         if path == "/api/profiling/forget":
@@ -14353,6 +14378,46 @@ class Handler(BaseHTTPRequestHandler):
         code = 400 if reason in ("no_identity", "off", "unknown_peer",
                                  "no_host", "seal") else 502
         return self._json({"ok": False, "error": reason}, code)
+
+    def _handle_migrate_post(self) -> None:
+        """POST /api/migrate {source} — Bearer WEB_TOKEN; import one workspace.
+
+        Car B-7. One branch, one write path: `mycore.migrate.apply` re-reads
+        the source under its caps, puts memory into
+        `data/imported/<label>-<stamp>/` (suppression-filtered) and promotes
+        only lint-clean skills into `data/skills/`. The response carries counts,
+        file names, slugs and rule ids — never a file body, never a credential
+        value, never a configuration file (none is opened at all).
+        """
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        source = doc.get("source", "auto")
+        if not isinstance(source, str) or len(source) > 400:
+            return self._json(
+                {"error": "validation failed",
+                 "details": ["source must be a string: auto | a directory | "
+                             "a bare name"]}, 400)
+        try:
+            out = migrate_mod.apply(source or "auto", repo=REPO)
+        except Exception as e:  # noqa: BLE001 — type name only, never a path
+            return self._json({"error": f"import failed: {type(e).__name__}"},
+                              500)
+        if out.get("ok"):
+            counts = out.get("counts") or {}
+            sys.stderr.write(
+                "migrate apply memory=%d persona=%d skills=%d skipped=%d\n"
+                % (len((out.get("written") or {}).get("memory") or []),
+                   len((out.get("written") or {}).get("persona") or []),
+                   len(out.get("promoted") or []),
+                   len(out.get("skipped") or [])))
+            return self._json(out)
+        reason = str(out.get("error") or "no workspace")
+        code = 404 if reason in ("no workspace found", "directory not found",
+                                 "not a workspace") else 400
+        return self._json(out, code)
 
     def _handle_voice_probe(self) -> None:
         """POST /api/voice/probe — refresh the cast's voice list.

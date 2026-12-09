@@ -529,7 +529,78 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _import_from_workspace(args: argparse.Namespace, source: str) -> int:
+    """`aidog import --from <auto|DIR|NAME>` — another agent's memory + skills.
+
+    Read-only on the source: exactly five file names are opened (MEMORY.md,
+    USER.md, SOUL.md, AGENTS.md, SKILL.md), so configuration files — and the
+    credentials inside them — are never read, logged or printed. Memory lands
+    in data/imported/ (filtered by the suppression ledger); skills land in
+    data/skills/ only when their body carries no secret shape and the slug is
+    free. --dry-run reports and writes nothing.
+    """
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from mycore import migrate  # noqa: PLC0415 — the repo root is on sys.path now
+
+    home = args.home
+    doc = migrate.scan(source, home=home, repo=REPO)
+    if not doc.get("ok"):
+        print(f"import: {doc.get('error', 'no workspace')}")
+        for hint in doc.get("tried") or []:
+            print(f"  tried: {hint}")
+        if doc.get("error") == "no workspace found":
+            print("hint: pass the folder directly, e.g. --from ~/my-old-agent")
+        return 1
+    src = doc["source"]
+    counts = doc["counts"]
+    print(f"source: {src['path']}  (label {src['label']}, {src['kind']})")
+    for row in doc["memory"]:
+        extra = (f" · {row['suppressed_sections']} forgotten section(s) "
+                 "dropped") if row.get("suppressed_sections") else ""
+        print(f"  memory  {row['name']}  {row['bytes']}B  {row['verdict']}{extra}")
+    for row in doc["persona"]:
+        print(f"  persona {row['name']}  {row['bytes']}B  {row['verdict']}")
+    for row in doc["skills"]:
+        why = f" — {', '.join(row['rules'])}" if row.get("rules") else ""
+        desc = row.get("description") or ""
+        print(f"  skill   {row['slug']}  {row['bytes']}B  {row['verdict']}{why}"
+              + (f"  ({desc})" if desc else ""))
+    print(f"importable: {counts['memory_importable']} memory · "
+          f"{counts['persona_importable']} persona · "
+          f"{counts['skills_importable']} skill(s); "
+          f"blocked: {counts['skills_blocked']} skill(s); "
+          f"already here: {counts['skills_present']} skill(s)")
+    print("configuration files are never read — only memory, persona and "
+          "SKILL.md files are opened")
+    if args.dry_run:
+        print("dry run: nothing written. Re-run without --dry-run to import.")
+        return 0
+    out = migrate.apply(source, home=home, repo=REPO)
+    if not out.get("ok"):
+        print(f"import failed: {out.get('error', 'unknown')} — nothing written")
+        return 1
+    if out.get("unchanged"):
+        print("nothing new: this workspace is already imported")
+    elif out.get("folder"):
+        print(f"memory  -> {out['folder']}")
+    for slug in out.get("promoted") or []:
+        print(f"skill   -> data/skills/{slug}")
+    for row in out.get("skipped") or []:
+        print(f"skipped {row['slug']} — {row['why']}")
+    if not (out.get("folder") or out.get("promoted")):
+        print("nothing to import from this workspace")
+    return 0
+
+
 def cmd_import(args: argparse.Namespace) -> int:
+    source = getattr(args, "source", None)
+    if source:
+        return _import_from_workspace(args, source)
+    if not args.tarball:
+        print("import: give a bundle path, or --from <auto|DIR|NAME> to bring "
+              "another agent's memory and skills over")
+        return 1
     tar_path = Path(args.tarball).expanduser()
     if not tar_path.is_file():
         print(f"bundle not found: {tar_path}")
@@ -1059,8 +1130,18 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--tag", help="name tag appended to the tarball filename")
     e.set_defaults(func=cmd_export)
 
-    i = sub.add_parser("import", help="verify + restore a memory bundle")
-    i.add_argument("tarball", help="path to aidog_memory_*.tar.gz")
+    i = sub.add_parser("import", help="verify + restore a memory bundle, or import from another agent's workspace")
+    i.add_argument("tarball", nargs="?", help="path to aidog_memory_*.tar.gz")
+    i.add_argument("--from", dest="source", metavar="SRC",
+                   help="read another agent's workspace instead of a bundle: "
+                        "auto (look for a sibling workspace under your home "
+                        "directory), a directory, or a bare name meaning "
+                        "~/.<name> / ~/<name>")
+    i.add_argument("--home", help="with --from auto: scan this directory "
+                                  "instead of your home directory")
+    i.add_argument("--dry-run", action="store_true",
+                   help="with --from: report what would be imported and "
+                        "write nothing")
     i.add_argument("--dest-profile",
                    help="explicit memories parent dir (default: portable "
                         "memory-home chain — env AIDOG_MEMORY_HOME > local "

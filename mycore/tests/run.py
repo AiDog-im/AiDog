@@ -21045,11 +21045,17 @@ def test_federation() -> None:
             check("fedlink: the peer thread is named by an 8-char prefix",
                   thread_file.name == f"peer-{a3['address'][6:14]}.jsonl",
                   thread_file.name)
+            # Delivery is asynchronous on the receiving side: wait for the
+            # BODY (not just the file) so a loaded machine cannot turn a
+            # correct write into a red leg.
+            _wait(lambda: thread_file.is_file()
+                  and "hello bob" in thread_file.read_text(encoding="utf-8"))
+            _thread_text = (thread_file.read_text(encoding="utf-8")
+                            if thread_file.is_file() else "")
             check("fedlink: the message lands in the peer thread as UNTRUSTED",
-                  _wait(lambda: thread_file.is_file())
-                  and "hello bob" in thread_file.read_text(encoding="utf-8")
-                  and "<<peer Alice untrusted: true>>"
-                  in thread_file.read_text(encoding="utf-8"))
+                  "hello bob" in _thread_text
+                  and "<<peer Alice untrusted: true>>" in _thread_text,
+                  _thread_text[:160])
             rows3 = fl.thread_read(_fd_dir, a3["address"])
             check("fedlink: the thread mirrors back as one user row",
                   len(rows3) == 1 and rows3[0]["role"] == "user"
@@ -21687,6 +21693,190 @@ def test_chatbudget() -> None:
         else:
             os.environ["AIDOG_MC_STATE"] = saved_env
         shutil.rmtree(root, True)
+
+
+def test_migrate() -> None:
+    """Car B-7 — `aidog import --from <workspace>` (mycore.migrate).
+
+    Covered: the four-step source resolution (bare name -> ~/.<name>, an
+    explicit directory, AIDOG_IMPORT_HOME for auto) and its honest refusal
+    that names candidates instead of guessing; the read-only scan (writes
+    nothing, opens only the five whitelisted names, so a config file is
+    never read); a secret-shaped file is refused BY RULE and its value never
+    appears in the report or on disk; apply() writes memory + persona into
+    data/imported/<label>-<stamp>/ with a manifest, promotes only lint-clean
+    skills into data/skills/<slug>/ with provenance, never overwrites, and a
+    repeat run reports "unchanged"; a symlinked or oversized file is refused;
+    and a section the owner forgot never comes back through an import."""
+    import json as _json
+    import os
+    import tempfile
+    from pathlib import Path as _Path
+    from mycore import memforget as mf
+    from mycore import migrate as mg
+
+    def tree_bytes(root: _Path) -> bytes:
+        out = b""
+        for p in sorted(root.rglob("*")):
+            if p.is_file():
+                try:
+                    out += p.read_bytes()
+                except OSError:
+                    pass
+        return out
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _Path(td)
+        home = root / "home"
+        home.mkdir()
+        repo = root / "repo"
+        repo.mkdir()
+        src = home / ".acme-agent"
+        (src / "memories").mkdir(parents=True)
+        (src / "memories/MEMORY.md").write_text(
+            "# Facts\n\n- tea first\n\n# Private\n\n- plain line\n",
+            encoding="utf-8")
+        (src / "memories/USER.md").write_text(
+            "# User\n\n- name: Sam\n", encoding="utf-8")
+        (src / "SOUL.md").write_text("# Persona\n\nBe kind.\n", encoding="utf-8")
+        (src / "config.yaml").write_text(
+            "api_key: MARKER-LEAK-919\n", encoding="utf-8")
+        keep = src / "skills/tea"
+        keep.mkdir(parents=True)
+        (keep / "SKILL.md").write_text(
+            "---\nname: tea\ndescription: Brew tea well.\n---\n\n# Tea\n\n"
+            "Steep it.\n", encoding="utf-8")
+        leak = src / "skills/leaky"
+        leak.mkdir(parents=True)
+        (leak / "SKILL.md").write_text(
+            "---\nname: leaky\ndescription: leak\n---\n\ntoken sk-"
+            + "a" * 32 + "\n", encoding="utf-8")
+
+        # ---------------------------------------- source resolution ----
+        spot = mg.resolve("acme-agent", home=home)
+        check("mig: bare name -> ~/.<name>", spot.get("ok") is True
+              and spot.get("kind") == "sibling"
+              and spot.get("label") == "acme-agent", str(spot)[:120])
+        spot = mg.resolve(str(src), home=home)
+        check("mig: explicit directory", spot.get("ok") is True
+              and spot.get("path") == str(src), str(spot)[:120])
+        missing = mg.resolve("no-such-agent", home=home)
+        check("mig: unknown name refuses", missing.get("ok") is False
+              and missing.get("error") == "no workspace found")
+        tried = missing.get("tried") or []
+        check("mig: refusal names candidates, not home paths",
+              bool(tried) and all(t.startswith("~") for t in tried),
+              str(tried)[:120])
+        os.environ["AIDOG_IMPORT_HOME"] = str(src)
+        try:
+            auto = mg.resolve("auto", home=home)
+        finally:
+            os.environ.pop("AIDOG_IMPORT_HOME", None)
+        check("mig: auto honors AIDOG_IMPORT_HOME", auto.get("ok") is True
+              and auto.get("kind") == "auto", str(auto)[:120])
+
+        # --------------------------------------------- read-only scan ---
+        doc = mg.scan(str(src), repo=repo)
+        counts = doc.get("counts") or {}
+        check("mig: scan ok", doc.get("ok") is True, str(doc)[:120])
+        check("mig: scan counts memory/persona",
+              counts.get("memory_importable") == 2
+              and counts.get("persona_importable") == 1, str(counts))
+        check("mig: scan counts skills (1 import, 1 blocked)",
+              counts.get("skills_importable") == 1
+              and counts.get("skills_blocked") == 1, str(counts))
+        blob = _json.dumps(doc)
+        check("mig: a secret-shaped file is refused by rule",
+              "secret-shape" in blob
+              and "sk-" not in blob.replace("secret-shape", ""))
+        check("mig: scan writes nothing", tree_bytes(repo) == b"")
+        check("mig: config file never opened",
+              "MARKER-LEAK-919" not in blob)
+        check("mig: scan doc carries no body handle",
+              "_text" not in blob and "_plan" not in blob)
+
+        # ------------------------------------------------------ apply ---
+        out = mg.apply(str(src), repo=repo, now=1700000000.0)
+        check("mig: apply ok", out.get("ok") is True, str(out)[:140])
+        folder = _Path(out.get("folder") or "/nonexistent")
+        check("mig: memory folder is labelled + stamped",
+              folder.is_dir() and folder.name == "acme-agent-20231114T221320Z",
+              folder.name)
+        check("mig: memory + persona written",
+              (folder / "MEMORY.md").is_file()
+              and (folder / "USER.md").is_file()
+              and (folder / "PERSONA/SOUL.md").is_file())
+        check("mig: manifest written with a digest",
+              (folder / "MANIFEST.json").is_file()
+              and len(_json.loads((folder / "MANIFEST.json").read_text())
+                      .get("digest_12", "")) == 12)
+        check("mig: clean skill promoted with provenance",
+              (repo / "data/skills/tea/SKILL.md").is_file()
+              and (repo / "data/skills/tea/PROVENANCE.json").is_file())
+        promoted_text = (repo / "data/skills/tea/SKILL.md").read_text()
+        check("mig: promoted skill keeps a generated frontmatter",
+              promoted_text.startswith("---\nname: tea\n")
+              and "Brew tea well." in promoted_text)
+        check("mig: blocked skill never lands",
+              not (repo / "data/skills/leaky").exists())
+        check("mig: config value never lands",
+              b"MARKER-LEAK-919" not in tree_bytes(repo))
+        check("mig: secret value never lands",
+              b"sk-aaaaaaaa" not in tree_bytes(repo))
+
+        again = mg.apply(str(src), repo=repo, now=1700000100.0)
+        check("mig: repeat run reports unchanged",
+              again.get("ok") is True and again.get("unchanged") is True
+              and not again.get("promoted"), str(again)[:140])
+        check("mig: repeat run does not overwrite the skill",
+              (repo / "data/skills/tea/SKILL.md").read_text()
+              == promoted_text)
+        rescan = mg.scan(str(src), repo=repo)
+        check("mig: a promoted skill now reads as present",
+              (rescan.get("counts") or {}).get("skills_present") == 1,
+              str(rescan.get("counts")))
+
+        # ------------------------------------------ refusals + caps -----
+        bogus = mg.apply(str(root / "nowhere"), repo=repo)
+        check("mig: missing source refuses, writes nothing",
+              bogus.get("ok") is False
+              and bogus.get("error") == "directory not found")
+
+        big = root / "big-agent"
+        big.mkdir()
+        (big / "MEMORY.md").write_text("x" * (mg.MAX_FILE_BYTES + 10))
+        big_doc = mg.scan(str(big), repo=repo)
+        big_row = (big_doc.get("memory") or [{}])[0]
+        check("mig: oversized file refused by rule",
+              big_row.get("verdict") == "blocked"
+              and big_row.get("rules") == ["size-cap"], str(big_row)[:120])
+
+        link_src = root / "link-agent"
+        (link_src / "skills/pinned").mkdir(parents=True)
+        target = link_src / "real-skill.md"
+        target.write_text("---\nname: pinned\n---\n\nBody.\n", encoding="utf-8")
+        try:
+            os.symlink(target, link_src / "skills/pinned/SKILL.md")
+            linked = mg.scan(str(link_src), repo=repo)
+            row = (linked.get("skills") or [{}])[0]
+            check("mig: a symlinked SKILL.md is refused",
+                  row.get("verdict") == "blocked"
+                  and "symlink" in (row.get("rules") or []), str(row)[:120])
+        except (OSError, NotImplementedError):
+            check("mig: a symlinked SKILL.md is refused (skipped: no symlinks)",
+                  True)
+
+        # ------------------------------- the suppression ledger wins -----
+        mf.forget(mf.CHANNEL_CURATED_MEMORY, "- plain line\n", repo=repo)
+        filt = mg.scan(str(src), repo=repo)
+        mem_row = next(r for r in filt["memory"] if r["name"] == "MEMORY.md")
+        check("mig: a forgotten section is counted",
+              mem_row.get("suppressed_sections", 0) >= 1, str(mem_row)[:160])
+        out2 = mg.apply(str(src), repo=repo, now=1700000200.0)
+        folder2 = _Path(out2.get("folder") or "/nonexistent")
+        kept = (folder2 / "MEMORY.md").read_text() if folder2.is_dir() else ""
+        check("mig: a forgotten section never comes back",
+              "- tea first" in kept and "plain line" not in kept, kept[:120])
 
 
 def test_continuity() -> None:
@@ -34522,6 +34712,7 @@ def main() -> int:
         test_federation,
         test_chatbudget,
         test_continuity,
+        test_migrate,
         test_obedience,
         test_watchdog_escalation,
         test_ckxbackup,

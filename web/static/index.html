@@ -2995,6 +2995,35 @@
             <div class="stat-note" data-i18n="px.guard">config stays local (never uploaded) · the URL carries no credentials — auth lives in the slot row above and reports never echo it · ambient NO_PROXY exemptions keep their standard meaning · TEST fetches an owned endpoint through the proxy (8s ceiling); with the auth slot armed an https target answers the honest word `auth` by design — test those proxies with an http:// target</div>
           </div>
 
+          <!-- Car B-7: the MIGRATE card — bring another agent's memory and
+               skills over. The read model is GET /api/migrate (loopback, no
+               auth); the ONE write is POST /api/migrate {source} with the
+               Bearer. Nothing is copied until IMPORT is pressed, and only
+               five file names are ever opened on the source side (memory,
+               persona, SKILL.md) — a configuration file is never read, so no
+               key can be shown, logged or copied. -->
+          <div class="card" data-setgroup="creds" id="migCard">
+            <h2 data-i18n="mig.title">Bring your memory over</h2>
+            <div class="stat-note" data-i18n="mig.hint">used another agent before? point this at its folder — its memory lands in a readable import folder, and its clean skills join your own skill list. Nothing is copied until you press IMPORT.</div>
+            <div class="ctl-row token-row">
+              <label data-i18n="mig.source">Its folder</label>
+              <input type="text" id="migSource" maxlength="400"
+                     autocomplete="off" spellcheck="false"
+                     data-i18n-ph="mig.sourcePh"
+                     placeholder="blank = look under your home · or a path · or a name like my-old-agent">
+            </div>
+            <div class="ctl-actions">
+              <button class="btn primary" id="migScanBtn" type="button"
+                      data-i18n="mig.scan">SCAN</button>
+              <button class="btn" id="migApplyBtn" type="button" disabled
+                      data-i18n="mig.apply">IMPORT</button>
+              <span class="save-state" id="migMsg" role="status"></span>
+            </div>
+            <div id="migResult"></div>
+            <div class="stat-note" id="migNeedToken" hidden data-i18n="mig.needToken">importing is locked — paste the access token in the Access card first</div>
+            <div class="stat-note" data-i18n="mig.limits">honest limits: only MEMORY.md, USER.md, SOUL.md, AGENTS.md and SKILL.md are opened — never a configuration file, so no key can be read or echoed. A file that carries a secret shape is refused by rule name. Memory keeps its own words and a section you forgot stays forgotten. Skills land in your own install folder and never replace one you already have.</div>
+          </div>
+
           <!-- Car F (F3): the FRIENDS card — cross-instance federation.
                Two installs (both yours, or one you decided to trust) pair by
                pasting ONE line; every message after that is a sealed file

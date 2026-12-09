@@ -382,6 +382,12 @@ class Api:
         self.fed_doc: dict | None = None
         self.fed_posts: list[dict] = []
         self.fed_gets = 0
+        # Car B-7: GET /api/migrate fixture (None keeps the historical {}
+        # face) + every POST body, so a leg can prove what the card sent.
+        self.mig_doc: dict | None = None
+        self.mig_posts: list[dict] = []
+        self.mig_gets = 0
+        self.mig_queries: list[str] = []
 
     def _fed_write(self, route, doc):
         """The write side, shaped like `web/server.py`: every accepted action
@@ -583,6 +589,29 @@ class Api:
             self.fed_gets += 1
             return route.fulfill(
                 json=dict(self.fed_doc) if self.fed_doc is not None else {})
+        if path == "/api/migrate":
+            # Car B-7: the MIGRATE card. The read model is a fixture (None
+            # keeps the historical {} face); every POST body is recorded so a
+            # leg can prove the card sends the source it was given, once.
+            if method == "POST":
+                try:
+                    doc = json.loads(route.request.post_data or "{}")
+                except ValueError:
+                    doc = {}
+                self.mig_posts.append(doc)
+                return route.fulfill(json={
+                    "ok": True, "unchanged": False,
+                    "folder": "data/imported/fixture-1",
+                    "written": {"memory": ["MEMORY.md"], "persona": [],
+                                "skills": ["tea"]},
+                    "promoted": ["tea"], "skipped": [],
+                    "source": {"label": "fixture", "path": "/x/fixture",
+                               "kind": "path"},
+                    "counts": (self.mig_doc or {}).get("counts") or {}})
+            self.mig_gets += 1
+            self.mig_queries.append(url.query)
+            return route.fulfill(
+                json=dict(self.mig_doc) if self.mig_doc is not None else {})
         if path == "/api/menu":
             if method == "POST":
                 try:
@@ -1345,14 +1374,14 @@ def test_write_banner_disclosure(browser, api: Api) -> list[str]:
 # app.js must trip this test rather than quietly reshape the newcomer view.
 GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
                    "backupCard", "tgCard", "accessCard"]
-# The whole Settings wall (car F added the FRIENDS card: 26 -> 27). Kept
-# as a literal for the same reason: a card silently vanishing must trip
-# this leg instead of quietly shrinking the wall.
-SETTINGS_CARD_IDS = 27
+# The whole Settings wall (car F added the FRIENDS card: 26 -> 27; car B-7
+# added the MIGRATE card: 27 -> 28). Kept as a literal for the same reason: a
+# card silently vanishing must trip this leg instead of quietly shrinking it.
+SETTINGS_CARD_IDS = 28
 
 
 def test_settings_tier(browser, api: Api) -> list[str]:
-    """Pass 2 of the novice-usability run: the Settings wall (27 cards).
+    """Pass 2 of the novice-usability run: the Settings wall (28 cards).
 
     A fresh browser must land on GUIDED — the six cards a newcomer touches,
     group chips folded away — never on the wall. ADVANCED is one click or
@@ -5078,6 +5107,7 @@ def main() -> int:
             errors += test_chat_caps_card(browser)
             errors += test_token_door(browser, Api())
             errors += test_federation_card(browser)
+            errors += test_migrate_card(browser)
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
@@ -5198,8 +5228,8 @@ def test_federation_card(browser) -> list[str]:
                || '').trim(),
           };
         }""")
-        check("FE1 the FRIENDS card is a creds card, right above the channels "
-              "card",
+        check("FE1 the FRIENDS card is a creds card, one step above the "
+              "channels card",
               place.get("group") == "creds"
               and place.get("title") == "Friends"
               and place.get("nextTitle") == "Channels"
@@ -5513,6 +5543,197 @@ def test_federation_card(browser) -> list[str]:
               "3" in rows_text and "rows" not in rows_text.lower()
               and rows_text != FED_ZH["fed.rowsLast"], str(zh))
         check("FE24 the zh card raises zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return []
+
+
+
+
+# ----------------------------------------------------------- 34. migrate ---
+MIG_ZH = json.loads((ROOT / "overlay/locales/zh.json")
+                    .read_text(encoding="utf-8"))
+
+MIG_FIXTURE = {
+    "ok": True,
+    "source": {"label": "fixture", "path": "/home/x/.fixture",
+               "kind": "path"},
+    "counts": {"memory_files": 2, "memory_importable": 2, "persona_files": 1,
+               "persona_importable": 1, "skills": 2, "skills_importable": 1,
+               "skills_blocked": 1, "skills_present": 0,
+               "suppressed_sections": 1},
+    "memory": [
+        {"source": "memories/MEMORY.md", "name": "MEMORY.md", "bytes": 214,
+         "verdict": "import", "rules": [], "suppressed_sections": 1},
+        {"source": "memories/USER.md", "name": "USER.md", "bytes": 96,
+         "verdict": "import", "rules": [], "suppressed_sections": 0},
+    ],
+    "persona": [{"source": "SOUL.md", "name": "SOUL.md", "bytes": 20,
+                  "verdict": "import", "rules": []}],
+    "skills": [
+        {"source": "tea", "slug": "tea", "bytes": 35, "verdict": "import",
+         "rules": [], "notes": [], "description": "Brew tea well."},
+        {"source": "leaky", "slug": "leaky", "bytes": 60, "verdict": "blocked",
+         "rules": ["secret-shape"], "notes": []},
+    ],
+    "limits": {"max_skills": 40, "max_file_bytes": 524288,
+               "max_total_bytes": 4194304},
+    "wrote": False,
+}
+
+
+def test_migrate_card(browser) -> list[str]:
+    """Car B-7 · the MIGRATE card: scan is read-only, IMPORT is the one write.
+
+    What the card may never do: show an import as possible before a scan,
+    claim a copy happened without the write's own answer, or echo a file body.
+    What it must do: send the source the owner typed, keep IMPORT disabled
+    when nothing is importable, and render the server's own counts/rules.
+    """
+    # --- MG1-MG2: placement + the disabled start state -----------------
+    api = Api()
+    page, errors = open_console(browser, api, view="settings")
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_timeout(200)
+        page.wait_for_selector("#migCard")
+        place = page.evaluate("""() => {
+          const card = document.getElementById('migCard');
+          const grid = card.closest('.set-grid');
+          const cards = grid ? Array.from(grid.querySelectorAll(':scope > .card'))
+                             : [];
+          const idx = cards.indexOf(card);
+          const next = idx >= 0 ? cards[idx + 1] : null;
+          return {
+            group: card.dataset.setgroup || '',
+            title: ((card.querySelector('h2') || {}).textContent || '').trim(),
+            nextTitle: next
+              ? ((next.querySelector('h2') || {}).textContent || '').trim() : '',
+            visible: card.offsetParent !== null,
+            applyDisabled:
+              (document.getElementById('migApplyBtn') || {}).disabled === true,
+            rows: ((document.getElementById('migResult') || {}).textContent
+                   || '').trim(),
+          };
+        }""")
+        check("MG1 the MIGRATE card is a creds card, right above the FRIENDS "
+              "card",
+              place.get("group") == "creds"
+              and place.get("nextTitle") == "Friends"
+              and place.get("visible") is True, str(place))
+        check("MG2 IMPORT starts disabled and the result area is empty",
+              place.get("applyDisabled") is True and place.get("rows") == "",
+              str(place))
+        check("MG3 no scan happens on boot", api.mig_gets == 0,
+              str(api.mig_gets))
+
+        # --- MG4: a refusal is honest and keeps IMPORT inert -------------
+        api.mig_doc = {"ok": False, "error": "no workspace found",
+                       "tried": ["~/.nothing-here"], "wrote": False}
+        page.fill("#migSource", "nothing-here")
+        page.click("#migScanBtn")
+        page.wait_for_timeout(250)
+        refuse = page.evaluate("""() => ({
+          rows: ((document.getElementById('migResult') || {}).textContent
+                 || '').trim(),
+          disabled:
+            (document.getElementById('migApplyBtn') || {}).disabled === true,
+        })""")
+        check("MG4 the refusal names what it tried and keeps IMPORT disabled",
+              "no workspace found" in refuse.get("rows", "")
+              and "tried" in refuse.get("rows", "")
+              and refuse.get("disabled") is True, str(refuse))
+        check("MG5 the scan sent the typed source, once",
+              api.mig_gets == 1
+              and "nothing-here" in "".join(api.mig_queries),
+              str(api.mig_queries))
+
+        # --- MG6-MG7: a workspace with rows renders counts + rule ids ----
+        # the box is cleared first, so the LABEL fallback is what the write
+        # carries (an owner who scanned by folder name and then imports)
+        api.mig_doc = dict(MIG_FIXTURE)
+        page.fill("#migSource", "")
+        page.click("#migScanBtn")
+        page.wait_for_timeout(250)
+        good = page.evaluate("""() => {
+          const box = document.getElementById('migResult');
+          return {
+            text: (box.textContent || '').trim(),
+            rows: box.querySelectorAll('.ctl-row').length,
+            disabled:
+              (document.getElementById('migApplyBtn') || {}).disabled === true,
+          };
+        }""")
+        text = good.get("text", "")
+        check("MG6 a good scan shows the counts the server sent",
+              "2 memory" in text and "1 persona" in text
+              and "2 skill(s) ready" not in text and "1 skill(s) ready" in text,
+              text[:220])
+        check("MG7 the rows name the rule, never a value",
+              good.get("rows") == 5 and "secret-shape" in text
+              and "sk-" not in text, text[:220])
+        check("MG8 a forgotten section is stated on the row",
+              "forgotten" in text.lower() or "stay out" in text, text[:220])
+        check("MG9 rows present -> IMPORT becomes available",
+              good.get("disabled") is False, str(good))
+
+        # --- MG10: IMPORT posts the source and reports the write ---------
+        page.click("#migApplyBtn")
+        page.wait_for_timeout(400)
+        done = page.evaluate("""() => ({
+          msg: ((document.getElementById('migMsg') || {}).textContent
+                || '').trim(),
+        })""")
+        check("MG10 IMPORT sent exactly one POST with the scanned label",
+              len(api.mig_posts) == 1
+              and api.mig_posts[0].get("source") == "fixture",
+              str(api.mig_posts))
+        check("MG11 the write's own answer drives the receipt",
+              "imported" in done.get("msg", "")
+              and "1 memory" in done.get("msg", ""), str(done))
+        check("MG12 the receipt re-read the model", api.mig_gets >= 3,
+              str(api.mig_gets))
+        check("MG13 zero page errors", not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # --- MG14: the Chinese pack translates the card, numbers stay -------
+    api = Api()
+    api.mig_doc = dict(MIG_FIXTURE)
+    page, errors = open_console(browser, api, view="settings", lang="zh")
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_selector("#migCard")
+        page.wait_for_timeout(400)
+        page.click("#migScanBtn")
+        page.wait_for_timeout(300)
+        zh = page.evaluate("""() => {
+          const card = document.getElementById('migCard');
+          return {title: ((card.querySelector('h2') || {}).textContent || '')
+                          .trim(),
+                  scan: ((document.getElementById('migScanBtn') || {})
+                         .textContent || '').trim(),
+                  apply: ((document.getElementById('migApplyBtn') || {})
+                          .textContent || '').trim(),
+                  rows: ((document.getElementById('migResult') || {})
+                         .textContent || '').trim(),
+                  keys: /mig[.]/.test(card.textContent)};
+        }""")
+        counts = MIG_ZH["mig.counts"]      # "{m} <word> · {p} <word> · ..."
+        lit_m = counts.split("{m}", 1)[1].split("{p}", 1)[0].strip()
+        lit_s = counts.split("{s}", 1)[1].split("{b}", 1)[0].strip()
+        rows_text = zh.get("rows", "")
+        check("MG14 the zh pack translates the card (no raw keys)",
+              zh.get("keys") is False
+              and zh.get("title") == MIG_ZH["mig.title"]
+              and zh.get("scan") == MIG_ZH["mig.scan"]
+              and zh.get("apply") == MIG_ZH["mig.apply"],
+              str(zh)[:200])
+        check("MG15 the zh rows keep the numbers",
+              ("2 " + lit_m) in rows_text and ("1 " + lit_s) in rows_text,
+              rows_text[:200])
+        check("MG16 the zh card raises zero page errors", not errors,
               str(errors[:3]))
     finally:
         page.close()

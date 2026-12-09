@@ -7326,6 +7326,180 @@ async function credWrite(name, value, wrap, input) {
   }
 }
 
+/* ----------------------------- migrate card (car B-7) -------------------- */
+/* Bring another agent's memory and skills over. GET /api/migrate is a
+   read-only inventory (loopback, no auth); POST /api/migrate {source} is the
+   ONE write and it needs the Bearer. Nothing is copied until IMPORT is
+   pressed. The card renders only what the server sends — names, sizes,
+   counts and rule ids — never a file body, so there is nothing here that
+   could echo a credential. */
+let migDoc = null;             // last scan answer (undefined = never scanned)
+let migBusy = false;           // one request at a time
+
+function migSay(text, kind) {
+  const el = document.getElementById("migMsg");
+  if (!el) return;
+  el.className = "save-state" + (kind ? " " + kind : "");
+  el.textContent = text || "";
+}
+
+function migCountsLine(doc) {
+  const c = (doc && doc.counts) || {};
+  return t("mig.counts",
+    "{m} memory · {p} persona · {s} skill(s) ready · {b} blocked · {n} already here")
+    .replace("{m}", String(Number(c.memory_importable) || 0))
+    .replace("{p}", String(Number(c.persona_importable) || 0))
+    .replace("{s}", String(Number(c.skills_importable) || 0))
+    .replace("{b}", String(Number(c.skills_blocked) || 0))
+    .replace("{n}", String(Number(c.skills_present) || 0));
+}
+
+function migRows(doc) {
+  const chip = verdict => t("mig.v." + verdict, verdict);
+  const rows = [];
+  const push = (kind, row) => {
+    const rules = Array.isArray(row.rules) && row.rules.length
+      ? ` <span class="stat-note">(${escapeHtml(row.rules.join(", "))})</span>`
+      : "";
+    const sup = row.suppressed_sections
+      ? ` <span class="stat-note">${escapeHtml(t("mig.forgotten",
+          "{n} forgotten section(s) stay out").replace("{n}",
+          String(row.suppressed_sections)))}</span>`
+      : "";
+    const bytes = Number(row.bytes) || 0;
+    rows.push(`<div class="ctl-row"><label>${escapeHtml(kind)} · ` +
+      `${escapeHtml(row.name || row.slug || "?")}</label>` +
+      `<span class="stat-note">${escapeHtml(chip(row.verdict))} · ` +
+      `${bytes}B</span>${rules}${sup}</div>`);
+  };
+  (doc.memory || []).forEach(r => push(t("mig.kind.memory", "memory"), r));
+  (doc.persona || []).forEach(r => push(t("mig.kind.persona", "persona"), r));
+  (doc.skills || []).forEach(r => push(t("mig.kind.skill", "skill"), r));
+  return rows.join("");
+}
+
+function renderMigrate(doc) {
+  const box = document.getElementById("migResult");
+  const apply = document.getElementById("migApplyBtn");
+  const need = document.getElementById("migNeedToken");
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (need) need.hidden = Boolean(token);
+  if (!box) return;
+  const c = (doc && doc.counts) || {};
+  const ready = (Number(c.memory_importable) || 0)
+    + (Number(c.persona_importable) || 0)
+    + (Number(c.skills_importable) || 0);
+  if (apply) apply.disabled = migBusy || !(doc && doc.ok) || ready === 0;
+  if (!doc) { box.innerHTML = ""; return; }
+  if (doc.ok !== true) {
+    const tried = Array.isArray(doc.tried) && doc.tried.length
+      ? doc.tried.map(escapeHtml).join(" · ") : "";
+    box.innerHTML = `<div class="stat-note">${escapeHtml(
+        t("mig.noSource", "no workspace found — give its folder directly, " +
+          "or leave the box blank to look under your home directory"))}</div>`
+      + (tried ? `<div class="stat-note">${escapeHtml(t("mig.tried", "tried: {p}")
+          .replace("{p}", tried))}</div>` : "");
+    return;
+  }
+  const src = doc.source || {};
+  box.innerHTML =
+    `<div class="stat-note">${escapeHtml(t("mig.found", "found {label} at {path}")
+        .replace("{label}", String(src.label || "?"))
+        .replace("{path}", String(src.path || "?")))}</div>`
+    + `<div class="stat-note">${escapeHtml(migCountsLine(doc))}</div>`
+    + migRows(doc);
+}
+
+/* One read of the model, shared by SCAN and the post-IMPORT re-read. It
+   takes no source argument: the box is the single input, so what the owner
+   typed is what is asked for (an empty box means "look for one"). */
+async function migFetch() {
+  const field = document.getElementById("migSource");
+  const source = field ? String(field.value || "").trim() : "";
+  const url = "/api/migrate" + (source
+    ? "?source=" + encodeURIComponent(source) : "");
+  const res = await fetch(url);
+  const doc = await res.json().catch(() => null);
+  return (doc && typeof doc === "object") ? doc : null;
+}
+
+async function migScan() {
+  if (migBusy) return;
+  migBusy = true;
+  migSay(t("mig.scanning", "scanning…"));
+  renderMigrate(migDoc);
+  try {
+    migDoc = await migFetch();
+    migSay("");
+  } catch (e) {
+    migSay(t("mig.err", "console unreachable — try again"), "err");
+  } finally {
+    migBusy = false;
+    renderMigrate(migDoc);
+  }
+}
+
+async function migApply() {
+  if (migBusy) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { migSay(badTokenText(), "err"); return; }
+  const field = document.getElementById("migSource");
+  const source = (field ? String(field.value || "").trim() : "")
+    || ((migDoc && migDoc.source && migDoc.source.label) || "auto");
+  migBusy = true;
+  migSay(t("mig.importing", "importing…"));
+  renderMigrate(migDoc);
+  try {
+    const res = await fetch("/api/migrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ source: source }),
+    });
+    const doc = await res.json().catch(() => ({}));
+    if (res.status === 401) { migSay(badTokenText(), "err"); return; }
+    if (!res.ok || doc.ok !== true) {
+      const word = String(doc.error || ("http_" + res.status));
+      migSay(t("mig.applyFail", "nothing was written — {w}")
+        .replace("{w}", word), "err");
+      return;
+    }
+    const w = (doc.written || {});
+    const line = doc.unchanged
+      ? t("mig.unchanged", "nothing new — that folder is already imported")
+      : t("mig.done", "imported {m} memory · {p} persona · {s} skill(s)")
+          .replace("{m}", String((w.memory || []).length))
+          .replace("{p}", String((w.persona || []).length))
+          .replace("{s}", String((doc.promoted || []).length));
+    beep(880, 0.06);
+    // the rows flip to "already here" on a fresh read; the write's OWN
+    // answer is the only source of the receipt line (never a local guess)
+    try {
+      const fresh = await migFetch();
+      if (fresh) migDoc = fresh;
+    } catch (e) { /* the receipt below still stands on its own */ }
+    migSay(line);
+  } catch (e) {
+    migSay(t("mig.err", "console unreachable — try again"), "err");
+  } finally {
+    migBusy = false;
+    renderMigrate(migDoc);
+  }
+}
+
+function wireMigrate() {
+  const once = (el, ev, fn) => {
+    if (!el || el.dataset.wired) return;
+    el.dataset.wired = "1";
+    el.addEventListener(ev, fn);
+  };
+  once(document.getElementById("migScanBtn"), "click", migScan);
+  once(document.getElementById("migApplyBtn"), "click", migApply);
+  once(document.getElementById("migSource"), "keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); migScan(); }
+  });
+}
+
 function wireCredList() {
   const handler = e => {
     const wrap = e.target.closest("[data-slot]");
@@ -8882,6 +9056,7 @@ function initSettingsPanels() {
   loadBridgeStatus();          // car 6: routing state + the audit tail
   wireFederation();            // car F (F3): the FRIENDS card's six writes
   refreshFederation();         // car F (F3): the read model (loopback, no auth)
+  wireMigrate();               // car B-7: the MIGRATE card (scan + one write)
 }
 
 /* ------------------------------ round C (P6): sticky save bar ------------ */
@@ -8894,7 +9069,7 @@ function initSettingsPanels() {
 const SAVE_BAR_SKIP = "#credList, #tokenInput, #profCreate, #chanTestText, "
   + "#chanTestTarget, #chanTestRoute, #backupCard, #bridgeCard, "
   + "#proxyCard, #connectionsCard, #fedCard, #missionCard, #orchCard, "
-  + "#discPanel, #mycModelAdd, #modelKeyList";
+  + "#migCard, #discPanel, #mycModelAdd, #modelKeyList";
 let saveBarCardEl = null;
 
 function saveBarPaint(text, kind) {

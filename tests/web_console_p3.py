@@ -2811,6 +2811,58 @@ def mutating_suite(*, report=True) -> int:
             "max_message_chars": 8000, "courier": "off"}}, token)
         _fedlink.deactivate()
 
+    # --- Car B-7: GET/POST /api/migrate (the MIGRATE card) ---------------
+    # The read model answers on loopback without a token and writes nothing;
+    # the ONE write needs the Bearer. The fixture below carries nothing
+    # importable on purpose (a blocked-only workspace), so this leg proves the
+    # route's contract WITHOUT touching the owner's install: the honest
+    # refusal path and the auth are what the console depends on.
+    from mycore import migrate as _mig            # noqa: PLC0415 — smoke-only
+    from pathlib import Path as _MPath            # noqa: PLC0415
+    import tempfile as _tempfile                  # noqa: PLC0415
+    s, md = get("/api/migrate")
+    check("GET /api/migrate answers on loopback without a token",
+          s == 200 and md.get("wrote") is False
+          and isinstance(md.get("ok"), bool), f"got {s} {str(md)[:200]}")
+    check("GET /api/migrate never carries a body handle or a key",
+          "_text" not in json.dumps(md) and "_plan" not in json.dumps(md)
+          and "private" not in json.dumps(md).lower(), str(md)[:200])
+    s, md = get("/api/migrate?source=no-such-agent-xyz")
+    check("GET /api/migrate refuses an unknown source with candidates",
+          s == 200 and md.get("ok") is False
+          and md.get("error") in ("no workspace found", "directory not found")
+          and isinstance(md.get("tried"), list), str(md)[:200])
+    s, body = post("/api/migrate", {"source": "auto"}, None)
+    check("POST /api/migrate without a Bearer -> 401", s == 401,
+          f"got {s} {body}")
+    s, body = post("/api/migrate", {"source": 5}, token)
+    check("POST /api/migrate refuses a non-string source -> 400",
+          s == 400 and "source" in str(body), f"got {s} {str(body)[:160]}")
+    with _tempfile.TemporaryDirectory() as _mtd:
+        _ws = _MPath(_mtd) / "smoke-agent"
+        (_ws / "skills/leaky").mkdir(parents=True)
+        (_ws / "skills/leaky/SKILL.md").write_text(
+            "---\nname: leaky\ndescription: leak\n---\n\ntoken sk-"
+            + "b" * 32 + "\n", encoding="utf-8")
+        _before = sorted((_MPath("data/imported").glob("smoke-agent-*"))
+                         ) if _MPath("data/imported").is_dir() else []
+        s, sc = get("/api/migrate?source=" + str(_ws))
+        check("GET /api/migrate on a real folder reports the blocked rule",
+              s == 200 and sc.get("ok") is True
+              and (sc.get("counts") or {}).get("skills_blocked") == 1
+              and "secret-shape" in json.dumps(sc),
+              str(sc)[:240])
+        s, out = post("/api/migrate", {"source": str(_ws)}, token)
+        check("POST /api/migrate with nothing importable writes NOTHING",
+              s == 200 and out.get("ok") is True
+              and out.get("promoted") == [] and out.get("folder") == ""
+              and out.get("wrote") is False, str(out)[:240])
+        check("a blocked-only import leaves the install untouched",
+              not (_MPath("data/skills/leaky").exists())
+              and (sorted((_MPath("data/imported").glob("smoke-agent-*")))
+                   if _MPath("data/imported").is_dir() else []) == _before,
+              "imported/ or data/skills changed")
+
     # --- Need-A: the owner-profiling partition + the OWNER ANALYSIS board
     # (grammar in mycore.profiling; local-only analysis, zero model tokens) ---
 
