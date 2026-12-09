@@ -71,19 +71,19 @@ owner of an AI dog.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4351/4351** (the `presence:` lane, 35
+- `python3 -m mycore.tests.run` → **4497/4497** (the `presence:` lane, 35
   legs: the closed state/reason/fact sets, totality over non-dict inputs,
   the normaliser refusing a bool as a count and a NaN/negative age, every
   state reachable, every precedence rule, unknown `brain` never claiming
   capability, purity — no mutation, deterministic, and a secret-looking
   extra fact never copied through)
-- `python3 tests/web_console_p3.py` → **892/892** (the console legs:
+- `python3 tests/web_console_p3.py` → **923/923** (the console legs:
   `GET /api/companion` answers loopback without a token with exactly the
   documented facts and types, carries no path/URL/credential, agrees with
   `GET /api/journey` on the ONE brain rule, reports a live console turn as
   `thinking`, and still answers one honest state when the mission registry,
   the SENSE grammar and the brain probe all fail at once)
-- `python3 tests/frontend_touch4.py` → **424/424** (chip legs: all five
+- `python3 tests/frontend_touch4.py` → **459/459** (chip legs: all five
   states in both packs wear the pack's own words and clear WCAG AA with
   zero page errors, the chip hides itself when the read is unavailable, and
   the `waiting` chip lands on a focused `#tokenInput`; door legs TD1–TD11:
@@ -91,7 +91,7 @@ owner of an AI dog.
   (never a raw key) and AA, GO lands on a VISIBLE focused `#tokenInput` in
   Settings, dismiss restores the empty state, a 401 re-opens the door, and
   a tokened console never shows one)
-- locale packs **2270** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2357** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
-- Standing numbers: core **4351** · smoke **874** · frontend **414** ·
-  packs **2270** · modules **69** · capability docs **59** · LOC **45.0k**.
+- Standing numbers: core **4497** · smoke **923** · frontend **459** ·
+  packs **2357** · modules **73** · capability docs **60** · LOC **45.0k**.

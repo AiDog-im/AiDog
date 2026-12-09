@@ -188,6 +188,26 @@ Routes:
                                    only — never a path, URL, chat id or
                                    message; never dials the model (the brain
                                    fact is the cached `brain_facts()` rule)
+  GET  /api/federation         -> FRIENDS card (car F, F3): {config (the
+                                   validated mycore.federation block),
+                                   config_error, address (MY aidog:
+                                   address, "" before GENERATE), invite (one
+                                   pasteable pairing line), key_present,
+                                   peers[{addr, name, policy, host, added,
+                                   rows, last}], listening, bound, audit[],
+                                   read_only}; loopback, no auth; NO branch
+                                   ever returns a private key or a message
+                                   body
+  POST /api/federation         -> Bearer; {action: generate|save|pair|
+                                   remove|policy|send} — generate reads the
+                                   identity ONCE into secrets.env; save
+                                   writes the whole block through the ONE
+                                   settings writer; pair parses ONE
+                                   invitation line into a peer row; send is
+                                   the owner's own SEND (no agent path
+                                   reaches it) -> 400 shape-only naming the
+                                   field, 409 already paired (no value is
+                                   ever echoed)
   GET  /api/exchange/scope      -> the OBSERVED key scope (audit #11
                                    candidate 1): the venue is asked, with the
                                    owner's own key, what that key is granted ->
@@ -525,7 +545,7 @@ sys.path.insert(0, str(REPO))
 from lib import i18n  # noqa: E402
 from lib import profile_paths  # noqa: E402  (car F §13.1: per-profile path seams)
 from lib import skill_route  # noqa: E402  (car H §3.2: gallery roots follow the router's ladder)
-from mycore import (bridge, chatbudget, checkpoint, cli, decision, evolution, hooks, leash,  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ search + push grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check; car B-3: per-chat attribution)
+from mycore import (bridge, chatbudget, checkin, checkpoint, cli, decision, evolution, federation, hooks, leash,  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ search + push grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check; car B-3: per-chat attribution)
                     conversation, ledger, mission, mcp, modeltier, pipeline,
                     proactive, profiling, propush,
                     prosearch, security, sniff, terminal, tts, voicecast)  # noqa: E402  (X10 snapshots + config + MCP/ hooks/ terminal/ mission grammar/ sniff grammar/ profiling grammar/ decision client/ bridge grammar/ car-7 leash grammar/ D2 ledger grammar + car-E security self-check)
@@ -540,6 +560,7 @@ from mycore import secrets_store  # noqa: E402  (E2: secrets.env at-rest state)
 from mycore.assembly import (build_system_stack,  # noqa: E402
                               resolve_context_dirs, resolve_user_rules,
                               resolve_capability_path, resolve_cast_style,
+                              resolve_peer_rule,
                               DEFAULT_OBEDIENCE, validate_obedience)
 from mycore.compact import compact as _fold_context, measure  # noqa: E402  (X14: the loop's own payload metric + its own fold)
 from mycore.loop import run_turn, run_turn_bounded  # noqa: E402
@@ -822,6 +843,11 @@ DEFAULT_SETTINGS: dict = {
                # lists: the module constant's own list is never shared.
                "leash": {"chat_caps": {**leash.DEFAULT_CHAT_CAPS,
                                         "exempt": []}},
+               # Car F (F1): cross-instance federation. Shipped OFF with no
+               # peers: nothing is reachable and (until F2) no socket exists.
+               # The peer list is settings (design section 4); the module only
+               # validates it and returns, so there is one writer.
+               "federation": federation.parse_config(None),
                # Car 4 (D6) decision endpoint row: OFF by default = every
                # Jev call site keeps today's behavior byte-for-byte. The KEY
                # is deliberately NOT a settings field — it lives in the
@@ -971,7 +997,7 @@ MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp",
                "max_tpm", "sniff", "decision", "subagent", "timeout",
                "max_tokens", "run_deadline", "allowed_roots", "profiling",
                "search", "fleet", "update", "http_fetch", "proactive",
-               "conversation", "menu", "tokenecon", "leash")
+               "conversation", "menu", "tokenecon", "leash", "federation")
 # Pipeline car: the six writable fields of the acquisition-pipeline controls
 # card (mycore.pipeline.py owns the bounds; this tuple owns the field set).
 PIPELINE_KEYS = ("enabled", "auto_source", "interval_min", "daily_cap",
@@ -2552,6 +2578,22 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                     try:
                         tokenecon.parse_config(val)
                     except tokenecon.TokenEconError as e:
+                        errors.append(str(e))
+                        continue
+                    clean_mc[key] = val
+                    continue
+                if key == "federation":
+                    # Car F (F1): cross-instance federation. Grammar lives in
+                    # mycore.federation.parse_config (first error, shape only:
+                    # no key, no address value, no free text echoed). The gate
+                    # reads the SAME block fail-soft, so a hand-edited file
+                    # collapses to the shipped OFF state.
+                    if not isinstance(val, dict):
+                        errors.append("mycore.federation must be an object")
+                        continue
+                    try:
+                        federation.parse_config(val)
+                    except federation.FedError as e:
                         errors.append(str(e))
                         continue
                     clean_mc[key] = val
@@ -6942,6 +6984,7 @@ def chat_context_usage() -> dict:
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
             cast_style=resolve_cast_style(),
+            peer_rule=resolve_peer_rule(),
             runtime_facts=cli.resolve_runtime_facts())
         history = [m for m in Session(chat_session_path()).load()
                    if m.get("role") != "system"]
@@ -7521,6 +7564,7 @@ def _run_webhook_turn(text: str, sender: str):
         user_rules=resolve_user_rules(),
         capability_path=resolve_capability_path(),
             cast_style=resolve_cast_style(),
+            peer_rule=resolve_peer_rule(),
         runtime_facts=cli.resolve_runtime_facts(cfg.model))
     messages = stack + history
     pre_ids = {id(m) for m in messages}
@@ -9146,6 +9190,13 @@ def collect_proactive() -> dict:
         },
         "muted": list(cfg.get("mute_tags") or []),
         "tags": list(cfg.get("tags") or []),
+        # Car B-6: what the daily small-talk lane last DID (sent / nothing /
+        # held + one reason word), read from the same state file the gate
+        # writes. Counters only — never the reply, never a source.
+        "checkin": {"enabled": bool(cfg.get("enabled"))
+                    and str(cfg.get("mode") or "") == "chatty"
+                    and bool(str(cfg.get("checkin_at") or "")),
+                    **checkin.last(state)},
         "read_only": True,
     }
 
@@ -9227,6 +9278,79 @@ def _last_turn_age(now: float) -> float | None:
     with _presence_lock:
         _turn_age_cache["ts"], _turn_age_cache["value"] = now, age
     return age
+
+
+def collect_federation() -> dict:
+    """GET /api/federation — the FRIENDS card read model (loopback, no auth,
+    the same trust class as GET /api/companion and /api/menu).
+
+    Car F (F3): what the card can say without inventing anything:
+
+      address    MY self-certifying address (`aidog:` + 26 chars), "" when
+                 this install has no identity yet (the card then offers
+                 GENERATE through the settings route, it never guesses)
+      invite     MY invitation line — the name and the host hint come from
+                 the block, the key rides along so the other side can seal
+                 before any handshake exists
+      config     the validated `mycore.federation` block (switches + peers)
+      peers      one row per peer plus this side's thread summary (rows, the
+                 newest stamp) and the last few delivered rows — always as the
+                 `<<peer … untrusted: true>>` block they arrived as, display-
+                 capped; never a key and never an owner turn
+      listening  whether THIS console process holds the port right now, and
+      bound      where — the honest answer when the console is down is "no"
+      audit      the last few value-free audit lines (direction, 8-char
+                 prefix, kind, bytes, outcome)
+
+    Nothing here reads a message body, and there is no route that ever
+    returns a private key: `load_identity()` is used for its public half and
+    its address only."""
+    try:
+        stored = load_settings()
+    except Exception:  # noqa: BLE001 — a settings read never breaks the card
+        stored = {}
+    raw = None
+    if isinstance(stored, dict):
+        mc = stored.get("mycore")
+        raw = mc.get("federation") if isinstance(mc, dict) else None
+    from mycore import federation as fedmod
+    from mycore import fedlink
+    cfg, config_error = fedmod.safe_config(raw)
+    identity = fedmod.load_identity()
+    invite = ""
+    if identity is not None:
+        try:
+            invite = fedmod.invite(
+                identity, cfg.get("my_name") or fedmod.DEFAULT_MY_NAME,
+                cfg.get("advertise_host") or "")
+        except fedmod.FedError:
+            invite = ""
+    fedlink.ensure(cfg)          # a peer added from Telegram reaches the wire
+    live = fedlink.status()
+    directory = fedmod.state_dir()
+    peers = []
+    for row in cfg.get("peers") or []:
+        summary = fedlink.thread_summary(directory, str(row.get("addr") or ""))
+        peers.append({"addr": row.get("addr"),
+                      "name": row.get("name") or "",
+                      "policy": row.get("policy") or "manual",
+                      "host": row.get("host") or "",
+                      "added": int(row.get("added") or 0),
+                      "rows": summary["rows"], "last": summary["last"],
+                      "thread": fedlink.thread_view(
+                          directory, str(row.get("addr") or ""))})
+    return {
+        "config": cfg,
+        "config_error": config_error,
+        "address": identity["address"] if identity else "",
+        "invite": invite,
+        "key_present": identity is not None,
+        "peers": peers,
+        "listening": bool(live.get("listening")),
+        "bound": live.get("bound") or "",
+        "audit": live.get("audit") or [],
+        "read_only": True,
+    }
 
 
 def collect_companion() -> dict:
@@ -10739,6 +10863,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(collect_proactive())
         if path == "/api/menu":
             return self._json(collect_menu())
+        if path == "/api/federation":
+            return self._json(collect_federation())
         if path == "/api/companion":
             return self._json(collect_companion())
         if path == "/api/profiling":
@@ -10853,6 +10979,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_proactive_post()
         if path == "/api/menu":
             return self._handle_menu_post()
+        if path == "/api/federation":
+            return self._handle_federation_post()
         if path == "/api/profiling":
             return self._handle_profiling_post()
         if path == "/api/profiling/forget":
@@ -13064,6 +13192,7 @@ class Handler(BaseHTTPRequestHandler):
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
             cast_style=resolve_cast_style(),
+            peer_rule=resolve_peer_rule(),
             runtime_facts=cli.resolve_runtime_facts(cfg.model),
             capability_digest=digest_text)
         messages = stack + history
@@ -13498,6 +13627,7 @@ class Handler(BaseHTTPRequestHandler):
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
             cast_style=resolve_cast_style(),
+            peer_rule=resolve_peer_rule(),
             runtime_facts=cli.resolve_runtime_facts(cfg.model))
         if client_system:
             messages.append({"role": "system", "content": client_system})
@@ -13928,6 +14058,182 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"usage clear removed={int(res.get('removed') or 0)}\n")
         return self._json({"ok": True, "removed": int(res.get("removed") or 0),
                            "top": [], "shortcuts": []})
+
+    def _handle_federation_post(self) -> None:
+        """POST /api/federation — Bearer WEB_TOKEN; the FRIENDS card's
+        six writes (car F, F3).
+
+        One rule above every branch: the OWNER is the only door. No agent
+        path reaches this method, and `send` is the only branch that puts
+        anything on a wire.
+
+          generate  create the X25519 identity ONCE (private half into the
+                    `secrets.env` slot, 0600; it is never returned)
+          save      the whole `mycore.federation` block through the ONE
+                    settings writer
+          pair      paste one invitation line -> one peer row
+          remove    drop one peer
+          policy    manual | auto for one peer
+          send      one message right now, because the owner pressed SEND
+
+        Every write re-matches the listener to the block that just landed
+        (off closes the port, a new peer opens it). No branch echoes a key,
+        a message body or an invitation value: a refusal names the FIELD."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        from mycore import federation as fedmod
+        from mycore import fedlink
+        action = doc.get("action")
+        if not isinstance(action, str) or action not in (
+                "generate", "save", "pair", "remove", "policy", "send"):
+            return self._json(
+                {"error": "validation failed",
+                 "details": ["action must be one of: generate | save | pair "
+                             "| remove | policy | send"]}, 400)
+        if action == "generate":
+            if fedmod.load_identity() is not None:
+                return self._json({"error": "an identity already exists"}, 409)
+            try:
+                _private, slot_line, _addr = fedmod.generate_identity()
+                write_env_slot(fedmod.KEY_ENV, slot_line.split("=", 1)[1])
+            except Exception as e:  # noqa: BLE001 — type name only
+                return self._json({"ok": False, "error": type(e).__name__}, 503)
+            sys.stderr.write("federation identity generated\n")
+            return self._json(dict(collect_federation(), ok=True))
+        try:
+            stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            stored = {}
+        if not isinstance(stored, dict):
+            stored = {}
+        mc = stored.get("mycore")
+        cfg, _why = fedmod.safe_config(
+            mc.get("federation") if isinstance(mc, dict) else None)
+
+        def persist(block: dict) -> bool:
+            """Write the whole block, re-match the listener, answer errors
+            here (True = the caller may answer success)."""
+            code, body = self._apply_clean_settings(
+                {"mycore": {"federation": block}})
+            if code != 200:
+                self._json(body, code)
+                return False
+            try:
+                fedlink.activate()
+            except Exception as e:  # noqa: BLE001 — never fail the save
+                sys.stderr.write(
+                    f"fedlink activate failed err={type(e).__name__}\n")
+            return True
+
+        def bad_addr(value, field: str = "addr") -> bool:
+            if not isinstance(value, str) or not fedmod.ADDR_RE.match(value):
+                self._json({"error": "validation failed",
+                            "details": [f"{field} must be an aidog: address"]},
+                           400)
+                return True
+            return False
+
+        if action == "save":
+            block = doc.get("block")
+            if not isinstance(block, dict):
+                return self._json({"error": "validation failed",
+                                   "details": ["block must be an object"]},
+                                  400)
+            try:
+                clean_block = fedmod.parse_config(block)
+            except fedmod.FedError as e:
+                return self._json({"error": "validation failed",
+                                   "details": [str(e)]}, 400)
+            if not persist(clean_block):
+                return
+            return self._json(dict(collect_federation(), ok=True))
+        if action == "pair":
+            try:
+                info = fedmod.parse_invitation(doc.get("invite"))
+            except fedmod.FedError as e:
+                return self._json({"error": "validation failed",
+                                   "details": [str(e)]}, 400)
+            mine = fedmod.load_identity()
+            if mine is not None and info["addr"] == mine["address"]:
+                return self._json(
+                    {"error": "validation failed",
+                     "details": ["an invitation must come from another "
+                                 "install"]}, 400)
+            if fedmod.peer_row(cfg, info["addr"]) is not None:
+                return self._json({"error": "already paired"}, 409)
+            rows = list(cfg.get("peers") or [])
+            if len(rows) >= fedmod.PEERS_MAX:
+                return self._json(
+                    {"error": "validation failed",
+                     "details": [f"at most {fedmod.PEERS_MAX} peers are "
+                                 "supported"]}, 400)
+            rows.append({"addr": info["addr"], "name": info["name"],
+                         "policy": "manual", "host": info["host"],
+                         "added": int(time.time())})
+            if not persist(dict(cfg, peers=rows)):
+                return
+            sys.stderr.write(f"federation pair prefix={info['addr'][6:14]}\n")
+            return self._json(dict(collect_federation(), ok=True))
+        if action == "remove":
+            addr = doc.get("addr")
+            if bad_addr(addr):
+                return
+            rows = [r for r in (cfg.get("peers") or [])
+                    if r.get("addr") != addr]
+            if len(rows) == len(cfg.get("peers") or []):
+                return self._json({"error": "not found"}, 404)
+            if not persist(dict(cfg, peers=rows)):
+                return
+            sys.stderr.write(f"federation remove prefix={addr[6:14]}\n")
+            return self._json(dict(collect_federation(), ok=True))
+        if action == "policy":
+            addr = doc.get("addr")
+            policy = doc.get("policy")
+            if bad_addr(addr):
+                return
+            if policy not in fedmod.POLICIES:
+                return self._json(
+                    {"error": "validation failed",
+                     "details": ["policy must be one of: "
+                                 + " | ".join(fedmod.POLICIES)]}, 400)
+            current = cfg.get("peers") or []
+            rows = [dict(r, policy=policy) if r.get("addr") == addr else r
+                    for r in current]
+            if not any(r.get("addr") == addr for r in current):
+                return self._json({"error": "not found"}, 404)
+            if not persist(dict(cfg, peers=rows)):
+                return
+            return self._json(dict(collect_federation(), ok=True))
+        # send
+        addr = doc.get("addr")
+        text = doc.get("text")
+        if bad_addr(addr):
+            return
+        if not isinstance(text, str) or not text.strip():
+            return self._json({"error": "validation failed",
+                               "details": ["text must be one non-empty "
+                                           "message"]}, 400)
+        if len(text) > int(cfg.get("max_message_chars")
+                           or fedmod.TEXT_MAX_CHARS):
+            return self._json({"error": "validation failed",
+                               "details": ["text is longer than "
+                                           "max_message_chars"]}, 400)
+        result = fedlink.dial(fedmod.load_identity(), cfg, addr, text,
+                              max_chars=cfg.get("max_message_chars"))
+        if result.get("ok"):
+            sys.stderr.write(f"federation send prefix={addr[6:14]} "
+                             f"bytes={int(result.get('bytes') or 0)}\n")
+            return self._json({"ok": True,
+                               "bytes": int(result.get("bytes") or 0),
+                               "host": str(result.get("host") or ""),
+                               "port": int(result.get("port") or 0)})
+        reason = str(result.get("reason") or "send failed")
+        code = 400 if reason in ("no_identity", "off", "unknown_peer",
+                                 "no_host", "seal") else 502
+        return self._json({"ok": False, "error": reason}, code)
 
     def _handle_voice_probe(self) -> None:
         """POST /api/voice/probe — refresh the cast's voice list.
@@ -14788,6 +15094,17 @@ class Handler(BaseHTTPRequestHandler):
                 return 500, {"error": f"persist failed: {type(e).__name__}"}
             sys.stderr.write(f"settings updated keys={','.join(sorted(clean))}\n")
             mc_patch = clean.get("mycore")
+            if isinstance(mc_patch, dict) and "federation" in mc_patch:
+                # Car F (F2b/F3): the inbound listener matches the block that
+                # just landed — off closes the port, a first peer opens it.
+                # Best effort: a bind failure is one stderr line naming the
+                # error class, never a failed settings save.
+                try:
+                    from mycore import fedlink as _fedlink
+                    _fedlink.activate()
+                except Exception as e:  # noqa: BLE001
+                    sys.stderr.write(
+                        f"fedlink activate failed err={type(e).__name__}\n")
             if isinstance(mc_patch, dict) and "session_prune_days" in mc_patch:
                 # X12: applying the switch prunes now (force beats the hourly
                 # lazy cadence — the operator just asked for it).
@@ -14906,8 +15223,29 @@ def main() -> None:
     # contract (session_prune_view never raises).
     threading.Thread(target=session_prune_view, kwargs={"force": True},
                      daemon=True, name="session-prune").start()
+    # Car F (F2b): bring the federation listener up to match the stored block
+    # — off (the shipped state) opens no socket at all, and a bind failure is
+    # one sanitized stderr line, never a boot delay.
+    threading.Thread(target=_startup_fedlink, daemon=True,
+                     name="fed-link").start()
     print(f"I'm AiDog console -> http://{HOST}:{PORT}/  (loopback only, {VERSION})")
     srv.serve_forever()
+
+
+def _startup_fedlink() -> None:
+    """Boot the federation listener when the stored block allows it. Never
+    raises: the outcome word is all that reaches stderr."""
+    try:
+        from mycore import fedlink
+        state = fedlink.activate()
+    except Exception as e:  # noqa: BLE001 — fail-soft by contract
+        sys.stderr.write(f"fedlink boot: unavailable ({type(e).__name__})\n")
+        return
+    reason = str(state.get("reason") or "")
+    if reason:
+        sys.stderr.write(f"fedlink boot: {reason}\n")
+    elif state.get("bound"):
+        sys.stderr.write(f"fedlink boot: listening on {state.get('bound')}\n")
 
 
 def _startup_warm_body(session_path: Path | None = None) -> None:

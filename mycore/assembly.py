@@ -346,6 +346,23 @@ def resolve_cast_style(settings_path: Path | None = None) -> str | None:
     return line or None
 
 
+def resolve_peer_rule(settings_path: Path | None = None) -> str:
+    """Car F (F2b): the untrusted-peer-text rule, or "" when no peer exists.
+
+    Read at call time from the live settings (the same fail-soft path the
+    federation gate uses), so adding a peer takes effect on the next turn and
+    removing every peer takes the rule line out of the stack again."""
+    try:
+        stored = json.loads(
+            (settings_path or pp.settings_path(REPO)).read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError):
+        return ""
+    if not isinstance(stored, dict):
+        return ""
+    from . import federation
+    return federation.peer_rule(federation.settings_block(stored))
+
+
 def resolve_capability_path() -> Path | None:
     """Car C (agent foundation): the curated capability map under the active
     body root — the path when the file is present, None otherwise (absent =
@@ -393,7 +410,8 @@ def build_system_stack(constitution_path: Path | None = None,
                        capability_path: Path | None = None,
                        runtime_facts: str | None = None,
                        capability_digest: str | None = None,
-                       cast_style: str | None = None) -> list[dict]:
+                       cast_style: str | None = None,
+                       peer_rule: str | None = None) -> list[dict]:
     """-> system messages ready for the loop. Absent files become notices
     (the optional learned slot and the configured context dirs are the silent
     exceptions — see module doc). context_dirs defaults to OFF so every
@@ -450,6 +468,12 @@ def build_system_stack(constitution_path: Path | None = None,
     if user_rules:
         stack.append({"role": "system",
                       "content": _obedience_message(user_rules)})
+
+    # Car F (F2b): the untrusted-peer-text rule sits directly under the user
+    # rules — high in the stack because it is a SAFETY rule, and stated once.
+    # "" (no peer configured) keeps every existing stack byte-for-byte.
+    if peer_rule:
+        stack.append({"role": "system", "content": str(peer_rule)[:600]})
 
     for p in memory_paths:
         text = _read_memory_slot(p)

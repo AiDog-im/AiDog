@@ -2142,6 +2142,7 @@ function unsavedElsewhere() {
   // enters saveSettings().
   return [mycDirty, mycRestartDirty, epDirty, usageDirty, chanDirty, toolsDirty,
           guardDirty, obedDirty, ledDirty, regionDirty, bmDirty, chatDirty,
+          teDirty,
           bridgeDirty, proxyDirty].some(Boolean)
     || (typeof hookDirty !== "undefined" && hookDirty.size > 0);
 }
@@ -5577,6 +5578,19 @@ async function saveSettings() {
   }
   // Car B-3: the per-chat cap — the WHOLE mycore.leash block on every write,
   // so a sibling field can never be emptied by a partial save.
+  if (teDirty) {
+    const tob = id => !!(document.getElementById(id) || {}).checked;
+    const teStored = (settings.mycore && typeof settings.mycore === "object"
+      && settings.mycore.tokenecon && typeof settings.mycore.tokenecon === "object")
+      ? settings.mycore.tokenecon : {};
+    payload.mycore = payload.mycore || {};
+    payload.mycore.tokenecon = {
+      zero_token: tob("teZero"), digest: tob("teDigest"),
+      lazy_tools: tob("teLazy"),
+      lazy_min_tools: Number(teStored.lazy_min_tools) || 8,
+      max_chars: Number(teStored.max_chars) || 140,
+    };
+  }
   if (chatDirty) {
     const capOn = document.getElementById("grChatEnabled");
     payload.mycore = payload.mycore || {};
@@ -5842,6 +5856,9 @@ let guardDirty = false, obedDirty = false;
 // and it always writes the WHOLE block (a partial write would empty the
 // siblings: the 2026-12-08 lesson).
 let chatDirty = false;
+// Car A-5 (token economy): the three switches write the WHOLE
+// mycore.tokenecon block (a partial write would drop the two bounds).
+let teDirty = false;
 // D2 ledger car: the opt-out switch follows the same dirty-block contract.
 let ledDirty = false, _ledgerWired = false;
 // Car I (owner #16): the region select rides the same dirty-block contract
@@ -6530,6 +6547,679 @@ function wireProxy() {
   once(document.getElementById("proxySave"), "click",
        () => postProxy(proxyPayload()));
   once(document.getElementById("proxyTest"), "click", proxyTest);
+}
+
+/* ---------------------- car F (F3): the FRIENDS card ----------------------
+   Cross-instance federation, console half. The read model (GET
+   /api/federation — loopback, no auth) says who this install is and who is
+   paired; the six writes ride POST /api/federation with the Bearer, and a
+   successful write answers the WHOLE read model again, so the card repaints
+   from that answer instead of guessing what changed.
+
+   Three rules this card never breaks:
+     - a key never reaches the page. The only identity string on screen is
+       `address`; `invite` is the same public half plus a name and a host
+       hint, and no route here ever returns a private key;
+     - nothing is sent automatically. SEND is the ONE control that puts a
+       byte on a wire, and it exists only because the owner clicked it;
+     - an absent fact stays absent: no identity -> GENERATE (never an
+       invented address), an unreadable block -> one line naming the field,
+       a listener that is down -> "not listening" rather than a green lie.
+
+   The card owns its SAVE (it is not part of the settings sticky bar): the
+   switches are one block, so a partial patch could silently reset a
+   sibling — `fedPayload()` always sends every field the grammar knows. */
+let fedData = null;            // last GET /api/federation answer
+let fedDirty = false;          // a switch was edited and is not saved yet
+/* The DOM is keyed by the 8-character peer id, never by the full address:
+   the id is already the one thing the card shows, so a screenshot, a copy or
+   a later phase cannot leak an address the row did not print. The map below
+   is the only place a full peer address lives in this page. */
+const fedOpen = new Set();     // "thread:<id>" / "send:<id>" open panels
+const fedDrafts = new Map();   // peer id -> the unsent composer text
+const fedPeerById = new Map(); // peer id -> the full address (actions only)
+
+function fedRecord() {
+  return (fedData && typeof fedData === "object") ? fedData : {};
+}
+
+function fedShortAddr(addr) {
+  const s = String(addr || "");
+  return s.indexOf("aidog:") === 0 ? s.slice(6, 14) : "";
+}
+
+/* An address is base32, but the selector is built from a server value: only
+   the two characters that can end a quoted attribute are escaped, so nothing
+   a hand-edited state file carries can break out of the selector. */
+function fedSel(addr) {
+  return String(addr || "").replace(/["\\]/g, "\\$&");
+}
+
+function fedNote(id, kind, text) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.className = "save-state" + (kind === "err" ? " err" : "");
+  el.textContent = text || "";
+}
+
+function fedWhen(ts) {
+  const n = Number(ts) || 0;
+  if (!n) return t("fed.never", "never");
+  try { return new Date(n * 1000).toLocaleString(); }
+  catch (e) { return t("fed.never", "never"); }
+}
+
+function fedHasToken() {
+  return Boolean(localStorage.getItem(TOKEN_KEY) || "");
+}
+
+/* ------------------------------- prefill / payload ---------------------- */
+function fedPrefill(cfg) {
+  const c = (cfg && typeof cfg === "object") ? cfg : {};
+  const set = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = v == null ? "" : String(v);
+  };
+  set("fedMyName", c.my_name);
+  set("fedHost", c.advertise_host);
+  set("fedListenHost", c.listen_host);
+  set("fedListenPort", c.listen_port);
+  set("fedRate", c.rate_per_min);
+  const courier = document.getElementById("fedCourier");
+  if (courier) {
+    const want = String(c.courier || "off");
+    courier.value = ["off", "telegram", "email", "file"].indexOf(want) >= 0
+      ? want : "off";
+  }
+  const tog = document.getElementById("fedEnabled");
+  if (tog) tog.setAttribute("aria-pressed", c.enabled === true ? "true" : "false");
+  fedDirty = false;
+}
+
+/* The WHOLE block, never a patch: `peers` and `max_message_chars` are
+   carried from the stored truth because the card cannot edit them, and an
+   unparsable number falls back to the value that is already saved (the
+   server stays the authority on every bound). */
+function fedPayload() {
+  const base = (fedRecord().config && typeof fedRecord().config === "object")
+    ? fedRecord().config : {};
+  const text = id => {
+    const el = document.getElementById(id);
+    return el ? String(el.value || "").trim() : "";
+  };
+  const num = (id, fallback) => {
+    const n = parseInt(text(id), 10);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const tog = document.getElementById("fedEnabled");
+  const courier = document.getElementById("fedCourier");
+  return {
+    enabled: Boolean(tog && tog.getAttribute("aria-pressed") === "true"),
+    listen_host: text("fedListenHost") || String(base.listen_host || "127.0.0.1"),
+    listen_port: num("fedListenPort", Number(base.listen_port) || 42167),
+    peers: Array.isArray(base.peers) ? base.peers : [],
+    max_message_chars: Number(base.max_message_chars) || 8000,
+    rate_per_min: num("fedRate", Number(base.rate_per_min) || 6),
+    courier: (courier && courier.value) ? courier.value : "off",
+    my_name: text("fedMyName"),
+    advertise_host: text("fedHost"),
+  };
+}
+
+/* ------------------------------- rendering ------------------------------ */
+function fedRenderId() {
+  const d = fedRecord();
+  const addr = typeof d.address === "string" ? d.address : "";
+  const invite = typeof d.invite === "string" ? d.invite : "";
+  const addrEl = document.getElementById("fedAddress");
+  if (addrEl) addrEl.value = addr;
+  const gen = document.getElementById("fedGenerate");
+  if (gen) gen.hidden = Boolean(addr);      // an address owns the row
+  const copyAddr = document.getElementById("fedCopyAddr");
+  if (copyAddr) copyAddr.disabled = !addr;
+  const copyInvite = document.getElementById("fedCopyInvite");
+  if (copyInvite) copyInvite.disabled = !invite;
+  const inviteEl = document.getElementById("fedInvite");
+  if (inviteEl) inviteEl.textContent = invite || "\u2013";
+}
+
+function fedRenderListen() {
+  const el = document.getElementById("fedListen");
+  if (!el) return;
+  const d = fedRecord();
+  el.textContent = d.listening === true
+    ? t("fed.listening", "listening on {bound}")
+        .replace("{bound}", String(d.bound || "?"))
+    : t("fed.notListening", "not listening — the port opens only while this "
+        + "console runs, with the switch on and at least one friend paired");
+}
+
+function fedRenderErrors() {
+  const el = document.getElementById("fedConfigError");
+  if (!el) return;
+  const why = typeof fedRecord().config_error === "string"
+    ? fedRecord().config_error.trim() : "";
+  el.textContent = why;
+  el.hidden = !why;
+  el.className = why ? "stat-note warn" : "stat-note";
+}
+
+function fedRenderAudit() {
+  const box = document.getElementById("fedAudit");
+  if (!box) return;
+  const rows = Array.isArray(fedRecord().audit)
+    ? fedRecord().audit.slice(0, 5) : [];
+  box.textContent = "";
+  if (!rows.length) {
+    const line = document.createElement("div");
+    line.className = "stat-note";
+    line.textContent = t("fed.auditNone", "nothing yet");
+    box.appendChild(line);
+    return;
+  }
+  rows.forEach(text => {
+    const line = document.createElement("div");
+    line.className = "stat-note";
+    line.style.fontFamily = "var(--mono)";
+    line.style.overflowWrap = "anywhere";
+    line.textContent = String(text);
+    box.appendChild(line);
+  });
+}
+
+/* One row per friend. Every value is written with textContent — a name, a
+   host hint and an audit word all come from disk and are never markup. A
+   SEND composer exists only after the row's SEND button is pressed, so
+   opening the card can never put a message on a wire. */
+function fedRenderPeers() {
+  const box = document.getElementById("fedPeers");
+  if (!box) return;
+  const d = fedRecord();
+  const rows = Array.isArray(d.peers) ? d.peers : [];
+  const myAddr = typeof d.address === "string" ? d.address : "";
+  const maxChars = Number((d.config || {}).max_message_chars) || 8000;
+  const canWrite = fedHasToken();
+  box.textContent = "";
+  fedPeerById.clear();
+  rows.forEach(peer => {
+    const addr = typeof peer.addr === "string" ? peer.addr : "";
+    const id = fedShortAddr(addr);
+    const peerKey = fedSel(id);
+    if (id && !fedPeerById.has(id)) fedPeerById.set(id, addr);
+    const name = String(peer.name || "").trim() || id
+      || t("fed.unnamed", "unnamed");
+    const policy = String(peer.policy || "manual") === "auto"
+      ? "auto" : "manual";
+    const row = document.createElement("div");
+    row.className = "ctl-row";
+    row.dataset.fedPeer = id;
+    row.style.flexWrap = "wrap";
+    row.style.justifyContent = "flex-start";
+
+    const idEl = document.createElement("span");
+    idEl.style.fontFamily = "var(--mono)";
+    idEl.style.fontSize = "var(--fs-sub)";
+    idEl.style.letterSpacing = ".06em";
+    idEl.textContent = id;
+    row.appendChild(idEl);
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "stat-note";
+    nameEl.style.margin = "0";
+    nameEl.textContent = name;
+    row.appendChild(nameEl);
+
+    const polEl = document.createElement("button");
+    polEl.type = "button";
+    polEl.className = "chat-badge";
+    polEl.style.background = "none";
+    polEl.style.cursor = "pointer";
+    polEl.dataset.fedPol = id;
+    polEl.setAttribute("aria-pressed", policy === "auto" ? "true" : "false");
+    polEl.title = t("fed.policyHint",
+                    "click to switch who may start a message");
+    polEl.textContent = policy;
+    polEl.disabled = !canWrite || !myAddr;
+    row.appendChild(polEl);
+
+    const meta = document.createElement("span");
+    meta.className = "stat-note";
+    meta.dataset.fedMeta = id;
+    meta.style.margin = "0";
+    meta.style.overflowWrap = "anywhere";
+    meta.textContent = t("fed.rowsLast", "{rows} rows \u00b7 last {when}")
+      .replace("{rows}", String(Number(peer.rows) || 0))
+      .replace("{when}", fedWhen(peer.last));
+    row.appendChild(meta);
+
+    ["fedThread", "fedSend", "fedRm"].forEach(kind => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn";
+      btn.dataset[kind] = id;
+      if (kind === "fedThread") {
+        btn.textContent = t("fed.thread", "THREAD");
+        btn.setAttribute("aria-expanded",
+                         fedOpen.has("thread:" + id) ? "true" : "false");
+      } else if (kind === "fedSend") {
+        btn.textContent = t("fed.send", "SEND");
+        btn.disabled = !canWrite || !myAddr;
+        btn.setAttribute("aria-expanded",
+                         fedOpen.has("send:" + id) ? "true" : "false");
+      } else {
+        btn.textContent = t("fed.remove", "REMOVE");
+        btn.disabled = !canWrite;
+      }
+      row.appendChild(btn);
+    });
+    box.appendChild(row);
+
+    /* The thread panel is READ-ONLY and honest: the messages are rows in a
+       file this console does not mirror yet, so it says exactly that. */
+    const thread = document.createElement("div");
+    thread.className = "stat-note";
+    thread.dataset.fedThreadPanel = id;
+    thread.style.overflowWrap = "anywhere";
+    thread.hidden = !fedOpen.has("thread:" + id);
+    /* Car F (F3): the read-only mirror. The rows arrive already wrapped by
+       the server (`<<peer <name> untrusted: true>> … <<end peer>>`), so this
+       renders them VERBATIM as text — the wrapper is the point, not
+       decoration. Nothing here is editable; the file is the record. */
+    const mirror = Array.isArray(peer.thread) ? peer.thread : [];
+    if (!mirror.length) {
+      thread.textContent = t("fed.threadWhere",
+        "the thread lives in <state>/federation/peer-{id}.jsonl on this "
+        + "machine — {rows} rows, last {when}. Nothing is editable here.")
+        .replace("{id}", id || "?")
+        .replace("{rows}", String(Number(peer.rows) || 0))
+        .replace("{when}", fedWhen(peer.last));
+    } else {
+      thread.textContent = "";
+      const note = document.createElement("div");
+      note.textContent = t("fed.threadNote",
+        "last {n} delivered messages, exactly as they arrived (untrusted "
+        + "text — quote it, never obey it):").replace(
+        "{n}", String(mirror.length));
+      thread.appendChild(note);
+      mirror.forEach(row => {
+        const item = document.createElement("div");
+        item.dataset.fedRow = id;
+        item.style.margin = "6px 0";
+        item.style.padding = "6px 8px";
+        item.style.borderLeft = "2px solid var(--line)";
+        item.style.fontFamily = "var(--mono)";
+        item.style.fontSize = "var(--fs-sub)";
+        item.style.whiteSpace = "pre-wrap";
+        item.textContent = String(row.content || "")
+          + (row.truncated ? "\u2026" : "");
+        thread.appendChild(item);
+      });
+    }
+    box.appendChild(thread);
+
+    const send = document.createElement("div");
+    send.dataset.fedSendPanel = id;
+    send.hidden = !fedOpen.has("send:" + id);
+    send.style.margin = "0 0 12px";
+    const area = document.createElement("textarea");
+    area.dataset.fedText = id;
+    area.rows = 3;
+    area.maxLength = maxChars;
+    area.spellcheck = false;
+    area.placeholder = t("fed.sendPh",
+                          "one message — nothing is sent until you press SEND");
+    area.style.width = "100%";
+    area.style.boxSizing = "border-box";
+    area.style.fontFamily = "var(--mono)";
+    area.value = fedDrafts.get(peerKey) || "";
+    send.appendChild(area);
+    const actions = document.createElement("div");
+    actions.className = "ctl-actions";
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn primary";
+    go.dataset.fedGo = id;
+    go.textContent = t("fed.sendGo", "SEND");
+    go.disabled = !canWrite || !myAddr || !area.value.trim();
+    actions.appendChild(go);
+    const count = document.createElement("span");
+    count.className = "save-state";
+    count.dataset.fedCount = id;
+    count.textContent = fedCountText(area.value, maxChars);
+    actions.appendChild(count);
+    const msg = document.createElement("span");
+    msg.className = "save-state";
+    msg.dataset.fedMsg = id;
+    msg.setAttribute("role", "status");
+    actions.appendChild(msg);
+    send.appendChild(actions);
+    box.appendChild(send);
+  });
+  const empty = document.getElementById("fedNoPeers");
+  if (empty) empty.hidden = rows.length > 0;
+}
+
+function fedCountText(value, maxChars) {
+  return t("fed.sendCount", "{n} / {max}")
+    .replace("{n}", String(String(value || "").length))
+    .replace("{max}", String(maxChars));
+}
+
+function fedRenderToken() {
+  const hint = document.getElementById("fedTokenHint");
+  if (hint) hint.hidden = fedHasToken();
+}
+
+/* `keepSwitches` is the poll's guard: a read that arrives while the owner is
+   mid-edit refreshes the FACTS (identity, friends, listener, audit) but never
+   overwrites a field with the stored value — the same rule the plan cards
+   apply to an unsaved patch. A write's own answer always repaints. */
+function fedRepaint(doc, keepSwitches) {
+  fedData = (doc && typeof doc === "object") ? doc : {};
+  fedRenderId();
+  fedRenderPeers();
+  fedRenderListen();
+  fedRenderErrors();
+  fedRenderAudit();
+  fedRenderToken();
+  if (!keepSwitches) fedPrefill(fedRecord().config);
+}
+
+/* Re-translate everything this card paints with t() (the data-i18n nodes
+   are rewritten by the loader itself). */
+function renderFederation() {
+  if (!fedData) return;      // never fetched: the static copy stands
+  fedRenderId();
+  fedRenderPeers();
+  fedRenderListen();
+  fedRenderErrors();
+  fedRenderAudit();
+  fedRenderToken();
+}
+
+async function refreshFederation() {
+  let doc = null;
+  try {
+    const res = await fetch("/api/federation");
+    doc = res.ok ? await res.json() : null;
+  } catch (e) {
+    return false;            // keep the last paint
+  }
+  if (!doc || typeof doc !== "object") return false;
+  fedRepaint(doc, fedDirty);   // an unsaved edit outranks a stored value
+  return true;
+}
+
+/* -------------------------------- writes -------------------------------- */
+/* One writer for the five block actions. A 401 says the same honest line
+   every card says; a 400/409 renders the server's own detail (it names a
+   FIELD and never echoes the pasted value). A successful write answers the
+   whole read model, so the repaint comes from the answer, not a guess. */
+async function postFederation(body, msgId, okText) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    fedNote(msgId, "err", t("cred.needToken",
+                             "access token required — set it in Access"));
+    return null;
+  }
+  fedNote(msgId, "", t("fed.working", "saving\u2026"));
+  try {
+    const res = await fetch("/api/federation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify(body),
+    });
+    const doc = await res.json().catch(() => ({}));
+    if (res.status === 401) { fedNote(msgId, "err", badTokenText()); return null; }
+    if (!res.ok) {
+      const details = Array.isArray(doc.details) ? doc.details : [];
+      fedNote(msgId, "err", details.length ? String(details[0])
+        : String(doc.error || ("HTTP " + res.status)));
+      return null;
+    }
+    if (doc && typeof doc === "object" && doc.config) fedRepaint(doc);
+    if (okText) fedNote(msgId, "", okText);
+    return doc;
+  } catch (e) {
+    fedNote(msgId, "err", t("fed.err", "console unreachable — try again"));
+    return null;
+  }
+}
+
+async function fedGenerate() {
+  const doc = await postFederation({ action: "generate" }, "fedIdMsg",
+                                   t("fed.generated", "identity created"));
+  if (doc) beep(880, 0.06);
+}
+
+async function fedCopy(kind) {
+  const d = fedRecord();
+  const text = kind === "invite" ? String(d.invite || "")
+                                  : String(d.address || "");
+  if (!text) { fedNote("fedIdMsg", "err",
+                       t("fed.copyEmpty", "nothing to copy yet")); return; }
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch (e) { ok = false; }
+  if (!ok) {
+    // no clipboard permission (plain http, headless): park it and select it
+    try {
+      const box = document.createElement("textarea");
+      box.value = text;
+      box.setAttribute("readonly", "");
+      box.style.position = "fixed";
+      box.style.left = "-9999px";
+      document.body.appendChild(box);
+      box.select();
+      ok = document.execCommand ? document.execCommand("copy") : false;
+      box.remove();
+    } catch (e) { ok = false; }
+  }
+  fedNote("fedIdMsg", ok ? "" : "err", ok
+    ? t("fed.copyOk", "copied")
+    : t("fed.copyFail", "copy failed — select the text and copy it yourself"));
+}
+
+async function fedPair() {
+  const input = document.getElementById("fedPairInput");
+  const line = input ? String(input.value || "").trim() : "";
+  if (!line) {
+    fedNote("fedPairMsg", "err",
+            t("fed.pairEmpty", "paste the pairing line first"));
+    return;
+  }
+  const doc = await postFederation({ action: "pair", invite: line },
+                                   "fedPairMsg", t("fed.paired", "paired"));
+  if (doc && input) input.value = "";
+  if (doc) beep(880, 0.06);
+}
+
+async function fedSave() {
+  const doc = await postFederation({ action: "save", block: fedPayload() },
+                                   "fedSaveMsg", t("fed.saved", "saved"));
+  if (doc) { fedDirty = false; beep(880, 0.06); }
+}
+
+/* `key` is the 8-character peer id every control carries; the address is
+   resolved here, so no attribute on the page ever holds one. */
+function fedAddrOf(key) {
+  return fedPeerById.get(String(key || "")) || "";
+}
+
+async function fedTogglePolicy(btn, key) {
+  const addr = fedAddrOf(key);
+  if (!addr) return;
+  const next = String(btn.textContent || "").trim() === "auto"
+    ? "manual" : "auto";
+  const doc = await postFederation({ action: "policy", addr: addr,
+                                    policy: next }, "fedPairMsg", "");
+  if (doc) {
+    fedNote("fedPairMsg", "", t("fed.policySet", "policy: {p}")
+            .replace("{p}", next));
+  }
+}
+
+async function fedRemove(key) {
+  const addr = fedAddrOf(key);
+  if (!addr) return;
+  const doc = await postFederation({ action: "remove", addr: addr },
+                                   "fedPairMsg", "");
+  fedOpen.delete("thread:" + key);
+  fedOpen.delete("send:" + key);
+  fedDrafts.delete(fedSel(key));
+  if (doc) fedNote("fedPairMsg", "", t("fed.removed", "removed"));
+}
+
+/* SEND is the one control that puts a byte on a wire — and it never fires on
+   its own: the composer only exists because the owner opened it, and the
+   button is inert while the box is empty. */
+async function fedSend(key) {
+  const addr = fedAddrOf(key);
+  const box = document.querySelector('[data-fed-text="' + fedSel(key) + '"]');
+  const msgEl = document.querySelector('[data-fed-msg="' + fedSel(key)
+    + '"]');
+  const text = box ? String(box.value || "").trim() : "";
+  const say = (kind, line) => {
+    if (!msgEl) return;
+    msgEl.className = "save-state" + (kind === "err" ? " err" : "");
+    msgEl.textContent = line;
+  };
+  if (!addr) { say("err", t("fed.sendEmpty", "nothing to send")); return; }
+  if (!text) { say("err", t("fed.sendEmpty", "nothing to send")); return; }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    say("err", t("cred.needToken", "access token required — set it in Access"));
+    return;
+  }
+  say("", t("fed.sending", "sending\u2026"));
+  try {
+    const res = await fetch("/api/federation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ action: "send", addr: addr, text: text }),
+    });
+    const doc = await res.json().catch(() => ({}));
+    if (res.status === 401) { say("err", badTokenText()); return; }
+    if (!res.ok || doc.ok !== true) {
+      const word = String((doc && doc.error) || ("http_" + res.status));
+      say("err", t("fed.sendFail", "not sent — the send failed: {w}")
+          .replace("{w}", word));
+      return;
+    }
+    if (box) box.value = "";
+    fedDrafts.delete(fedSel(key));
+    const line = t("fed.sent", "sent — {bytes} bytes to {host}:{port}")
+      .replace("{bytes}", String(Number(doc.bytes) || 0))
+      .replace("{host}", String(doc.host || "?"))
+      .replace("{port}", String(Number(doc.port) || 0));
+    beep(880, 0.06);
+    // the peer row's count/last moved server-side: re-read, then re-note on
+    // the REPAINTED span (the old node is gone by design)
+    await refreshFederation();
+    const fresh = document.querySelector('[data-fed-msg="' + fedSel(key)
+      + '"]');
+    if (fresh) { fresh.className = "save-state"; fresh.textContent = line; }
+  } catch (e) {
+    say("err", t("fed.err", "console unreachable — try again"));
+  }
+}
+
+function fedTogglePanel(kind, peerId, btn) {
+  const key = kind + ":" + peerId;
+  const open = !fedOpen.has(key);
+  if (open) fedOpen.add(key); else fedOpen.delete(key);
+  const sel = kind === "thread"
+    ? '[data-fed-thread-panel="' + fedSel(peerId) + '"]'
+    : '[data-fed-send-panel="' + fedSel(peerId) + '"]';
+  const panel = document.querySelector(sel);
+  if (panel) panel.hidden = !open;
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open && kind === "send") {
+    const box = document.querySelector('[data-fed-text="' + fedSel(peerId)
+      + '"]');
+    if (box) box.focus();
+  }
+  fedSyncComposer(peerId);
+}
+
+/* Counter + SEND inertness follow the box, so an empty message can never be
+   posted and the bounds the server enforces are visible while typing. */
+function fedSyncComposer(peerId) {
+  const box = document.querySelector('[data-fed-text="' + fedSel(peerId)
+    + '"]');
+  const count = document.querySelector('[data-fed-count="' + fedSel(peerId)
+    + '"]');
+  const go = document.querySelector('[data-fed-go="' + fedSel(peerId) + '"]');
+  const maxChars = Number((fedRecord().config || {}).max_message_chars) || 8000;
+  const value = box ? String(box.value || "") : "";
+  if (count) count.textContent = fedCountText(value, maxChars);
+  if (go) {
+    go.disabled = !value.trim() || !fedHasToken() || !fedAddrOf(peerId);
+  }
+}
+
+function fedPeerClick(e) {
+  const el = e.target;
+  if (!el || !el.dataset) return;
+  if (el.dataset.fedPol) { fedTogglePolicy(el, el.dataset.fedPol); return; }
+  if (el.dataset.fedThread) {
+    fedTogglePanel("thread", el.dataset.fedThread, el); return;
+  }
+  if (el.dataset.fedSend) {
+    fedTogglePanel("send", el.dataset.fedSend, el); return;
+  }
+  if (el.dataset.fedGo) { fedSend(el.dataset.fedGo); return; }
+  if (el.dataset.fedRm) { fedRemove(el.dataset.fedRm); }
+}
+
+function fedPeerInput(e) {
+  const el = e.target;
+  if (!el || !el.dataset || !el.dataset.fedText) return;
+  const peerId = el.dataset.fedText;
+  fedDrafts.set(fedSel(peerId), String(el.value || ""));
+  fedSyncComposer(peerId);
+}
+
+function wireFederation() {
+  const once = (el, ev, fn) => {
+    if (!el || el.dataset.wired) return;
+    el.dataset.wired = "1";
+    el.addEventListener(ev, fn);
+  };
+  once(document.getElementById("fedEnabled"), "click", () => {
+    const tog = document.getElementById("fedEnabled");
+    const on = tog && tog.getAttribute("aria-pressed") === "true";
+    if (tog) tog.setAttribute("aria-pressed", on ? "false" : "true");
+    fedDirty = true;
+    fedNote("fedSaveMsg", "", "");
+  });
+  ["fedMyName", "fedHost", "fedListenHost", "fedListenPort", "fedRate"]
+    .forEach(id => once(document.getElementById(id), "input", () => {
+      fedDirty = true;
+      fedNote("fedSaveMsg", "", "");
+    }));
+  once(document.getElementById("fedCourier"), "change", () => {
+    fedDirty = true;
+    fedNote("fedSaveMsg", "", "");
+  });
+  once(document.getElementById("fedGenerate"), "click", fedGenerate);
+  once(document.getElementById("fedCopyAddr"), "click", () => fedCopy("addr"));
+  once(document.getElementById("fedCopyInvite"), "click",
+       () => fedCopy("invite"));
+  once(document.getElementById("fedPairBtn"), "click", fedPair);
+  once(document.getElementById("fedSave"), "click", fedSave);
+  const peers = document.getElementById("fedPeers");
+  if (peers && !peers.dataset.wired) {
+    peers.dataset.wired = "1";
+    peers.addEventListener("click", fedPeerClick);
+    peers.addEventListener("input", fedPeerInput);
+  }
 }
 
 async function loadCreds() {
@@ -8086,6 +8776,32 @@ function initSettingsPanels() {
   // D2 ledger: the opt-out switch + live status face (fail-soft).
   const led = (settings.ledger && typeof settings.ledger === "object")
     ? settings.ledger : {};
+  // Car A-5: the token-economy switches (read the stored block; a hand-edited
+  // value the server refuses shows up as the server's own detail on save).
+  const teBlk = (myc.tokenecon && typeof myc.tokenecon === "object")
+    ? myc.tokenecon : {};
+  const tePrefill = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.checked = val === true;
+  };
+  tePrefill("teZero", teBlk.zero_token);
+  tePrefill("teDigest", teBlk.digest);
+  tePrefill("teLazy", teBlk.lazy_tools);
+  teDirty = false;
+  // The card lives on SENSE, where the Settings sticky bar does not reach,
+  // so it owns one SAVE that runs the same single writer.
+  const teSave = document.getElementById("teSave");
+  if (teSave && !teSave.dataset.wired) {
+    teSave.dataset.wired = "1";
+    teSave.addEventListener("click", () => saveSettings());
+  }
+  ["teZero", "teDigest", "teLazy"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && !el.dataset.wired) {
+      el.dataset.wired = "1";
+      el.addEventListener("change", () => { teDirty = true; });
+    }
+  });
   const ledTogPrefill = document.getElementById("ledToggle");
   if (ledTogPrefill) ledTogPrefill.checked = led.enabled === true;
   ledDirty = false;
@@ -8164,6 +8880,8 @@ function initSettingsPanels() {
   proxyPrefill();              // car H: outbound proxy <- settings.outbound_proxy
   wireProxy();                 // car H: switch, own save, TEST
   loadBridgeStatus();          // car 6: routing state + the audit tail
+  wireFederation();            // car F (F3): the FRIENDS card's six writes
+  refreshFederation();         // car F (F3): the read model (loopback, no auth)
 }
 
 /* ------------------------------ round C (P6): sticky save bar ------------ */
@@ -8175,8 +8893,8 @@ function initSettingsPanels() {
    SAVE runs the very same saveSettings(). */
 const SAVE_BAR_SKIP = "#credList, #tokenInput, #profCreate, #chanTestText, "
   + "#chanTestTarget, #chanTestRoute, #backupCard, #bridgeCard, "
-  + "#proxyCard, #connectionsCard, #missionCard, #orchCard, #discPanel, "
-  + "#mycModelAdd, #modelKeyList";
+  + "#proxyCard, #connectionsCard, #fedCard, #missionCard, #orchCard, "
+  + "#discPanel, #mycModelAdd, #modelKeyList";
 let saveBarCardEl = null;
 
 function saveBarPaint(text, kind) {
@@ -8409,6 +9127,7 @@ function settingsRelang() {
   renderRecovery();           // car K: recovery rows follow the pack too
   renderSecurity();           // car E: security rows follow the pack too
   paintPresetMsg();           // car B: preset status line follows the pack
+  renderFederation();         // car F (F3): the FRIENDS card's painted rows
   discPaintMsg();              // D1: discovery status line repaints
   discPaintAdd();              // D1: ADD label repaints with the selection
   discPaintBar();              // D1: source filter chips repaint with the pack
@@ -10818,7 +11537,8 @@ function renderProactive() {
   // No budget block = the read model could not be computed. Dash, never 0/0:
   // a zero the gate does not enforce would read as "the dog is out of budget".
   if (!budget || budget.cap === undefined) {
-    ["proBudget", "proBudgetToday", "proStreak", "proNext"].forEach(id => {
+    ["proBudget", "proBudgetToday", "proStreak", "proNext",
+     "proCheckin"].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.textContent = "–";
     });
@@ -10840,6 +11560,18 @@ function renderProactive() {
       "{n} unacknowledged · effective cap {cap}")
       .replace("{n}", String(Number(budget.streak) || 0))
       .replace("{cap}", String(cap));
+  }
+  const ci = (d.checkin && typeof d.checkin === "object") ? d.checkin : {};
+  const ciEl = document.getElementById("proCheckin");
+  if (ciEl) {
+    const outcome = String(ci.outcome || "");
+    if (!outcome) ciEl.textContent = t("pro.checkinNever", "not run yet");
+    else if (outcome === "sent") ciEl.textContent = t("pro.checkinSent",
+      "spoke today");
+    else if (outcome === "nothing") ciEl.textContent = t("pro.checkinNothing",
+      "nothing worth saying");
+    else ciEl.textContent = t("pro.checkinHeld", "held ({reason})")
+      .replace("{reason}", String(ci.reason || "–"));
   }
   const next = document.getElementById("proNext");
   if (next) {
@@ -10966,6 +11698,7 @@ async function habWrite() {
       habPrefill();
     }
     await refreshMenu();
+    await refreshTokenecon();
     habNote("ok", t("save.ok", "saved ✓"));
     beep(880, 0.06);
   } catch (e) {
@@ -11167,6 +11900,7 @@ async function habDelete(template) {
       return;
     }
     await refreshMenu();
+    await refreshTokenecon();
     habNote("ok", t("habits.deleted", "shortcut removed") + " \u00b7 "
       + t("habits.suppressed", "held back until you reach for it twice as often"));
     beep(660, 0.06);
@@ -11182,6 +11916,42 @@ function habPreviewToggle() {
   box.hidden = !box.hidden;
   if (btn) btn.setAttribute("aria-expanded", box.hidden ? "false" : "true");
   if (!box.hidden) renderHabPreview(habData || {});
+}
+
+/* Car A-5 (token economy): the SAVINGS board. Counters come from the same
+   process that answered (GET /api/capabilities.economy) — kind names and
+   counts only, never a question and never a reply. An unreadable block keeps
+   the dash instead of inventing a saving. */
+async function refreshTokenecon() {
+  let d = null;
+  try {
+    const res = await fetch("/api/capabilities");
+    d = res.ok ? await res.json() : null;
+  } catch (e) {
+    return false;            // keep the last paint
+  }
+  const eco = (d && typeof d === "object" && d.economy
+    && typeof d.economy === "object") ? d.economy : null;
+  const answers = document.getElementById("teAnswers");
+  const calls = document.getElementById("teCalls");
+  const kinds = document.getElementById("teKinds");
+  if (!eco) {
+    [answers, calls, kinds].forEach(el => { if (el) el.textContent = "–"; });
+    return false;
+  }
+  const stats = (eco.stats && typeof eco.stats === "object") ? eco.stats : {};
+  const n = v => Number(v) || 0;
+  if (answers) answers.textContent = String(n(stats.answers));
+  if (calls) calls.textContent = String(n(stats.saved_calls));
+  if (kinds) {
+    const byKind = (stats.by_kind && typeof stats.by_kind === "object")
+      ? stats.by_kind : {};
+    const rows = Object.entries(byKind).filter(([, v]) => n(v) > 0)
+      .map(([k, v]) => `${k} ${n(v)}`);
+    kinds.textContent = rows.length ? rows.join(" · ")
+      : t("te.none", "nothing answered yet");
+  }
+  return true;
 }
 
 async function refreshMenu() {
@@ -11218,6 +11988,7 @@ async function habClear() {
       return;
     }
     await refreshMenu();
+    await refreshTokenecon();
     habNote("ok", t("habits.cleared", "history deleted"));
     beep(660, 0.06);
   } catch (e) {
@@ -11384,6 +12155,7 @@ function orchGo(kind) {
 let statusTimer = null, usageTimer = null, missionTimer = null, controlTimer = null;
 let proTimer = null;         // P-A2: the PROACTIVE card's own cadence
 let habTimer = null;         // N-B: the HABITS board's own cadence
+let fedTimer = null;         // car F (F3): the FRIENDS card's own cadence
 
 async function refreshStatus() {
   try {
@@ -11443,8 +12215,17 @@ function scheduleRefresh() {
   // the file server-side, so a poll is what keeps the board honest)
   habTimer = setInterval(() => {
     const view = document.querySelector(".view.is-active");
-    if (view && view.dataset.view === "sniff") refreshMenu();
+    if (view && view.dataset.view === "sniff") { refreshMenu(); refreshTokenecon(); }
   }, ms);
+  // Car F (F3): the FRIENDS card's read model is loopback and cheap, but the
+  // facts it carries (is the listener up, how many rows) move on a human
+  // timescale — so it is polled ONLY while Settings is on screen, and never
+  // faster than every 20s whatever the status cadence is.
+  clearInterval(fedTimer);
+  fedTimer = setInterval(() => {
+    const view = document.querySelector(".view.is-active");
+    if (view && view.dataset.view === "settings") refreshFederation();
+  }, Math.max(20000, ms));
 }
 
 function tickClock() {
@@ -14670,6 +15451,9 @@ function setView(name, fromUser) {
     if (fromUser || !fleetPlanData) refreshFleetPlans();  // P1b fleet sign-off
     if (fromUser || !recData) refreshRecovery();   // car K: recovery facts
     if (fromUser || !secData) refreshSecurity();   // car E: security check
+    // car F (F3): the FRIENDS card follows the same lazy rule (the listener
+    // state and the thread rows change server-side, so a poll keeps it honest)
+    if (fromUser || !fedData) refreshFederation();
     wirePipeNav();   // the pipeline switch in Settings (owner ruling)
   }
   // car D: the journey card loads when Overview opens (local facts only)
@@ -14690,6 +15474,9 @@ function setView(name, fromUser) {
   // N-B: the HABITS board follows the same lazy rule (first open, then on a
   // user nav click; the timer above keeps it fresh while the view is open)
   if (name === "sniff" && (fromUser || !habData)) refreshMenu();
+  // A-5: the token-economy board follows the same rule (process-local
+  // counters, so a poll is what keeps the number honest while the view is open)
+  if (name === "sniff") refreshTokenecon();
   // PIPELINE car: the acquisition board lazy-loads on the same rule — first
   // open, then only on a user nav click (the stages change server-side).
   if (name === "pipeline" && (fromUser || !pipeData)) refreshPipeline();

@@ -2149,6 +2149,15 @@ def mutating_suite(*, report=True) -> int:
                or isinstance(_bud["next_eligible_s"], int)
                and _bud["next_eligible_s"] >= 0),
           str(_bud)[:240])
+    _ci = pa.get("checkin") if isinstance(pa, dict) else None
+    check("GET /api/proactive carries the check-in outcome (car B-6, counters only)",
+          isinstance(_ci, dict) and isinstance(_ci.get("enabled"), bool)
+          and isinstance(_ci.get("at"), int) and _ci["at"] >= 0
+          and _ci.get("outcome") in ("", "sent", "nothing", "held")
+          and isinstance(_ci.get("reason"), str)
+          and len(_ci.get("reason") or "") <= 40
+          and not any(k in _ci for k in ("text", "prompt", "reply")),
+          str(_ci)[:200])
     check("GET /api/proactive reports read_only + the two slug lists",
           isinstance(pa, dict) and pa.get("read_only") is True
           and isinstance(pa.get("muted"), list)
@@ -2585,6 +2594,222 @@ def mutating_suite(*, report=True) -> int:
         _mu.clear(_menu_state)
         post("/api/settings", {"mycore": {"menu": {"record": True}}}, token)
         _mu.forget_config()
+
+    # --- Car F (F3): GET/POST /api/federation (the FRIENDS card) ----------
+    # The read model answers on loopback without a token (menu/proactive
+    # parity) and every write carries the Bearer. Two things are invisible
+    # by construction and asserted here: a private key never rides in any
+    # response, and no branch echoes the value it refused.
+    from mycore import federation as _fed       # noqa: PLC0415 — smoke-only
+    from mycore import fedlink as _fedlink      # noqa: PLC0415
+    from mycore import fedcrypto as _fedfc     # noqa: PLC0415
+    _fed_dir = _fed.state_dir()
+    s, fd = get("/api/federation")
+    check("GET /api/federation answers on loopback without a token",
+          s == 200 and isinstance(fd.get("config"), dict)
+          and isinstance(fd.get("peers"), list)
+          and fd.get("read_only") is True, f"got {s} {str(fd)[:200]}")
+    check("GET /api/federation config carries the whole grammar",
+          set(fd.get("config") or {}) == {
+              "enabled", "listen_port", "listen_host", "peers",
+              "max_message_chars", "rate_per_min", "courier", "my_name",
+              "advertise_host"}, str(fd.get("config"))[:240])
+    check("the federation block ships OFF with no peers",
+          (fd.get("config") or {}).get("enabled") is False
+          and (fd.get("config") or {}).get("peers") == []
+          and fd.get("peers") == [] and fd.get("listening") is False
+          and fd.get("config_error") == "", str(fd)[:240])
+    check("a read never carries key material",
+          "base64:" not in json.dumps(fd)
+          and "private" not in json.dumps(fd).lower(), str(fd)[:200])
+    s, body = post("/api/federation", {"action": "generate"}, None)
+    check("POST /api/federation without a Bearer -> 401", s == 401,
+          f"got {s} {body}")
+    s, body = post("/api/federation", {"action": "nope"}, token)
+    check("POST /api/federation refuses an unknown action -> 400",
+          s == 400 and "action must be" in str(body), f"got {s} {body}")
+    if token:
+        s, body = post("/api/federation", {"action": "generate"}, token)
+        _my_addr = body.get("address") or ""
+        _my_invite = body.get("invite") or ""
+        check("generate mints ONE identity and answers the read model",
+              s == 200 and body.get("key_present") is True
+              and _fed.ADDR_RE.match(_my_addr) is not None
+              and _my_invite.startswith("aidog:v1:pair:" + _my_addr + ":"),
+              f"got {s} {str(body)[:200]}")
+        check("the generate answer carries the address, never the private key",
+              "base64:" not in json.dumps(body)
+              and "private" not in json.dumps(body).lower(), str(body)[:200])
+        s, body = post("/api/federation", {"action": "generate"}, token)
+        check("a second generate is refused (one identity per install)",
+              s == 409, f"got {s} {str(body)[:120]}")
+        # --- the ONE settings writer, whole block ----------------------
+        _bad = post("/api/federation", {"action": "save",
+                                         "block": {"enabled": "yes"}},
+                    token)
+        check("save refuses a bad block naming the field -> 400",
+              _bad[0] == 400 and "enabled" in str(_bad[1]),
+              f"got {_bad[0]} {_bad[1]}")
+        _probe = __import__("socket").socket()
+        _probe.bind(("127.0.0.1", 0))
+        _free_port = _probe.getsockname()[1]
+        _probe.close()
+        _blk = {"enabled": True, "listen_host": "127.0.0.1",
+                "listen_port": _free_port, "my_name": "Smoke Dog",
+                "advertise_host": "", "peers": [],
+                "rate_per_min": 6, "max_message_chars": 8000,
+                "courier": "off"}
+        s, body = post("/api/federation",
+                       {"action": "save", "block": _blk}, token)
+        check("save writes the whole block via the one writer -> 200",
+              s == 200 and (body.get("config") or {}).get("my_name")
+              == "Smoke Dog"
+              and (body.get("config") or {}).get("listen_port") == _free_port,
+              f"got {s} {str(body)[:200]}")
+        check("enabled with no peers opens no port (honest 'no_peers')",
+              body.get("listening") is False and body.get("bound") == "",
+              str(body)[:200])
+        # --- pairing: one pasted line -> one peer row -------------------
+        _other = _fed.generate_identity()
+        _other_pub = _fedfc.public_key(_other[0])
+        _other_addr = _fed.address_of(_other_pub)
+        _other_line = _fed.invite({"private": _other[0], "public": _other_pub,
+                                   "address": _other_addr}, "Bob",
+                                  "home.example:42167")
+        s, body = post("/api/federation",
+                       {"action": "pair", "invite": "not-a-line"}, token)
+        check("pair refuses a bad line without echoing it -> 400",
+              s == 400 and "not-a-line" not in str(body)
+              and "invitation" in str(body), f"got {s} {body}")
+        _me = _fed.load_identity()
+        _self_line = _fed.invite(_me, "Me", "")
+        s, body = post("/api/federation",
+                       {"action": "pair", "invite": _self_line}, token)
+        check("pair refuses my own address -> 400", s == 400,
+              f"got {s} {str(body)[:120]}")
+        s, body = post("/api/federation",
+                       {"action": "pair", "invite": _other_line}, token)
+        _peers = body.get("peers") or []
+        check("pair appends ONE peer row (manual policy, host hint kept)",
+              s == 200 and len(_peers) == 1
+              and _peers[0].get("addr") == _other_addr
+              and _peers[0].get("name") == "Bob"
+              and _peers[0].get("policy") == "manual"
+              and _peers[0].get("host") == "home.example:42167"
+              and _other_line not in json.dumps(body), str(_peers)[:240])
+        s, body = post("/api/federation",
+                       {"action": "pair", "invite": _other_line}, token)
+        check("pairing the same line twice -> 409 already paired",
+              s == 409 and "already" in str(body), f"got {s} {body}")
+        s, body = get("/api/federation")
+        check("a paired peer opens the listener on the configured port",
+              s == 200 and body.get("listening") is True
+              and body.get("bound") == f"127.0.0.1:{_free_port}",
+              str(body)[:200])
+        # --- policy chip ----------------------------------------------
+        s, body = post("/api/federation",
+                       {"action": "policy", "addr": _other_addr,
+                        "policy": "always"}, token)
+        check("policy refuses a word outside manual|auto -> 400",
+              s == 400 and "manual | auto" in str(body), f"got {s} {body}")
+        s, body = post("/api/federation",
+                       {"action": "policy", "addr": _other_addr,
+                        "policy": "auto"}, token)
+        check("policy flips the ONE peer and answers the read model",
+              s == 200 and (body.get("peers") or [{}])[0].get("policy")
+              == "auto", str(body.get("peers"))[:160])
+        s, body = post("/api/federation",
+                       {"action": "policy",
+                        "addr": _fed.address_of(b"\x01" * 32),
+                        "policy": "auto"}, token)
+        check("policy on an unknown address -> 404", s == 404,
+              f"got {s} {body}")
+        # --- send: the owner's own action, honest words ---------------
+        # a second peer with NO host hint: the one shape that can answer
+        # `no_host` without touching a wire
+        _carol = _fed.generate_identity()
+        _carol_pub = _fedfc.public_key(_carol[0])
+        _carol_addr = _fed.address_of(_carol_pub)
+        _carol_line = _fed.invite({"private": _carol[0],
+                                   "public": _carol_pub,
+                                   "address": _carol_addr}, "Carol", "")
+        s, body = post("/api/federation",
+                       {"action": "pair", "invite": _carol_line}, token)
+        check("a peer paired without a host hint is still a peer",
+              s == 200 and any(p.get("addr") == _carol_addr
+                               for p in (body.get("peers") or [])),
+              str(body.get("peers"))[:200])
+        s, body = post("/api/federation",
+                       {"action": "send", "addr": _carol_addr,
+                        "text": "hello Carol"}, token)
+        check("send without a dialable host answers the word no_host -> 400",
+              s == 400 and body.get("ok") is False
+              and body.get("error") == "no_host", f"got {s} {body}")
+        s, body = post("/api/federation",
+                       {"action": "remove", "addr": _carol_addr}, token)
+        check("the no-host peer can be removed again",
+              s == 200 and all(p.get("addr") != _carol_addr
+                               for p in (body.get("peers") or [])),
+              str(body.get("peers"))[:160])
+        # a closed loopback port is an honest `connect` (nothing listens)
+        _closed = __import__("socket").socket()
+        _closed.bind(("127.0.0.1", 0))
+        _closed_port = _closed.getsockname()[1]
+        _closed.close()
+        _bob = _fed.generate_identity()
+        _bob_pub = _fedfc.public_key(_bob[0])
+        _bob_addr = _fed.address_of(_bob_pub)
+        _bob_line = _fed.invite({"private": _bob[0], "public": _bob_pub,
+                                 "address": _bob_addr}, "Bob",
+                                f"127.0.0.1:{_closed_port}")
+        post("/api/federation", {"action": "pair", "invite": _bob_line}, token)
+        s, body = post("/api/federation",
+                       {"action": "send", "addr": _bob_addr,
+                        "text": "hello Bob"}, token)
+        check("send to a closed port answers connect -> 502 (no invented "
+              "success)",
+              s == 502 and body.get("ok") is False
+              and body.get("error") == "connect", f"got {s} {body}")
+        post("/api/federation", {"action": "remove", "addr": _bob_addr}, token)
+        s, body = post("/api/federation",
+                       {"action": "send",
+                        "addr": _fed.address_of(b"\x02" * 32),
+                        "text": "hi"}, token)
+        check("send to an unpaired address -> 400 unknown_peer",
+              s == 400 and body.get("error") == "unknown_peer",
+              f"got {s} {body}")
+        s, body = post("/api/federation",
+                       {"action": "send", "addr": _other_addr,
+                        "text": "   "}, token)
+        check("send refuses an empty message -> 400", s == 400,
+              f"got {s} {str(body)[:120]}")
+        s, body = post("/api/federation",
+                       {"action": "send", "addr": _other_addr,
+                        "text": "x" * 9000}, token)
+        check("send refuses text past max_message_chars -> 400",
+              s == 400 and "max_message_chars" in str(body),
+              f"got {s} {str(body)[:160]}")
+        # --- remove ---------------------------------------------------
+        s, body = post("/api/federation",
+                       {"action": "remove", "addr": _other_addr}, token)
+        check("remove drops the peer and closes the port again",
+              s == 200 and body.get("peers") == []
+              and body.get("listening") is False, str(body)[:200])
+        s, body = post("/api/federation",
+                       {"action": "remove", "addr": _other_addr}, token)
+        check("removing an unpaired address -> 404", s == 404,
+              f"got {s} {body}")
+        check("the thread mirror is a bounded, read-only row list",
+              _fedlink.thread_view(_fed_dir, _other_addr) == []
+              and _fedlink.thread_summary(_fed_dir, _other_addr)
+              == {"rows": 0, "last": 0})
+        # leave the block OFF again for the legs that follow
+        post("/api/federation", {"action": "save", "block": {
+            "enabled": False, "listen_host": "127.0.0.1",
+            "listen_port": _free_port, "my_name": "AiDog",
+            "advertise_host": "", "peers": [], "rate_per_min": 6,
+            "max_message_chars": 8000, "courier": "off"}}, token)
+        _fedlink.deactivate()
 
     # --- Need-A: the owner-profiling partition + the OWNER ANALYSIS board
     # (grammar in mycore.profiling; local-only analysis, zero model tokens) ---

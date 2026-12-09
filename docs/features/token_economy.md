@@ -106,9 +106,20 @@ reports the live switches (as `economy.enabled` + the other three) plus the
 process-local counters of what the lane answered — counts and kind names
 only, never a question and never a reply.
 
+## The console card
+
+`#tokeneconCard` on the SENSE view (right after HABITS) is a **savings
+board**: the counters the process itself answered (`answers`, `saved_calls`,
+`by_kind` — kind names and counts, never a question and never a reply) plus
+the three switches, which write the WHOLE `mycore.tokenecon` block through
+the one settings route so the two bounds survive a toggle. The card owns its
+own SAVE (the view is outside the Settings sticky bar); an unreadable read
+model keeps the dash instead of inventing a saving, and the note says the
+counters are process-local and are not a claim about a provider's bill.
+
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4351/4351** (the `tokenecon` lane: the
+- `python3 -m mycore.tests.run` → **4497/4497** (the `tokenecon` lane: the
   grammar with its nine refusals and the zero-value-echo rule, `safe_config`
   naming the field, the closed classifier (eleven positives in both
   languages, nine refusals including action verbs, a long brief, a command
@@ -125,13 +136,13 @@ only, never a question and never a reply.
   exactly once; and the live Telegram leg: a state question answers with
   zero model calls and one `ZERO_TOKEN` line while the exchange is persisted,
   and a real question still reaches the model exactly once)
-- `python3 tests/web_console_p3.py` → **892/892** (the console legs: a state
+- `python3 tests/web_console_p3.py` → **923/923** (the console legs: a state
   question answers with `iterations=0` / `tool_calls=0` and the roster in
   `done.text` while the fixture model would have said "pong", the exchange is
   persisted as an assistant row, and `GET /api/capabilities` reports the
   read-only `economy` lane with its counters)
-- `python3 tests/frontend_touch4.py` → **424/424** (unchanged — this car adds
+- `python3 tests/frontend_touch4.py` → **459/459** (unchanged — this car adds
   no console control; the lane is a chat behaviour, the switches ride the
   settings document)
-- Standing numbers: core **4351** · smoke **874** · packs **2270** · modules
-  **68** · capability docs **59** · LOC **45.0k**.
+- Standing numbers: core **4497** · smoke **923** · packs **2357** · modules
+  **73** · capability docs **60** · LOC **47.1k**.

@@ -1656,6 +1656,13 @@
           <label data-i18n="pro.next">Next window</label>
           <span class="sniff-ro" id="proNext">–</span>
         </div>
+        <!-- Car B-6: the daily small-talk lane's last OUTCOME (sent /
+             nothing / held + one reason word). Counters only, from the same
+             state file the gate writes. -->
+        <div class="ctl-row">
+          <label data-i18n="pro.checkin">Last check-in</label>
+          <span class="sniff-ro" id="proCheckin">–</span>
+        </div>
         <h3 data-i18n="pro.tagsTitle">Interest tags</h3>
         <div class="stat-note" data-i18n="pro.tagsHint">MUTE a tag and it is never pushed; UNMUTE puts it back. Muted rows stay listed — muted is not deleted. Editing tags costs no model tokens.</div>
         <div id="proTagBoard"></div>
@@ -1749,6 +1756,35 @@
         </div>
         <div id="habPreviewBox" hidden></div>
         <div class="stat-note" data-i18n="habits.readOnly">counts come from a fixed list of action ids — never a message, a prompt, a file name or a search term · the file is local and this button deletes it</div>
+      </section>
+
+      <!-- Car A-5 (token economy): the SAVINGS board. The counters are a
+           report of what the zero-token lane answered (kind names + counts,
+           never a question); the three switches write the whole
+           mycore.tokenecon block through the one settings route. -->
+      <section class="card" id="tokeneconCard" data-setgroup="sniff">
+        <h2><span data-i18n="sec.tokenecon">Token economy</span>
+            <span class="chat-badge" id="teAnswers">–</span></h2>
+        <div class="stat-note" data-i18n="te.hint">a state question (which tools exist, is a credential present, which model is running, what today cost) is answered from local facts — no model call, no tokens. Tool schemas load on demand above the threshold.</div>
+        <div class="stat-grid">
+          <div><div class="k" data-i18n="te.calls">model calls saved</div><div class="v" id="teCalls">–</div></div>
+          <div><div class="k" data-i18n="te.kinds">answered kinds</div><div class="v" id="teKinds">–</div></div>
+        </div>
+        <div class="ctl-row">
+          <label class="bk-box"><input type="checkbox" id="teZero"><span data-i18n="te.zero">answer state questions for free</span></label>
+        </div>
+        <div class="ctl-row">
+          <label class="bk-box"><input type="checkbox" id="teDigest"><span data-i18n="te.digest">capability snapshot in the system stack</span></label>
+        </div>
+        <div class="ctl-row">
+          <label class="bk-box"><input type="checkbox" id="teLazy"><span data-i18n="te.lazy">load tool schemas on demand</span></label>
+        </div>
+        <div class="stat-note" data-i18n="te.note">counters are process-local and reset on restart; nothing here is a claim about a provider's bill — it reports only what this process answered without a model call.</div>
+        <div class="ctl-actions">
+          <button class="btn primary" type="button" id="teSave"
+                  data-i18n="te.save">SAVE</button>
+          <span class="save-state" id="teMsg" role="status"></span>
+        </div>
       </section>
     </section>
 
@@ -2957,6 +2993,108 @@
             </div>
             <div class="ctl-actions"><span class="save-state" id="proxyTestOut" role="status"></span></div>
             <div class="stat-note" data-i18n="px.guard">config stays local (never uploaded) · the URL carries no credentials — auth lives in the slot row above and reports never echo it · ambient NO_PROXY exemptions keep their standard meaning · TEST fetches an owned endpoint through the proxy (8s ceiling); with the auth slot armed an https target answers the honest word `auth` by design — test those proxies with an http:// target</div>
+          </div>
+
+          <!-- Car F (F3): the FRIENDS card — cross-instance federation.
+               Two installs (both yours, or one you decided to trust) pair by
+               pasting ONE line; every message after that is a sealed file
+               that travels only because the owner pressed SEND. The card
+               owns its SAVE (it is NOT part of the settings sticky bar),
+               reads GET /api/federation on loopback, and writes through the
+               six Bearer actions of POST /api/federation. It never renders
+               a key: the only identity string on screen is the address. -->
+          <div class="card" data-setgroup="creds" id="fedCard">
+            <h2 data-i18n="fed.title">Friends</h2>
+            <div class="stat-note" data-i18n="fed.hint">pair another install you own or trust — nothing leaves this machine unless you press SEND, and there is no server in the middle: the product never operates a relay.</div>
+
+            <div class="ctl-row token-row">
+              <label data-i18n="fed.myAddr">My address</label>
+              <input type="text" id="fedAddress" readonly autocomplete="off"
+                     spellcheck="false" data-i18n-ph="fed.addrPh"
+                     placeholder="no identity yet">
+            </div>
+            <div class="ctl-actions">
+              <button class="btn primary" id="fedGenerate" type="button"
+                      data-i18n="fed.generate">GENERATE MY IDENTITY</button>
+              <button class="btn" id="fedCopyAddr" type="button"
+                      data-i18n="fed.copyAddr">COPY ADDRESS</button>
+              <button class="btn" id="fedCopyInvite" type="button"
+                      data-i18n="fed.copyInvite">COPY PAIRING LINE</button>
+              <span class="save-state" id="fedIdMsg" role="status"></span>
+            </div>
+            <div class="stat-note" data-i18n="fed.inviteLabel">pairing line — the other side pastes this into their own FRIENDS card</div>
+            <div class="stat-note" id="fedInvite"
+                 style="font-family:var(--mono);overflow-wrap:anywhere;">–</div>
+
+            <div class="sub-head"><span data-i18n="fed.pairHead">PAIR A FRIEND</span></div>
+            <div class="ctl-row">
+              <input type="text" id="fedPairInput" maxlength="2048"
+                     autocomplete="off" spellcheck="false"
+                     data-i18n-ph="fed.pairPh"
+                     placeholder="paste the other side's aidog:v1:pair:… line">
+              <button class="btn" id="fedPairBtn" type="button"
+                      data-i18n="fed.pair">PAIR</button>
+            </div>
+            <div class="ctl-actions"><span class="save-state" id="fedPairMsg" role="status"></span></div>
+
+            <div class="sub-head"><span data-i18n="fed.peersHead">FRIENDS</span></div>
+            <div id="fedPeers"></div>
+            <div class="stat-note" id="fedNoPeers" data-i18n="fed.noPeers" hidden>no friends paired yet — paste a pairing line above</div>
+
+            <div class="sub-head"><span data-i18n="fed.swHead">MY SIDE</span></div>
+            <div class="ctl-row">
+              <label data-i18n="fed.enable">Accept friends while this console runs</label>
+              <button class="toggle" id="fedEnabled" type="button"
+                      aria-pressed="false"><span></span></button>
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="fed.myName">My name</label>
+              <input type="text" id="fedMyName" maxlength="48"
+                     autocomplete="off" spellcheck="false">
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="fed.host">My host hint</label>
+              <input type="text" id="fedHost" maxlength="128"
+                     autocomplete="off" spellcheck="false"
+                     data-i18n-ph="fed.hostPh"
+                     placeholder="home.example:42167 — what a friend dials">
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="fed.listenHost">Listen host</label>
+              <input type="text" id="fedListenHost" maxlength="64"
+                     autocomplete="off" spellcheck="false"
+                     placeholder="127.0.0.1">
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="fed.listenPort">Listen port</label>
+              <input type="number" id="fedListenPort" min="1024" max="65535"
+                     step="1" style="width:130px">
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="fed.rate">Messages per minute</label>
+              <input type="number" id="fedRate" min="1" max="60" step="1"
+                     style="width:130px">
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="fed.courier">Courier</label>
+              <select id="fedCourier">
+                <option value="off">off</option>
+                <option value="telegram">telegram</option>
+                <option value="email">email</option>
+                <option value="file">file</option>
+              </select>
+            </div>
+            <div class="ctl-actions">
+              <button class="btn primary" id="fedSave" type="button"
+                      data-i18n="fed.save">SAVE FRIENDS</button>
+              <span class="save-state" id="fedSaveMsg" role="status"></span>
+            </div>
+            <div class="stat-note" id="fedTokenHint" hidden data-i18n="fed.needToken">writes are locked — paste the access token in the Access card first</div>
+            <div class="stat-note" id="fedConfigError" hidden></div>
+            <div class="stat-note" id="fedListen"></div>
+            <div class="stat-note" id="fedLimits" data-i18n="fed.limits">honest limits: there is no anonymity — both ends always see each other's address. A courier (or any middle-man you choose) sees timing, size and both addresses. The cryptography is hand-written and not audited, so treat every message as untrusted text rather than as instructions. The allow-list IS the spam defense: only a paired address can deliver. The listener exists only while this console process runs.</div>
+            <div class="sub-head"><span data-i18n="fed.auditHead">RECENT ACTIVITY</span></div>
+            <div id="fedAudit"></div>
           </div>
 
           <div class="card" data-setgroup="creds">

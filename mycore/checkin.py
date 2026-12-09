@@ -163,6 +163,40 @@ def due(cfg: dict, state: dict, now: float, *, in_flight: bool = False,
     return out
 
 
+OUTCOMES = ("sent", "nothing", "held")
+
+
+def note(state: dict, outcome: str, now: float, reason: str = "") -> dict:
+    """Record what the lane last DID (car B-6: the console card had no way to
+    say "ran / skipped / held"). A closed outcome vocabulary, a whole-second
+    stamp and a bounded reason word — never the reply, never a source, never
+    a path. An unknown outcome leaves the state untouched (the caller is
+    buggy, not the owner)."""
+    if outcome not in OUTCOMES:
+        return dict(state or {})
+    out = dict(state or {})
+    out["checkin_last"] = {"at": int(now), "outcome": outcome,
+                           "reason": str(reason or "")[:40]}
+    return out
+
+
+def last(state: dict) -> dict:
+    """The card's view: {at, outcome, reason} with the vocabulary enforced on
+    READ too (a hand-edited file can only shrink what is shown)."""
+    row = (state or {}).get("checkin_last")
+    if not isinstance(row, dict):
+        return {"at": 0, "outcome": "", "reason": ""}
+    try:
+        at = int(row.get("at") or 0)
+    except (TypeError, ValueError):
+        at = 0
+    outcome = str(row.get("outcome") or "")
+    if outcome not in OUTCOMES:
+        outcome = ""
+    return {"at": max(0, at), "outcome": outcome,
+            "reason": str(row.get("reason") or "")[:40]}
+
+
 def stamp(state: dict, *, now: float) -> dict:
     """The lane's own once-a-day mark, on top of the budget state.
 

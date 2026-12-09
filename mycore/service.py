@@ -176,7 +176,7 @@ from . import scheduler
 from . import sniff
 from .assembly import (build_system_stack, resolve_capability_path,
                          resolve_cast_style, resolve_context_dirs,
-                         resolve_user_rules)
+                         resolve_peer_rule, resolve_user_rules)
 from .loop import run_turn, run_turn_bounded
 from .model import ChatClient, first_choice_text
 from .session import Session, visible_session_messages
@@ -265,7 +265,7 @@ BOT_COMMAND_MAX_NAME = 32             # Telegram's own per-name cap
 # lock test pins this difference as a closed set, so a new command can
 # never quietly go unpublished.
 BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind",
-                                   "budget")
+                                   "budget", "peer")
 
 # Car N-B (docs/design/adaptive_menu_design.md 2.3): the CLOSED set of command
 # names the usage counter may record. It is the two tuples above — published
@@ -2823,6 +2823,13 @@ class ChatService:
                     lines.append(self._t("cmd.budget.exempt",
                                          keys=", ".join(caps["exempt"])))
             return "\n".join(lines)
+        if name == "peer":
+            # Car F (F3): the typed face of the FRIENDS card — `list` (read
+            # only), `add <invitation>` (one pasted line -> one peer row) and
+            # `say <prefix> <text>` (one message, because the OWNER typed it).
+            # Answered, never published: setMyCommands stays byte-identical
+            # (N2), which is also why it is in BOT_COMMANDS_UNPUBLISHED.
+            return self._peer_command(chat_id, arg)
         # Car N-A: the five new published entries. Each is a SECOND WAY TO
         # ASK an existing capability (design N10) — no new gate, no new
         # permission, no new budget.
@@ -3028,6 +3035,108 @@ class ChatService:
             self._t("cmd.sessions.this", turns=turns),
             self._t("cmd.sessions.archived", n=archived),
             self._t("cmd.sessions.how")])
+
+    def _peer_command(self, chat_id: int | str, arg: str) -> str:
+        """`/peer` — cross-instance federation from the chat (car F, F3).
+
+        Three sub-commands, each with exactly one job:
+
+            /peer                     list my peers (read only)
+            /peer add <invitation>    paste ONE aidog:v1:pair line
+            /peer say <prefix> <text> send one message to ONE peer
+
+        `list` writes nothing. `add` appends one peer row through the ONE
+        settings writer (the console card and this command share it), so the
+        next FRIENDS read opens the listener. `say` is the owner's own
+        action — the agent has no path to it (design D5) — and a failure
+        answers with the module's own reason WORD (connect / handshake /
+        identity / off / unknown_peer / no_host / seal). A peer is named by
+        the first 8 characters of its address body in this chat: short
+        enough to type, never ambiguous (an ambiguous prefix is refused).
+        No branch echoes a key, a message body or an invitation value."""
+        from . import federation as fedmod
+        from . import fedlink
+        doc = self._settings_doc()
+        block = fedmod.settings_block(doc)
+        parts = (arg or "").strip().split(None, 1)
+        sub = parts[0].lower() if parts else "list"
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        def short(addr: str) -> str:
+            return str(addr or "")[len(fedmod.ADDRESS_PREFIX):][:8]
+
+        if sub in ("list", "") and not rest:
+            rows = block.get("peers") or []
+            if not rows:
+                return self._t("cmd.peer.none")
+            state = self._t("cmd.peer.state.on" if block.get("enabled")
+                            else "cmd.peer.state.off")
+            lines = [self._t("cmd.peer.title", state=state, n=len(rows))]
+            for row in rows:
+                summary = fedlink.thread_summary(fedmod.state_dir(),
+                                                 str(row.get("addr") or ""))
+                lines.append(self._t(
+                    "cmd.peer.row",
+                    name=str(row.get("name") or short(row.get("addr") or "")),
+                    addr=short(row.get("addr") or ""),
+                    policy=str(row.get("policy") or "manual"),
+                    n=summary["rows"]))
+            lines.append(self._t("cmd.peer.help"))
+            return "\n".join(lines)
+        if sub == "add":
+            try:
+                info = fedmod.parse_invitation(rest)
+            except fedmod.FedError as e:
+                # the message names a FIELD, never the pasted value
+                return self._t("cmd.peer.addErr", reason=str(e)[:80])
+            mine = fedmod.load_identity()
+            if mine is not None and info["addr"] == mine["address"]:
+                return self._t("cmd.peer.addSelf")
+            if fedmod.peer_row(block, info["addr"]) is not None:
+                return self._t("cmd.peer.addDupe")
+            rows = list(block.get("peers") or [])
+            if len(rows) >= fedmod.PEERS_MAX:
+                return self._t("cmd.peer.addFull", n=fedmod.PEERS_MAX)
+            rows.append({"addr": info["addr"], "name": info["name"],
+                         "policy": "manual", "host": info["host"],
+                         "added": int(self._now())})
+            try:
+                self._write_settings_partition("federation",
+                                               dict(block, peers=rows))
+            except OSError:
+                return self._t("cmd.peer.saveErr")
+            self.log.write("PEER_ADD", f"chat={redact_chat(chat_id)}",
+                           f"prefix={short(info['addr'])}")
+            return self._t("cmd.peer.added", name=info["name"],
+                           addr=short(info["addr"]))
+        if sub == "say":
+            bits = rest.split(None, 1)
+            if len(bits) < 2 or not bits[1].strip():
+                return self._t("cmd.peer.help")
+            prefix, text = bits[0], bits[1].strip()
+            rows = [r for r in (block.get("peers") or [])
+                    if short(r.get("addr") or "") == prefix]
+            if not rows:
+                return self._t("cmd.peer.unknown")
+            if len(rows) > 1:
+                return self._t("cmd.peer.ambig")
+            row = rows[0]
+            if len(text) > int(block.get("max_message_chars")
+                               or fedmod.TEXT_MAX_CHARS):
+                return self._t("cmd.peer.tooLong",
+                               n=int(block.get("max_message_chars")
+                                     or fedmod.TEXT_MAX_CHARS))
+            result = fedlink.dial(fedmod.load_identity(), block,
+                                  str(row.get("addr") or ""), text,
+                                  max_chars=block.get("max_message_chars"))
+            self.log.write("PEER_SAY", f"chat={redact_chat(chat_id)}",
+                           f"prefix={prefix} ok={int(bool(result.get('ok')))} "
+                           f"reason={result.get('reason') or '-'}")
+            if result.get("ok"):
+                return self._t("cmd.peer.sayOk", name=row.get("name") or prefix)
+            return self._t("cmd.peer.sayErr",
+                           reason=str(result.get("reason") or "?"))
+        return self._t("cmd.peer.help")
 
     def _voice_command(self, chat_id: int | str, arg: str) -> str:
         """`/voice` — who the dog sounds like (car N-D, voice_cast_design 2.4).
@@ -3926,6 +4035,7 @@ class ChatService:
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
             cast_style=resolve_cast_style(),
+            peer_rule=resolve_peer_rule(),
             runtime_facts=cli.resolve_runtime_facts(cfg.model)) \
             + [{"role": "user",
                 "content": job.get("text", "")}]
@@ -4371,6 +4481,12 @@ class ChatService:
                                       in_flight=self._turn_live)
             if not verdict["ok"]:
                 self._checkin_hold(verdict["reason"])
+                # Car B-6: the card can now say WHY it did not run (a closed
+                # reason word), instead of showing nothing at all.
+                proactive_mod.save_state(
+                    self.state,
+                    checkin_mod.note(pstate, "held", nowt,
+                                     str(verdict["reason"] or "")))
                 return
             self._checkin_hold("")
             sources = self._checkin_sources(pcfg)
@@ -4391,6 +4507,8 @@ class ChatService:
             if checkin_mod.is_nothing(text):
                 self.log.write("PROACTIVE_SKIP", "lane=checkin",
                                "reason=nothing")
+                proactive_mod.save_state(
+                    self.state, checkin_mod.note(pstate, "nothing", nowt))
                 return
             gate = proactive_mod.check(pcfg, pstate, now=nowt, lane="checkin")
             if not gate["ok"]:
@@ -4406,14 +4524,17 @@ class ChatService:
                 # (that is the lane's own once-a-day bound) — otherwise the
                 # leg would burn a model turn every cadence until a target
                 # appears.
-                marked = checkin_mod.stamp(pstate, now=nowt)
+                marked = checkin_mod.note(
+                    checkin_mod.stamp(pstate, now=nowt), "held", nowt,
+                    "no_target")
                 if not proactive_mod.save_state(self.state, marked):
                     self.log.write("PROACTIVE_ERR", "phase=spend",
                                    "err=persist")
             else:
-                spent_state = checkin_mod.stamp(
-                    proactive_mod.spend(pstate, now=nowt, lane="checkin"),
-                    now=nowt)
+                spent_state = checkin_mod.note(
+                    checkin_mod.stamp(
+                        proactive_mod.spend(pstate, now=nowt, lane="checkin"),
+                        now=nowt), "sent", nowt)
                 if proactive_mod.save_state(self.state, spent_state):
                     spent = {"sent": spent_state["sent"],
                              "cap": gate["cap"]}
@@ -4727,6 +4848,7 @@ class ChatService:
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
             cast_style=resolve_cast_style(),
+            peer_rule=resolve_peer_rule(),
             runtime_facts=cli.resolve_runtime_facts()) \
             + [{"role": "user", "content": prompt}]
         chat_fn = self.chat or ChatClient(cli.resolve_model_config(),
@@ -5472,6 +5594,7 @@ class ChatService:
             user_rules=resolve_user_rules(),
             capability_path=resolve_capability_path(),
             cast_style=resolve_cast_style(),
+            peer_rule=resolve_peer_rule(),
             runtime_facts=cli.resolve_runtime_facts(cfg.model),
             capability_digest=digest_text)
         messages = stack + history
