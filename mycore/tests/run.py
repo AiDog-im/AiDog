@@ -21899,8 +21899,18 @@ def test_continuity() -> None:
                   rows and rows[-1]["content"] == receipt, str(rows[-1:]))
             check("pick: the console transcript is untouched",
                   console.read_bytes() == console_before)
-            check("pick: /status still counts this chat's own turns",
-                  "2" in svc._command(555, "/status"), "status")
+            # /status reports the ROWS of THIS chat's transcript, so the two
+            # copied rows plus the receipt are counted here and the console's
+            # two are not (3, not 5). The number is read from the module the
+            # command itself uses — never a lucky substring.
+            turns_now = len(ss.visible_session_messages(
+                ss.Session(state / "sessions" / "555.jsonl").load(),
+                directory=state / "sessions"))
+            status_text = svc._command(555, "/status")
+            check("pick: /status counts this chat's own rows (the copy "
+                  "included, the console excluded)",
+                  turns_now == 3 and "turns=3 " in status_text,
+                  f"turns={turns_now} {status_text[:80]}")
 
             # a group chat must never receive a private tail
             group = mk_update(3, 111, 555, "/pick 1")
