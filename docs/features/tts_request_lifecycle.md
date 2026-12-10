@@ -101,8 +101,8 @@ chat and other integration operations.
   `AIDOG_SMOKE_LIVE_VOICE` and skips by default; the `/api/say` validation
   matrix (bad content type → 415, cross-origin → 403, bad engine → 400,
   bad lang → 400) is unchanged.
-- **Standing gates**: `python3 -m mycore.tests.run` → **5023/5023** ·
-  `python3 tests/web_console_p3.py` → **1024/1024** · locale packs **2571** keys
+- **Standing gates**: `python3 -m mycore.tests.run` → **5079/5079** ·
+  `python3 tests/web_console_p3.py` → **1028/1028** · locale packs **2589** keys
   per pack.
 
 ## Honest limits

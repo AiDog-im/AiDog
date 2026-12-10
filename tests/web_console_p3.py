@@ -3900,6 +3900,48 @@ def mutating_suite(*, report=True) -> int:
               s == 200 and isinstance(srow, dict) and "topology" not in srow,
               str(srow)[:200])
 
+        # --- car AD-1: shared threads across bots. The block is stored as
+        # a closed grammar; /api/channels hands the console the normalized
+        # definitions plus every refusal, and an empty list is a legitimate
+        # write (removing the last shared thread must persist). ------------
+        s, ch_body = get("/api/channels")
+        br = (ch_body.get("bridges") if isinstance(ch_body, dict) else None)
+        check("AD1 /api/channels bridges is a shape, never absent or null",
+              s == 200 and isinstance(br, dict)
+              and isinstance(br.get("bridges"), list)
+              and isinstance(br.get("problems"), list)
+              and br.get("bridges") == [] and br.get("problems") == [],
+              f"{s} {str(br)[:200]}")
+        s, body = post("/api/settings", {"channels": {"bridges": [
+            {"name": "phones",
+             "members": ["telegram:812345678", "slack:U0AB12"]}]}}, token)
+        s2, ch_body = get("/api/channels")
+        br = ((ch_body.get("bridges") or {}).get("bridges")
+              if isinstance(ch_body, dict) else None)
+        check("AD1 a legal bridge round-trips with the default mirror mode",
+              s == 200 and s2 == 200 and br == [
+                  {"name": "phones",
+                   "members": ["telegram:812345678", "slack:U0AB12"],
+                   "mirror": "turn"}], f"{s} {str(br)[:200]}")
+        s, body = post("/api/settings", {"channels": {"bridges": [
+            {"name": "broken", "members": ["telegram:1", "console:web"]}]}},
+                       token)
+        errs = (body.get("details") if isinstance(body, dict) else None) or []
+        s2, ch_body = get("/api/channels")
+        br = ((ch_body.get("bridges") or {}).get("bridges")
+              if isinstance(ch_body, dict) else None)
+        check("AD1 an unknown route is refused at save time and changes "
+              "nothing",
+              s == 400 and any("route:target" in str(e) for e in errs)
+              and [b.get("name") for b in (br or [])] == ["phones"],
+              f"{s} {str(errs)[:200]}")
+        s, body = post("/api/settings", {"channels": {"bridges": []}}, token)
+        s2, ch_body = get("/api/channels")
+        br = ((ch_body.get("bridges") or {}).get("bridges")
+              if isinstance(ch_body, dict) else None)
+        check("AD1 an empty list removes the block (and persists)",
+              s == 200 and s2 == 200 and br == [], f"{s} {str(br)[:120]}")
+
         # --- car D settings partition: domestic routes validate identically
         # to the car C routes (legal merge round-trips, bad shape refused) ---
         s, body = post("/api/settings",

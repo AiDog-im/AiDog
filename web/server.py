@@ -565,6 +565,7 @@ from mycore import memorylog  # noqa: E402  (batch 4-3: the memory revision time
 from mycore import continuity as continuity_mod  # noqa: E402  (car B-4: cross-terminal pick-up)
 from mycore import secrets_store  # noqa: E402  (E2: secrets.env at-rest state)
 from mycore import migrate as migrate_mod  # noqa: E402  (car B-7: bring another agent's memory over)
+from mycore import bridges as bridges_mod  # noqa: E402  (car AD-1: shared-thread grammar, one rule set)
 from mycore.assembly import (build_system_stack,  # noqa: E402
                               resolve_context_dirs, resolve_user_rules,
                               resolve_capability_path, resolve_cast_style,
@@ -2191,6 +2192,52 @@ def _mycore_config_bits() -> dict:
 # --------------------------------------------------------------- settings ----
 
 
+# Car AD-1: the `channels.bridges` grammar, as a closed vocabulary of
+# refusals. The RULE lives in mycore.bridges.normalize (the same function the
+# service and the console read), so a definition the console can save is
+# exactly one the service can honour — there is no second rule set to drift.
+_BRIDGE_PROBLEM_TEXT = {
+    "bad_bridge": "each entry must be an object with name, members and mirror",
+    "bad_name": "a name is 1-24 ASCII letters, digits, '-' or '_' and starts "
+                "with a letter or digit",
+    "dup_name": "two shared threads cannot share a name",
+    "bad_members": "members must be a list of 2-6 entries",
+    "bad_member": "each member must be route:target with a known route "
+                  "(telegram, discord, slack, email, webhook, dingtalk, "
+                  "feishu, wechat, whatsapp, signal)",
+    "dup_member": "a member cannot appear twice in one shared thread",
+    "one_bridge": "a member can belong to only one shared thread",
+    "bad_mirror": 'mirror must be "turn" or "off"',
+    "unknown_key": "a shared thread has exactly three keys: name, members, "
+                   "mirror",
+    "too_many": "at most 8 shared threads",
+}
+
+
+def _validate_bridges(raw: object) -> tuple[list | None, list[str]]:
+    """Validate + normalize `channels.bridges`; returns (clean, errors).
+
+    A definition the grammar refuses is named by KIND (its closed word) and by
+    its own name — never by a member id, and never by inventing a rule the
+    module does not apply. An unknown kind prints itself, the same
+    print-the-server's-own-word discipline car AA-1 set for topology.
+    """
+    if not isinstance(raw, list):
+        # None = store nothing (a refused write leaves the stored block
+        # untouched); an EMPTY list is different and legitimate — it removes
+        # the last shared thread.
+        return None, ["channels.bridges must be a list of shared-thread definitions"]
+    verdict = bridges_mod.normalize({"bridges": raw})
+    errors: list[str] = []
+    for prob in verdict.get("problems") or []:
+        kind = str(prob.get("kind") or "")
+        text = _BRIDGE_PROBLEM_TEXT.get(kind, kind)
+        name = str(prob.get("name") or "")
+        errors.append("channels.bridges: " + text
+                      + (f" (shared thread: {name})" if name else ""))
+    return list(verdict.get("bridges") or []), errors
+
+
 def deep_merge(base: dict, patch: dict) -> dict:
     out = dict(base)
     for key, val in patch.items():
@@ -3103,6 +3150,10 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
         else:
             clean_ch: dict = {}
             for name in chans:
+                if name == "bridges":
+                    # Car AD-1: `bridges` is not a route — it is the shared-
+                    # thread block, validated below by the module's own rules.
+                    continue
                 if name not in CHANNEL_KEYS:
                     errors.append(f"unknown channels key: {name}")
                     continue
@@ -3185,6 +3236,14 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                         clean_sub[key] = val
                 if clean_sub:
                     clean_ch[name] = clean_sub
+            if "bridges" in chans:
+                clean_bridges, bridge_errors = _validate_bridges(chans["bridges"])
+                errors.extend(bridge_errors)
+                if clean_bridges is not None:
+                    # An explicit list (even empty) is stored as given:
+                    # removing the last shared thread must persist, and
+                    # deep_merge replaces a list wholesale.
+                    clean_ch["bridges"] = clean_bridges
             if clean_ch:
                 clean["channels"] = clean_ch
     if "media" in patch:
@@ -7950,7 +8009,22 @@ def collect_channels() -> dict:
                     if isinstance(row, dict) else None)
             if isinstance(view, list) and view:
                 row["topology"] = view
-    return {"channels": rows, "webhook": webhook_facts}
+    out: dict = {"channels": rows, "webhook": webhook_facts}
+    # Car AD-1: the shared-thread block, normalized by the SAME module the
+    # service reads — the console renders `bridges` (members, mirror state)
+    # and `problems` (the closed refusal vocabulary) instead of re-implementing
+    # the grammar in JavaScript. Read from the STORED document, not the
+    # validated view: a hand-edited block that the settings grammar refuses is
+    # exactly the one the owner needs to be told about. A failed read omits the
+    # field (shape-hide, as everywhere else on this frame).
+    try:
+        stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        block = stored.get("channels") if isinstance(stored, dict) else None
+        out["bridges"] = bridges_mod.normalize(
+            block if isinstance(block, dict) else {})
+    except Exception:  # noqa: BLE001 — honest absence, rows stay untouched
+        pass
+    return out
 
 
 # Local fallback route table for POST /api/channels/send validation, used only

@@ -150,6 +150,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from . import bridges as bridges_mod
 from . import channels as channels_mod
 from . import chatbudget
 from . import checkpoint
@@ -1086,6 +1087,14 @@ class ChatService:
             self._lang_sig: tuple | None = (_st.st_mtime_ns, _st.st_size)
         except OSError:
             self._lang_sig = None
+        # Car AD-1: the shared-transcript map (`channels.bridges`) lives in the
+        # settings document, and _session_path runs several times per turn — so
+        # the normalized map is cached under the settings file's own signature
+        # (the same discipline as _lang_sig above; `_br_ready` distinguishes
+        # "no settings file" from "not read yet").
+        self._br_ready = False
+        self._br_sig: tuple | None = None
+        self._br_doc: dict = {"bridges": [], "problems": []}
         # HARD token gate (tg.py): dedicated MYCORE_TG_TOKEN required here too
         # — EXCEPT in channel-only mode (0.5.85): no token exists by
         # definition, so the client is built token-less (has_token=False ->
@@ -1146,9 +1155,13 @@ class ChatService:
         code = read_lang_file(self.state / LANG_FILE_NAME)
         return code or i18n.DEFAULT_LANG
 
-    def _t(self, key: str, **kw) -> str:
-        """Localized user-visible string for the service-wide language."""
-        return i18n.fmt(self.lang, key, **kw)
+    def _t(self, key: str, fallback: str | None = None, **kw) -> str:
+        """Localized user-visible string for the service-wide language.
+
+        `fallback` (optional, positional) is the English template used when a
+        pack is missing the key — the same contract `i18n.fmt` documents.
+        """
+        return i18n.fmt(self.lang, key, fallback, **kw)
 
     # ------------------------------------------------- leash (car 7, D11) ---
     def _leash_hold(self, leg: str, code: str, ctx: dict) -> None:
@@ -2039,6 +2052,13 @@ class ChatService:
                 if note:
                     reply = f"{reply}\n\n{note}"
             self._finish_reply(cid, reply, thread_id=tid, reply_markup=kb)
+            if not text.startswith("/"):
+                # Car AD-1: the origin has its answer — now the OTHER phones of
+                # the same bridge get ONE text copy. A command belongs to the
+                # phone that pressed it (never mirrored), and media stays at
+                # the origin (voice/document turns never reach this branch).
+                self._mirror_turn(f"{cid}:{tid}" if tid is not None else cid,
+                                  "telegram", text, reply)
         else:
             self._tw = None          # nothing to deliver — drop any preview
         self._drain_photos(cid, tid)      # text first, photos after (car 4c)
@@ -2654,11 +2674,112 @@ class ChatService:
                 return out
         return [cli.resolve_model_config().model]
 
+    # ------------------------------------- shared threads (car AD-1) ------
+    def _bridge_cfg(self) -> dict:
+        """The normalized `channels.bridges` block, cached under the settings
+        file's own signature (a console save in another process changes its
+        mtime and size; `_br_ready` tells "never read" apart from "absent").
+        Every failure answers the empty set — no bridge, no mapping, no
+        mirror: a settings problem can degrade the feature, never a turn."""
+        try:
+            st = pp.settings_path(self.repo).stat()
+            sig: tuple | None = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        if self._br_ready and sig == self._br_sig:
+            return self._br_doc
+        try:
+            doc = self._settings_doc()
+            block = doc.get("channels")
+            out = bridges_mod.normalize(block if isinstance(block, dict) else {})
+        except Exception:            # noqa: BLE001 — degrade to no bridge
+            out = {"bridges": [], "problems": []}
+        self._br_sig, self._br_doc, self._br_ready = sig, out, True
+        return out
+
+    def _bridge_stem(self, chat_id: int | str) -> str | None:
+        """The SHARED transcript stem of this conversation key, or None when
+        the key is not on a bridge (then every path below is byte-identical
+        to the pre-bridge product)."""
+        cfg = self._bridge_cfg()
+        if not cfg["bridges"]:
+            return None
+        key = bridges_mod.member_key(chat_id)
+        if key is None:
+            return None
+        bridge = bridges_mod.bridge_of(cfg["bridges"], key)
+        return bridges_mod.shared_key(bridge) if bridge is not None else None
+
     def _session_path(self, chat_id: int | str) -> Path:
-        return self.sessions / f"{chat_id}.jsonl"
+        # THE one seam every thread-derived fact goes through (transcript,
+        # /model override, steering key, /sessions), so a bridge is mapped
+        # here once and can never disagree with itself.
+        stem = self._bridge_stem(chat_id)
+        return self.sessions / f"{chat_id if stem is None else stem}.jsonl"
 
     def _override_path(self, chat_id: int | str) -> Path:
-        return self.sessions / f"{chat_id}{MODEL_EXT}"
+        # Same seam: a bridge shares ONE /model choice, like it shares the
+        # transcript it applies to.
+        stem = self._bridge_stem(chat_id)
+        return self.sessions / f"{chat_id if stem is None else stem}{MODEL_EXT}"
+
+    def _mirror_turn(self, origin: object, route: str, question: str,
+                     reply: str) -> None:
+        """Car AD-1: hand ONE text copy of this turn to every OTHER member of
+        the origin's bridge. Called strictly AFTER the origin's own delivery;
+        never retried, never raised, never able to change the turn's result —
+        an unreachable phone costs one log line and nothing else."""
+        try:
+            cfg = self._bridge_cfg()
+            if not cfg["bridges"]:
+                return
+            key = bridges_mod.member_key(origin)
+            bridge = bridges_mod.bridge_of(cfg["bridges"], key) if key else None
+            if bridge is None or bridge.get("mirror") != "turn":
+                return
+            qs, cut_q = bridges_mod.clip(question)
+            as_, cut_a = bridges_mod.clip(reply)
+            lines = [self._t("bridge.head", 'shared thread "{name}" · from {route}',
+                             name=bridge["name"], route=route),
+                     self._t("bridge.q", "Q: {text}", text=qs),
+                     self._t("bridge.a", "A: {text}", text=as_)]
+            if cut_q or cut_a:
+                lines.append(self._t("bridge.clip", "[text clipped]"))
+            text = "\n".join(lines)
+            for member in bridges_mod.others(bridge, key):
+                self._mirror_one(member, text, bridge["name"])
+        except Exception as e:      # noqa: BLE001 — a mirror never breaks a turn
+            self.log.write("BRIDGE_ERR", f"err={type(e).__name__}")
+
+    def _mirror_one(self, member: str, text: str, name: str) -> None:
+        """Deliver one mirror text over the member's OWN route: the Telegram
+        sender for a `telegram:` member (the very _send the origin used), the
+        adapter's send for any channel route. One outcome line each; the
+        member id itself never enters the log (last-4 redaction only)."""
+        parsed = bridges_mod.parse_member(member)
+        if parsed is None:
+            self.log.write("BRIDGE_SEND_FAIL", f"bridge={name}",
+                           "reason=member")
+            return
+        route, target = parsed
+        if self.dry_run:
+            self.log.write("DRYRUN_MIRROR", f"bridge={name}", f"route={route}",
+                           f"chars={len(text)}")
+            return
+        ok = False
+        if route == "telegram":
+            ok = self._send(int(target), text)
+        else:
+            chan = self._channel_map().get(route)
+            if chan is not None:
+                ok = self._channel_send(chan, route, target, text)
+        if ok:
+            self.log.write("BRIDGE_MIRROR", f"bridge={name}", f"route={route}",
+                           f"chars={len(text)}")
+        else:
+            self.log.write("BRIDGE_SEND_FAIL", f"bridge={name}",
+                           f"route={route}",
+                           f"chat={redact_chat(target)}")
 
     def _read_override(self, chat_id: int | str) -> str | None:
         try:
@@ -2690,11 +2811,12 @@ class ChatService:
         arch = self.sessions / ARCHIVE_DIR
         arch.mkdir(parents=True, exist_ok=True)
         stamp = int(self._now())
-        dst = arch / f"{chat_id}.{stamp}.jsonl"
+        stem = self._bridge_stem(chat_id)
+        dst = arch / f"{chat_id if stem is None else stem}.{stamp}.jsonl"
         n = 0
         while dst.exists():                        # same-second collisions
             n += 1
-            dst = arch / f"{chat_id}.{stamp}.{n}.jsonl"
+            dst = arch / f"{chat_id if stem is None else stem}.{stamp}.{n}.jsonl"
         shutil.move(str(src), str(dst))
         self.log.write("ARCHIVE", f"chat={redact_chat(chat_id)}")
         return dst
@@ -5636,6 +5758,16 @@ class ChatService:
         override and cron origins all live under that string."""
         sender = str(getattr(inbound, "sender", "") or "")
         key = str(getattr(inbound, "key", None) or f"{route}:{sender}")
+        # Car AD-1: a bridge is keyed by the REPLY TARGET — the address a
+        # mirror must be sent to (and the conversation a person sees). When
+        # this message belongs to a bridged one, the whole turn runs under
+        # that member key, so _session_path maps it to the shared transcript
+        # and the mirror knows which member the origin was.
+        if self._bridge_cfg()["bridges"]:
+            member = bridges_mod.inbound_member(
+                route, sender, getattr(inbound, "target", ""))
+            if member is not None and self._bridge_stem(member) is not None:
+                key = member
         if sender not in allow:
             nowt = self._now()
             last = self._deny_stamp.get(key)
@@ -5662,6 +5794,11 @@ class ChatService:
             reply = self._t("err.internal")
         if reply:
             self._channel_send(chan, route, target, reply)
+            if not text.startswith("/"):
+                # Car AD-1: the origin member was answered on its own route
+                # first; the other members of the same bridge get the text
+                # copy now (a command is never mirrored).
+                self._mirror_turn(key, route, text, reply)
         # File car: whatever send_file staged during this turn leaves on
         # the SAME route (even when the reply itself was empty).
         self._drain_channel_files(chan, route, target)

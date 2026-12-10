@@ -5924,6 +5924,7 @@ async function saveSettings() {
     proxyDirty = false;
     guardDirty = false; obedDirty = false;
     chatDirty = false;
+    chanBridgeDirty = false;
     ledDirty = false;
     regionDirty = false;
     bmDirty = false;
@@ -8323,7 +8324,203 @@ function renderChannels() {
   });
   paintChanChips();
   paintRegionNotes();            // car I: cn-tier dim/notes for the fresh rows
+  renderBridges();               // car AD-1: shared threads (own container)
   associateSettingsLabels();
+}
+
+/* --- car AD-1: shared threads across bots --------------------------------
+   The one conversation rule is server-side (mycore/bridges.py). This card is
+   two things only: a VIEW of the stored block (settings.channels.bridges) and
+   an editor for it. It never parses a member, never decides what a name may
+   be, and never invents a refusal sentence — the server's `problems` list is
+   rendered verbatim, kind word and all. The whole list is written back on
+   save (deep_merge replaces a list wholesale, and dropping the last thread
+   has to persist).                                                          */
+let chanBridgeFacts = null;   // GET /api/channels .bridges {bridges, problems}
+let chanBridgeDirty = false;      // only a card edit attaches `bridges` to a save
+
+function bridgeStoredList() {
+  const base = (settings.channels && typeof settings.channels === "object")
+    ? settings.channels : {};
+  if (!Array.isArray(base.bridges)) return [];
+  return base.bridges;
+}
+
+function bridgeEntries() {
+  return bridgeStoredList().filter(b => b && typeof b === "object");
+}
+
+function bridgeProblemText(pr) {
+  const kind = String((pr && pr.kind) || "unknown");
+  const detail = [];
+  if (pr && pr.name) detail.push(String(pr.name));
+  if (pr && pr.member) detail.push(String(pr.member));
+  const line = t("bridge.problem", "refused: {kind}").replace("{kind}", kind);
+  return detail.length ? line + " \u00b7 " + detail.join(" \u00b7 ") : line;
+}
+
+function bridgeRow(entry) {
+  const name = String(entry.name || "");
+  const row = document.createElement("div");
+  row.dataset.bridgeName = name;
+  row.style.cssText =
+    "margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);";
+  const head = document.createElement("div");
+  head.className = "ctl-row token-row";
+  head.style.cssText = "flex-wrap:wrap;gap:6px;min-width:0;";
+  const stem = document.createElement("span");
+  stem.className = "chat-badge";
+  stem.dataset.bridgeKey = name;      // the shared transcript's stem
+  stem.textContent = "bridge-" + name;
+  stem.title = t("bridge.shared", "shared thread");
+  head.appendChild(stem);
+  const members = (Array.isArray(entry.members)) ? entry.members : [];
+  members.forEach(m => {
+    const chip = document.createElement("span");
+    chip.className = "chat-badge";
+    chip.dataset.bridgeMember = name;
+    chip.textContent = String(m);
+    head.appendChild(chip);
+  });
+  row.appendChild(head);
+  const ctl = document.createElement("div");
+  ctl.className = "ctl-row token-row";
+  ctl.style.cssText = "flex-wrap:wrap;gap:6px;";
+  const on = entry.mirror !== "off";
+  const mirror = document.createElement("button");
+  mirror.type = "button";
+  mirror.dataset.bridgeMirror = name;
+  mirror.setAttribute("aria-pressed", on ? "true" : "false");
+  mirror.textContent = on ? t("bridge.mirrorOn", "MIRROR ON")
+                          : t("bridge.mirrorOff", "MIRROR OFF");
+  mirror.setAttribute("aria-label",
+    t("bridge.mirrorAria", "Mirror every turn to the other members of {name}")
+      .replace("{name}", name));
+  const del = document.createElement("button");
+  del.type = "button";
+  del.dataset.bridgeDel = name;
+  del.textContent = t("bridge.remove", "REMOVE");
+  del.setAttribute("aria-label",
+    t("bridge.removeAria", "Remove the shared thread {name}")
+      .replace("{name}", name));
+  ctl.appendChild(mirror);
+  ctl.appendChild(del);
+  row.appendChild(ctl);
+  return row;
+}
+
+function bridgeAddForm() {
+  const form = document.createElement("div");
+  form.className = "ctl-row token-row";
+  form.style.cssText = "margin-top:12px;flex-wrap:wrap;gap:6px;min-width:0;";
+  const name = document.createElement("input");
+  name.type = "text";
+  name.maxLength = 24;
+  name.autocomplete = "off";
+  name.dataset.bridgeNewName = "";
+  name.placeholder = t("bridge.addName", "Name (letters, digits, - and _)");
+  name.setAttribute("aria-label", name.placeholder);
+  name.style.width = "150px";
+  const members = document.createElement("input");
+  members.type = "text";
+  members.autocomplete = "off";
+  members.dataset.bridgeNewMembers = "";
+  members.placeholder =
+    t("bridge.addMembers", "Members (comma separated, route:target)");
+  members.setAttribute("aria-label", members.placeholder);
+  members.style.cssText = "flex:1 1 180px;min-width:0;";
+  const add = document.createElement("button");
+  add.type = "button";
+  add.dataset.bridgeAdd = "";
+  add.textContent = t("bridge.add", "ADD SHARED THREAD");
+  form.appendChild(name);
+  form.appendChild(members);
+  form.appendChild(add);
+  return form;
+}
+
+function renderBridges() {
+  const card = document.getElementById("chanBridgeCard");
+  const list = document.getElementById("chanBridgeList");
+  if (!card || !list) return;
+  // Shape-hide: a server that has no opinion about bridges renders no card.
+  if (!chanBridgeFacts || typeof chanBridgeFacts !== "object") {
+    card.hidden = true;
+    list.textContent = "";
+    return;
+  }
+  card.hidden = false;
+  list.textContent = "";
+  const entries = bridgeEntries();
+  if (!entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "stat-note";
+    empty.dataset.bridgeEmpty = "";
+    empty.textContent = t("bridge.empty",
+      "no shared thread — every bot keeps its own conversation");
+    list.appendChild(empty);
+  }
+  entries.forEach(entry => list.appendChild(bridgeRow(entry)));
+  const rows = Array.isArray(chanBridgeFacts.problems)
+    ? chanBridgeFacts.problems : [];
+  const probs = document.createElement("div");
+  probs.className = "stat-note in-bad";
+  probs.dataset.bridgeProblems = "";
+  if (rows.length) {
+    probs.textContent = rows.map(bridgeProblemText).join(" \u00b7 ");
+  }
+  probs.hidden = rows.length === 0;
+  list.appendChild(probs);
+  list.appendChild(bridgeAddForm());
+}
+
+function onBridgeClick(e) {
+  const tgt = e.target;
+  if (!tgt || !tgt.closest) return;
+  const entries = bridgeEntries();
+  const mirrorBtn = tgt.closest("[data-bridge-mirror]");
+  if (mirrorBtn) {
+    const name = mirrorBtn.dataset.bridgeMirror;
+    const entry = entries.find(b => String(b.name || "") === name);
+    if (!entry) return;
+    entry.mirror = (entry.mirror !== "off") ? "off" : "turn";
+    chanBridgeDirty = true;
+    chanDirty = true;
+    renderBridges();
+    return;
+  }
+  const delBtn = tgt.closest("[data-bridge-del]");
+  if (delBtn) {
+    const name = delBtn.dataset.bridgeDel;
+    const base = (settings.channels && typeof settings.channels === "object")
+      ? settings.channels : null;
+    if (!base) return;
+    base.bridges = entries.filter(b => String(b.name || "") !== name);
+    chanBridgeDirty = true;
+    chanDirty = true;
+    renderBridges();
+    return;
+  }
+  const addBtn = tgt.closest("[data-bridge-add]");
+  if (addBtn) {
+    const card = document.getElementById("chanBridgeCard");
+    const nameEl = card && card.querySelector("[data-bridge-new-name]");
+    const memEl = card && card.querySelector("[data-bridge-new-members]");
+    const name = String((nameEl && nameEl.value) || "").trim();
+    const members = String((memEl && memEl.value) || "").split(",")
+      .map(s => s.trim()).filter(Boolean);
+    if (!name && !members.length) return;
+    if (!(settings.channels && typeof settings.channels === "object")) {
+      settings.channels = {};
+    }
+    const base = settings.channels;
+    const cur = bridgeEntries().slice();
+    cur.push({ name: name, members: members, mirror: "turn" });
+    base.bridges = cur;
+    chanBridgeDirty = true;
+    chanDirty = true;
+    renderBridges();
+  }
 }
 
 function paintChanChips() {
@@ -8648,8 +8845,17 @@ async function loadChanStatus() {
     // X8: read-only endpoint facts ride the same fetch; absent = shape-hide
     chanWebhookMeta = (body && typeof body.webhook === "object" && body.webhook)
       ? body.webhook : null;
-  } catch (e) { chanStatusRows = []; chanWebhookMeta = null; }
+    // Car AD-1: the server normalizes the stored block; the card renders that
+    // promise and its refusal list. Absent = shape-hide (an older server).
+    chanBridgeFacts = (body && typeof body.bridges === "object" && body.bridges)
+      ? body.bridges : null;
+  } catch (e) {
+    chanStatusRows = [];
+    chanWebhookMeta = null;
+    chanBridgeFacts = null;
+  }
   paintChanChips();
+  renderBridges();
   renderOrch();                 // Lane I: channel count rides this fetch
 }
 
@@ -8685,6 +8891,12 @@ function channelsPayload() {
     });
     out[route] = sub;
   });
+  /* Car AD-1: the shared-thread list is written back WHOLE and only when the
+     card was edited. Any other channel edit must not rewrite it: the GET view
+     only carries the entries the server accepted, so an unrelated save would
+     silently delete the hand-edited leftovers the problems line is telling
+     the owner about. */
+  if (chanBridgeDirty) out.bridges = bridgeStoredList();
   return out;
 }
 
@@ -10095,6 +10307,7 @@ function settingsRelang() {
   renderEndpoints();       // v0.5.55: manager rows rebuilt with pack strings
   renderEndpointCooldown();
   paintChanChips();
+  renderBridges();          // car AD-1: card labels follow the pack too
   // car X-2: the credential trigger carries a glyph-free English label built
   // at render time, so the language switch has to relabel it explicitly
   // car Z-1: the discovery bar's toggle is a glyph ( − / + ), so its name is
@@ -17458,6 +17671,11 @@ const chanListEl = document.getElementById("chanList");
 if (chanListEl) {
   chanListEl.addEventListener("input", () => { chanDirty = true; });
   chanListEl.addEventListener("change", () => { chanDirty = true; });
+}
+const chanBridgeCardEl = document.getElementById("chanBridgeCard");
+if (chanBridgeCardEl) {
+  chanBridgeCardEl.addEventListener("click", onBridgeClick);
+  chanBridgeCardEl.addEventListener("input", () => { chanBridgeDirty = true; });
 }
 const hookListEl = document.getElementById("hookList");
 if (hookListEl) hookListEl.addEventListener("input", e => {

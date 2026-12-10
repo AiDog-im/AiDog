@@ -3210,6 +3210,15 @@
               <div class="stat-note" id="chanTgNote" data-i18n="chan.tgNote">the bot channel — token, allowlist and restart live in Bot &amp; Service</div>
             </div>
             <div id="chanList"></div>
+            <!-- Car AD-1: shared threads across bots. The card is a view of
+                 what is STORED (settings.channels.bridges) plus the server's
+                 own refusal list — the grammar lives in mycore/bridges.py and
+                 is never re-implemented in JavaScript. -->
+            <div id="chanBridgeCard" hidden>
+              <div class="stat-note" data-i18n="bridge.title">SHARED THREADS</div>
+              <div class="stat-note" data-i18n="bridge.hint">members are written route:target</div>
+              <div id="chanBridgeList"></div>
+            </div>
             <div class="ctl-row token-row" style="margin-top:14px">
               <label data-i18n="chan.testGo">SEND TEST</label>
               <select id="chanTestRoute" aria-label="channel route">

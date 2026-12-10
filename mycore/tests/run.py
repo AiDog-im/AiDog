@@ -8655,6 +8655,243 @@ def test_channel_topology() -> None:
         shutil.rmtree(state, True)
 
 
+def test_bridges_settings() -> None:
+    """Car AD-1: the `channels.bridges` grammar at the SAVE seam.
+
+    The console can only write what the server accepts, and the service can
+    only honour what this same grammar produced — one rule set, no second copy
+    to drift. Legs: a valid block is stored normalized; `bridges` is not a
+    route (it no longer draws "unknown channels key"); an empty list is a
+    legitimate write (removing the last shared thread must persist); and every
+    refusal names its kind with an actionable sentence rather than accepting a
+    definition the service would silently drop.
+    """
+    from web import server as ws
+
+    block = {"channels": {"bridges": [
+        {"name": "phones", "members": ["telegram:111", "feishu:oc_1"]}]}}
+    clean, errs = ws.validate_settings_patch(block)
+    check("bridges settings: a valid block is stored normalized",
+          errs == [] and clean == {"channels": {"bridges": [
+              {"name": "phones", "members": ["telegram:111", "feishu:oc_1"],
+               "mirror": "turn"}]}}, str(errs) + " | " + str(clean))
+    clean, errs = ws.validate_settings_patch({"channels": {"bridges": []}})
+    check("bridges settings: an empty list is a legitimate write (removal "
+          "persists)",
+          errs == [] and clean == {"channels": {"bridges": []}}, str(errs))
+    clean, errs = ws.validate_settings_patch(
+        {"channels": {"bridges": "nope"}})
+    check("bridges settings: a non-list is refused as itself",
+          not clean and errs
+          and "channels.bridges must be a list" in errs[0], str(errs))
+
+    def refuse(members, **kw):
+        item = {"name": "b", "members": members}
+        item.update(kw)
+        return ws.validate_settings_patch(
+            {"channels": {"bridges": [item]}})[1]
+
+    errs = refuse(["console:web", "telegram:1"])
+    check("bridges settings: an unknown route names the member grammar",
+          errs and "route:target with a known route" in errs[0]
+          and "telegram, discord, slack" in errs[0], str(errs))
+    errs = refuse(["telegram:1", "telegram:1"])
+    check("bridges settings: a doubled member is refused, not deduped",
+          errs and "cannot appear twice" in errs[0], str(errs))
+    errs = refuse(["telegram:1"])
+    check("bridges settings: one member is no bridge",
+          errs and "2-6 entries" in errs[0], str(errs))
+    errs = refuse(["telegram:1", "telegram:2"], mirror="all")
+    check("bridges settings: an unknown mirror mode is refused",
+          errs and 'mirror must be "turn" or "off"' in errs[0], str(errs))
+    errs = refuse(["telegram:1", "telegram:2"], send="chat")
+    check("bridges settings: an unknown key in a definition is refused",
+          errs and "exactly three keys" in errs[0], str(errs))
+    errs = ws.validate_settings_patch({"channels": {"bridges": [
+        {"name": "a", "members": ["telegram:1", "telegram:2"]},
+        {"name": "b", "members": ["telegram:2", "telegram:3"]}]}})[1]
+    check("bridges settings: a member in two shared threads is refused",
+          errs and "only one shared thread" in errs[0], str(errs))
+    errs = ws.validate_settings_patch({"channels": {"bridges": [
+        {"name": "x" * 25, "members": ["telegram:1", "telegram:2"]}]}})[1]
+    check("bridges settings: a name that cannot be a file stem is refused",
+          errs and "1-24 ASCII letters" in errs[0], str(errs))
+    check("bridges settings: `bridges` is no longer an unknown channels key",
+          not any("unknown channels key" in e for e in
+                  refuse(["telegram:1", "telegram:2"])))
+    check("bridges settings: the shipped default document still validates",
+          ws.validate_settings_patch(ws.DEFAULT_SETTINGS)[1] == [])
+
+
+def test_bridges() -> None:
+    """Car AD-1: one conversation, several phones — the RULES.
+
+    A bridge turns a member id into a file name and a send target, so every
+    refusal is a leg here: a member is `route:target` with a CLOSED route set
+    (a typo can never point a mirror at a surface that cannot receive it); the
+    shared transcript is `bridge-<name>` (never `route:target` — that colon is
+    illegal on Windows); a definition the grammar cannot honour is DROPPED and
+    REPORTED by kind rather than guessed; one member belongs to one bridge;
+    `others` never returns the origin; and a mirrored text is hard-capped.
+    """
+    from mycore import bridges
+
+    # --- the member grammar -------------------------------------------
+    check("bridges: a member is route:target with a closed route set",
+          bridges.parse_member("telegram:123") == ("telegram", "123")
+          and bridges.parse_member("feishu:oc_abc") == ("feishu", "oc_abc")
+          and bridges.parse_member(" feishu:oc_abc ") == ("feishu", "oc_abc")
+          and bridges.parse_member("console:web") is None
+          and bridges.parse_member("telegram:abc") is None
+          and bridges.parse_member("feishu:") is None
+          and bridges.parse_member("feishu") is None
+          and bridges.parse_member(7) is None,
+          str([bridges.parse_member(v) for v in
+               ("telegram:123", "feishu:oc_abc", " feishu:oc_abc ",
+                "console:web", "telegram:abc", "feishu:", "feishu", 7)]))
+    check("bridges: an id keeps its case (they are case-sensitive)",
+          bridges.parse_member("slack:U0ABCdef") == ("slack", "U0ABCdef"))
+    check("bridges: ROUTES is the bot surface plus the nine adapters",
+          bridges.ROUTES == ("telegram", "discord", "slack", "email",
+                             "webhook", "dingtalk", "feishu", "wechat",
+                             "whatsapp", "signal"), str(bridges.ROUTES))
+
+    # --- session key -> member, and the target-first inbound rule ------
+    check("bridges: an int chat id maps to telegram:<id>; a topic key never",
+          bridges.member_key(111) == "telegram:111"
+          and bridges.member_key("feishu:oc_x") == "feishu:oc_x"
+          and bridges.member_key("111:7") is None      # forum topic key
+          and bridges.member_key("web") is None        # the console
+          and bridges.member_key(True) is None
+          and bridges.member_key("") is None)
+    check("bridges: an inbound belongs to its REPLY TARGET, sender is the "
+          "fallback (on Feishu only the target can be sent to)",
+          bridges.inbound_member("feishu", "ou_sender", "oc_chat")
+          == "feishu:oc_chat"
+          and bridges.inbound_member("feishu", "ou_sender", "") == "feishu:ou_sender"
+          and bridges.inbound_member("email", "a@b.c", "a@b.c") == "email:a@b.c"
+          and bridges.inbound_member("console", "x", "y") is None)
+
+    # --- normalize: the shipped shape, and every refusal ---------------
+    cfg = bridges.normalize({"bridges": [
+        {"name": "phones", "members": ["telegram:111", "feishu:oc_x"]}]})
+    check("bridges: a valid block normalizes with the default mirror mode",
+          cfg["bridges"] == [{"name": "phones",
+                              "members": ["telegram:111", "feishu:oc_x"],
+                              "mirror": "turn"}]
+          and cfg["problems"] == [], str(cfg))
+    check("bridges: the shared transcript is bridge-<name>, colon-free",
+          bridges.shared_key(cfg["bridges"][0]) == "bridge-phones"
+          and ":" not in bridges.shared_key(cfg["bridges"][0]))
+    check("bridges: the three container shapes read the same list",
+          bridges.normalize({"channels": {"bridges": [
+              {"name": "p", "members": ["telegram:1", "telegram:2"]}]}})["bridges"]
+          == bridges.normalize({"bridges": [
+              {"name": "p", "members": ["telegram:1", "telegram:2"]}]})["bridges"]
+          == bridges.normalize(
+              [{"name": "p", "members": ["telegram:1", "telegram:2"]}])["bridges"]
+          and bridges.normalize(None)["bridges"] == []
+          and bridges.normalize({"channels": {}})["bridges"] == [])
+
+    def kinds(raw):
+        return [p["kind"] for p in bridges.normalize(raw)["problems"]]
+
+    def one(name, members, **kw):
+        block = {"name": name, "members": members}
+        block.update(kw)
+        return {"bridges": [block]}
+
+    check("bridges: an unknown route / empty id is a bad_member, never a "
+          "silent drop",
+          kinds(one("a", ["console:web", "telegram:1"])) == ["bad_member"]
+          and kinds(one("b", ["telegram:1", "feishu:"])) == ["bad_member"]
+          and kinds(one("c", ["telegram:abc", "telegram:1"])) == ["bad_member"])
+    check("bridges: one member is no bridge (bad_members)",
+          kinds(one("d", ["telegram:1"])) == ["bad_members"]
+          and kinds(one("e", [])) == ["bad_members"]
+          and kinds(one("f", ["telegram:1"] * 7)) == ["bad_members"])
+    check("bridges: a name is a file stem — spaces, colons and dots refused",
+          kinds(one("bad name", ["telegram:1", "telegram:2"])) == ["bad_name"]
+          and kinds(one("a:b", ["telegram:1", "telegram:2"])) == ["bad_name"]
+          and kinds(one("../x", ["telegram:1", "telegram:2"])) == ["bad_name"]
+          and kinds(one("x" * 25, ["telegram:1", "telegram:2"])) == ["bad_name"]
+          and kinds(one("", ["telegram:1", "telegram:2"])) == ["bad_name"])
+    check("bridges: names are unique case-insensitively, first one wins",
+          [b["name"] for b in bridges.normalize({"bridges": [
+              {"name": "Phone", "members": ["telegram:1", "telegram:2"]},
+              {"name": "phone", "members": ["telegram:3", "telegram:4"]},
+          ]})["bridges"]] == ["Phone"]
+          and kinds({"bridges": [
+              {"name": "Phone", "members": ["telegram:1", "telegram:2"]},
+              {"name": "phone", "members": ["telegram:3", "telegram:4"]},
+          ]}) == ["dup_name"])
+    check("bridges: the same member twice in one bridge is refused",
+          kinds(one("g", ["telegram:1", "telegram:1"])) == ["dup_member"])
+    check("bridges: a member belongs to ONE bridge (no two-hop mirrors)",
+          kinds({"bridges": [
+              {"name": "a", "members": ["telegram:1", "telegram:2"]},
+              {"name": "b", "members": ["telegram:2", "telegram:3"]},
+          ]}) == ["one_bridge"]
+          and len(bridges.normalize({"bridges": [
+              {"name": "a", "members": ["telegram:1", "telegram:2"]},
+              {"name": "b", "members": ["telegram:2", "telegram:3"]},
+          ]})["bridges"]) == 1)
+    check("bridges: an unknown mirror mode is refused, not defaulted",
+          kinds(one("h", ["telegram:1", "telegram:2"], mirror="all"))
+          == ["bad_mirror"]
+          and kinds(one("i", ["telegram:1", "telegram:2"], mirror="off")) == []
+          and bridges.normalize(one("j", ["telegram:1", "telegram:2"],
+                                    mirror=None))["bridges"][0]["mirror"]
+          == "turn")
+    check("bridges: a non-object entry is one bad_bridge, the rest survive",
+          kinds({"bridges": ["nope",
+                             {"name": "ok", "members":
+                              ["telegram:1", "telegram:2"]}]}) == ["bad_bridge"]
+          and len(bridges.normalize({"bridges": [
+              "nope", {"name": "ok", "members":
+                       ["telegram:1", "telegram:2"]}]})["bridges"]) == 1)
+    many = {"bridges": [{"name": f"b{n}",
+                         "members": [f"telegram:{n}0", f"telegram:{n}1"]}
+                        for n in range(bridges.MAX_BRIDGES + 2)]}
+    check("bridges: at most MAX_BRIDGES, and the excess is reported",
+          len(bridges.normalize(many)["bridges"]) == bridges.MAX_BRIDGES
+          and "too_many" in kinds(many))
+    check("bridges: every refusal names a kind from the closed set",
+          all(p["kind"] in bridges.PROBLEM_KINDS
+              for p in bridges.normalize({"bridges": [
+                  "nope", {"name": "a b", "members": []},
+                  {"name": "c", "members": ["x:y", "telegram:1"]},
+                  {"name": "d", "members": ["telegram:1", "telegram:1"]},
+                  {"name": "e", "members": ["telegram:9", "telegram:8"],
+                   "mirror": "?"}]})["problems"]))
+
+    # --- lookups -------------------------------------------------------
+    two = bridges.normalize({"bridges": [
+        {"name": "phones", "members": ["telegram:111", "feishu:oc_x",
+                                       "email:a@b.c"]}]})["bridges"]
+    br = two[0]
+    check("bridges: bridge_of finds the member, and nothing else",
+          bridges.bridge_of(two, "feishu:oc_x") is br
+          and bridges.bridge_of(two, "telegram:999") is None
+          and bridges.bridge_of([], "telegram:111") is None
+          and bridges.bridge_of(two, None) is None)
+    check("bridges: others never returns the origin, order preserved",
+          bridges.others(br, "feishu:oc_x") == ("telegram:111", "email:a@b.c")
+          and "feishu:oc_x" not in bridges.others(br, "feishu:oc_x")
+          and bridges.others(br, "nobody") == ("telegram:111", "feishu:oc_x",
+                                               "email:a@b.c"))
+
+    # --- the mirror body cap -------------------------------------------
+    short, cut = bridges.clip("hello")
+    check("bridges: a short text is mirrored whole",
+          short == "hello" and cut is False)
+    long_text, cut = bridges.clip("x" * (bridges.CLIP_CHARS + 50))
+    check("bridges: a long text is HARD-capped and says so",
+          len(long_text) == bridges.CLIP_CHARS and cut is True)
+    check("bridges: clip never raises on junk",
+          bridges.clip(None) == ("", False) and bridges.clip(5) == ("5", False))
+
+
 def test_channels_service() -> None:
     """C car service leg: channel poll -> allowlist fail-closed -> the same
     command/pipeline path -> same-route reply; str session keys (jsonl +
@@ -8911,6 +9148,189 @@ def test_channels_service() -> None:
                   out_buf.getvalue()[:120])
             check("channels svc: dry-run still ran the turn (session kept)",
                   (svc7.sessions / f"discord:{me}.jsonl").is_file())
+
+            # --- car AD-1: one conversation, several phones ----------------
+            from mycore import bridges as bridges_mod
+
+            # A bridge is keyed by the REPLY TARGET (the address a mirror must
+            # be sent to), so these legs use discord chat ids as members.
+            me2 = "user2b2b2b2b2b"
+
+            def write_bridge(members, mirror="turn", allow=(me,)):
+                doc = {"channels": {
+                    "discord": {"enabled": True, "allow": list(allow),
+                                "channel_ids": ["chatA", "chatB"]},
+                    "bridges": [{"name": "phones", "members": list(members),
+                                 "mirror": mirror}],
+                }}
+                (repo / "web" / "settings.json").write_text(
+                    json.dumps(doc), encoding="utf-8")
+
+            write_bridge(["discord:chatA", "discord:chatB"])
+            chan_b = FakeChannel(inbound=[ib(me, "hello from phone A",
+                                             target="chatA")])
+            tg_b = FakeTgTransport()
+            svc_b = ChatService(tdp / "st_br1", frozenset({111}),
+                                transport=tg_b, chat=ok_chat, repo=repo,
+                                now=nowf, channels={"discord": chan_b})
+            check("bridges svc: both members resolve to ONE shared transcript",
+                  svc_b._session_path("discord:chatA")
+                  == svc_b._session_path("discord:chatB")
+                  == svc_b.sessions / "bridge-phones.jsonl",
+                  str(svc_b._session_path("discord:chatA")))
+            svc_b._maybe_poll_channels()
+            shared_b = svc_b.sessions / "bridge-phones.jsonl"
+            check("bridges svc: the turn lands in the shared jsonl, never "
+                  "under a member key",
+                  shared_b.is_file()
+                  and not (svc_b.sessions / "discord:chatA.jsonl").exists()
+                  and [m["role"] for m in Session(shared_b).load()]
+                  == ["user", "assistant"],
+                  str(sorted(p.name for p in svc_b.sessions.glob("*.jsonl"))))
+            check("bridges svc: the origin is answered FIRST, the mirror second",
+                  len(chan_b.sent) == 2
+                  and chan_b.sent[0] == ("chatA", "pong")
+                  and chan_b.sent[1][0] == "chatB", str(chan_b.sent))
+            mirror_text = chan_b.sent[1][1]
+            check("bridges svc: the mirror names the bridge, the origin route, "
+                  "the question and the answer",
+                  "shared thread \"phones\"" in mirror_text
+                  and "from discord" in mirror_text
+                  and "hello from phone A" in mirror_text
+                  and "pong" in mirror_text, mirror_text[:200])
+            log_b = svc_b.log.read_text()
+            check("bridges svc: BRIDGE_MIRROR names the bridge and the route "
+                  "(never the member id)",
+                  "BRIDGE_MIRROR bridge=phones route=discord" in log_b
+                  and "channel_ids" not in log_b, log_b[-300:])
+            check("bridges svc: the /model override is shared too (one bridge, "
+                  "one model choice)",
+                  (svc_b._write_override("discord:chatB", "model-b"),
+                   svc_b._read_override("discord:chatA"))[1] == "model-b"
+                  and (svc_b.sessions / "bridge-phones.model").is_file())
+            archived = svc_b._archive_session("discord:chatA")
+            check("bridges svc: rotation archives under the shared stem",
+                  archived is not None
+                  and archived.name.startswith("bridge-phones."),
+                  str(archived))
+            cfg1 = svc_b._bridge_cfg()
+            check("bridges svc: the bridge map is cached by the settings "
+                  "signature (no per-turn re-read)",
+                  svc_b._bridge_cfg() is cfg1)
+            write_bridge(["discord:chatA", "discord:chatC"])
+            check("bridges svc: a settings change invalidates that cache",
+                  svc_b._bridge_cfg()["bridges"][0]["members"]
+                  == ["discord:chatA", "discord:chatC"])
+
+            # --- a command belongs to the phone that pressed it ------------
+            write_bridge(["discord:chatA", "discord:chatB"])
+            chan_c = FakeChannel(inbound=[ib(me, "/help", target="chatA")])
+            svc_c = ChatService(tdp / "st_br2", frozenset({111}),
+                                transport=FakeTgTransport(), chat=ok_chat,
+                                repo=repo, now=nowf, channels={"discord": chan_c})
+            svc_c._maybe_poll_channels()
+            check("bridges svc: a slash command is answered at the origin and "
+                  "NEVER mirrored",
+                  len(chan_c.sent) == 1 and chan_c.sent[0][0] == "chatA",
+                  str([c[0] for c in chan_c.sent]))
+
+            # --- mirror: off, unreachable, and a truncated body ------------
+            write_bridge(["discord:chatA", "discord:chatB"], mirror="off")
+            chan_d = FakeChannel(inbound=[ib(me, "quiet please", target="chatA")])
+            svc_d = ChatService(tdp / "st_br3", frozenset({111}),
+                                transport=FakeTgTransport(), chat=ok_chat,
+                                repo=repo, now=nowf, channels={"discord": chan_d})
+            svc_d._maybe_poll_channels()
+            check("bridges svc: mirror=off answers the origin only",
+                  [c[0] for c in chan_d.sent] == ["chatA"], str(chan_d.sent))
+
+            write_bridge(["discord:chatA", "slack:U1"])
+            chan_e = FakeChannel(inbound=[ib(me, "mixed roads", target="chatA")])
+            svc_e = ChatService(tdp / "st_br4", frozenset({111}),
+                                transport=FakeTgTransport(), chat=ok_chat,
+                                repo=repo, now=nowf, channels={"discord": chan_e})
+            svc_e._maybe_poll_channels()
+            log_e = svc_e.log.read_text()
+            check("bridges svc: an unreachable member costs ONE line and "
+                  "never the turn",
+                  [c[0] for c in chan_e.sent] == ["chatA"]
+                  and "BRIDGE_SEND_FAIL bridge=phones route=slack" in log_e
+                  and (svc_e.sessions / "bridge-phones.jsonl").is_file(),
+                  log_e[-300:])
+            check("bridges svc: the missing adapter is never asked to send",
+                  chan_e.sent_files == [] and len(chan_e.sent) == 1)
+
+            write_bridge(["discord:chatA", "discord:chatB"])
+            long_q = "q" * (bridges_mod.CLIP_CHARS + 200)
+            chan_f = FakeChannel(inbound=[ib(me, long_q, target="chatA")])
+            svc_f = ChatService(tdp / "st_br5", frozenset({111}),
+                                transport=FakeTgTransport(), chat=ok_chat,
+                                repo=repo, now=nowf, channels={"discord": chan_f})
+            svc_f._maybe_poll_channels()
+            check("bridges svc: a long turn is mirrored CLIPPED, and says so",
+                  len(chan_f.sent) == 2
+                  and "[text clipped]" in chan_f.sent[1][1]
+                  and long_q not in chan_f.sent[1][1]
+                  and len(chan_f.sent[1][1]) < 2 * bridges_mod.CLIP_CHARS + 300,
+                  str(len(chan_f.sent[1][1])))
+
+            # --- a MIXED bridge: Telegram in, channel out ------------------
+            write_bridge(["telegram:111", "discord:chatA"], allow=(me,))
+            chan_g = FakeChannel(inbound=[])
+            tg_g = FakeTgTransport()
+            svc_g = ChatService(tdp / "st_br6", frozenset({111}),
+                                transport=tg_g, chat=ok_chat, repo=repo,
+                                now=nowf, channels={"discord": chan_g})
+            svc_g.handle_update({"message": {"from": {"id": 111},
+                                             "chat": {"id": 111, "type": "private"},
+                                             "text": "typed on the phone"}})
+            check("bridges svc: a mixed bridge sends the origin over the TG "
+                  "road and the mirror over the channel road",
+                  [c[0] for c in tg_g.sends] == ["111"]
+                  and tg_g.sends[0][1] == "pong"
+                  and [c[0] for c in chan_g.sent] == ["chatA"]
+                  and "typed on the phone" in chan_g.sent[0][1],
+                  f"tg={tg_g.sends} chan={chan_g.sent}")
+            check("bridges svc: the shared transcript covers the TG member too",
+                  (svc_g.sessions / "bridge-phones.jsonl").is_file()
+                  and not (svc_g.sessions / "111.jsonl").exists(),
+                  str(sorted(p.name for p in svc_g.sessions.glob("*.jsonl"))))
+            check("bridges svc: the TG mirror went to the CHANNEL road only "
+                  "(no second Telegram send)",
+                  len(tg_g.sends) == 1, str(tg_g.sends))
+
+            write_bridge(["telegram:111", "telegram:222"], allow=(me,))
+            tg_h = FakeTgTransport()
+            svc_h = ChatService(tdp / "st_br7", frozenset({111}),
+                                transport=tg_h, chat=ok_chat, repo=repo,
+                                now=nowf, channels={})
+            svc_h.handle_update({"message": {"from": {"id": 111},
+                                             "chat": {"id": 111, "type": "private"},
+                                             "text": "two phones, one bot"}})
+            check("bridges svc: two Telegram chats mirror through _send",
+                  [c[0] for c in tg_h.sends] == ["111", "222"]
+                  and tg_h.sends[0][1] == "pong"
+                  and "two phones, one bot" in tg_h.sends[1][1],
+                  str(tg_h.sends))
+
+            # --- no bridge: the bytes are exactly the old product ---------
+            write_settings([me])
+            chan_i = FakeChannel(inbound=[ib(me, "plain", target="chatA")])
+            svc_i = ChatService(tdp / "st_br8", frozenset({111}),
+                                transport=FakeTgTransport(), chat=ok_chat,
+                                repo=repo, now=nowf, channels={"discord": chan_i})
+            svc_i._maybe_poll_channels()
+            log_i = svc_i.log.read_text()
+            check("bridges svc: with no bridge the session key is the sender "
+                  "again (byte-identical paths)",
+                  (svc_i.sessions / f"discord:{me}.jsonl").is_file()
+                  and svc_i._session_path(f"discord:{me}")
+                  == svc_i.sessions / f"discord:{me}.jsonl"
+                  and svc_i._bridge_cfg()["bridges"] == [])
+            check("bridges svc: and no BRIDGE line is written at all",
+                  "BRIDGE" not in log_i, log_i[-200:])
+            check("bridges svc: and the reply still goes to the inbound target",
+                  chan_i.sent == [("chatA", "pong")], str(chan_i.sent))
 
             # --- scheduler origin: int | str | None ------------------------
             sch.set_origin("discord:C9")
@@ -36909,6 +37329,7 @@ def main() -> int:
         test_channel_credential_probe,
         test_channel_topology,
         test_channels_service,
+        test_bridges,
         test_channels_domestic,
         test_channels_wa_signal,
         test_hooks,
@@ -36953,6 +37374,7 @@ def main() -> int:
         test_rewind_fork,
         test_user_fixes,
         test_usage_range,
+        test_bridges_settings,
         test_macos_report,
         test_pipeline,
         test_fleet,

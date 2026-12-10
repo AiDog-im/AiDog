@@ -1645,6 +1645,317 @@ def test_channel_topology(browser, api: Api) -> list[str]:
     return errors
 
 
+# Car AD-1: the stored block, the server's accepted view, and the leftovers a
+# hand edit left behind. The console is a VIEW of the stored list plus the
+# server's refusal list — it re-implements neither the grammar nor the
+# sentences, which is why "legacy" (a key the server refuses) is still drawn:
+# the owner can see it and delete it, and until then the problems line says
+# what it is.
+BRIDGES_STORED = [
+    {"name": "phones", "members": ["telegram:111", "discord:chatA"],
+     "mirror": "turn"},
+    {"name": "quiet", "members": ["slack:C1", "slack:C2"], "mirror": "off"},
+    {"name": "legacy", "members": ["slack:C1", "slack:C3"], "send": "chat"},
+]
+
+CHANNELS_BRIDGES = {
+    "channels": [
+        {"name": "discord", "enabled": True, "configured": True, "note": "",
+         "inbound": False},
+        {"name": "slack", "enabled": True, "configured": True, "note": "",
+         "inbound": False},
+    ],
+    "bridges": {
+        "bridges": [
+            {"name": "phones", "members": ["telegram:111", "discord:chatA"],
+             "mirror": "turn"},
+            {"name": "quiet", "members": ["slack:C1", "slack:C2"],
+             "mirror": "off"},
+        ],
+        "problems": [
+            {"kind": "unknown_key", "name": "legacy", "member": ""},
+            {"kind": "one_bridge", "name": "solo", "member": "slack:C1"},
+        ],
+    },
+}
+
+
+def _bridge_card(page) -> dict:
+    """The shared-thread card as rendered: rows, chips, states, problems."""
+    return page.evaluate("""() => {
+      const card = document.getElementById('chanBridgeCard');
+      const list = document.getElementById('chanBridgeList');
+      if (!card || !list) return {missing: true};
+      const rows = [];
+      list.querySelectorAll('[data-bridge-name]').forEach(r => {
+        const mb = r.querySelector('[data-bridge-mirror]');
+        const db = r.querySelector('[data-bridge-del]');
+        rows.push({
+          name: r.dataset.bridgeName,
+          key: ((r.querySelector('[data-bridge-key]') || {}).textContent || '').trim(),
+          members: Array.from(r.querySelectorAll('[data-bridge-member]'))
+            .map(c => (c.textContent || '').trim()),
+          mirror: (mb ? (mb.textContent || '') : '').trim(),
+          pressed: mb ? mb.getAttribute('aria-pressed') : null,
+          aria: mb ? mb.getAttribute('aria-label') : null,
+          delAria: db ? db.getAttribute('aria-label') : null,
+        });
+      });
+      const probs = list.querySelector('[data-bridge-problems]');
+      const empty = list.querySelector('[data-bridge-empty]');
+      return {
+        missing: false,
+        hidden: !!card.hidden,
+        title: ((card.querySelector('[data-i18n="bridge.title"]') || {}).textContent || '').trim(),
+        hint: ((card.querySelector('[data-i18n="bridge.hint"]') || {}).textContent || '').trim(),
+        rows,
+        problems: probs ? {hidden: !!probs.hidden,
+                           text: (probs.textContent || '').trim(),
+                           cls: probs.className} : null,
+        empty: empty ? (empty.textContent || '').trim() : null,
+        addName: !!card.querySelector('[data-bridge-new-name]'),
+        addBtn: ((card.querySelector('[data-bridge-add]') || {}).textContent || '').trim(),
+        text: (card.textContent || '').trim(),
+      };
+    }""")
+
+
+def test_channel_bridges(browser, api: Api) -> list[str]:
+    """Car AD-1: "one conversation, several phones" — the console face.
+
+    The card exists so the owner can see which bots share a transcript and
+    turn the mirror off per thread. Legs: every stored thread draws a row with
+    its file stem and its raw members; the mirror state is announced
+    (aria-pressed) and not only coloured; the server's refusal list is printed
+    verbatim, kinds and all, and hidden when empty; the whole list is written
+    back on a card edit (including the leftovers the server refused, so a
+    delete is how you repair them); an unrelated channel edit ships NO
+    bridges key at all (it would otherwise delete those leftovers); add takes
+    route:target members and defaults the mirror on; an empty list says so;
+    a server without the field renders no card at all; every label is packed
+    in zh; and on a phone the card wraps instead of pushing the page
+    sideways."""
+    errors: list[str] = []
+    api.chan_doc = dict(CHANNELS_BRIDGES)
+    api.settings_doc = dict(SETTINGS, channels={
+        "bridges": [dict(b) for b in BRIDGES_STORED]})
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    if not _wait_attached(page, '#chanBridgeList [data-bridge-name="phones"]'):
+        check("AD1 the channels view draws a shared-thread card", False,
+              "#chanBridgeCard rows missing")
+        page.close()
+        return errors
+    # The card lives inside the Channels fold (collapsed by default): open it
+    # the way an operator would before measuring or clicking.
+    page.evaluate("""() => {
+      const card = document.getElementById('chanBridgeCard');
+      const fold = card ? card.closest('details') : null;
+      if (fold) fold.open = true;
+    }""")
+    page.wait_for_timeout(300)
+    card = _bridge_card(page)
+
+    check("AD1 every STORED thread draws a row (the card edits what is "
+          "stored, not a filtered copy)",
+          [r["name"] for r in card["rows"]] == ["phones", "quiet", "legacy"],
+          str([r["name"] for r in card["rows"]]))
+
+    phones = next((r for r in card["rows"] if r["name"] == "phones"), {})
+    check("AD1 the row names the shared transcript's file stem",
+          phones.get("key") == "bridge-phones", str(phones.get("key")))
+    check("AD1 members are printed exactly as stored (route:target)",
+          phones.get("members") == ["telegram:111", "discord:chatA"],
+          str(phones.get("members")))
+
+    quiet = next((r for r in card["rows"] if r["name"] == "quiet"), {})
+    check("AD1 the mirror state is announced, not only coloured",
+          phones.get("pressed") == "true"
+          and "MIRROR ON" in (phones.get("mirror") or "")
+          and quiet.get("pressed") == "false"
+          and "MIRROR OFF" in (quiet.get("mirror") or ""),
+          f"phones={phones.get('pressed')} quiet={quiet.get('pressed')}")
+    check("AD1 the two buttons carry names that say which thread they act on",
+          "phones" in (phones.get("aria") or "")
+          and "phones" in (phones.get("delAria") or ""),
+          f"{phones.get('aria')} | {phones.get('delAria')}")
+
+    check("AD1 the server's refusals are printed verbatim, kinds and all",
+          card.get("problems", {}).get("hidden") is False
+          and "unknown_key" in card["problems"]["text"]
+          and "one_bridge" in card["problems"]["text"]
+          and "legacy" in card["problems"]["text"]
+          and "slack:C1" in card["problems"]["text"]
+          and "in-bad" in card["problems"]["cls"]
+          and "{" not in card["problems"]["text"]
+          and "undefined" not in card["problems"]["text"],
+          str(card.get("problems")))
+
+    check("AD1 the card offers an add form and its own title/hint",
+          card.get("addName") is True and bool(card.get("addBtn"))
+          and card.get("title") == "SHARED THREADS"
+          and "route:target" in (card.get("hint") or ""), str(card)[:200])
+
+    # --- mirror toggle -> the whole list, mirror flipped -----------------
+    api.settings_posts.clear()
+    page.click('[data-bridge-mirror="phones"]')
+    page.wait_for_timeout(200)
+    toggled = _bridge_card(page)
+    check("AD1 a press flips the announcement immediately",
+          next((r["pressed"] for r in toggled["rows"]
+                if r["name"] == "phones"), None) == "false",
+          str([(r["name"], r["pressed"]) for r in toggled["rows"]]))
+    page.click("#saveBtn")
+    page.wait_for_timeout(500)
+    sent = (api.settings_posts[-1] if api.settings_posts else {}).get("channels") or {}
+    posted = sent.get("bridges") or []
+    check("AD1 the save writes the WHOLE list back, mirror flipped on one row",
+          len(posted) == 3
+          and next((b.get("mirror") for b in posted
+                    if b.get("name") == "phones"), None) == "off"
+          and next((b.get("mirror") for b in posted
+                    if b.get("name") == "quiet"), None) == "off", str(posted))
+    check("AD1 a refused leftover is written back as it stands (delete, not "
+          "silent filtering, is how it is repaired)",
+          any(b.get("name") == "legacy" and b.get("send") == "chat"
+              for b in posted), str(posted))
+
+    # --- delete repairs the leftover -------------------------------------
+    api.settings_posts.clear()
+    page.click('[data-bridge-del="legacy"]')
+    page.wait_for_timeout(200)
+    after_del = _bridge_card(page)
+    check("AD1 a delete drops the row from the card",
+          [r["name"] for r in after_del["rows"]] == ["phones", "quiet"],
+          str([r["name"] for r in after_del["rows"]]))
+    page.click("#saveBtn")
+    page.wait_for_timeout(500)
+    posted = ((api.settings_posts[-1] if api.settings_posts else {})
+              .get("channels") or {}).get("bridges") or []
+    check("AD1 and the save ships the shortened list",
+          [b.get("name") for b in posted] == ["phones", "quiet"], str(posted))
+
+    # --- add -> route:target members, mirror on --------------------------
+    api.settings_posts.clear()
+    page.fill("[data-bridge-new-name]", "extra")
+    page.fill("[data-bridge-new-members]", "telegram:222, discord:chatB")
+    page.click("[data-bridge-add]")
+    page.wait_for_timeout(200)
+    added = _bridge_card(page)
+    extra = next((r for r in added["rows"] if r["name"] == "extra"), {})
+    check("AD1 add draws the new thread with its stem and its members",
+          extra.get("key") == "bridge-extra"
+          and extra.get("members") == ["telegram:222", "discord:chatB"]
+          and extra.get("pressed") == "true", str(extra))
+    page.click("#saveBtn")
+    page.wait_for_timeout(500)
+    posted = ((api.settings_posts[-1] if api.settings_posts else {})
+              .get("channels") or {}).get("bridges") or []
+    check("AD1 the new thread is saved with the default mirror mode",
+          [b.get("name") for b in posted] == ["phones", "quiet", "extra"]
+          and next(b for b in posted if b.get("name") == "extra")
+              == {"name": "extra",
+                  "members": ["telegram:222", "discord:chatB"],
+                  "mirror": "turn"}, str(posted))
+
+    # --- an UNRELATED channel edit never touches the block ---------------
+    api.settings_posts.clear()
+    page.fill('#chanList [data-chan-route="discord"] [data-chan-field="allow"]',
+              "user9")
+    page.wait_for_timeout(200)
+    page.click("#saveBtn")
+    page.wait_for_timeout(500)
+    chans = (api.settings_posts[-1] if api.settings_posts else {}).get("channels") or {}
+    check("AD1 an unrelated channel edit ships no bridges key (it must not "
+          "delete what the problems line is reporting)",
+          "bridges" not in chans and bool(chans), str(list(chans))[:200])
+
+    # --- empty list, and a server with no opinion ------------------------
+    api2 = Api()
+    api2.chan_doc = dict(CHANNELS_BRIDGES, bridges={"bridges": [],
+                                                    "problems": []})
+    api2.settings_doc = dict(SETTINGS, channels={"bridges": []})
+    page2, errs2 = open_console(browser, api2, view="settings")
+    errors += errs2
+    page2.click('.set-tier-btn[data-tier="advanced"]')
+    _wait_attached(page2, '#chanBridgeList [data-bridge-empty]')
+    page2.wait_for_timeout(300)
+    empty = _bridge_card(page2)
+    check("AD1 an empty list says what it means, and shows no refusal line",
+          empty.get("hidden") is False
+          and empty.get("rows") == []
+          and "no shared thread" in (empty.get("empty") or "")
+          and (empty.get("problems") or {}).get("hidden") is True,
+          str(empty)[:300])
+
+    api3 = Api()
+    api3.chan_doc = {"channels": CHANNELS_BRIDGES["channels"]}
+    api3.settings_doc = dict(SETTINGS)
+    page3, errs3 = open_console(browser, api3, view="settings")
+    errors += errs3
+    page3.click('.set-tier-btn[data-tier="advanced"]')
+    page3.wait_for_timeout(600)
+    gone = _bridge_card(page3)
+    check("AD1 a server with no bridges field renders no card at all "
+          "(shape-hide)",
+          gone.get("hidden") is True and gone.get("rows") == [], str(gone)[:200])
+
+    # --- Chinese (fresh page: the saves above rewrote the stub's document)
+    api4 = Api()
+    api4.chan_doc = dict(CHANNELS_BRIDGES)
+    api4.settings_doc = dict(SETTINGS, channels={
+        "bridges": [dict(b) for b in BRIDGES_STORED]})
+    page4, errs4 = open_console(browser, api4, view="settings")
+    errors += errs4
+    page4.click('.set-tier-btn[data-tier="advanced"]')
+    if not _wait_attached(page4, '#chanBridgeList [data-bridge-name="phones"]'):
+        check("AD1 the card renders on a fresh page", False, "rows missing")
+        page4.close()
+        page.close()
+        page2.close()
+        page3.close()
+        return errors
+    page4.evaluate("""() => {
+      const card = document.getElementById('chanBridgeCard');
+      const fold = card ? card.closest('details') : null;
+      if (fold) fold.open = true;
+    }""")
+    page4.wait_for_timeout(200)
+    page4.evaluate("() => document.getElementById('langBtn').click()")
+    page4.wait_for_timeout(500)
+    zh = _bridge_card(page4)
+    zh_phones = next((r for r in zh["rows"] if r["name"] == "phones"), {})
+    check("AD1 the card is translated, not left in English",
+          page4.evaluate("() => document.documentElement.lang") == "zh"
+          and zh.get("title") == "\u5171\u4eab\u4f1a\u8bdd"
+          and "\u955c\u50cf\u5f00" in (zh_phones.get("mirror") or ""),
+          str(zh.get("title")) + " | " + str(zh_phones.get("mirror")))
+    check("AD1 the zh card carries no raw key and no stray placeholder",
+          "bridge." not in (zh.get("text") or "")
+          and "{" not in (zh.get("text") or "")
+          and "\u5df2\u62d2\u7edd" in ((zh.get("problems") or {}).get("text") or ""),
+          str(zh.get("text"))[:200])
+    check("AD1 the zh button names still carry the thread name",
+          "phones" in (zh_phones.get("delAria") or ""), str(zh_phones.get("delAria")))
+
+    # --- phone: chips wrap, no sideways scroll --------------------------
+    page4.set_viewport_size({"width": 390, "height": 844})
+    page4.wait_for_timeout(300)
+    scroll = page4.evaluate("""() => ({
+      sw: document.documentElement.scrollWidth,
+      cw: document.documentElement.clientWidth })""")
+    check("AD1 on a phone the card wraps (no horizontal scroll)",
+          scroll["sw"] <= scroll["cw"] + 1, str(scroll))
+
+    check("AD1 the shared-thread card raises zero page errors", not errors,
+          str(errors[:3]))
+    page.close()
+    page2.close()
+    page3.close()
+    page4.close()
+    return errors
+
 def test_channel_credentials(browser, api: Api) -> list[str]:
     """Car X-2: "the key works" is a different claim from "something was
     delivered", so it gets its own line and its own explicit trigger.
@@ -6741,6 +7052,7 @@ def main() -> int:
             errors += test_channel_evidence(browser, Api())
             errors += test_channel_credentials(browser, Api())
             errors += test_channel_topology(browser, Api())
+            errors += test_channel_bridges(browser, Api())
             errors += test_cron_probe_ui(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())
