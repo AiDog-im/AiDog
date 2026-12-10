@@ -4146,10 +4146,66 @@ function chatBadge(live) {
   const el = document.getElementById("chatBadge");
   /* car A-6: the badge speaks the companion's word, not a protocol word — a
      novice reads "thinking…", never "streaming". Same element, same
-     writers, same test hooks. */
+     writers, same test hooks. Car U-1: a turn that has gone quiet wears
+     `slow` (written by chatSlow) until the next frame lands. */
   el.textContent = live ? t("pres.state.thinking", "thinking…")
                         : t("chat.idle", "idle");
   el.className = "chat-badge" + (live ? " live" : "");
+  delete el.dataset.slow;
+}
+
+/* car U-1: SILENCE is a fact with two numbers, and the server owns both (it
+   measures the idle gap and knows the budget this endpoint is held to — a
+   loopback gateway relaxes its own). The client only says them in the
+   reader's language: the badge carries how long we have waited, the
+   transcript line carries when this turn will give up. Nothing here invents
+   a threshold — a frame without `slow_sec` is not a slow frame. */
+function chatSlowLine(data) {
+  const sec = typeof data.slow_sec === "number" ? data.slow_sec : null;
+  if (sec === null) return null;
+  const cap = typeof data.timeout_sec === "number" ? data.timeout_sec : null;
+  return cap === null
+    ? t("chat.slowLine", "no word from the endpoint for {s}s — it is not answering")
+        .replace("{s}", String(sec))
+    : t("chat.slowLineCap", "no word from the endpoint for {s}s — its timeout is {cap}s")
+        .replace("{s}", String(sec)).replace("{cap}", String(cap));
+}
+
+function chatSlow(data) {
+  const sec = typeof data.slow_sec === "number" ? data.slow_sec : null;
+  if (sec === null) return;
+  const el = document.getElementById("chatBadge");
+  if (!el) return;
+  el.textContent = t("chat.slowBadge", "slow · {s}s").replace("{s}", String(sec));
+  el.className = "chat-badge live";
+  el.dataset.slow = "1";
+}
+
+function chatBadgeLive() {                 // a frame landed: back to thinking
+  const el = document.getElementById("chatBadge");
+  if (el && el.dataset.slow) chatBadge(true);
+}
+
+/* car U-1: the failure categories a Settings → Model jump can actually fix
+   (the closed set the server sends as `error_kind`). `other` is absent on
+   purpose: we do not know what it was, so we offer no button for it. */
+const CHAT_FIX_KINDS = ["auth", "notfound", "rate", "request", "server",
+                        "other_http", "timeout", "network", "protocol",
+                        "noupstream"];
+
+function chatErrorFix(bubble) {
+  const row = bubble && bubble.parentElement;
+  if (!row || row.querySelector(".chat-fix")) return;
+  const wrap = document.createElement("div");
+  wrap.className = "chat-fix";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "chatFixModel";
+  btn.className = "btn tiny";
+  btn.textContent = t("chat.openModel", "OPEN MODEL SETTINGS");
+  btn.addEventListener("click", () => cmdkGotoSettings("modelCard"));
+  wrap.appendChild(btn);
+  row.appendChild(wrap);
 }
 
 /* ------------------------------ car A-6: the companion (presence only) ----
@@ -4718,13 +4774,18 @@ function chatProgress(data) {
       "transition:opacity .35s ease;";
     log.insertBefore(chatProgEl, log.lastElementChild);
   }
+  const slow = chatSlowLine(data);        // car U-1: localized silence line
   const who = [data.server, data.tool].filter(Boolean).join("/");
   const msg = data.message ? " · " + data.message : "";
   const num = typeof data.progress === "number" ? " · " + data.progress : "";
-  chatProgEl.textContent = "◌ " + who + msg + num;   // bounded server fields only
+  chatProgEl.textContent = slow !== null
+    ? "◌ " + slow                        // server numbers, reader's words
+    : "◌ " + who + msg + num;            // bounded server fields only
+  if (slow !== null) chatSlow(data);
   log.scrollTop = log.scrollHeight;
   clearTimeout(chatProgTimer);
   chatProgTimer = setTimeout(() => {        // fade then drop after 2s idle
+    if (chatBusy) return;                   // a running turn keeps the line
     if (chatProgEl) chatProgEl.style.opacity = "0";
     chatProgTimer = setTimeout(chatProgressClear, 380);
   }, 2000);
@@ -4998,6 +5059,7 @@ async function chatTurn(text) {
   chatToolRun = null;
   const handle = (ev, data) => {
     if (ev === "delta") {
+      chatBadgeLive();               // car U-1: the wait is over, back to work
       acc += data.text || "";
       if (data.text) chatToolRun = null;
       bubble.textContent = acc.slice(folded);
@@ -5006,6 +5068,7 @@ async function chatTurn(text) {
     } else if (ev === "tool") {
       // the narration came FIRST, so its fold line is placed before the
       // tool line: [reasoning][tools][answer], never reordered
+      chatBadgeLive();
       folded = chatReasonFold(bubble, acc, folded);
       chatToolTick(data);
     } else if (ev === "steer") {
@@ -5062,6 +5125,12 @@ async function chatTurn(text) {
       document.getElementById("chatMeta").textContent =
         t("chat.meta", "{i} iterations · {t} tool calls")
           .replace("{i}", meta.iterations).replace("{t}", meta.tool_calls);
+      // car U-1: the server named the CAUSE — offer the one jump that fixes
+      // it. The button is a plain view jump (nothing is written); a kind the
+      // console has no advice for renders no button, never a dead one.
+      if (meta.error_kind && CHAT_FIX_KINDS.indexOf(meta.error_kind) >= 0) {
+        chatErrorFix(bubble);
+      }
       if (meta.queued > 0) {
         // Instructions the chain could not take (bound, pause or budget)
         // are still on the server: they ride the NEXT turn — say so rather

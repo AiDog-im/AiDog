@@ -1711,6 +1711,14 @@ footer .foot-docs { color: var(--blue-deep); }
 }
 /* mission plan deep link: same raw-brand-blue fail class as the footer */
 .md-planlink { color: var(--blue-deep); }
+/* car U-1: a quiet turn says so (badge carries the wait, the progress line
+   carries the endpoint's own budget) and a named model failure offers the
+   one jump that fixes it. Amber = "waiting on something outside this box". */
+.chat-badge[data-slow] { color: var(--amber); border-color: var(--amber);
+  background: transparent; }
+.chat-fix { padding: 0 4px 2px; }
+.chat-fix .btn.tiny { color: var(--blue-deep); border-color: var(--line);
+  background: transparent; }
 
 /* ------------------------------------------------- 5. narrow screens ---- */
 @media (max-width: 760px) {

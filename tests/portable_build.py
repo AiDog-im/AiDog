@@ -134,6 +134,21 @@ def main() -> int:
             check(f"portable: publish tooling excluded ({name})",
                   not list(base.rglob(name)), name)
 
+        # Car U-1/G4: the console's own state files are gitignored precisely
+        # because they hold THIS host's language, endpoints and budgets. A
+        # build run on a configured machine must not hand them to every
+        # downloader (that is how a "fresh" folder came up in the
+        # maintainer's language with the maintainer's endpoints).
+        for name in ("web/settings.json", "web/.state.json", "web/port.json"):
+            check(f"portable: no host state shipped ({name})",
+                  not (base / name).exists(), str(base / name))
+        check("portable: the example settings ship instead",
+              (base / "web/settings.example.json").is_file())
+        readme = (base / "README-PORTABLE.txt").read_text(encoding="utf-8")
+        check("portable: the README says the console switches language",
+              "EN / \u4e2d" in readme and "\u8bed\u8a00" not in readme,
+              readme[:200])
+
         # the folder boots on its own
         proc = subprocess.run(
             [sys.executable, "launch.py", "--check", "--no-browser"],

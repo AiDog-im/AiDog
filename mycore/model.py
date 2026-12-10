@@ -63,6 +63,27 @@ def _loopback_idle() -> float:
     return LOOPBACK_IDLE_FLOOR
 
 
+def effective_timeout(cfg: "ModelConfig") -> float:
+    """The silence budget THIS endpoint will actually be held to.
+
+    A loopback gateway buffers then flushes, so its per-read budget relaxes to
+    the L1 floor (see `_loopback_idle`) — quoting the raw `cfg.timeout` at such
+    an endpoint would be a lie about when the turn may fail. Car U-1 quotes
+    only this number when it tells a person how long the wait may last.
+    """
+    base = getattr(cfg, "timeout", DEFAULT_TIMEOUT)
+    try:
+        base = float(base)
+    except (TypeError, ValueError):
+        base = DEFAULT_TIMEOUT
+    try:
+        if _is_loopback(getattr(cfg, "base_url", "") or ""):
+            return max(base, _loopback_idle())
+    except Exception:  # noqa: BLE001 — a weird URL never breaks a report
+        pass
+    return base
+
+
 @dataclass
 class ModelConfig:
     """Connection facts for one OpenAI-compatible endpoint.

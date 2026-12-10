@@ -71,15 +71,41 @@ def launch() -> int:
 
 
 class ModelFixture(BaseHTTPRequestHandler):
+    def _reply_error(self, code: int, message: str) -> None:
+        """An OpenAI-shaped failure: the body is what a real provider sends,
+        and the console must never echo it back to the reader."""
+        body = json.dumps({"error": {"message": message,
+                                     "type": "invalid_request_error"}}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         if self.path != "/v1/chat/completions":
             return self.send_error(404)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        msgs = request.get("messages") or []
+        text = json.dumps(msgs)
+        # The markers below name the NEWEST user line: an earlier turn's
+        # marker stays in the transcript, and a fixture that matched history
+        # would answer every later turn with the first failure it ever saw.
+        last_user = json.dumps([m for m in msgs if m.get("role") == "user"][-1:])
         # Queueing steering (batch 4-2): a prompt carrying this marker makes
         # the fixture hold the turn open, so a second POST can arrive while a
         # run is genuinely in flight (the real product's long task).
-        if "HOLD-THE-RUN" in json.dumps(request.get("messages") or []):
+        if "HOLD-THE-RUN" in text:
             time.sleep(3.0)
+        # Car U-1: three failures a person must be able to tell apart, plus a
+        # turn that stays silent long enough for the console's own silence
+        # report (20s) to fire.
+        if "FAIL-401" in last_user:
+            return self._reply_error(401, "Incorrect API key provided")
+        if "FAIL-500" in last_user:
+            return self._reply_error(500, "internal boom")
+        if "SLOW-26S" in last_user:
+            time.sleep(26.0)
         body = json.dumps({"model": request["model"], "choices": [{
             "message": {"role": "assistant", "content": "pong"}, "finish_reason": "stop",
         }], "usage": {"prompt_tokens": 12, "completion_tokens": 1,

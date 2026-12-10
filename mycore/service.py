@@ -4510,7 +4510,13 @@ class ChatService:
         else:
             self.log.write("CRON_ERR", f"id={job.get('id', '?')}",
                            "err=model", f"detail={res.text[:160]}")
-            text = self._t("err.model")
+            # Car U-1: the scheduler's failure line names the cause too — a
+            # cron job that dies on a 401 says so instead of "could not
+            # answer".
+            from . import failurecopy as _failurecopy
+            from .model import effective_timeout as _effective_timeout
+            _kind, text = _failurecopy.render(
+                self._t, res.text, timeout_sec=_effective_timeout(cfg))
         return fleet_mod.attach_receipt(
             text, "cron", self._t, on_fleets=self._fleet_report,
             parent_usage={"in_tok": res.in_tok, "out_tok": res.out_tok,
@@ -6299,7 +6305,13 @@ class ChatService:
         else:
             self.log.write("MODEL_ERR", f"chat={redact_chat(chat_id)}",
                            f"detail={res.text[:160]}")
-            text = self._t("err.model")
+            # Car U-1: the phone gets the same cause-specific advice the
+            # console does (auth / notfound / rate / request / server /
+            # timeout / network / protocol / no endpoint), never one blob.
+            from . import failurecopy as _failurecopy
+            from .model import effective_timeout as _effective_timeout
+            _kind, text = _failurecopy.render(
+                self._t, res.text, timeout_sec=_effective_timeout(cfg))
         origin = "channel" if isinstance(chat_id, str) and ":" in chat_id else "chat"
         return fleet_mod.attach_receipt(
             text, origin, self._t,

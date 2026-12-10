@@ -573,7 +573,9 @@ from mycore.assembly import (build_system_stack,  # noqa: E402
 from mycore.compact import compact as _fold_context, measure  # noqa: E402  (X14: the loop's own payload metric + its own fold)
 from mycore.loop import run_turn, run_turn_bounded  # noqa: E402
 from mycore.steer import SteerQueue, SteerError  # noqa: E402 (batch 4-2: queueing steering)
-from mycore.model import ChatClient, public_error_class  # noqa: E402
+from mycore.model import (ChatClient, effective_timeout,  # noqa: E402
+                          public_error_class)
+from mycore import failurecopy  # noqa: E402  (car U-1: what a model failure MEANS)
 from mycore.service import (read_lang_file,  # noqa: E402  (0.5.122 bridge)
                             state_dir as mycore_state_dir,  # noqa: E402
                             menu_preview,  # noqa: E402 (car N-C preview)
@@ -13905,15 +13907,28 @@ class Handler(BaseHTTPRequestHandler):
         hb_stop = threading.Event()
 
         def _heartbeat() -> None:
-            while not hb_stop.wait(10):
+            # 5s tick, 20s threshold: a 10s tick that lands at 19.99s of
+            # silence skips the frame and the next one only comes at 30s — a
+            # turn that stalls for 26s would then say nothing at all.
+            while not hb_stop.wait(5):
                 silent = time.monotonic() - last_act[0]
                 if silent >= 20 and alive[0]:
                     with turn_lock:
                         if alive[0] and not send_frame(
                                 "progress",
+                                # Car U-1: silence is a FACT with two
+                                # numbers — `slow_sec` (how long nothing has
+                                # landed) and `timeout_sec` (the budget this
+                                # endpoint will actually be held to; loopback
+                                # gateways relax theirs). The client composes
+                                # the localized sentence; `message` stays as
+                                # the plain fallback an older browser renders.
                                 {"server": "", "tool": "model",
                                  "message": f"model thinking ({int(silent)}s)",
-                                 "progress": None}):
+                                 "progress": None,
+                                 "slow_sec": int(silent),
+                                 "timeout_sec": int(round(
+                                     effective_timeout(cfg)))}):
                             alive[0] = False
 
         hb = threading.Thread(target=_heartbeat, daemon=True,
@@ -14004,17 +14019,25 @@ class Handler(BaseHTTPRequestHandler):
                     found["assistant"] = base_len + i   # keep the LAST one
             ids = found or None
         from mycore import fleet as fleet_module
-        # Novice pass (2026-12-06): the LIVE console shows the locale line
-        # with a next step instead of the raw machine note (the vetted raw
-        # note stays in the server log and in the session history as the
-        # honest record). Existing err.* keys only — no new locale keys.
+        # Novice pass (2026-12-06) + car U-1 (2026-12-10): the LIVE console
+        # shows an actionable locale line instead of the raw machine note
+        # (the vetted raw note stays in the server log and in the session
+        # history as the honest record). Car U-1 splits it by CAUSE — a 401,
+        # a provider 500 and an unreachable socket are three different
+        # sentences now — and rides `error_kind` on the done frame so the
+        # client can offer the one jump that fixes it (Settings -> Model).
         # The vision-rejection note is precise and image-specific, so it
         # keeps the explicit text.
+        error_kind = None
         if res.stop == "model_error":
             sys.stderr.write(f"console model error: {res.text or 'unknown'}\n")
-            reply_text = (res.text if "vision:" in (res.text or "") else
-                          i18n.fmt(load_settings().get("language", "en"),
-                                   "err.model"))
+            if "vision:" in (res.text or ""):
+                reply_text = res.text
+            else:
+                error_kind, reply_text = failurecopy.render(
+                    lambda key, **kw: i18n.fmt(
+                        load_settings().get("language", "en"), key, **kw),
+                    res.text, timeout_sec=effective_timeout(cfg))
         elif res.stop == "max_iters":
             reply_text = i18n.fmt(load_settings().get("language", "en"),
                                   "err.max_iters", n=res.iterations)
@@ -14064,6 +14087,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._sse("done", {"text": receipt, "stop": res.stop,
                                   "iterations": res.iterations,
                                   "tool_calls": res.tool_calls,
+                                  "error_kind": error_kind,
                                   "ids": ids, "queued": queued_left})
 
     # ------------------------------------------------- OpenAI v1 gateway ---

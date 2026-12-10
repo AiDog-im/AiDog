@@ -88,13 +88,19 @@ Deliberately **never** bundled — the build refuses to copy them:
 | Pattern | Why |
 |---|---|
 | `*.local`, `*.local.state.json` | machine-local settings carry this host's paths and hostnames |
+| `web/settings.json`, `web/.state.json`, `web/port.json` | the console's own state: language, endpoints, budgets, channel rows. Gitignored for the same reason — a build run on a *configured* machine would otherwise hand this host's console to every downloader (v0.5.149 closed exactly that: a locally built folder came up in the maintainer's language, on the maintainer's endpoints). The console recreates them from `web/settings.example.json` on first run |
 | `export_public.py`, `check_publish.py`, `pre_release_audit.py`, `publish_transform.json` | release tooling, not the product |
 | `deploy/ckx`, `deploy/bridge`, `deploy/d1_migrations`, `deploy/githooks` | maintainer/Cloudflare pieces |
 | `__pycache__`, `*.pyc`, `*.log`, `.git`, `data/`, `tmp/` | build noise and state |
 
-`tests/portable_build.py` proves all of that (24 checks) plus the boot, the
+`tests/portable_build.py` proves all of that (37 checks) plus the boot, the
 version match, the first-run hand-off and marker, and that state lands inside
 the folder.
+
+**Language (v0.5.149)**: a clean folder starts in English — the same language
+as `README-PORTABLE.txt` — and the console's header button switches it (the
+choice is stored in `web/settings.json` *inside* the folder). The README says
+so in one line instead of pretending a printed file can follow the reader.
 
 ## 3. Where the runtime comes from
 
@@ -132,7 +138,7 @@ itself is free and stays free.
 
 | Suite | Result |
 |---|---|
-| `python3 tests/portable_build.py` | **32/32** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log) |
+| `python3 tests/portable_build.py` | **37/37** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch) |
 | CI `Portable builds (green)` | macOS + Windows + Linux folders build and pass their own `--check` |
 | the rest of the gate table | unchanged (the bundle adds no runtime code to the console) |
 

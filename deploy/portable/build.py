@@ -56,7 +56,14 @@ DROP_FROM_DEPLOY = ("ckx", "d1_migrations", "bridge", "githooks", "__pycache__",
 # is release tooling. A portable folder is a product, so it ships none of them.
 SKIP_NAMES = ("__pycache__",)
 SKIP_SUFFIXES = (".pyc", ".log", ".local")
-SKIP_EXACT = ("publish_transform.json",)
+# Machine state, not product bytes: these live in `web/` and are gitignored on
+# purpose, so a build run on a CONFIGURED machine would otherwise ship this
+# host's language, endpoints, budgets and channel rows to every downloader
+# (car U-1/G4: a locally built folder came up in the maintainer's language
+# with the maintainer's endpoints). The console recreates them on first run
+# from `settings.example.json`.
+SKIP_EXACT = ("publish_transform.json", "settings.json", ".state.json",
+              "port.json", "port.local")
 
 
 def _skip(item: Path) -> bool:
@@ -133,6 +140,10 @@ Start it
 
 Your browser opens on http://127.0.0.1:<port>/ — the console. Close the
 window (or press Ctrl+C) to stop it.
+
+The console speaks English and Chinese: the EN / \u4e2d button in its header
+switches, and it remembers the choice. This file is English because a printed
+README cannot follow the reader's language; the product can.
 
 First five minutes
 ------------------

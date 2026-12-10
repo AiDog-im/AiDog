@@ -1128,6 +1128,94 @@ def test_checkpoint() -> None:
             _os.environ[POLL_BOT_ENV] = saved_tok
 
 
+def test_failurecopy() -> None:
+    """Car U-1: one failed model call -> a NAMED cause and a line a person can
+    act on. Proves the closed category set, that only a 3-digit status is
+    lifted out of the note (never the reason phrase or upstream body), that
+    the timeout quoted is the caller's own effective budget, and that both
+    packs carry every key the classifier can ask for."""
+    from lib import i18n
+    from mycore import failurecopy as fc
+    from mycore.model import (DEFAULT_TIMEOUT, LOOPBACK_IDLE_FLOOR,
+                              ModelConfig, effective_timeout)
+    en = lambda key, **kw: i18n.fmt("en", key, **kw)      # noqa: E731
+    zh = lambda key, **kw: i18n.fmt("zh", key, **kw)      # noqa: E731
+
+    cases = [
+        ("[mycore: model call failed (ModelError) — HTTP 401 Unauthorized]", "auth", 401),
+        ("HTTP 403 Forbidden", "auth", 403),
+        ("HTTP 404 Not Found", "notfound", 404),
+        ("HTTP 429 Too Many Requests", "rate", 429),
+        ("HTTP 400 Bad Request", "request", 400),
+        ("HTTP 422 Unprocessable Entity", "request", 422),
+        ("HTTP 500 Internal Server Error", "server", 500),
+        ("HTTP 503 Service Unavailable", "server", 503),
+        ("HTTP 418 I am a teapot", "other_http", 418),
+        ("transport failure: URLError", "network", None),
+        ("transport failure: TimeoutError", "timeout", None),
+        ("response is not JSON", "protocol", None),
+        ("response missing 'choices'", "protocol", None),
+        ("no upstream to attempt", "noupstream", None),
+        ("something we have never seen", "other", None),
+        ("", "other", None),
+    ]
+    for note, want, want_code in cases:
+        kind, code = fc.classify(note)
+        check(f"U-1 classify {want}: {note[:40]!r}",
+              (kind, code) == (want, want_code), f"got {(kind, code)}")
+
+    # the closed set: every kind maps to a key that EXISTS in the default pack
+    pack = i18n.get("en", "err.model")
+    check("U-1 every kind has a template (or the generic one)",
+          all(i18n.get("en", fc.key_for(k)) for k in fc.KINDS)
+          and bool(pack), str(fc.KINDS))
+    check("U-1 an unknown kind falls back to the generic sentence",
+          fc.key_for("nope") == "err.model")
+
+    # rendering: the status is a number, the reason phrase never travels
+    kind, line = fc.render(en, "HTTP 401 Unauthorized — Incorrect API key provided")
+    check("U-1 auth line names the status and the door",
+          kind == "auth" and "HTTP 401" in line
+          and "Settings → Model" in line, line)
+    check("U-1 the upstream phrase never reaches the reply",
+          "Incorrect API key" not in line and "Unauthorized" not in line, line)
+    kind, line = fc.render(en, "[mycore: model call failed (ModelError) — "
+                               "transport failure: TimeoutError; turn stopped]",
+                           timeout_sec=120)
+    check("U-1 a timeout quotes the caller's own budget",
+          kind == "timeout" and "120s" in line, line)
+    kind, line = fc.render(en, "transport failure: TimeoutError")
+    check("U-1 without a budget no number is invented",
+          kind == "timeout" and "{sec}" not in line
+          and "own timeout" in line, line)
+    kind, line = fc.render(zh, "HTTP 429 Too Many Requests")
+    check("U-1 zh renders in Chinese with the same fact",
+          kind == "rate" and "HTTP 429" in line and "\u9650\u6d41" in line, line)
+    kind, line = fc.render(zh, "transport failure: TimeoutError", timeout_sec=90)
+    check("U-1 zh timeout carries the seconds",
+          "90" in line and "\u79d2" in line, line)
+    _broken = fc.render(lambda k, **kw: (_ for _ in ()).throw(KeyError(k)),
+                        "HTTP 500")
+    check("U-1 a broken translator still answers one sentence",
+          _broken[0] == "server" and _broken[1] == "", str(_broken))
+
+    # the timeout a line may quote is the EFFECTIVE one (loopback relaxes)
+    check("U-1 a public endpoint is held to cfg.timeout",
+          effective_timeout(ModelConfig(base_url="https://api.example.com/v1",
+                                        timeout=45)) == 45.0)
+    check("U-1 a loopback gateway is held to the L1 floor",
+          effective_timeout(ModelConfig(base_url="http://127.0.0.1:8080/v1",
+                                        timeout=DEFAULT_TIMEOUT))
+          == max(DEFAULT_TIMEOUT, LOOPBACK_IDLE_FLOOR))
+
+    # both packs must carry the whole set (a zh console says it in Chinese)
+    rep = i18n.validate()
+    missing = [k for k in fc.KINDS if k != "other"
+               if i18n.get("zh", fc.key_for(k)) == i18n.get("en", fc.key_for(k))]
+    check("U-1 zh really translates every failure line", not missing,
+          str(missing) + str(rep.get("ok")))
+
+
 def test_modeltier() -> None:
     """Car 1-D4 + 4a-M1: multi-upstream failover (Tier C v1+v2) — spec
     parsing, error classification, the attempt chain, no-replay-after-first-
@@ -3074,8 +3162,13 @@ def test_service() -> None:
                                 transport=fake_x, chat=boom, now=nowf)
             svc_x.handle_update(mk_update(17, 111, 666, "hi"))
             err_reply = fake_x.sends[-1][1] if fake_x.sends else ""
-            check("service: model error -> honest one-line reply",
-                  err_reply == MODEL_ERR_LINE, err_reply)
+            # Car U-1: the TG answer is the same classified line the console
+            # sends — a 500 says the provider failed on ITS side, not that
+            # this folder is broken.
+            from mycore import failurecopy as _fc
+            want_x = _fc.render(svc_x._t, "HTTP 500 test failure")[1]
+            check("service: model error -> the classified line, one line",
+                  err_reply == want_x and "HTTP 500" in err_reply, err_reply)
             check("service: error reply has no stack/paths/engine names",
                   all(x not in err_reply for x in
                       ("/", "Traceback", ".py", "ModelError", "mycore",
@@ -36034,6 +36127,7 @@ def main() -> int:
         test_context_refs,
         test_checkpoint,
         test_modeltier,
+        test_failurecopy,
         test_model_gateway,
         test_endpoint_rate_caps,
         test_sniff,

@@ -331,6 +331,10 @@ class Api:
         self.token_status = 201
         self.token_doc: dict | None = None
         self.token_posts: list[str | None] = []   # Content-Type per call
+        # Car U-1: a bespoke /api/chat stream (None keeps the historical
+        # shape). One leg needs frames the default SSE has no reason to carry:
+        # a silence frame and a done frame that names a failure kind.
+        self.chat_sse: str | None = None
         self.chan_doc: dict | None = None
         self.hist_doc: dict | None = None
         self.setup_fail = False
@@ -562,7 +566,8 @@ class Api:
                 return route.fulfill(status=401, json={"error": "unauthorized"})
             if self.chat_429 is not None:
                 return route.fulfill(status=429, json=dict(self.chat_429))
-            return route.fulfill(body=SSE, content_type="text/event-stream")
+            return route.fulfill(body=self.chat_sse or SSE,
+                                 content_type="text/event-stream")
         if method == "GET" and path == "/api/profiles":
             # the write-target disclosure reads this face; two profiles so
             # the list, the default badge and the active chip all render
@@ -1111,6 +1116,129 @@ def test_cmdk_settings(browser, api: Api) -> list[str]:
 
 
 # -------------------------------------------------- 2+3. stream rendering ---
+# ------------------------------------- 2d. failure copy (car U-1) --------
+SLOW_SSE = (
+    'event: meta\ndata: {"model":"fixture"}\n\n'
+    'event: progress\ndata: {"server":"","tool":"model",'
+    '"message":"model thinking (21s)","progress":null,"slow_sec":21,'
+    '"timeout_sec":120}\n\n'
+    'event: delta\ndata: {"text":"back again"}\n\n'
+    'event: done\ndata: {"text":"back again","stop":"final","iterations":1,'
+    '"tool_calls":0,"error_kind":null,"ids":{},"queued":0}\n\n'
+)
+AUTH_SSE = (
+    'event: meta\ndata: {"model":"fixture"}\n\n'
+    "event: done\ndata: " + json.dumps({
+        "text": "(the endpoint refused this folder\u2019s key \u2014 HTTP 401. "
+                "Settings \u2192 Model: paste the key that belongs to this "
+                "endpoint.)",
+        "stop": "model_error", "iterations": 1, "tool_calls": 0,
+        "error_kind": "auth", "ids": {}, "queued": 0}) + "\n\n"
+)
+
+
+def test_failure_copy(browser, api: Api) -> list[str]:
+    """Car U-1: a slow turn SAYS how long, a failed turn names its cause and
+    offers the one jump that fixes it. Both sentences come from the packs, and
+    a frame with no numbers invents none."""
+    page, errors = open_console(browser, api, view="chat")
+    page.wait_for_selector("#chatSend")
+    page.wait_for_timeout(400)
+
+    # --- the silence sentence: server's numbers, reader's words ----------
+    def slow_copy(lang: str, want: str) -> None:
+        page.evaluate("() => chatProgress({server:'', tool:'model',"
+                      "message:'model thinking (21s)', progress:null,"
+                      "slow_sec:21, timeout_sec:120})")
+        page.wait_for_timeout(200)
+        got = page.evaluate("""() => {
+          const line = document.querySelector('.chat-progress');
+          const badge = document.getElementById('chatBadge');
+          return {line: line ? line.textContent.trim() : '',
+                  badge: badge.textContent.trim(),
+                  slow: badge.dataset.slow || '',
+                  cls: badge.className};
+        }""")
+        check(f"U-1 [{lang}] the wait line says how long and when it gives up",
+              want in got["line"] and "120" in got["line"], str(got))
+        check(f"U-1 [{lang}] the badge wears the slow state, not plain thinking",
+              got["slow"] == "1" and "live" in got["cls"]
+              and "21" in got["badge"], str(got))
+
+    slow_copy("en", "no word from the endpoint for 21s")
+    page.click("#langBtn")
+    page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                           timeout=4000)
+    page.evaluate("() => { document.querySelectorAll('.chat-progress')"
+                  ".forEach(e => e.remove()); }")
+    slow_copy("zh", "21 \u79d2\u6ca1\u6709\u56de\u5e94")
+    page.click("#langBtn")
+    page.wait_for_function("() => document.documentElement.lang === 'en'",
+                           timeout=4000)
+
+    # --- one frame later: back to thinking, badge leaves the slow state ---
+    page.evaluate("() => chatBadgeLive()")
+    page.wait_for_timeout(120)
+    reset = page.evaluate("""() => {
+      const b = document.getElementById('chatBadge');
+      return {slow: b.dataset.slow || '', text: b.textContent.trim()};
+    }""")
+    check("U-1 the first frame after the silence clears the slow badge",
+          reset["slow"] == "" and "21" not in reset["text"], str(reset))
+
+    # --- a frame without numbers invents none ----------------------------
+    page.evaluate("() => { document.querySelectorAll('.chat-progress')"
+                  ".forEach(e => e.remove()); }")
+    page.evaluate("() => chatProgress({server:'', tool:'read',"
+                  "message:'reading files', progress:3})")
+    page.wait_for_timeout(120)
+    plain = page.evaluate("() => (document.querySelector('.chat-progress')||{})"
+                          ".textContent || ''")
+    check("U-1 an ordinary progress frame keeps its plain line",
+          "read" in plain and "reading files" in plain and "21" not in plain,
+          plain)
+    page.evaluate("() => { document.querySelectorAll('.chat-progress')"
+                  ".forEach(e => e.remove()); }")
+    page.close()
+
+    # --- a failed turn: kind -> button -> the settings door --------------
+    auth_api = Api()
+    auth_api.chat_sse = AUTH_SSE
+    page, errors2 = open_console(browser, auth_api, view="chat")
+    page.wait_for_selector("#chatSend")
+    page.wait_for_timeout(400)
+    page.fill("#chatInput", "hello")
+    page.click("#chatSend")
+    page.wait_for_selector("#chatFixModel", timeout=8000)
+    fix = page.evaluate("""() => {
+      const b = document.getElementById('chatFixModel');
+      const row = b.closest('.chat-row') || b.parentElement.parentElement;
+      const bubble = b.parentElement.parentElement.querySelector('.chat-bubble')
+        || row.querySelector('.chat-bubble');
+      return {label: b.textContent.trim(), tag: b.tagName,
+              text: bubble ? bubble.textContent : '',
+              inside: !!row.querySelector('.chat-fix')};
+    }""")
+    check("U-1 the failure line says HTTP 401 and where to fix it",
+          "HTTP 401" in fix["text"] and "Settings" in fix["text"],
+          fix["text"][:120])
+    check("U-1 the button is a real control in the failure row",
+          fix["tag"] == "BUTTON" and fix["inside"]
+          and "MODEL" in fix["label"].upper(), str(fix))
+    page.click("#chatFixModel")
+    page.wait_for_timeout(400)
+    jumped = page.evaluate("""() => ({
+      view: document.body.dataset.view || '',
+      settings: !document.getElementById('settingsView')?.hidden,
+      card: (document.getElementById('modelCard')||{}).id || ''})""")
+    check("U-1 the button lands on the model card (one jump, no searching)",
+          jumped["settings"] and jumped["card"] == "modelCard", str(jumped))
+    check("U-1 zero page errors across both legs", not errors and not errors2,
+          str((errors + errors2)[:3]))
+    page.close()
+    return errors + errors2
+
+
 def test_stream_render(browser, api: Api) -> list[str]:
     page, errors = open_console(browser, api, view="chat")
     page.wait_for_selector("#chatSend")
@@ -5351,6 +5479,7 @@ def main() -> int:
             errors += test_palette(browser, Api())
             errors += test_cmdk_settings(browser, Api())
             errors += test_stream_render(browser, Api())
+            errors += test_failure_copy(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())
             errors += test_write_banner_disclosure(browser, Api())

@@ -786,6 +786,54 @@ def mutating_suite(*, report=True) -> int:
               and isinstance(econ.get("stats"), dict)
               and int(econ["stats"].get("answers") or 0) >= 1,
               str(econ)[:140])
+
+        # --- Car U-1: a failed call names its OWN failure ------------------
+        # The same fake endpoint answers 401 and 500 on demand; before this
+        # car both painted one generic sentence, so a wrong key and a broken
+        # provider were indistinguishable. `error_kind` is the machine fact
+        # the client jumps from; the text is the reader's advice.
+        _scenarios = (("FAIL-401", "auth", "HTTP 401"),
+                      ("FAIL-500", "server", "HTTP 500"))
+        for marker, kind, status_txt in _scenarios:
+            s, ct, evs = post_sse("/api/chat",
+                                  {"text": f"{marker} please answer"}, token)
+            done = next((d for e, d in evs if e == "done"), {})
+            text = str(done.get("text") or "")
+            check(f"U-1 {marker} -> error_kind={kind}",
+                  s == 200 and done.get("stop") == "model_error"
+                  and done.get("error_kind") == kind, str(done)[:160])
+            check(f"U-1 {marker} line names the status and the door",
+                  status_txt in text and "Settings \u2192 Model" in text
+                  and "could not answer this turn" not in text, text[:140])
+            check(f"U-1 {marker} never echoes the provider's own words",
+                  "Incorrect API key" not in text and "boom" not in text,
+                  text[:140])
+        s, hist = get("/api/chat/history")
+        rows = [str(m.get("content") or "") for m in hist.get("messages", [])]
+        check("U-1 the transcript keeps the raw note, the screen gets the advice",
+              s == 200 and any("[mycore: model call failed" in r for r in rows)
+              and not any("could not answer this turn" in r and "mycore" in r
+                          for r in rows), str(hist.get("count")))
+        # The long-wait leg: 26s of silence must produce the console's own
+        # silence report (the heartbeat's two numbers), not a bare "working".
+        t_slow = time.monotonic()
+        s, ct, evs = post_sse("/api/chat", {"text": "SLOW-26S say ok"}, token,
+                              timeout=180)
+        slow = [d for e, d in evs if e == "progress"
+                and isinstance(d.get("slow_sec"), int)]
+        done = next((d for e, d in evs if e == "done"), {})
+        check("U-1 a silent turn reports its own silence",
+              bool(slow) and slow[0]["slow_sec"] >= 20, str(slow[:1])[:180])
+        check("U-1 the silence frame carries the endpoint's real budget",
+              bool(slow) and slow[0].get("timeout_sec") == 1800,
+              str(slow[:1])[:180])
+        check("U-1 the silence frame keeps the plain fallback message",
+              bool(slow) and "model thinking" in str(slow[0].get("message")),
+              str(slow[:1])[:180])
+        check("U-1 the turn still finishes after the long wait",
+              done.get("stop") == "final" and done.get("text") == "pong"
+              and done.get("error_kind") is None
+              and time.monotonic() - t_slow >= 20, str(done)[:140])
         s, body = post("/api/chat", {"action": "clear"}, token)
         check("POST /api/chat clear archives the session",
               s == 200 and isinstance(body, dict) and body.get("ok") is True
