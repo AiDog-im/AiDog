@@ -1796,6 +1796,158 @@ def test_cron_target_ui(browser, api: Api) -> list[str]:
     return []
 
 
+def test_cron_probe_ui(browser, api: Api) -> list[str]:
+    """Car Y-1: "test now" has to be honest in four different ways — it asks
+    for THAT job, it says the test is queued (this page sends nothing), each
+    verdict is a sentence with the class named out loud, and a test nobody
+    picked up turns into the question instead of sounding hopeful forever."""
+    errors: list[str] = []
+    api.cron_doc = {"jobs": [dict(CRON_NONE_JOB)], "count": 1, "lost": 0,
+                    "fallback_chat": True}
+    api.cron_post_doc = {"ok": True, "queued": True, "job": dict(
+        CRON_NONE_JOB, probe_awaited_sec=0.0, probe_result=None)}
+    page, errs = open_console(browser, api, view="capabilities")
+    errors += errs
+    page.wait_for_selector("#cronList")
+    if not _wait_attached(page, '[data-cron="jv1"] [data-cron-action="probe"]'):
+        check("Y1 the cron row offers a test button", False,
+              "no [data-cron-action=probe] on the row")
+        page.close()
+        return errors
+    page.wait_for_timeout(300)
+
+    # --- the button asks for ITS OWN job, and only once -----------------
+    api.cron_posts.clear()
+    page.click('[data-cron="jv1"] [data-cron-action="probe"]')
+    page.wait_for_timeout(300)
+    check("Y1 the test button asks for exactly that job (no value sent)",
+          api.cron_posts == [{"action": "probe", "id": "jv1"}],
+          str(api.cron_posts))
+    waiting = page.evaluate("""() => {
+      const row = document.querySelector('[data-cron="jv1"]');
+      const note = row && row.querySelector('[data-cron-probe]');
+      const btn = row && row.querySelector('[data-cron-action="probe"]');
+      return {text: note ? note.textContent.trim() : '',
+              cls: note ? note.dataset.probeClass : '',
+              disabled: btn ? btn.disabled : false,
+              msg: (document.getElementById('cronMsg') || {}).textContent};
+    }""")
+    check("Y1 a queued test says it is waiting for the service",
+          "test queued" in waiting["text"] and "service" in waiting["text"],
+          str(waiting))
+    check("Y1 ...and the button is disabled while it waits",
+          waiting["disabled"] is True, str(waiting))
+    check("Y1 the status line does not pretend it was already sent",
+          "queued" in (waiting["msg"] or "").lower(), str(waiting["msg"]))
+
+    # --- every verdict is a sentence that names the class ---------------
+    def verdict(job_extra: dict, want: str, label: str) -> None:
+        page.evaluate("() => { cronData = {jobs: [%s], count: 1, lost: 0,"
+                      " fallback_chat: true}; renderCronList(); }"
+                      % json.dumps(dict(CRON_NONE_JOB, **job_extra)))
+        page.wait_for_timeout(150)
+        got = page.evaluate("""() => {
+          const note = document.querySelector('[data-cron="jv1"] '
+                                            + '[data-cron-probe]');
+          return {text: note ? note.textContent.trim() : '',
+                  cls: note ? note.dataset.probeClass : '',
+                  color: note ? getComputedStyle(note).color : ''};
+        }""")
+        check(f"Y1 {label}", want in got["text"], str(got))
+        return got
+
+    sent = verdict({"probe_result": {"class": "sent", "age_sec": 12,
+                                    "label": "channel:telegram"}},
+                   "test message sent", "a sent test says so, names the road")
+    check("Y1 a sent test names the road it took and its age",
+          "telegram" in sent["text"] and "12s" in sent["text"], str(sent))
+    failed_col = verdict({"probe_result": {"class": "failed", "age_sec": 5,
+                                           "label": "none"}},
+                         "test failed", "a refused test says it failed")
+    check("Y1 sent and failed are told apart by colour too (the sentence is "
+          "the truth, colour only echoes it)",
+          sent["cls"] == "sent"
+          and sent["color"] != failed_col["color"], str([sent, failed_col]))
+    verdict({"probe_result": {"class": "no_target", "age_sec": 30,
+                              "label": "none"}},
+            "nowhere to deliver", "a test with nowhere to go says NOT SENT")
+    verdict({"probe_result": {"class": "unknown", "age_sec": 5,
+                              "label": ""}},
+            "test result unknown", "an unreadable record says unknown")
+    verdict({"probe_result": {"class": "weird-class", "age_sec": 5,
+                              "label": ""}},
+            "weird-class", "an unrecognised class word is printed as itself")
+    verdict({"probe_result": None, "probe_awaited_sec": None},
+            "", "a never-tested job says NOTHING (no invented verdict)")
+    # live finding 2026-12-10: the API sends `probe_awaited_sec: null` for a
+    # finished test, and `Number(null)` is 0 — which read as "queued 0s"
+    # forever. A finished verdict must win over an explicit null.
+    done = verdict({"probe_result": {"class": "sent", "age_sec": 61,
+                                     "label": "channel:signal"},
+                    "probe_awaited_sec": None},
+                   "test message sent",
+                   "a FINISHED test is not 'queued' (null is not zero)")
+    check("Y1 ...and its button is enabled again for the next test",
+          page.evaluate("""() => {
+            const b = document.querySelector(
+              '[data-cron="jv1"] [data-cron-action="probe"]');
+            return !!b && !b.disabled;
+          }"""), str(done))
+    verdict({"probe_result": None, "probe_awaited_sec": 75.0},
+            "is the service running?", "a test nobody picked up asks the "
+            "honest question")
+
+    # --- zh copy ---------------------------------------------------------
+    page.evaluate("() => { cronData = {jobs: [%s], count: 1, lost: 0,"
+                  " fallback_chat: true}; renderCronList(); }" % json.dumps(
+                      dict(CRON_NONE_JOB, probe_result={
+                          "class": "sent", "age_sec": 12,
+                          "label": "channel:telegram"})))
+    page.click("#langBtn")
+    page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                           timeout=4000)
+    page.wait_for_timeout(300)
+    zh = page.evaluate("""() => {
+      const row = document.querySelector('[data-cron="jv1"]');
+      const note = row && row.querySelector('[data-cron-probe]');
+      const btn = row && row.querySelector('[data-cron-action="probe"]');
+      return {text: note ? note.textContent.trim() : '',
+              btn: btn ? btn.textContent.trim() : '',
+              raw: row ? /cron[.]/.test(row.textContent) : true};
+    }""")
+    check("Y1 [zh] the verdict sentence is Chinese and leaks no raw key",
+          any("\u4e00" <= ch <= "\u9fff" for ch in zh["text"])
+          and not zh["raw"], str(zh))
+    check("Y1 [zh] the button is translated too",
+          any("\u4e00" <= ch <= "\u9fff" for ch in zh["btn"]), str(zh["btn"]))
+    check("Y1 the card raises zero page errors", not errors, str(errors[:3]))
+    page.close()
+
+    # --- a phone: the test button is a thumb target ----------------------
+    api2 = Api()
+    api2.cron_doc = {"jobs": [dict(CRON_NONE_JOB)], "count": 1, "lost": 0,
+                     "fallback_chat": True}
+    page, errs2 = open_console(browser, api2, view="capabilities", width=390)
+    errors += errs2
+    page.wait_for_selector("#cronList")
+    if _wait_attached(page, '[data-cron="jv1"] [data-cron-action="probe"]'):
+        page.wait_for_timeout(300)
+        box = page.evaluate("""() => {
+          const b = document.querySelector(
+            '[data-cron="jv1"] [data-cron-action="probe"]');
+          const r = b.getBoundingClientRect();
+          return {w: r.width, h: r.height};
+        }""")
+        check("Y1 the test button is 24px tall on a phone (a real thumb "
+              "target)",
+              box["h"] >= 24 and box["w"] >= 24, str(box))
+    else:
+        check("Y1 the test button is 24px tall on a phone (a real thumb "
+              "target)", False, "button missing at 390px")
+    page.close()
+    return errors
+
+
 def test_failure_copy(browser, api: Api) -> list[str]:
     """Car U-1: a slow turn SAYS how long, a failed turn names its cause and
     offers the one jump that fixes it. Both sentences come from the packs, and
@@ -6143,6 +6295,7 @@ def main() -> int:
             errors += test_cron_target_ui(browser, Api())
             errors += test_channel_evidence(browser, Api())
             errors += test_channel_credentials(browser, Api())
+            errors += test_cron_probe_ui(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())
             errors += test_write_banner_disclosure(browser, Api())

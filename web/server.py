@@ -8470,9 +8470,42 @@ def cron_row(job: dict, now: float | None = None) -> dict:
         "catchup": "off" if job.get("catchup") == "off" else "on",
         "missed": bool(job.get("missed")),
         "run_queued": job.get("run_requested_at") is not None,
+        # car Y-1: the last "test now" verdict (None = never tested) and how
+        # long a queued one has waited. A probe nobody picked up means the
+        # service is not running — the row states the wait instead of
+        # sounding hopeful forever.
+        "probe_result": _probe_result_row(job, now),
+        "probe_awaited_sec": _probe_waited(job, now),
         "due": bool(_scheduler.is_due(job, now)),
         "next": _scheduler.fmt_beijing(_scheduler.next_fire(job, now)),
     }
+
+
+def _probe_result_row(job: dict, now: float) -> dict | None:
+    """The display shape of a job's last probe: class + age only. The class
+    comes from the scheduler's closed set (junk reads as `unknown`), and the
+    AGE is computed here so no clock is stored alongside the verdict."""
+    from mycore import scheduler as _scheduler   # noqa: PLC0415 — lazy import
+    res = _scheduler.probe_of(job)
+    if not res:
+        return None
+    age = int(max(0, now - res["at"])) if res["at"] else None
+    return {"class": res["class"], "age_sec": age, "label": res["label"]}
+
+
+def _probe_waited(job: dict, now: float) -> float | None:
+    """Seconds a queued probe has been waiting, or None when none is queued.
+    This server never delivers to a chat itself, so "queued" is the honest
+    answer — and this number is what lets the row stop sounding hopeful
+    (a test nobody picked up means the service is not running)."""
+    req = job.get("probe_pending")
+    if not isinstance(req, dict):
+        return None
+    try:
+        at = float(req.get("at") or 0)
+    except (TypeError, ValueError):
+        return None
+    return float(max(0, int(now - at))) if at else 0.0
 
 
 def collect_cron() -> dict:
@@ -10987,10 +11020,22 @@ def cron_control(action: str, job_id: str,
             ok = _scheduler.set_catchup(jobs, job_id, value or "")
         elif action == "target":
             ok = _scheduler.set_target(jobs, job_id, target)
+        elif action == "probe":
+            # car Y-1: one explicit "test now". Queued, never sent by THIS
+            # process — the service owns every chat delivery, so the test
+            # travels the exact road a real fire does (and therefore proves
+            # that road, not ours). `busy` is a refusal, never two queued.
+            verdict = _scheduler.request_probe(jobs, job_id, now=time.time())
+            if verdict == "unknown":
+                return 404, {"error": "unknown job id"}
+            if verdict == "busy":
+                return 409, {"error": "a test is already waiting for the "
+                                      "service — one at a time per job"}
+            ok = True
         else:                                   # caller filters; belt+braces
             return 400, {"error": "validation failed",
                          "details": ["action must be one of: pause | resume | "
-                                     "run | catchup | target"]}
+                                     "run | catchup | target | probe"]}
         if not ok:
             return 404, {"error": "unknown job id"}
         job = _scheduler.get_job(jobs, job_id)
@@ -11001,7 +11046,7 @@ def cron_control(action: str, job_id: str,
         return 500, {"error": f"persist failed: {type(e).__name__}"}
     sys.stderr.write(f"cron control ok action={action}\n")
     return 200, {"ok": True, "job": cron_row(job),
-                 "queued": action == "run"}
+                 "queued": action in ("run", "probe")}
 
 
 # ----------------------------------------------------------------- server ----
@@ -12201,7 +12246,9 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_cron_post(self) -> None:
         """POST /api/cron {action:'del', id} | {action:'create', name,
         schedule, prompt, kind?} | car C1: {action:'pause'|'resume'|'run',
-        id} and {action:'catchup', id, value:'on'|'off'} — Bearer gate,
+        id}, {action:'catchup', id, value:'on'|'off'}, car V-1
+        {action:'target', id, value} and car Y-1 {action:'probe', id} —
+        Bearer gate,
         then either the CLI `--del` semantics (404 unknown id), `cron_create`
         (400 on a bad spec/name/size, 200 + the same row shape GET /api/cron
         serves) or `cron_control` (200 + updated row; `run` answers
@@ -12215,7 +12262,8 @@ class Handler(BaseHTTPRequestHandler):
         action = doc.get("action")
         if action == "create":
             return self._cron_create(doc)
-        if action in ("pause", "resume", "run", "catchup", "target"):
+        if action in ("pause", "resume", "run", "catchup", "target",
+                      "probe"):
             job_id = doc.get("id")
             if not isinstance(job_id, str) or not job_id.strip():
                 return self._json({"error": "validation failed",
@@ -12237,7 +12285,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({
                 "error": "validation failed",
                 "details": ["action must be one of: create | del | pause | "
-                            "resume | run | catchup"]}, 400)
+                            "resume | run | catchup | target | probe"]}, 400)
         job_id = doc.get("id")
         if not isinstance(job_id, str) or not job_id.strip():
             return self._json({"error": "validation failed",

@@ -10340,6 +10340,54 @@ async function refreshCron() {
   renderCronList();
 }
 
+/* car Y-1: the sentence for a job's last "test now" — the class word is
+   translated, an unrecognised class is printed as itself (evidence over
+   vocabulary, same rule as the channel rows), and a test nobody picked up
+   escalates to the honest question instead of sounding hopeful forever. */
+function cronProbeText(job) {
+  // `null` coerces to 0 in Number(), which would read a FINISHED test as one
+  // still waiting forever (live finding 2026-12-10: a completed row said
+  // "test queued (waiting 0s)"). Only a real number counts as waiting.
+  const waited0 = job.probe_awaited_sec;
+  const waited = (typeof waited0 === "number" && Number.isFinite(waited0))
+    ? waited0 : null;
+  if (waited !== null) {
+    const w = inboundAgeText(waited) || "0s";
+    return waited >= 60
+      ? t("cron.probe.stale",
+          "test queued {v} ago — is the service running?")
+          .replace("{v}", w)
+      : t("cron.probe.queued", "test queued — the service sends it within a minute")
+          .replace("{v}", w);
+  }
+  const res = (job.probe_result && typeof job.probe_result === "object")
+    ? job.probe_result : null;
+  if (!res) return "";                       // never tested: say nothing
+  const cls = String(res.class || "");
+  const age = inboundAgeText(res.age_sec);
+  const ago = age ? t("cron.probe.at", " · {v} ago").replace("{v}", age) : "";
+  const label = String(res.label || "");
+  if (cls === "sent") {
+    const via = label.indexOf("channel:") === 0
+      ? t("cron.probe.via", " via {r}").replace("{r}", label.slice(8))
+      : "";
+    return t("cron.probe.sent", "test message sent{v}{a}")
+      .replace("{v}", via).replace("{a}", ago);
+  }
+  if (cls === "no_target") {
+    return t("cron.probe.noTarget",
+      "test not sent — this job has nowhere to deliver") + ago;
+  }
+  if (cls === "failed") {
+    return t("cron.probe.failed", "test failed — the route refused it") + ago;
+  }
+  if (cls === "unknown") {
+    return t("cron.probe.unknown", "test result unknown (unreadable record)")
+      + ago;
+  }
+  return cls + ago;                          // unknown word: show the word
+}
+
 function renderCronList() {
   const el = document.getElementById("cronList");
   if (!el) return;
@@ -10467,10 +10515,30 @@ function renderCronList() {
           .replace("{id}", escapeHtml(jid))}" ` +
         `style="padding:2px 9px;font-size:var(--fs-sub);" aria-label="delete">×</button>`
       : "";
+    // car Y-1: "test now" — one labelled test line through THIS job's own
+    // delivery chain, queued for the service (this page never sends to a
+    // chat). The verdict rides the row as evidence, in words.
+    const probeTxt = cronProbeText(job);
+    const waiting = typeof job.probe_awaited_sec === "number"
+      && Number.isFinite(job.probe_awaited_sec);
+    const probeBtn = (jid && !job.done)
+      ? `<button class="btn cron-probe-btn" type="button" data-cron-action="probe" ` +
+        `data-job="${escapeHtml(jid)}"${waiting ? " disabled" : ""} ` +
+        `title="${escapeHtml(t("cron.probe.hint",
+          "send ONE test message through this job's target — the schedule, "
+          + "the next fire and the lost count are untouched"))}">` +
+        `${escapeHtml(t("cron.probe.btn", "🔔 test"))}</button>`
+      : "";
+    const probeNote = probeTxt
+      ? `<span class="stat-note cron-probe" data-cron-probe="${escapeHtml(jid)}" ` +
+        `data-probe-class="${escapeHtml(String(
+          (job.probe_result && job.probe_result.class) || "queued"))}" ` +
+        `style="margin-top:0;">${escapeHtml(probeTxt)}</span>`
+      : "";
     return `<div class="ctl-row" data-cron="${escapeHtml(jid)}">` +
       `<label style="flex:1;min-width:0;overflow-wrap:anywhere;">${escapeHtml(title)}</label>` +
       `<span class="stat-note" style="margin-top:0;">${escapeHtml(meta.join(" · "))}</span>` +
-      tgt + ctrls + del +
+      probeNote + tgt + ctrls + probeBtn + del +
       `</div>`;
   }).join("");
 }
@@ -10523,6 +10591,9 @@ async function cronControl(action, id, value) {
       msg.className = "save-state";
       msg.textContent = action === "run"
         ? t("cron.ctlQueued", "queued — the service runs it within a minute")
+        : action === "probe"
+          ? t("cron.probe.ctlQueued",
+              "test queued — the service sends it within a minute")
         : action === "target"
           ? (String(value || "") === ""
               ? t("cron.tgtCleared", "target cleared")

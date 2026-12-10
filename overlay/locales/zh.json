@@ -2549,5 +2549,17 @@
   "chan.verify.cls.unreachable": "无法连上供应商",
   "chan.verify.cls.unsupported": "此路由没有只读检查 — 只有真发一条才能证明",
   "chan.verify.cls.unknown": "结果未知",
-  "chan.signalUrl": "Signal 守护进程地址"
+  "chan.signalUrl": "Signal 守护进程地址",
+  "cron.probe.text": "【测试】定时任务「{name}」—— 这是一条测试消息，没有触发任何计划。",
+  "cron.probe.btn": "🔔 测试",
+  "cron.probe.hint": "通过这个任务的投递目标发一条测试消息 —— 计划、下次触发和丢失计数都不动",
+  "cron.probe.queued": "测试已排队（已等 {v}）—— 服务会在一分钟内发出",
+  "cron.probe.stale": "测试已排队 {v} 仍未发出 —— 服务在运行吗？",
+  "cron.probe.sent": "测试消息已发出{v}{a}",
+  "cron.probe.via": "（经 {r}）",
+  "cron.probe.at": " · {v}前",
+  "cron.probe.noTarget": "测试未发出 —— 这个任务没有可投递的去处",
+  "cron.probe.failed": "测试失败 —— 路由拒绝了它",
+  "cron.probe.unknown": "测试结果未知（记录读不出来）",
+  "cron.probe.ctlQueued": "测试已排队 —— 服务会在一分钟内发出"
 }

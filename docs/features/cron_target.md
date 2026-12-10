@@ -31,7 +31,7 @@ channel route:target`), never a generic "failed".
 |---|---|---|
 | `""` | `""` (clear) | an empty box is a real instruction, not a missing value |
 | `@fallback` | the sentinel, resolved by the caller that owns config | the slot value never travels through the console |
-| `-1012234567890` | `int` | the chain's int leg (Telegram; negative for groups) |
+| `-1019234567890` | `int` | the chain's int leg (Telegram; negative for groups) |
 | `Telegram:ABC` | `"telegram:ABC"` | a channel route:target, exactly what `_origin_deliver` partitions on |
 | `home`, `telegram:`, `a b:1` | `SpecError` | a bare word would be silently treated as NO target — guessing is worse than refusing |
 

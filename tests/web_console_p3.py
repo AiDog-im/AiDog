@@ -7204,6 +7204,72 @@ def mutating_suite(*, report=True) -> int:
                            {"action": "target", "id": _j2["id"]}, token)
             check("cron target: no value at all -> 400 (clear is explicit)",
                   _r is not None and _r[0] == 400, f"res={_r}")
+
+            # --- car Y-1: "test now" is QUEUED here, never sent here ------
+            # this process owns no chat transport, so the honest answer is
+            # "queued" plus the flag on the job — the service delivers it
+            # through the same chain a real fire uses.
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "probe", "id": _j2["id"]}, token)
+            _pend = (_sch.load_jobs(_a_jobs)[0].get("probe_pending")
+                     if _sch.load_jobs(_a_jobs) else None)
+            check("cron probe: answers queued and leaves the flag for the "
+                  "service",
+                  _r is not None and _r[0] == 200
+                  and _r[1].get("queued") is True
+                  and isinstance(_pend, dict) and "at" in _pend,
+                  f"res={_r} pending={_pend}")
+            check("cron probe: the row says it is waiting (age, not a "
+                  "promise)",
+                  _r is not None and _r[0] == 200
+                  and isinstance(_r[1]["job"].get("probe_awaited_sec"),
+                                 (int, float))
+                  and _r[1]["job"].get("probe_result") is None,
+                  f"row={(_r or [None, {}])[1].get('job')}")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "probe", "id": _j2["id"]}, token)
+            check("cron probe: a second request while one waits -> 409 "
+                  "(one at a time, never a queue of two)",
+                  _r is not None and _r[0] == 409, f"res={_r}")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "probe", "id": _j2["id"]},
+                           "not-the-real-token")
+            _still = (_sch.load_jobs(_a_jobs)[0].get("probe_pending")
+                      if _sch.load_jobs(_a_jobs) else None)
+            check("cron probe: wrong bearer -> 401, flag untouched",
+                  _r is not None and _r[0] == 401
+                  and isinstance(_still, dict), f"res={_r}")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "probe", "id": "ghost"}, token)
+            check("cron probe: unknown job id -> 404", _r is not None
+                  and _r[0] == 404, f"res={_r}")
+            # the verdict a service leg would write comes back on the row in
+            # the display shape (class + age + road), never as raw state.
+            _jl = _sch.load_jobs(_a_jobs)
+            _sch.take_probes(_jl)
+            _sch.note_probe(_jl[0], "sent", "channel:telegram", 1000.0)
+            _sch.save_jobs(_a_jobs, _jl)
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "pause", "id": _j2["id"]}, token)
+            _pr = (_r[1]["job"].get("probe_result") if _r else None) or {}
+            check("cron probe: the row carries the verdict as class + age + "
+                  "road, nothing more",
+                  _r is not None and _r[0] == 200
+                  and set(_pr) == {"class", "age_sec", "label"}
+                  and _pr.get("class") == "sent"
+                  and _pr.get("label") == "channel:telegram"
+                  and _r[1]["job"].get("probe_awaited_sec") is None,
+                  f"row={(_r or [None, {}])[1].get('job')}")
+            _jl = _sch.load_jobs(_a_jobs)
+            _jl[0]["probe_result"] = {"class": "yes-please", "at": 1}
+            _sch.save_jobs(_a_jobs, _jl)
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "resume", "id": _j2["id"]}, token)
+            _pr = (_r[1]["job"].get("probe_result") if _r else None) or {}
+            check("cron probe: a junk class word surfaces as 'unknown', "
+                  "never as a pass",
+                  _r is not None and _r[0] == 200
+                  and _pr.get("class") == "unknown", f"row={_pr}")
             _srv._cron_jobs_path = _keep[2]
 
             # --- §1.6 + §1.7: models/budget schema + unknown-key fix ---

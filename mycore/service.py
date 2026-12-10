@@ -4544,6 +4544,16 @@ class ChatService:
         path = self.state / scheduler.STATE_FILE_NAME
         try:
             jobs = scheduler.load_jobs(path)
+            # (0) car Y-1: queued probes ("test now") run FIRST — an explicit
+            # human action asked for this delivery, so a throttled sweep or a
+            # due job must not stand in front of it. Mark-first like every
+            # other leg: the flag is cleared and persisted BEFORE the send, so
+            # a crash loses one test message and never duplicates one.
+            probes = scheduler.take_probes(jobs)
+            if probes:
+                scheduler.save_jobs(path, jobs)
+                for pjob, preq in probes:
+                    self._run_cron_probe(pjob, jobs, path, nowt, preq)
             # (1) catch-up OFF sweep — stale windows are dropped, never late
             if scheduler.catchup_sweep(jobs, nowt):
                 scheduler.save_jobs(path, jobs)
@@ -4589,6 +4599,57 @@ class ChatService:
                 self._note_cron_delivery(job, label, jobs, path, nowt)
         except Exception as e:  # noqa: BLE001 — a fire failure never kills the loop
             self.log.write("CRON_ERR", f"err={type(e).__name__}")
+
+    def _run_cron_probe(self, job: dict, jobs: list[dict], path,
+                        nowt: float, req: dict) -> None:
+        """Deliver ONE line that says it is a test, through the same chain a
+        real fire uses (car Y-1), and record which road it took.
+
+        What a probe is NOT: it does not run the job (no model turn, no
+        tokens — that is `run`), it does not advance the schedule
+        (`mark_fired` stays untouched, so a `once` job is still pending and an
+        interval job keeps its window), and it does not touch `lost_count`
+        (that counter describes SCHEDULED fires that went nowhere — letting a
+        test move it would corrupt the job's own reliability record).
+
+        A job the chain could not reach gets `no_target` WITHOUT calling the
+        chain: `_origin_deliver` answers "none" by draining the outbox for
+        someone else's turn, and a test that went nowhere must not disturb a
+        pending send. The text is a closed-template line naming the job, so a
+        message arriving out of schedule cannot be mistaken for the job's
+        real output."""
+        jid = str(job.get("id", "?"))
+        cls, label = "failed", "none"
+        try:
+            if scheduler.destination_of(job, self._wd_chat_target() is not None) \
+                    != "none":
+                label = self._cron_deliver(job, self._cron_probe_text(job))
+                cls = "sent" if label != "none" else "no_target"
+            else:
+                cls = "no_target"
+        except Exception as e:  # noqa: BLE001 — one bad probe, one line
+            cls = "failed"
+            self.log.write("CRON_PROBE_ERR", f"id={jid}",
+                           f"err={type(e).__name__}")
+        scheduler.note_probe(job, cls, label, nowt)
+        try:
+            scheduler.save_jobs(path, jobs)
+        except OSError:
+            pass
+        waited = 0
+        try:
+            waited = max(0, int(nowt - float(req.get("at") or nowt)))
+        except (TypeError, ValueError):
+            waited = 0
+        self.log.write("CRON_PROBE", f"id={jid}", f"class={cls}",
+                       f"delivered={label}", f"waited={waited}s")
+
+    def _cron_probe_text(self, job: dict) -> str:
+        """The one line a probe sends. Names the job so the owner knows which
+        reminder was being tested, and states that nothing was scheduled — a
+        message that looks like a fire would be a lie on the phone."""
+        name = str(job.get("name") or job.get("text") or job.get("id") or "")
+        return self._t("cron.probe.text", name=name[:60])
 
     def _run_cron_now(self, job: dict, jobs: list[dict], path, nowt: float) -> None:
         """One queued manual run (car C1 A-3). Persist-first like the

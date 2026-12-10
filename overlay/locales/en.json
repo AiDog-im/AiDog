@@ -2549,5 +2549,17 @@
   "chan.verify.cls.unreachable": "the provider could not be reached",
   "chan.verify.cls.unsupported": "this route has no read-only check — only a real message proves it",
   "chan.verify.cls.unknown": "unknown outcome",
-  "chan.signalUrl": "Signal daemon URL"
+  "chan.signalUrl": "Signal daemon URL",
+  "cron.probe.text": "[test] Cron \"{name}\" — this is a test message. Nothing was scheduled.",
+  "cron.probe.btn": "🔔 test",
+  "cron.probe.hint": "send ONE test message through this job's target — the schedule, the next fire and the lost count are untouched",
+  "cron.probe.queued": "test queued (waiting {v}) — the service sends it within a minute",
+  "cron.probe.stale": "test queued {v} ago — is the service running?",
+  "cron.probe.sent": "test message sent{v}{a}",
+  "cron.probe.via": " via {r}",
+  "cron.probe.at": " · {v} ago",
+  "cron.probe.noTarget": "test not sent — this job has nowhere to deliver",
+  "cron.probe.failed": "test failed — the route refused it",
+  "cron.probe.unknown": "test result unknown (unreadable record)",
+  "cron.probe.ctlQueued": "test queued — the service sends it within a minute"
 }

@@ -36724,6 +36724,7 @@ def main() -> int:
         test_progress_copy,
         test_cron_delivery,
         test_cron_target,
+        test_cron_probe,
         test_console_stop_report,
     ]
     rows = []
@@ -37161,6 +37162,206 @@ def test_cron_target() -> None:
     check("v1: the row's input is keyed to its own job, not a global id",
           'data-cron-input="${escapeHtml(jid)}"' in app_js
           and "CSS.escape(ctl.dataset.job)" in app_js)
+
+
+def test_cron_probe() -> None:
+    """Car Y-1: "can this job reach me?" must be answerable WITHOUT waiting
+    for the schedule and WITHOUT spending a model turn. A probe sends one
+    labelled test line through the same delivery chain a real fire uses, and
+    reports the road it took — while touching none of the three things that
+    would make the job's own record lie: the schedule, the next fire, the
+    lost counter."""
+    from mycore import scheduler as sch
+    from mycore.service import ChatService
+    from mycore.tg import POLL_BOT_ENV
+
+    now = 1765000000.0
+
+    # --- the queue: three answers, never one invented one -----------
+    jobs: list = []
+    job = sch.create_job(jobs, "daily 09:00", "what I owe today",
+                         origin=777, now=now)
+    jid = job["id"]
+    check("y1: a fresh job has no probe verdict",
+          sch.probe_of(job) is None)
+    check("y1: asking for an unknown job is a refusal, and writes nothing",
+          sch.request_probe(jobs, "nope-id", now=now) == "unknown"
+          and sch.probe_of(job) is None and "probe_pending" not in job)
+    check("y1: the first request queues",
+          sch.request_probe(jobs, jid, now=now) == "queued"
+          and isinstance(job.get("probe_pending"), dict))
+    check("y1: a second request while one waits is BUSY, not a queue of two",
+          sch.request_probe(jobs, jid, now=now + 5) == "busy")
+    claimed = sch.take_probes(jobs)
+    check("y1: claiming the queue clears the flag (mark-first)",
+          len(claimed) == 1 and claimed[0][0] is job
+          and "probe_pending" not in job, str(job))
+    check("y1: claiming twice hands out nothing the second time",
+          sch.take_probes(jobs) == [])
+    check("y1: the request keeps its timestamp (the wait is a fact)",
+          isinstance(claimed[0][1], dict)
+          and claimed[0][1].get("at") == int(now), str(claimed[0][1]))
+
+    # --- the verdict: a closed set, junk reads as unknown -----------
+    check("y1: the classes are a closed set",
+          set(sch.PROBE_CLASSES) == {"sent", "no_target", "failed",
+                                     "unknown"})
+    sch.note_probe(job, "sent", "origin", now + 3)
+    check("y1: a verdict stores class + label + when",
+          sch.probe_of(job) == {"at": int(now + 3), "class": "sent",
+                                "label": "origin"}, str(sch.probe_of(job)))
+    sch.note_probe(job, "delivered-to-discord-abc", "https://secret", now)
+    check("y1: an unknown class word is stored as unknown, never echoed",
+          sch.probe_of(job)["class"] == "unknown"
+          and "secret" not in str(job.get("probe_result").get("class")),
+          str(job.get("probe_result")))
+    check("y1: junk on disk reads as unknown, not as a pass",
+          sch.probe_of({"probe_result": {"class": "yes", "at": "x"}})
+          == {"at": 0, "class": "unknown", "label": ""}
+          and sch.probe_of({"probe_result": "ok"}) is None
+          and sch.probe_of({}) is None)
+
+    # --- the service leg: it travels the REAL chain -----------------
+    saved_tok = os.environ.get(POLL_BOT_ENV)
+    os.environ[POLL_BOT_ENV] = "second-bot-TEST-token"
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            reg = Path(td) / "cron.json"
+            svc = ChatService(Path(td) / "state", frozenset({111}),
+                              transport=object())
+            lines: list[tuple] = []
+            svc.log.write = lambda *a, **k: lines.append(a)  # type: ignore
+            jobs = []
+            job = sch.create_job(jobs, "daily 09:00", "what I owe today",
+                                 origin=777, name="Standup", now=now)
+            sch.save_jobs(reg, jobs)
+
+            # a real int-origin probe: `_cron_deliver` -> `_origin_deliver`
+            # -> `_send`, with the send stubbed at the one outbound point.
+            sent: list = []
+            svc._send = lambda *a, **k: (sent.append((a, k)) or True)  # type: ignore
+            svc._mask_outbound = lambda t: (t, 0)  # type: ignore
+            before = dict(job)
+            sch.request_probe(jobs, job["id"], now=now)
+            claimed = sch.take_probes(jobs)
+            svc._run_cron_probe(claimed[0][0], jobs, reg, now + 4,
+                                claimed[0][1])
+            text = sent[0][0][1] if sent else ""
+            check("y1: the probe goes out through the real send point",
+                  len(sent) == 1, str(sent)[:200])
+            check("y1: the message says it is a test, and names the job",
+                  "test" in text.lower() and "Standup" in text,
+                  text[:160])
+            check("y1: and says nothing was scheduled",
+                  "Nothing was scheduled" in text, text[:160])
+            back = sch.load_jobs(reg)[0]
+            check("y1: the verdict is persisted on the job",
+                  sch.probe_of(back)["class"] == "sent"
+                  and sch.probe_of(back)["label"] == "origin"
+                  and sch.probe_of(back)["at"] == int(now + 4),
+                  str(back.get("probe_result")))
+            check("y1: a probe never advances the schedule",
+                  back.get("last_fired") == before.get("last_fired")
+                  and back.get("done") == before.get("done")
+                  and sch.is_due(back, now) == sch.is_due(job, now),
+                  str({k: back.get(k) for k in ("last_fired", "done")}))
+            check("y1: a SUCCESSFUL test does not touch the lost counter",
+                  sch.lost_of(back) == 0 and "last_delivery" not in back,
+                  str(back.get("last_delivery")))
+            check("y1: the log says the class and the wait, no message text",
+                  any(a and a[0] == "CRON_PROBE" for a in lines)
+                  and not any("Standup" in str(x)
+                              for a in lines for x in a), str(lines)[:300])
+
+            # a job with nowhere to go: no target, no fallback slot -> the
+            # chain is NOT called (it would drain the outbox for someone
+            # else's turn) and the verdict says so.
+            saved_slot = os.environ.get("MYCORE_WD_CHAT")
+            os.environ.pop("MYCORE_WD_CHAT", None)
+            try:
+                jobs = []
+                lonely = sch.create_job(jobs, "daily 09:00", "nothing to say",
+                                        origin=None, now=now)
+                sch.save_jobs(reg, jobs)
+                sent = []
+                svc._wd_chat_target = lambda: None  # type: ignore
+                sch.request_probe(jobs, lonely["id"], now=now)
+                claimed = sch.take_probes(jobs)
+                svc._run_cron_probe(claimed[0][0], jobs, reg, now + 1,
+                                    claimed[0][1])
+                back = sch.load_jobs(reg)[0]
+                check("y1: a job with nowhere to go is `no_target`",
+                      sch.probe_of(back)["class"] == "no_target",
+                      str(back.get("probe_result")))
+                check("y1: ...and the chain is not called at all "
+                      "(no outbox drain behind the owner's back)",
+                      sent == [], str(sent))
+                check("y1: a test that went nowhere does NOT count as lost",
+                      sch.lost_of(back) == 0, str(back.get("lost_count")))
+            finally:
+                if saved_slot is not None:
+                    os.environ["MYCORE_WD_CHAT"] = saved_slot
+
+            # a transport that raises is an honest `failed`, never a crash
+            jobs = []
+            boom = sch.create_job(jobs, "daily 09:00", "x", origin=555,
+                                  now=now)
+            sch.save_jobs(reg, jobs)
+
+            def _boom(*a, **k):
+                raise RuntimeError("transport down")
+            svc._send = _boom  # type: ignore
+            sch.request_probe(jobs, boom["id"], now=now)
+            claimed = sch.take_probes(jobs)
+            ok = True
+            try:
+                svc._run_cron_probe(claimed[0][0], jobs, reg, now + 2,
+                                    claimed[0][1])
+            except Exception:  # noqa: BLE001 — the contract is "never raises"
+                ok = False
+            back = sch.load_jobs(reg)[0]
+            check("y1: a raising transport is `failed`, not an exception",
+                  ok and sch.probe_of(back)["class"] == "failed",
+                  str(back.get("probe_result")))
+            check("y1: ...and a failed test still advances no schedule",
+                  back.get("last_fired") is None and not back.get("done"),
+                  str(back))
+            check("y1: the failure line carries the type name only",
+                  any(a and a[0] == "CRON_PROBE_ERR" for a in lines)
+                  and not any("down" in str(x) for a in lines for x in a),
+                  str(lines)[-300:])
+    finally:
+        if saved_tok is None:
+            os.environ.pop(POLL_BOT_ENV, None)
+        else:
+            os.environ[POLL_BOT_ENV] = saved_tok
+
+    # --- the console copy is wired, in both packs -------------------
+    app_js = (REPO / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    packs = {lang: json.loads(
+        (REPO / "overlay" / "locales" / f"{lang}.json").read_text(
+            encoding="utf-8")) for lang in ("en", "zh")}
+    keys = ["cron.probe.btn", "cron.probe.hint", "cron.probe.queued",
+            "cron.probe.stale", "cron.probe.sent", "cron.probe.via",
+            "cron.probe.at", "cron.probe.noTarget", "cron.probe.failed",
+            "cron.probe.unknown", "cron.probe.ctlQueued", "cron.probe.text"]
+    check("y1: every probe key exists in both packs",
+          all(k in packs["en"] and k in packs["zh"] for k in keys),
+          str([k for k in keys
+               if k not in packs["en"] or k not in packs["zh"]]))
+    check("y1: the console reaches for the UI ones, the service for its line",
+          all(k in app_js for k in keys if k != "cron.probe.text")
+          and "cron.probe.text"
+              in (REPO / "mycore" / "service.py").read_text(encoding="utf-8"),
+          "wiring")
+    check("y1: the zh copy is really Chinese",
+          all(any("\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])
+              for k in keys),
+          str([k for k in keys if not any(
+              "\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])]))
+    check("y1: the row's verdict is keyed to its own job",
+          'data-cron-probe="${escapeHtml(jid)}"' in app_js
+          and 'data-cron-action="probe"' in app_js)
 
 
 if __name__ == "__main__":

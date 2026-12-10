@@ -719,6 +719,85 @@ def due_jobs(jobs: list[dict], now: float) -> list[dict]:
     return [j for j in jobs if is_due(j, now)]
 
 
+# ------------------------------------------------------- test the road ----
+# Car Y-1: a job could be created, pointed at a target, and then nothing
+# happened for a day — the owner had no way to ask "can this thing reach me?"
+# without waiting for the schedule (or spending a model turn with `run`).
+# A probe is the cheapest honest answer: deliver ONE line that says it is a
+# test, through the SAME delivery chain a real fire uses, and report which
+# road it took. Three things it must never do:
+#   * advance the schedule (no `mark_fired` — a test is not a fire),
+#   * touch `lost_count` (that counter is about SCHEDULED fires that went
+#     nowhere; a test going nowhere would corrupt the job's own reliability
+#     record — the one number the owner is asked to trust),
+#   * claim delivery it did not observe (class = what actually happened).
+PROBE_KEY = "probe_pending"
+PROBE_RESULT_KEY = "probe_result"
+# `sent` = the chain handed it to a transport · `no_target` = the job has
+# nowhere to go, so nothing was attempted · `failed` = the transport raised ·
+# `unknown` = the class word on disk was junk (never guess a verdict).
+PROBE_CLASSES = ("sent", "no_target", "failed", "unknown")
+
+
+def request_probe(jobs: list[dict], job_id: str,
+                  now: float | None = None) -> str:
+    """Queue a probe for one job. Returns "queued" · "busy" (one is already
+    waiting for the service) · "unknown" (no such id) — three answers the
+    caller can tell apart without inventing one. Mutates only on "queued"."""
+    job = get_job(jobs, job_id)
+    if job is None:
+        return "unknown"
+    if job.get(PROBE_KEY) is not None:
+        return "busy"
+    job[PROBE_KEY] = {"at": int(time.time() if now is None else now)}
+    return "queued"
+
+
+def take_probes(jobs: list[dict]) -> list[tuple[dict, dict]]:
+    """Claim every queued probe, clearing the flag (mark-first — the caller
+    persists BEFORE it delivers, so a crash loses one test message and never
+    duplicates one). Returns [(job, request)]; the request keeps `at` so the
+    service can log how long it waited."""
+    out: list[tuple[dict, dict]] = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        req = job.get(PROBE_KEY)
+        if req is None:
+            continue
+        job.pop(PROBE_KEY, None)
+        out.append((job, req if isinstance(req, dict) else {}))
+    return out
+
+
+def note_probe(job: dict, cls: str, label: str, now: float) -> None:
+    """Record what one probe observed (mutates; caller persists). The class
+    is coerced into `PROBE_CLASSES` — a caller that passes a provider string
+    by mistake stores `unknown`, never that string."""
+    cls = str(cls or "")
+    if cls not in PROBE_CLASSES:
+        cls = "unknown"
+    job[PROBE_RESULT_KEY] = {"at": int(now), "class": cls,
+                             "label": str(label or "")[:24]}
+
+
+def probe_of(job: dict) -> dict | None:
+    """The last probe's result, or None when it was never tested. Junk on
+    disk reads as an honest `unknown` (a record we cannot parse is not a
+    verdict) — never as a pass."""
+    raw = job.get(PROBE_RESULT_KEY)
+    if not isinstance(raw, dict):
+        return None
+    cls = str(raw.get("class") or "")
+    if cls not in PROBE_CLASSES:
+        cls = "unknown"
+    try:
+        at = int(raw.get("at") or 0)
+    except (TypeError, ValueError):
+        at = 0
+    return {"at": at, "class": cls, "label": str(raw.get("label") or "")[:24]}
+
+
 # ---------------------------------------------------------- origin context --
 _ORIGIN: dict[str, int | str | None] = {}
 

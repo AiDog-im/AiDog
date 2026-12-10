@@ -677,6 +677,19 @@ body {
 .cron-target { display: inline-flex; align-items: center; gap: 6px;
   flex: 0 1 auto; min-width: 0; }
 .cron-target-in { width: 132px; min-width: 0; }
+/* car Y-1: the "test now" verdict. Colour is a hint, never the message — the
+   sentence says the class out loud, so a colour-blind reader loses nothing.
+   A queued test is neither good nor bad news yet, so it wears the muted tone.
+   The 24px thumb floor is in the phone media query with the other rows. */
+.cron-probe { display: inline-block; max-width: 34ch; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+/* `.ctl-row` keeps these ahead of the later `.card .stat-note` colour rule
+   (same specificity, written after this block — the generic chrome wins
+   otherwise, and the verdict loses its only non-text cue). */
+.ctl-row .cron-probe[data-probe-class="sent"] { color: var(--ok); }
+.ctl-row .cron-probe[data-probe-class="no_target"] { color: var(--warn, #b45309); }
+.ctl-row .cron-probe[data-probe-class="failed"] { color: var(--red); }
+.cron-probe-btn { white-space: nowrap; }
 .toggle { width: 40px; height: 20px; border: 1px solid var(--line);
   background: #eef3f8; position: relative; cursor: pointer; padding: 0;
   border-radius: 999px; flex: none; }
@@ -1789,6 +1802,10 @@ footer .foot-docs { color: var(--blue-deep); }
 .chan-verify-btn:disabled { opacity: .6; cursor: progress; }
 @media (max-width: 760px) {
   .chan-verify-btn { min-height: 24px; padding: 4px 12px; }
+  /* car Y-1: the cron row's controls are the same thumb targets as the
+     channel row's — "test" is the one that sends a real message, so it must
+     not be the smallest thing on the row. */
+  .cron-probe-btn { min-height: 24px; padding: 4px 10px; }
 }
 /* Non-text contrast (WCAG 1.4.11) for the pipeline's stage connector: it was
    painted in --line-solid (#e2eaf3) = 1.16:1, i.e. invisible on the paper
