@@ -22879,6 +22879,15 @@ def test_continuity() -> None:
         dest = sessions / "web.jsonl"
         ss.Session.create(dest)
         ss.Session(dest).append({"role": "user", "content": "console question"})
+        # mtime is stored in SECONDS, so two files written inside the same
+        # second tie and `sort(stable)` then follows iterdir() - FS-dependent.
+        # Pin the ages explicitly or this leg is a coin flip on CI (it flipped
+        # on 2026-12-10: 555 came back first on the runner, second here).
+        import os as _os
+        import time as _time
+        _now = _time.time()
+        _os.utime(src, (_now - 60, _now - 60))
+        _os.utime(sessions / "556.jsonl", (_now, _now))
         src_before = src.read_bytes()
 
         # ------------------------------- the list face knows both columns --

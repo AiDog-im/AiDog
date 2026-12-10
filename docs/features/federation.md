@@ -241,7 +241,7 @@ model turn: it lands as data, exactly like a wire delivery.
   only; and the F4 legs — `seal` + `open` through the outbox, a bare file
   name (a path is 400), `missing`/`duplicate`/`unknown_peer`, and both
   actions refusing by word when the lane is `off`/`telegram`)
-- `python3 tests/frontend_touch4.py` → **566/566** (legs TK1–TK17 cover the console-key bootstrap (car T-1, not part of F); FE1–FE24: the
+- `python3 tests/frontend_touch4.py` → **575/575** (legs TK1–TK17 cover the console-key bootstrap (car T-1, not part of F); FE1–FE24: the
   FRIENDS card — address + COPY, GENERATE only without an identity, pairing by
   paste, the policy chip, one explicit SEND with the server's word on failure,
   the read-only thread that renders the untrusted block verbatim, the honest

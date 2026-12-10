@@ -1734,6 +1734,59 @@ footer .foot-docs { color: var(--blue-deep); }
   .card h2 { font-size: var(--fs-title); }
 }
 
+/* ------------------------------------- 5b. car W-1: thumbs, not pins ---- */
+/* WCAG 2.5.8 (AA) asks for a 24x24 CSS px target per STANDALONE control —
+   inline links inside prose keep their exception, everything in a row or a
+   toolbar does not. Measured at 390px on 2026-12-10 (the phone layout, where
+   a thumb, not a mouse pointer, is doing the aiming):
+
+     .model-chip-x     12.2 x 34    the x that removes a model chip
+     .model-chip-use   73  x 14.4   "use this model as the kernel"
+     .bk-box           164 x 19.5   checkbox rows (backup / evolution)
+     .tool-off rows    164 x 19.5   the tool off-switch grid
+     .ctl-row checkbox 340 x 13     pipeline / voice toggles
+     input[type=range] 140 x 16     the announcement volume
+     .ep-row inputs    84  x 18-19  endpoint caps / url / model
+     footer links      35  x 15     Website · Docs
+     .help-row links   133 x 19.5   the documentation shortcuts
+
+   Every one of them now clears 24 in its SHORT axis (the long axis was never
+   the problem). Only the phone layout grows: the desktop table stays dense,
+   which is what a pointer wants. */
+@media (max-width: 760px) {
+  /* the chip row: a 12px-wide x is unhittable, so the hit box grows while
+     the glyph stays the same size */
+  .model-chip-x { display: inline-flex; align-items: center;
+    justify-content: center; min-width: 24px; min-height: 24px; }
+  .model-chip-use { display: inline-flex; align-items: center;
+    min-height: 24px; }
+  /* label-wrapped checkboxes: the LABEL is the target, so the label grows */
+  .bk-box, .tool-off-row { min-height: 24px; }
+  .bk-box input, .tool-off-row input { width: 18px; height: 18px; }
+  /* a control that owns its row: the row height is the target */
+  .ctl-row > label, .ctl-row > input[type=checkbox],
+  .ctl-row > input[type=range] { min-height: 24px; }
+  .ctl-row > input[type=checkbox] { height: 24px; width: 24px; }
+  .ctl-row > input[type=range] { height: 24px; }
+  /* the endpoint editor's inline fields */
+  .ep-row input, .ep-row select { min-height: 24px; }
+  /* two nav strips: standalone links, not sentence fragments */
+  footer .foot-links a, .help-row a { display: inline-flex;
+    align-items: center; min-height: 24px; }
+  .help-row { align-items: center; }
+}
+/* Non-text contrast (WCAG 1.4.11) for the pipeline's stage connector: it was
+   painted in --line-solid (#e2eaf3) = 1.16:1, i.e. invisible on the paper
+   ground. A separator is decoration; an arrow that says "then" is not. */
+/* The endpoint disclosure label clipped its last glyph by ~2px with no
+   ellipsis (overflow hidden + nowrap-less text). One line, so ellipsis. */
+.ep-adv > summary { min-width: 0; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+/* ...and the same for every other disclosure label: one that overflows must
+   END in an ellipsis, never in a half-drawn glyph. (Wrapping labels are
+   unaffected — ellipsis only paints when a line is cut.) */
+summary { text-overflow: ellipsis; }
+
 /* --- Phase A addendum: selectors the base skin outranks -------------- *
    (higher-specificity rules above re-assert the same 11/12px values, so
    the floor needs matching specificity to win the cascade).            */
@@ -1879,6 +1932,11 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 .bk-box { display: inline-flex; align-items: center; gap: 6px; margin: 4px 16px 0 0;
   font-size: var(--fs-sub); color: var(--text); cursor: pointer; }
 .bk-box input { accent-color: var(--blue); width: 15px; height: 15px; margin: 0; }
+/* car W-1: the tool off-switch grid row (built in app.js). It used to be an
+   inline style, which a media query cannot override — the mobile block below
+   grows it to a 24px target. */
+.tool-off-row { display: flex; gap: 6px; align-items: center;
+  font-family: var(--mono); font-size: var(--fs-sub); }
 .bk-warn { color: var(--red); margin-top: 10px; }
 .bk-sep { height: 1px; background: var(--line-solid); margin: 16px 0 6px; }
 #bkPreview { color: var(--blue-ink); font-family: var(--mono); font-size: var(--fs-sub);
@@ -2567,7 +2625,10 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   color: var(--muted); }
 .pipe-stage-n { font-family: var(--mono); font-size: var(--fs-sub); font-weight: 700;
   color: var(--navy); }
-.pipe-stage-arrow { color: var(--line-solid); font-size: var(--fs-meta); }
+.pipe-stage-arrow { color: var(--muted); font-size: var(--fs-meta); }
+/* car W-1: it was --line-solid (#e2eaf3) = 1.16:1 on the paper ground —
+   invisible. A separator may be decoration; an arrow that says "then"
+   is information (WCAG 1.4.11 wants 3:1 for that). */
 .pipe-off { color: var(--muted); }
 .pipe-row, .pipe-draft, .pipe-event { padding: 9px 0; border-bottom: 1px dashed var(--line); }
 .pipe-row:last-child, .pipe-draft:last-child, .pipe-event:last-child { border-bottom: 0; }

@@ -8599,8 +8599,10 @@ function renderToolsOff() {
     "gap:6px 12px;margin-bottom:12px;";
   known.forEach(name => {
     const lab = document.createElement("label");
-    lab.style.cssText =
-      "display:flex;gap:6px;align-items:center;font-family:var(--mono);font-size:var(--fs-sub);";
+    // car W-1: the row is a TAP TARGET, so its box lives in the stylesheet
+    // (the mobile block grows it to 24px); an inline style could not be
+    // overridden by a media query.
+    lab.className = "tool-off-row";
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.className = "tool-off";

@@ -822,6 +822,146 @@ def contrast(page, sel: str) -> dict:
 
 
 # --------------------------------------------------------------- 1. cmdk ---
+# Car W-1: the tap-target audit. WCAG 2.5.8 (AA) asks for 24x24 CSS px per
+# STANDALONE control; a link inside prose keeps its exception, a control in a
+# row or a toolbar does not. The EFFECTIVE target is the wrapping <label> when
+# there is one (a 15px checkbox inside a 164px label is a 164px target).
+TAP_JS = r"""
+() => {
+  const out = {small: [], total: 0};
+  const sel = 'button, a[href], input:not([type=hidden]), select, textarea,' +
+              ' [role=button]';
+  for (const el of document.querySelectorAll(sel)) {
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    if (cs.opacity === '0') continue;
+    out.total += 1;
+    const lab = el.closest('label');
+    const lr = lab ? lab.getBoundingClientRect() : null;
+    const box = (lr && lr.width * lr.height > r.width * r.height) ? lr : r;
+    if (box.width < 24 || box.height < 24) {
+      out.small.push({tag: el.tagName.toLowerCase(), id: el.id || null,
+        cls: (el.className || '').toString().slice(0, 40),
+        w: Math.round(box.width * 10) / 10, h: Math.round(box.height * 10) / 10,
+        name: (el.getAttribute('aria-label') || el.getAttribute('title') ||
+               (el.textContent || '').trim()).slice(0, 30)});
+    }
+  }
+  return out;
+}"""
+
+# ...and the second half of the same defect class: text that is CUT. A box may
+# clip honestly (an ellipsis says "there is more, open me"); clipping without
+# one slices the last glyph in half and reads as a rendering bug.
+CUT_JS = r"""
+() => {
+  const out = [];
+  for (const el of document.querySelectorAll('body *')) {
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    if (cs.overflowX !== 'hidden' && cs.overflow !== 'hidden') continue;
+    if (el.scrollWidth <= el.clientWidth + 1 || el.clientWidth <= 0) continue;
+    if (!(el.textContent || '').trim()) continue;
+    if (cs.textOverflow === 'ellipsis') continue;
+    out.push({tag: el.tagName.toLowerCase(), id: el.id || null,
+      cls: (el.className || '').toString().slice(0, 40),
+      cw: el.clientWidth, sw: el.scrollWidth});
+  }
+  return out;
+}"""
+
+
+def _tap_sweep(page) -> dict:
+    """Measure the phone layout across every view the console ships."""
+    views = ("overview", "chat", "skills", "pipeline", "exchange",
+             "evolution", "stream", "community", "sniff", "help", "settings")
+    out = {"small": [], "total": 0, "cut": []}
+    for view in views:
+        page.evaluate("(v) => { try { setView(v, true); } catch (e) {} }", view)
+        page.wait_for_timeout(220)
+        page.evaluate("() => { try { closeUnsavedAlert(); } catch (e) {} }")
+        d = page.evaluate(TAP_JS)
+        out["total"] += d["total"]
+        for row in d["small"]:
+            row["view"] = view
+            out["small"].append(row)
+        for row in page.evaluate(CUT_JS):
+            row["view"] = view
+            out["cut"].append(row)
+    return out
+
+
+def test_tap_targets(browser, api: Api) -> list[str]:
+    """Car W-1: at phone width every standalone control is at least 24x24, and
+    nothing is cut without an ellipsis. Measured before the fix: 58 controls
+    under the floor (the model-chip x was 12.2 x 34, the pipeline checkboxes
+    13 tall, footer links 15)."""
+    page, errors = open_console(browser, api, view="settings", width=390)
+    page.wait_for_selector("#mycModelChips .chip", timeout=8000)
+    page.wait_for_timeout(400)
+
+    swept = _tap_sweep(page)
+    check("W1 the phone sweep measures real controls (not an empty page)",
+          swept["total"] >= 40, str(swept["total"]))
+    check("W1 no standalone control is under 24x24 at 390px",
+          not swept["small"], str(swept["small"][:4]))
+    check("W1 nothing is clipped without an ellipsis",
+          not swept["cut"], str(swept["cut"][:4]))
+
+    # the specific offenders, named: a regression here should read as itself
+    page.evaluate("() => setView('settings', true)")
+    page.wait_for_timeout(300)
+    chip = page.evaluate("""() => {
+      const x = document.querySelector('#mycModelChips .model-chip-x');
+      const use = document.querySelector('#mycModelChips .model-chip-use');
+      const r = x && x.getBoundingClientRect();
+      const u = use && use.getBoundingClientRect();
+      return {x: r ? [Math.round(r.width), Math.round(r.height)] : null,
+              use: u ? [Math.round(u.width), Math.round(u.height)] : null};
+    }""")
+    check("W1 the chip's remove x is a 24x24 target on a phone",
+          chip["x"] is not None and min(chip["x"]) >= 24, str(chip))
+    check("W1 and so is the chip's \"use this model\" label",
+          chip["use"] is not None and chip["use"][1] >= 24, str(chip))
+
+    # the pipeline stage arrow is information, not decoration: 1.4.11 wants 3:1
+    page.evaluate("() => setView('pipeline', true)")
+    page.wait_for_timeout(300)
+    arrow = contrast(page, ".pipe-stage-arrow")
+    check("W1 the pipeline's \"then\" arrow clears 3:1 (1.4.11)",
+          arrow.get("ratio", 0) >= 3, str(arrow))
+
+    # scoped to the phone: the desktop table must stay DENSE
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.evaluate("() => setView('settings', true)")
+    page.wait_for_timeout(400)
+    wide = page.evaluate("""() => {
+      const x = document.querySelector('#mycModelChips .model-chip-x');
+      const r = x && x.getBoundingClientRect();
+      return r ? [Math.round(r.width * 10) / 10,
+                  Math.round(r.height * 10) / 10] : null;
+    }""")
+    check("W1 the desktop chip x keeps its compact box (rule is phone-only)",
+          wide is not None and wide[0] < 24, str(wide))
+
+    # zh keeps the same geometry (the block is language-independent)
+    page.set_viewport_size({"width": 390, "height": 900})
+    page.click("#langBtn")
+    page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                           timeout=4000)
+    page.wait_for_timeout(350)
+    zh = page.evaluate(CUT_JS)
+    check("W1 [zh] the phone layout cuts nothing without an ellipsis",
+          not zh, str(zh[:3]))
+    check("W1 the sweep raises zero page errors", not errors, str(errors[:3]))
+    page.close()
+    return []
+
+
 def test_palette(browser, api: Api) -> list[str]:
     page, errors = open_console(browser, api, view="overview")
     page.wait_for_selector("#cmdkBtn")
@@ -5673,6 +5813,7 @@ def main() -> int:
             errors += test_cmdk_settings(browser, Api())
             errors += test_stream_render(browser, Api())
             errors += test_failure_copy(browser, Api())
+            errors += test_tap_targets(browser, Api())
             errors += test_cron_target_ui(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())
