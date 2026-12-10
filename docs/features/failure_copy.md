@@ -77,9 +77,9 @@ a dead one.
 
 | Suite | Result |
 |---|---|
-| `python3 -m mycore.tests.run` | **4846/4846** (U-1: 28 legs — the closed set, the status-only rule, the reason phrase never travelling, the budget rule, zh parity, the fail-soft translator, `effective_timeout`) |
-| `python3 tests/web_console_p3.py` | **995/995** (11 legs: a 401 and a 500 through the real console, the raw note kept in the transcript while the screen gets the advice, the 26 s stall's frame with its two numbers and the plain fallback message, the turn still finishing) |
-| `python3 tests/frontend_touch4.py` | **550/550** (10 legs: the wait line and the slow badge in en + zh, the reset on the next frame, an ordinary progress frame staying plain, the button's presence, its label, and the jump landing on the Model card) |
+| `python3 -m mycore.tests.run` | **4875/4875** (U-1: 28 legs — the closed set, the status-only rule, the reason phrase never travelling, the budget rule, zh parity, the fail-soft translator, `effective_timeout`) |
+| `python3 tests/web_console_p3.py` | **1001/1001** (11 legs: a 401 and a 500 through the real console, the raw note kept in the transcript while the screen gets the advice, the 26 s stall's frame with its two numbers and the plain fallback message, the turn still finishing) |
+| `python3 tests/frontend_touch4.py` | **566/566** (10 legs: the wait line and the slow badge in en + zh, the reset on the next frame, an ordinary progress frame staying plain, the button's presence, its label, and the jump landing on the Model card) |
 | the rest of the gate table | unchanged |
 
 ## 6. Known limits (honest)

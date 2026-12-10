@@ -494,6 +494,59 @@ def note_delivery(job: dict, label: str, now: float) -> bool:
     return True
 
 
+# ------------------------------------------------------------ set target --
+# Car V-1: a job with nowhere to deliver could be warned about but not FIXED
+# from the console. The fix has to speak exactly the grammar `destination_of`
+# accepts, or the operator would set a target the delivery chain then ignores
+# — so both live here and the parse is the single authority.
+FALLBACK_TARGET = "@fallback"          # resolve to the MYCORE_WD_CHAT slot
+_ROUTE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
+
+
+def parse_target(value: str) -> "int | str":
+    """Target text -> what `origin` must hold (raises SpecError on junk).
+
+    Accepted, in the delivery chain's own order of preference:
+      ""            -> "" (clear the target; the job falls back again)
+      "@fallback"   -> the sentinel, resolved by the caller that owns config
+      "-100123"     -> int (a Telegram chat id, negative for groups)
+      "telegram:42" -> str (a channel route:target, exactly the form
+                       `_origin_deliver` partitions on)
+
+    Deliberately narrow: a bare word ("home", "me", a channel name without a
+    target) is refused, because the chain would silently treat it as no
+    target at all. Junk in, an honest refusal out."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.lower() == FALLBACK_TARGET:
+        return FALLBACK_TARGET
+    if text.lstrip("-").isdigit():
+        return int(text)
+    route, sep, dest = text.partition(":")
+    if sep and dest.strip() and _ROUTE_RE.match(route.lower()):
+        return f"{route.lower()}:{dest.strip()}"
+    raise SpecError("a target must be a chat id (digits, e.g. 123456789) or "
+                    "a channel route:target (e.g. telegram:123456789)")
+
+
+def set_target(jobs: list[dict], job_id: str, target) -> bool:
+    """Point one job at `target` (already parsed) or clear it with "".
+
+    Mutates the job and returns False when the id is unknown (the caller
+    writes nothing). Clearing DELETES the key rather than storing None, so a
+    cleared job is byte-identical to one that never had a target — the
+    `fallback`/`none` answer then comes from the live environment again."""
+    job = get_job(jobs, job_id)
+    if job is None:
+        return False
+    if target == "":
+        job.pop("origin", None)
+    else:
+        job["origin"] = target
+    return True
+
+
 # --------------------------------------------------------------- registry ---
 def default_jobs_path() -> Path:
     return pp.state_dir(REPO) / STATE_FILE_NAME

@@ -8459,7 +8459,10 @@ def collect_cron() -> dict:
         # once — the card states it at the top instead of leaving the owner
         # to spot a missing reminder.
         lost = sum(1 for row in rows if row.get("lost_count"))
-        return {"jobs": rows, "count": len(rows), "lost": lost}
+        # car V-1: whether a fallback chat EXISTS (presence only — the value
+        # stays in the slot) so the console can offer to pin it in one click.
+        return {"jobs": rows, "count": len(rows), "lost": lost,
+                "fallback_chat": _fallback_chat_ok()}
     except Exception as e:  # noqa: BLE001 — catalog must not break the console
         sys.stderr.write(f"cron list failed err={type(e).__name__}\n")
         return {"jobs": [], "count": 0}
@@ -10898,7 +10901,7 @@ def cron_create(name: str, schedule: str, prompt: str,
 
 def cron_control(action: str, job_id: str,
                  value: str | None = None) -> tuple[int, dict]:
-    """POST /api/cron {action:'pause'|'resume'|'run'|'catchup', id,
+    """POST /api/cron {action:'pause'|'resume'|'run'|'catchup'|'target', id,
     value?} — the console leg of the car C1 controls, through the SAME
     scheduler helpers the /cron command, the model tool and the ops CLI
     call (one grammar, four entries). pause/resume/catchup mutate the job
@@ -10907,11 +10910,37 @@ def cron_control(action: str, job_id: str,
     60 s tick through the one shared fire path (this server never delivers
     to a chat itself), so the response stays honest about the timing.
     404 unknown id · 400 a catchup value other than on/off · 500 class-only
-    on a persist failure — mirroring cron_delete."""
+    on a persist failure — mirroring cron_delete.
+
+    Car V-1 adds `target`: the operator can finally FIX a job the card warned
+    about. `value` is the same grammar `destination_of` accepts, parsed by
+    `scheduler.parse_target` (one authority), `""` clears the target and
+    `"@fallback"` pins the MYCORE_WD_CHAT slot's current chat id — the slot
+    value is read here and never echoed back."""
     from mycore import scheduler as _scheduler   # noqa: PLC0415 — lazy import
     if action == "catchup" and value not in ("on", "off"):
         return 400, {"error": "validation failed",
                      "details": ["value must be one of: on | off"]}
+    if action == "target":
+        if value is None:
+            return 400, {"error": "validation failed",
+                         "details": ["value must be a chat id, a "
+                                     "route:target, @fallback, or \"\" to "
+                                     "clear"]}
+        try:
+            target = _scheduler.parse_target(value)
+        except _scheduler.SpecError as e:
+            return 400, {"error": "validation failed", "details": [str(e)]}
+        if target == _scheduler.FALLBACK_TARGET:
+            # the slot is the environment's answer, not the console's: read it
+            # here, copy the VALUE into this job, and never echo it back.
+            from mycore import envslots as _envslots   # noqa: PLC0415
+            raw = _envslots.wd_chat_target().strip()
+            if not raw or not raw.lstrip("-").isdigit():
+                return 400, {"error": "validation failed",
+                             "details": ["no fallback chat is configured — "
+                                         "set the MYCORE_WD_CHAT slot first"]}
+            target = int(raw)
     try:
         jobs = _scheduler.load_jobs(_cron_jobs_path())
         if action == "pause":
@@ -10922,10 +10951,12 @@ def cron_control(action: str, job_id: str,
             ok = _scheduler.request_run(jobs, job_id)
         elif action == "catchup":
             ok = _scheduler.set_catchup(jobs, job_id, value or "")
+        elif action == "target":
+            ok = _scheduler.set_target(jobs, job_id, target)
         else:                                   # caller filters; belt+braces
             return 400, {"error": "validation failed",
                          "details": ["action must be one of: pause | resume | "
-                                     "run | catchup"]}
+                                     "run | catchup | target"]}
         if not ok:
             return 404, {"error": "unknown job id"}
         job = _scheduler.get_job(jobs, job_id)
@@ -12148,7 +12179,7 @@ class Handler(BaseHTTPRequestHandler):
         action = doc.get("action")
         if action == "create":
             return self._cron_create(doc)
-        if action in ("pause", "resume", "run", "catchup"):
+        if action in ("pause", "resume", "run", "catchup", "target"):
             job_id = doc.get("id")
             if not isinstance(job_id, str) or not job_id.strip():
                 return self._json({"error": "validation failed",

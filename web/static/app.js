@@ -10210,6 +10210,44 @@ function renderCronList() {
         : btn("catchup", t("cron.btnCuOff", "cu off"),
               t("cron.cuOffHint", "missed windows are skipped, never fired late"), "off"),
     ].join(" ") : "";
+    // car V-1: a job the banner warned about is FIXABLE on its own row — type
+    // a chat id / route:target, or pin the fallback chat in one click. A job
+    // that already has a target can let go of it again (clearing restores the
+    // environment's answer, it never invents one).
+    let tgt = "";
+    if (jid && !job.done) {
+      if (job.origin === null || job.origin === undefined) {
+        // no pin yet: whether the job is warned ("none") or leaning on the
+        // fallback, the operator can name a chat right here. (Live check
+        // 2026-12-10: an install WITH a fallback otherwise had no control at
+        // all, so the only way to pin was to switch the fallback off first.)
+        const fb = cronData.fallback_chat
+          ? `<button class="btn" type="button" data-cron-action="target" ` +
+            `data-job="${escapeHtml(jid)}" data-value="@fallback" ` +
+            `title="${escapeHtml(t("cron.tgtFallbackHint",
+              "pin the fallback chat (MYCORE_WD_CHAT) to this job"))}" ` +
+            `style="padding:2px 7px;font-size:var(--fs-sub);">` +
+            `${escapeHtml(t("cron.tgtFallback", "use fallback chat"))}</button>`
+          : "";
+        tgt = `<span class="cron-target">` +
+          `<input class="cron-target-in" type="text" data-cron-input="${escapeHtml(jid)}" ` +
+          `placeholder="${escapeHtml(t("cron.tgtPlaceholder", "chat id or telegram:42"))}" ` +
+          `aria-label="${escapeHtml(t("cron.tgtLabel", "delivery target"))}">` +
+          `<button class="btn" type="button" data-cron-action="target" ` +
+          `data-job="${escapeHtml(jid)}" ` +
+          `title="${escapeHtml(t("cron.tgtSetHint",
+            "send this job's output here instead of a log line"))}" ` +
+          `style="padding:2px 7px;font-size:var(--fs-sub);">` +
+          `${escapeHtml(t("cron.tgtSet", "set target"))}</button>${fb}</span>`;
+      } else {
+        tgt = `<button class="btn" type="button" data-cron-action="target" ` +
+          `data-job="${escapeHtml(jid)}" data-value="" ` +
+          `title="${escapeHtml(t("cron.tgtUnsetHint",
+            "stop pinning a chat — the job falls back to the environment"))}" ` +
+          `style="padding:2px 7px;font-size:var(--fs-sub);">` +
+          `${escapeHtml(t("cron.tgtUnset", "clear target"))}</button>`;
+      }
+    }
     const del = jid
       ? `<button class="btn" id="cronDelBtn" type="button" data-job="${escapeHtml(jid)}" ` +
         `title="${escapeHtml(t("cron.delConfirm", "Delete cron job {id}?"))
@@ -10219,7 +10257,7 @@ function renderCronList() {
     return `<div class="ctl-row" data-cron="${escapeHtml(jid)}">` +
       `<label style="flex:1;min-width:0;overflow-wrap:anywhere;">${escapeHtml(title)}</label>` +
       `<span class="stat-note" style="margin-top:0;">${escapeHtml(meta.join(" · "))}</span>` +
-      ctrls + del +
+      tgt + ctrls + del +
       `</div>`;
   }).join("");
 }
@@ -10241,7 +10279,9 @@ async function cronControl(action, id, value) {
     return;
   }
   const payload = { action: action, id: id };
-  if (value) payload.value = value;
+  // car V-1: "" is a REAL value (clear the target exactly like the server
+  // documents) — only undefined/null mean "this action takes no value".
+  if (value !== undefined && value !== null) payload.value = value;
   if (msg) { msg.className = "save-state"; msg.textContent = "…"; }
   try {
     const res = await fetch("/api/cron", {
@@ -10253,8 +10293,12 @@ async function cronControl(action, id, value) {
     let body = {};
     try { body = await res.json(); } catch (e) { body = {}; }
     if (!res.ok) {
-      const err = (body && (body.error || (Array.isArray(body.details) &&
-        body.details.length && body.details.join("; ")))) || ("HTTP " + res.status);
+      // car V-1: the DETAIL is the sentence that says why ("a target must be
+      // a chat id …"); `error` is the category ("validation failed"). A
+      // refusal must quote the reason, not the category.
+      const err = (body && (Array.isArray(body.details) && body.details.length
+        ? body.details.join("; ")
+        : body.error)) || ("HTTP " + res.status);
       if (msg) {
         msg.className = "save-state err";
         msg.textContent = t("cron.ctlErr", "action failed: {e}")
@@ -10266,7 +10310,11 @@ async function cronControl(action, id, value) {
       msg.className = "save-state";
       msg.textContent = action === "run"
         ? t("cron.ctlQueued", "queued — the service runs it within a minute")
-        : "";
+        : action === "target"
+          ? (String(value || "") === ""
+              ? t("cron.tgtCleared", "target cleared")
+              : t("cron.tgtDone", "target set"))
+          : "";
     }
     refreshCron();
   } catch (e) {
@@ -17298,6 +17346,14 @@ if (mycModelAddEl) mycModelAddEl.addEventListener("keydown", e => {
 });
 const cronCreateEl = document.getElementById("cronCreateBtn");
 if (cronCreateEl) cronCreateEl.addEventListener("click", cronCreate);
+/* car V-1: Enter in a row's target box presses that row's SET. */
+const cronListKeyEl = document.getElementById("cronList");
+if (cronListKeyEl) cronListKeyEl.addEventListener("keydown", e => {
+  const box = e.target.closest("[data-cron-input]");
+  if (!box || e.key !== "Enter") return;
+  e.preventDefault();
+  cronControl("target", box.dataset.cronInput, String(box.value || ""));
+});
 ["cronName", "cronSpec", "cronPrompt"].forEach(id => {
   const el = document.getElementById(id);
   if (el) el.addEventListener("keydown", e => {
@@ -17311,7 +17367,16 @@ if (cronListDelEl) cronListDelEl.addEventListener("click", e => {
      bare [data-job] click stays the delete button's behaviour. */
   const ctl = e.target.closest("[data-cron-action]");
   if (ctl && ctl.dataset.job) {
-    cronControl(ctl.dataset.cronAction, ctl.dataset.job, ctl.dataset.value);
+    let value = ctl.dataset.value;
+    if (ctl.dataset.cronAction === "target" && value === undefined) {
+      // car V-1: the typed target lives in the same row's input (an empty
+      // box is still a value the server answers honestly — nothing is sent
+      // on the operator's behalf).
+      const box = document.querySelector(
+        `[data-cron-input="${CSS.escape(ctl.dataset.job)}"]`);
+      value = box ? String(box.value || "") : "";
+    }
+    cronControl(ctl.dataset.cronAction, ctl.dataset.job, value);
     return;
   }
   const btn = e.target.closest("#cronDelBtn, [data-job]");

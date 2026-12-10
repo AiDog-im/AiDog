@@ -335,6 +335,13 @@ class Api:
         # shape). One leg needs frames the default SSE has no reason to carry:
         # a silence frame and a done frame that names a failure kind.
         self.chat_sse: str | None = None
+        # Car V-1: GET /api/cron (the HABITS-adjacent job list) and the
+        # `target` write on the same route. None keeps the historical {}
+        # face; the POST recording proves what the row actually sent.
+        self.cron_doc: dict | None = None
+        self.cron_posts: list[dict] = []
+        self.cron_post_status: int = 200
+        self.cron_post_doc: dict | None = None
         self.chan_doc: dict | None = None
         self.hist_doc: dict | None = None
         self.setup_fail = False
@@ -507,6 +514,32 @@ class Api:
             return route.fulfill(
                 json=dict(self.control_doc)
                 if self.control_doc is not None else {})
+        if method == "GET" and path == "/api/cron":
+            return route.fulfill(json=dict(self.cron_doc)
+                                 if self.cron_doc is not None
+                                 else {"jobs": [], "count": 0, "lost": 0})
+        if method == "POST" and path == "/api/cron":
+            try:
+                doc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                doc = {}
+            self.cron_posts.append(doc)
+            if self.cron_post_doc is not None:
+                body = dict(self.cron_post_doc)
+            else:
+                body = {"ok": True, "job": {}}
+            # a successful target write really changes what the NEXT
+            # GET /api/cron answers — the row re-reads, it does not remember.
+            if self.cron_post_status == 200 and body.get("job") \
+                    and self.cron_doc:
+                for i, job in enumerate(self.cron_doc.get("jobs") or []):
+                    if job.get("id") == doc.get("id"):
+                        merged = dict(job, **body["job"])
+                        self.cron_doc = dict(
+                            self.cron_doc,
+                            jobs=self.cron_doc["jobs"][:i] + [merged]
+                            + self.cron_doc["jobs"][i + 1:])
+            return route.fulfill(status=self.cron_post_status, json=body)
         if method == "GET" and path == "/api/settings":
             return route.fulfill(json=dict(self.settings_doc
                                            if self.settings_doc is not None
@@ -1135,6 +1168,166 @@ AUTH_SSE = (
         "stop": "model_error", "iterations": 1, "tool_calls": 0,
         "error_kind": "auth", "ids": {}, "queued": 0}) + "\n\n"
 )
+
+
+CRON_NONE_JOB = {
+    "id": "jv1", "type": "daily", "spec": "daily 09:00",
+    "name": "stretch", "text": "what I owe today", "kind": "message",
+    "source": "command", "origin": None, "destination": "none",
+    "last_delivery": "none", "lost_count": 2, "created_at": 1000.0,
+    "last_fired": None, "done": False, "paused": False, "catchup": "on",
+    "missed": False, "run_queued": False, "due": False, "next": "+3h",
+}
+
+
+def test_cron_target_ui(browser, api: Api) -> list[str]:
+    """Car V-1: the row that says "nowhere to deliver" can be FIXED on that
+    row — type a target, pin the fallback chat, or clear an existing one. The
+    console sends what the operator typed and says what the server answered,
+    verbatim."""
+    api.cron_doc = {"jobs": [dict(CRON_NONE_JOB)], "count": 1, "lost": 1,
+                    "fallback_chat": True}
+    page, errors = open_console(browser, api, view="capabilities")
+    page.wait_for_selector("#cronList")
+    page.wait_for_timeout(300)
+
+    ui = page.evaluate("""() => {
+      const row = document.querySelector('[data-cron="jv1"]');
+      const box = row && row.querySelector('[data-cron-input="jv1"]');
+      const set = row && row.querySelector('[data-cron-action="target"]');
+      const fb = row && row.querySelector('[data-value="@fallback"]');
+      return {
+        row: !!row,
+        warn: row ? /nowhere to deliver/.test(row.textContent) : false,
+        box: !!box,
+        boxPh: box ? box.placeholder : '',
+        set: set ? set.textContent.trim() : '',
+        fb: fb ? fb.textContent.trim() : '',
+        lost: row ? /last fire went nowhere/.test(row.textContent) : false,
+      };
+    }""")
+    check("V1 the warned row carries its own target box + SET",
+          ui["row"] and ui["warn"] and ui["box"]
+          and ui["set"] == "set target", str(ui))
+    check("V1 the box says what a target looks like (no jargon)",
+          "chat id" in ui["boxPh"].lower()
+          and "telegram:" in ui["boxPh"].lower(), ui["boxPh"])
+    check("V1 a configured fallback offers the one-click pin",
+          ui["fb"] == "use fallback chat", str(ui))
+    check("V1 the lost history stays visible next to the fix",
+          ui["lost"], str(ui))
+
+    # --- typing a target and pressing SET --------------------------------
+    api.cron_post_doc = {"ok": True, "job": dict(
+        CRON_NONE_JOB, origin=123456, destination="origin")}
+    page.fill('[data-cron-input="jv1"]', "123456")
+    page.click('[data-cron="jv1"] [data-cron-action="target"]:not([data-value])')
+    page.wait_for_timeout(300)
+    check("V1 SET posts the typed target exactly once",
+          len(api.cron_posts) == 1
+          and api.cron_posts[0] == {"action": "target", "id": "jv1",
+                                    "value": "123456"},
+          str(api.cron_posts))
+    after = page.evaluate("""() => {
+      const row = document.querySelector('[data-cron="jv1"]');
+      const clear = row && row.querySelector('[data-cron-action="target"]');
+      return {warn: row ? /nowhere to deliver/.test(row.textContent) : true,
+              origin: row ? /origin 123456/.test(row.textContent) : false,
+              clear: clear ? clear.textContent.trim() : '',
+              note: (document.getElementById('cronMsg') || {}).textContent};
+    }""")
+    check("V1 the row re-renders from the server's own row (origin shown)",
+          after["origin"] and not after["warn"], str(after))
+    check("V1 and it now offers to clear the target",
+          after["clear"] == "clear target", str(after))
+    check("V1 the status line confirms without inventing detail",
+          (after["note"] or "").strip() == "target set", str(after["note"]))
+
+    # --- clearing sends an EXPLICIT empty value --------------------------
+    api.cron_posts.clear()
+    api.cron_post_doc = {"ok": True, "job": dict(CRON_NONE_JOB)}
+    page.click('[data-cron="jv1"] [data-cron-action="target"]')
+    page.wait_for_timeout(300)
+    check('V1 clear posts value:"" (an empty box is never "no value")',
+          len(api.cron_posts) == 1
+          and api.cron_posts[0].get("value") == ""
+          and api.cron_posts[0].get("action") == "target",
+          str(api.cron_posts))
+
+    # --- a refusal shows the server's own sentence -----------------------
+    page.evaluate("() => { cronData = {jobs: [%s], count: 1, lost: 0,"
+                  " fallback_chat: true}; renderCronList(); }" % json.dumps(
+                      CRON_NONE_JOB))
+    page.wait_for_timeout(150)
+    api.cron_posts.clear()
+    api.cron_post_status = 400
+    api.cron_post_doc = {"error": "validation failed",
+                         "details": ["a target must be a chat id (digits, "
+                                     "e.g. 123456789) or a channel "
+                                     "route:target"]}
+    page.fill('[data-cron-input="jv1"]', "home")
+    page.keyboard.press("Enter")          # Enter in the box = SET
+    page.wait_for_timeout(300)
+    err = page.evaluate("""() => {
+      const m = document.getElementById('cronMsg');
+      return {cls: m.className, text: m.textContent.trim(),
+              sent: null};
+    }""")
+    check("V1 Enter in the box presses that row's SET",
+          len(api.cron_posts) == 1
+          and api.cron_posts[0].get("value") == "home", str(api.cron_posts))
+    check("V1 a refusal quotes the server's own grammar, not a generic error",
+          err["cls"].endswith("err") and "chat id" in err["text"]
+          and "HTTP 400" not in err["text"], str(err))
+
+    # --- a job LEANING ON the fallback can still be pinned ----------------
+    # (live finding 2026-12-10: with a fallback configured the row carried no
+    # control at all, so pinning meant switching the fallback off first.)
+    page.evaluate("""() => { cronData = {jobs: [%s], count: 1, lost: 0,
+        fallback_chat: true}; renderCronList(); }""" % json.dumps(
+        dict(CRON_NONE_JOB, destination="fallback", last_delivery="fallback",
+             lost_count=0)))
+    page.wait_for_timeout(150)
+    fb_row = page.evaluate("""() => {
+      const r = document.querySelector('[data-cron="jv1"]');
+      return {warn: /nowhere to deliver/.test(r.textContent),
+              box: !!r.querySelector('[data-cron-input]'),
+              pin: !!r.querySelector('[data-value="@fallback"]')};
+    }""")
+    check("V1 a job on the fallback is not warned, yet can still be pinned",
+          not fb_row["warn"] and fb_row["box"] and fb_row["pin"],
+          str(fb_row))
+
+    # --- a fallback with no slot offers no button ------------------------
+    api.cron_post_status = 200
+    page.evaluate("() => { cronData.fallback_chat = false; renderCronList(); }")
+    page.wait_for_timeout(150)
+    check("V1 without a fallback the pin button is simply absent",
+          page.evaluate("""() => !document.querySelector(
+            '[data-cron="jv1"] [data-value="@fallback"]')"""), "")
+
+    # --- zh copy --------------------------------------------------------
+    page.click("#langBtn")
+    page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                           timeout=4000)
+    page.wait_for_timeout(250)
+    zh = page.evaluate("""() => {
+      const row = document.querySelector('[data-cron="jv1"]');
+      const set = row && row.querySelector('[data-cron-action="target"]');
+      const box = row && row.querySelector('[data-cron-input="jv1"]');
+      return {set: set ? set.textContent.trim() : '',
+              ph: box ? box.placeholder : '',
+              raw: row ? /cron[.]/.test(row.textContent) : true};
+    }""")
+    check("V1 [zh] the row speaks Chinese and leaks no raw keys",
+          zh["set"] and not zh["raw"]
+          and any("\u4e00" <= ch <= "\u9fff" for ch in zh["set"]),
+          str(zh))
+    check("V1 [zh] the placeholder is translated too",
+          any("\u4e00" <= ch <= "\u9fff" for ch in zh["ph"]), zh["ph"])
+    check("V1 the card raises zero page errors", not errors, str(errors[:3]))
+    page.close()
+    return []
 
 
 def test_failure_copy(browser, api: Api) -> list[str]:
@@ -5480,6 +5673,7 @@ def main() -> int:
             errors += test_cmdk_settings(browser, Api())
             errors += test_stream_render(browser, Api())
             errors += test_failure_copy(browser, Api())
+            errors += test_cron_target_ui(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())
             errors += test_write_banner_disclosure(browser, Api())

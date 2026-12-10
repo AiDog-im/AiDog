@@ -7055,6 +7055,58 @@ def mutating_suite(*, report=True) -> int:
             check("POST /api/cron wrong bearer -> 401, registry untouched",
                   _r is not None and _r[0] == 401
                   and _sch.load_jobs(_a_jobs) == [], f"res={_r}")
+
+            # --- car V-1: a job the card warned about is FIXABLE here ---
+            # (one leg per operator-facing outcome; the grammar itself is
+            # pinned by the core suite — this proves the ROUTE wires it.)
+            # the handler loads its own copy: re-read before appending, or the
+            # pre-delete list would resurrect the deleted job.
+            _jobs_list = _sch.load_jobs(_a_jobs)
+            _j2 = _sch.create_job(_jobs_list, "every 2h", "water the plants",
+                                  kind="message", source="ops")
+            _sch.save_jobs(_a_jobs, _jobs_list)
+            _origin_of = lambda: next(  # noqa: E731 — test-local helper
+                (j.get("origin") for j in _sch.load_jobs(_a_jobs)), "missing")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "target", "id": _j2["id"],
+                            "value": "100200300"}, token)
+            check("cron target: an int chat id lands on the row as origin",
+                  _r is not None and _r[0] == 200
+                  and _r[1]["job"]["destination"] == "origin"
+                  and _r[1]["job"]["origin"] == 100200300, f"res={_r}")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "target", "id": _j2["id"],
+                            "value": "not-a-chat"}, token)
+            check("cron target: junk -> 400 with the grammar, registry keeps "
+                  "the old target",
+                  _r is not None and _r[0] == 400
+                  and "chat id" in " ".join(_r[1].get("details") or [])
+                  and _origin_of() == 100200300,
+                  f"res={_r} origin={_origin_of()}")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "target", "id": _j2["id"],
+                            "value": "telegram:42"}, token)
+            check("cron target: a channel route rides the row untouched",
+                  _r is not None and _r[0] == 200
+                  and _r[1]["job"]["origin"] == "telegram:42"
+                  and _r[1]["job"]["destination"] == "origin", f"res={_r}")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "target", "id": _j2["id"],
+                            "value": ""}, token)
+            _check_clear = (_r is not None and _r[0] == 200
+                            and _r[1]["job"]["origin"] is None
+                            and _origin_of() is None)
+            check("cron target: an empty value clears it (falls back again)",
+                  _check_clear, f"res={_r}")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "target", "id": "ghost",
+                            "value": "42"}, token)
+            check("cron target: unknown job id -> 404 (after validation)",
+                  _r is not None and _r[0] == 404, f"res={_r}")
+            _r = _srv_call("_handle_cron_post",
+                           {"action": "target", "id": _j2["id"]}, token)
+            check("cron target: no value at all -> 400 (clear is explicit)",
+                  _r is not None and _r[0] == 400, f"res={_r}")
             _srv._cron_jobs_path = _keep[2]
 
             # --- §1.6 + §1.7: models/budget schema + unknown-key fix ---

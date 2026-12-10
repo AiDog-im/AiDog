@@ -36247,6 +36247,7 @@ def main() -> int:
         test_p2_hardening,
         test_progress_copy,
         test_cron_delivery,
+        test_cron_target,
         test_console_stop_report,
     ]
     rows = []
@@ -36529,6 +36530,161 @@ def test_cron_delivery() -> None:
           "{n}" in packs["en"]["cron.lostMark"]
           and "{n}" in packs["zh"]["cron.lostMark"]
           and "{n}" in packs["en"]["fleet.receipt.dropped"])
+
+
+def test_cron_target() -> None:
+    """Car V-1: a job the console warned about must be FIXABLE there. The fix
+    speaks exactly the grammar `destination_of` answers for — otherwise the
+    operator would set a target the delivery chain then silently ignores."""
+    from mycore import scheduler as sch
+
+    # --- one grammar, both directions -------------------------------
+    check("v1: a chat id becomes an int (the chain's int leg)",
+          sch.parse_target("123456789") == 123456789)
+    check("v1: a group id keeps its sign",
+          sch.parse_target("-1001234567890") == -1001234567890)
+    check("v1: a channel route survives as route:target",
+          sch.parse_target("telegram:42") == "telegram:42")
+    check("v1: the route is normalized, the target is not",
+          sch.parse_target("  Telegram: ABC  ") == "telegram:ABC")
+    check("v1: an empty box means clear, not an error",
+          sch.parse_target("") == "" and sch.parse_target("   ") == "")
+    check("v1: the fallback sentinel is recognized case-insensitively",
+          sch.parse_target("@Fallback") == sch.FALLBACK_TARGET)
+    refusals = []
+    for junk in ("home", "me", "telegram:", ":42", "a b:1", "42x",
+                 "x" * 40 + ":9"):
+        try:
+            sch.parse_target(junk)
+            refusals.append(f"ACCEPTED {junk!r}")
+        except sch.SpecError:
+            pass
+    check("v1: a bare word or a half-built route is refused, never guessed",
+          not refusals, str(refusals))
+    # the parse and the rule must agree: whatever parse_target returns has to
+    # be a destination the chain answers "origin" for.
+    agree = []
+    for text in ("123456789", "-1001234567890", "telegram:42"):
+        if sch.destination_of({"origin": sch.parse_target(text)},
+                              False) != "origin":
+            agree.append(text)
+    check("v1: every accepted target reads back as an origin", not agree,
+          str(agree))
+
+    # --- setting and clearing one job -------------------------------
+    jobs: list = []
+    job = sch.create_job(jobs, "daily 09:00", "what I owe today", now=1000.0)
+    check("v1: a fresh job has no destination (origin is None)",
+          job.get("origin") is None
+          and sch.destination_of(job, False) == "none", str(job))
+    check("v1: setting a target mutates the job",
+          sch.set_target(jobs, job["id"], sch.parse_target("555")) is True
+          and job["origin"] == 555
+          and sch.destination_of(job, False) == "origin", str(job))
+    check("v1: an unknown id is a plain refusal and nothing is written",
+          sch.set_target(jobs, "nope", 555) is False)
+    check("v1: clearing DELETES the key (a cleared job is untouched-shaped)",
+          sch.set_target(jobs, job["id"], "") is True
+          and "origin" not in job          # deleted, not stored as None
+          and sch.destination_of(job, False) == "none", str(job))
+    sch.set_target(jobs, job["id"], sch.parse_target("telegram:9"))
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "cron.json"
+        sch.save_jobs(path, jobs)
+        back = sch.load_jobs(path)
+        check("v1: a pinned channel route survives the registry round-trip",
+              len(back) == 1 and back[0]["origin"] == "telegram:9"
+              and sch.destination_of(back[0], False) == "origin", str(back))
+
+    # --- the console leg --------------------------------------------
+    sys.path.insert(0, str(REPO))
+    from web import server as web  # noqa: PLC0415 — heavy module, one import
+
+    with tempfile.TemporaryDirectory() as td:
+        reg = Path(td) / "cron.json"
+        _orig_cron_path = web._cron_jobs_path
+        web._cron_jobs_path = lambda: reg      # type: ignore[assignment]
+        saved_env = os.environ.pop("MYCORE_WD_CHAT", None)
+        try:
+            jobs = []
+            j = sch.create_job(jobs, "daily 09:00", "stretch", now=1000.0)
+            sch.save_jobs(reg, jobs)
+            code, out = web.cron_control("target", j["id"], "777001")
+            check("v1: POST target 200 + the updated row says origin",
+                  code == 200 and out.get("job", {}).get("destination")
+                  == "origin"
+                  and out["job"]["origin"] == 777001, str(out)[:200])
+            check("v1: the registry on disk really changed",
+                  sch.load_jobs(reg)[0]["origin"] == 777001)
+            check("v1: the GET payload tells the console a fallback exists",
+                  "fallback_chat" in web.collect_cron())
+            code, out = web.cron_control("target", j["id"], "home")
+            check("v1: junk is a 400 with the grammar in the detail",
+                  code == 400 and "chat id" in " ".join(
+                      out.get("details") or []), str(out)[:200])
+            check("v1: and the registry is untouched by a refusal",
+                  sch.load_jobs(reg)[0]["origin"] == 777001)
+            code, out = web.cron_control("target", "nope", "42")
+            check("v1: an unknown job id is 404", code == 404, str(out)[:120])
+            code, out = web.cron_control("target", j["id"], None)
+            check("v1: a missing value is 400 (clear must be explicit \"\")",
+                  code == 400, str(out)[:120])
+            # @fallback with no slot: an honest refusal, not a guess (the
+            # owner's real slot is masked — see _no_wd_chat_slot)
+            with _no_wd_chat_slot():
+                code, out = web.cron_control("target", j["id"],
+                                             sch.FALLBACK_TARGET)
+            check("v1: @fallback without a configured slot is refused",
+                  code == 400 and "MYCORE_WD_CHAT" in " ".join(
+                      out.get("details") or []),
+                  f"{code} {str(out.get('details'))[:120]}")
+            check("v1: and the refusal left the job alone",
+                  code != 200 and int(sch.load_jobs(reg)[0]["origin"])
+                  == 777001)
+            os.environ["MYCORE_WD_CHAT"] = "424242"
+            code, out = web.cron_control("target", j["id"],
+                                         sch.FALLBACK_TARGET)
+            check("v1: @fallback pins the slot's chat id into the job",
+                  code == 200 and out["job"]["origin"] == 424242
+                  and out["job"]["destination"] == "origin", str(out)[:200])
+            check("v1: the slot value is never echoed as a slot reading",
+                  "424242" not in json.dumps(
+                      {k: v for k, v in out.items() if k != "job"}), str(out))
+            code, out = web.cron_control("target", j["id"], "")
+            check("v1: an empty value clears the job back to the environment",
+                  code == 200 and out["job"]["origin"] is None
+                  and out["job"]["destination"] == "fallback", str(out)[:200])
+        finally:
+            if saved_env is None:
+                os.environ.pop("MYCORE_WD_CHAT", None)
+            else:
+                os.environ["MYCORE_WD_CHAT"] = saved_env
+            web._cron_jobs_path = _orig_cron_path  # type: ignore
+
+    # --- the console copy is wired, in both packs -------------------
+    app_js = (REPO / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    packs = {lang: json.loads(
+        (REPO / "overlay" / "locales" / f"{lang}.json").read_text(
+            encoding="utf-8")) for lang in ("en", "zh")}
+    keys = ["cron.tgtLabel", "cron.tgtPlaceholder", "cron.tgtSet",
+            "cron.tgtSetHint", "cron.tgtFallback", "cron.tgtFallbackHint",
+            "cron.tgtUnset", "cron.tgtUnsetHint", "cron.tgtDone",
+            "cron.tgtCleared"]
+    check("v1: every target key exists in both packs",
+          all(k in packs["en"] and k in packs["zh"] for k in keys),
+          str([k for k in keys
+               if k not in packs["en"] or k not in packs["zh"]]))
+    check("v1: and the console actually reaches for each of them",
+          all(k in app_js for k in keys),
+          str([k for k in keys if k not in app_js]))
+    check("v1: the zh copy is really Chinese",
+          all(any("\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])
+              for k in keys),
+          str([k for k in keys if not any(
+              "\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])]))
+    check("v1: the row's input is keyed to its own job, not a global id",
+          'data-cron-input="${escapeHtml(jid)}"' in app_js
+          and "CSS.escape(ctl.dataset.job)" in app_js)
 
 
 if __name__ == "__main__":

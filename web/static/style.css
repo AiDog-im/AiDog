@@ -672,6 +672,11 @@ body {
 .ctl-row input[type=text] { flex: 1; min-width: 0; font-family: var(--mono);
   font-size: var(--fs-sub); }
 .token-row { justify-content: flex-start; flex-wrap: wrap; }
+/* car V-1: the cron row's delivery-target control — a narrow mono box (chat
+   ids are long, so it may shrink) plus its SET / fallback buttons. */
+.cron-target { display: inline-flex; align-items: center; gap: 6px;
+  flex: 0 1 auto; min-width: 0; }
+.cron-target-in { width: 132px; min-width: 0; }
 .toggle { width: 40px; height: 20px; border: 1px solid var(--line);
   background: #eef3f8; position: relative; cursor: pointer; padding: 0;
   border-radius: 999px; flex: none; }
