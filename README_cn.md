@@ -242,7 +242,7 @@ E2E**——全部全绿。
 ## 文档
 
 - [`docs/installation.md`](docs/installation.md) — 安装、槽位、向导
-- [`docs/features/`](docs/features/) — **60 份能力文档**，一项能力一档
+- [`docs/features/`](docs/features/) — **73 份能力文档**，一项能力一档
   （渠道、记忆、定时、子代理、MCP、语音、桌面、profile、工具开关……），
   每份都写明诚实边界
 - [`docs/manual_verification.md`](docs/manual_verification.md) — 人工验收清单
@@ -256,7 +256,7 @@ E2E**——全部全绿。
 - **感知与主动发现** — [`sniff`](docs/features/sniff.md)（只读 SNIFF 扫描引擎：健康/家居/车辆/网页源、受限规则、发现记录、先开口投递） · [`owner_profiling`](docs/features/owner_profiling.md)（本机会话行为分析：兴趣关键词 + 四维归类 + 全证据展示，零模型 token）
 - **获客增长** — [`pipeline`](docs/features/pipeline.md)（获客流水线：自有论坛信号 → 可联系度评分 → 可编辑草稿 → **你点一下才发**，开关 + 日上限 + 实体地址 + 永久退订）
 - **渠道与媒体** — [`channels`](docs/features/channels.md) · [`channels_domestic`](docs/features/channels_domestic.md) · [`channel_evidence`](docs/features/channel_evidence.md) · [`channel_credentials`](docs/features/channel_credentials.md) · [`channel_topology`](docs/features/channel_topology.md) · [`console_chat`](docs/features/console_chat.md) · [`voice_session`](docs/features/voice_session.md) · [`voice_announcements`](docs/features/voice_announcements.md) · [`tts_engines`](docs/features/tts_engines.md) · [`image_generation`](docs/features/image_generation.md) · [`tts_request_lifecycle`](docs/features/tts_request_lifecycle.md)
-- **运维与控制台** — [`setup_wizard`](docs/features/setup_wizard.md) · [`regional_visibility`](docs/features/regional_visibility.md)（显式区域分层：交易所面隐藏、通道灰显、激活必填变化） · [`frontend_coverage`](docs/features/frontend_coverage.md) · [`focus_ring`](docs/features/focus_ring.md) · [`capabilities`](docs/features/capabilities.md) · [`desktop_client`](docs/features/desktop_client.md) · [`profiles`](docs/features/profiles.md) · [`site_visibility`](docs/features/site_visibility.md) · [`zero_key_onboarding`](docs/features/zero_key_onboarding.md) · [`natural_language_cron`](docs/features/natural_language_cron.md) · [`cron_probe`](docs/features/cron_probe.md) · [`event_hooks`](docs/features/event_hooks.md) · [`display_currency`](docs/features/display_currency.md) · [`update_rollback`](docs/features/update_rollback.md) · [`security_hardening`](docs/features/security_hardening.md)
+- **运维与控制台** — [`setup_wizard`](docs/features/setup_wizard.md) · [`regional_visibility`](docs/features/regional_visibility.md)（显式区域分层：交易所面隐藏、通道灰显、激活必填变化） · [`frontend_coverage`](docs/features/frontend_coverage.md) · [`focus_ring`](docs/features/focus_ring.md) · [`contrast`](docs/features/contrast.md) · [`capabilities`](docs/features/capabilities.md) · [`desktop_client`](docs/features/desktop_client.md) · [`profiles`](docs/features/profiles.md) · [`site_visibility`](docs/features/site_visibility.md) · [`zero_key_onboarding`](docs/features/zero_key_onboarding.md) · [`natural_language_cron`](docs/features/natural_language_cron.md) · [`cron_probe`](docs/features/cron_probe.md) · [`event_hooks`](docs/features/event_hooks.md) · [`display_currency`](docs/features/display_currency.md) · [`update_rollback`](docs/features/update_rollback.md) · [`security_hardening`](docs/features/security_hardening.md)
 - **Web3** — [`exchanges`](docs/features/exchanges.md)（9 家场所，下单过人工审批闸） · [`x402`](docs/features/x402.md)（HTTP 402 只读付费调用干跑——解析挑战 + 审计报价，无发送路径） · [`endpoint_cooldown`](docs/features/endpoint_cooldown.md) · [`key_scope`](docs/features/key_scope.md)
 - **技能生态** — [`skills_ecosystem`](docs/features/skills_ecosystem.md)（官方目录页、公开技能仓、双闸审核、远端目录 API）
 

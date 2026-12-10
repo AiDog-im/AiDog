@@ -67,7 +67,8 @@ placeholder, which disappears the moment someone types. It has a real
 
 ## Standing gates
 
-- console UI **686** (`test_focus_ring_and_names`, 55 legs): R1/R2 per view ×
+- console UI **700** (`test_focus_ring_and_names`, 55 legs; the
+  contrast car AB-1 adds 14 more legs in `test_contrast_aa`): R1/R2 per view ×
   viewport (22 pairs) demand **zero** unnamed and **zero** bare controls —
   disabled controls are counted as skipped, never as a pass, because a disabled
   control cannot take focus and so owes no ring; R4 refuses a sweep that reached

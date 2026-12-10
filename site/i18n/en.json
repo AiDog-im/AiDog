@@ -119,7 +119,7 @@
   "skills.card.smart-money-read": "Use when you want a research-input brief on a wallet the owner names — recent activity and balances, every claim cited to the read that produced it. Not for advice or a recommendation, not for prices or valuation, not for EVM address-scoped history, which honestly has no keyless source here.",
   "skills.card.portfolio-report": "Use when you want one report across the configured OKX, Kraken and Binance accounts and one chain address — one labeled section per source, each marked with the read it came from. Not for prices or valuation or a summed total, not for per-venue key diagnostics (load cex-read-key-sop), not for any action on an account.",
   "caps.title": "Capabilities",
-  "caps.sub": "What the product actually does, card by card — every line comes from the release gates and the capability docs, 72 of them in the repository today, nothing invented.",
+  "caps.sub": "What the product actually does, card by card — every line comes from the release gates and the capability docs, 73 of them in the repository today, nothing invented.",
   "caps.c1T": "Streaming chat everywhere",
   "caps.c1B": "Console chat streams by SSE and Telegram replies stream behind a typing heartbeat, so an answer reaches you as it is written.",
   "caps.c2T": "Voice sessions & media BYOK",

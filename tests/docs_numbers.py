@@ -143,6 +143,14 @@ def scan_readme(g: dict[str, str], m: dict[str, str]) -> None:
         lm = re.search(r"[≈~]\s*(\d+\.\d)k", text)
         if lm and lm.group(1) != m["loc"]:
             fail(rel, f"LOC = {lm.group(1)}k, measured {m['loc']}k")
+        # car AB-1: the README states how many capability documents exist. It
+        # had drifted to 60 while the tree held 72, because nothing measured
+        # it — a number with no gate is a number that is wrong somewhere.
+        dm = re.search(r"(\d+)\s*(?:capability documents|\u4efd\u80fd\u529b\u6587\u6863)", text)
+        if not dm:
+            fail(rel, "docs/features bullet states no capability-doc count")
+        else:
+            check(rel, "capability documents", dm.group(1), m["docs"])
 
 
 def scan_site(g: dict[str, str], m: dict[str, str]) -> None:

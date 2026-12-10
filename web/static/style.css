@@ -11,6 +11,12 @@
   --panel: #ffffff;
   --line: rgba(165, 183, 202, .5);
   --line-solid: #e2eaf3;
+  /* car AB-1: a field's edge is INFORMATION, not decoration — a white box on
+     a white card is a rectangle you cannot find without its border, so this
+     token is measured, not eyeballed: 3.96:1 on --panel, 3.85 on --bg, 3.71
+     on --bg2, 3.59 on the #ecf5ff wash (WCAG 1.4.11 asks for 3). Decorative
+     hairlines keep --line; only boxes the user types into get this one. */
+  --field-line: #6f8296;
   --blue: #2892ff;
   --blue-deep: #1668d8;      /* AA-safe fill for white-on-blue text (5.24:1) */
   --blue-dim: rgba(40, 146, 255, .72);
@@ -3291,6 +3297,34 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 
   /* spacing rhythm: 4px base, 8/12/16/24/32 used by the shell */
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-6: 24px;
+}
+
+/* -------------------------------------------- field edges (car AB-1) ---- */
+/* Every box the user types into was drawn with the card hairline
+   (rgba(165,183,202,.45) → 1.35:1 on white): a white field on a white card
+   with an edge you cannot see. That is not a taste question — WCAG 1.4.11
+   asks 3:1 for the boundary that identifies a component, and for a text
+   field the boundary IS the component.
+   Scope is deliberate and narrow: text-like inputs, selects and textareas.
+   Native checkboxes/radios/ranges keep the platform's own drawing (theirs
+   to paint, and they draw a visible box), buttons keep the hairline because
+   their visible label identifies them, and decorative rules elsewhere in
+   the shell are untouched. `tests/frontend_touch4.py` measures all three
+   groups so the exclusions stay honest.
+   The four `:not()`s raise specificity past every per-view field rule, so
+   this block cannot be silently outranked; a new field that dodges it turns
+   the gate red instead of shipping invisible. */
+:is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=hidden]),
+    select,
+    textarea) {
+  border-color: var(--field-line);
+}
+/* A switch carries no text, so nothing else can tell you it is a switch: its
+   boundary is the only cue (1.4.11 counts control *states*). The pressed
+   state keeps its own blue edge — that one already measures 3.1:1 and is the
+   state signal, not the boundary. */
+.toggle:not([aria-pressed="true"]) {
+  border-color: var(--field-line);
 }
 
 /* ------------------------------------------------- focus ring ---- */

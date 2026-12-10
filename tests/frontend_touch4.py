@@ -6641,6 +6641,7 @@ def main() -> int:
             errors += test_cmdk_settings(browser, Api())
             errors += test_stream_render(browser, Api())
             errors += test_focus_ring_and_names(browser, Api())
+            errors += test_contrast_aa(browser, Api())
             errors += test_failure_copy(browser, Api())
             errors += test_tap_targets(browser, Api())
             errors += test_cron_target_ui(browser, Api())
@@ -7790,6 +7791,325 @@ def test_migrate_card(browser) -> list[str]:
               str(errors[:3]))
     finally:
         page.close()
+    return []
+
+
+
+
+# ----------------- car AB-1 · contrast, measured twice -------------------
+# Two WCAG numbers, both measured in the live DOM rather than asserted:
+#   1.4.3  text — 4.5:1 normal, 3:1 large (>=24px, or >=18.66px at >=700).
+#   1.4.11 non-text — 3:1 for the boundary that identifies a control.
+# Before this car every box the user types into was drawn with the card
+# hairline rgba(165,183,202,.45) = 1.35:1 on white: 127 white fields on white
+# cards whose edge you could not find. The switch (.toggle) had the same
+# problem and carries no text to fall back on.
+#
+# Three exclusions, each written down and each COUNTED, because an exclusion
+# that nobody measures is how a gate goes quietly hollow:
+#   - inactive controls (`:disabled`) — 1.4.3 exempts them, and they are
+#     counted as `skipped`, never as `pass`;
+#   - text on a background-image (gradient/photo) — a solid approximation
+#     would be a guess, counted as `unknown`;
+#   - controls whose own visible text identifies them (buttons, summary,
+#     segments) and native widgets the platform paints (checkbox, radio,
+#     range). Their borders are decoration, not the only cue — so only the
+#     count is asserted, never a pass.
+# Measurement happens at REST with reduced-motion emulated: at 260ms a card
+# is still fading in (0.96 opacity) and every colour in it reads a little
+# lighter, which is a frame, not a design.
+CONTRAST_AUDIT = r"""(probe) => {
+  const parse = s => {
+    const m = String(s).match(/rgba?\(([^)]+)\)/);
+    if (!m) return null;
+    const p = m[1].split(",").map(v => parseFloat(v.trim()));
+    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+  };
+  const over = (s, d) => ({ r: s.r*s.a + d.r*(1-s.a), g: s.g*s.a + d.g*(1-s.a),
+                            b: s.b*s.a + d.b*(1-s.a) });
+  const lin = c => { const s = c/255;
+    return s <= 0.04045 ? s/12.92 : Math.pow((s+0.055)/1.055, 2.4); };
+  const lum = c => 0.2126*lin(c.r) + 0.7152*lin(c.g) + 0.0722*lin(c.b);
+  const ratio = (a, b) => { const la = lum(a), lb = lum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05); };
+  const hex = c => "#" + [c.r, c.g, c.b].map(v =>
+    Math.round(v).toString(16).padStart(2, "0")).join("");
+  const paper = parse(getComputedStyle(document.body).backgroundColor) ||
+                { r: 252, g: 252, b: 250, a: 1 };
+  const surfaceOf = el => {                 // opaque background behind `el`
+    const layers = [];
+    let n = el;
+    while (n && n.nodeType === 1) {
+      const cs = getComputedStyle(n);
+      if (cs.backgroundImage && cs.backgroundImage !== "none") return null;
+      const c = parse(cs.backgroundColor);
+      if (c && c.a > 0) { layers.push(c); if (c.a >= 1) break; }
+      n = n.parentElement;
+    }
+    let out = paper;
+    for (let i = layers.length - 1; i >= 0; i--) out = over(layers[i], out);
+    return out;
+  };
+  const opacityOf = el => { let o = 1, n = el;
+    while (n && n.nodeType === 1) { o *= parseFloat(getComputedStyle(n).opacity || "1");
+      n = n.parentElement; }
+    return o; };
+  const name = el => {
+    let s = el.tagName.toLowerCase();
+    if (el.id) s += "#" + el.id;
+    const cls = (el.className && el.className.toString ? String(el.className) : "")
+      .trim().split(/\s+/).filter(Boolean)
+      .filter(c => !/^(is-active|hidden)$/.test(c)).slice(0, 2);
+    if (cls.length) s += "." + cls.join(".");
+    return s;
+  };
+  const visible = el => {
+    const cs = getComputedStyle(el);
+    return cs.display !== "none" && cs.visibility !== "hidden"
+           && el.getClientRects().length > 0;
+  };
+  const inactive = el => !!(el.closest("fieldset:disabled") || el.disabled
+                            || el.getAttribute("aria-disabled") === "true");
+  const ownsText = el => Array.from(el.childNodes)
+    .some(n => n.nodeType === 3 && n.textContent.trim());
+  if (probe) {                              // reverse proof, see the test
+    const div = document.createElement("div");
+    div.textContent = "contrast probe";
+    div.style.cssText = "color:#cccccc;background:#ffffff;padding:2px";
+    document.body.appendChild(div);
+    const inp = document.createElement("input");
+    inp.id = "abProbeField";
+    inp.style.cssText = "border:1px solid #d7dfe7;background:#fff;"
+      + "width:80px;height:20px";
+    document.body.appendChild(inp);
+  }
+
+  const out = { textTotal: 0, textFails: [], skipped: 0, unknown: 0,
+                fields: [], switches: [], pressed: [], ph: [],
+                native: 0, textIdentified: 0, fieldLine: null };
+  const tot = (a, b, c) => [a, b, c];
+  document.querySelectorAll("body *").forEach(el => {
+    if (!visible(el)) return;
+    if (!ownsText(el)) return;
+    const cs = getComputedStyle(el);
+    const fg = parse(cs.color);
+    if (!fg) return;
+    if (inactive(el)) { out.skipped += 1; return; }
+    const bg = surfaceOf(el);
+    if (!bg) { out.unknown += 1; return; }
+    const op = opacityOf(el);
+    const eff = (op < 1 || fg.a < 1) ? over({ r: fg.r, g: fg.g, b: fg.b,
+                                              a: fg.a * op }, bg) : fg;
+    const size = parseFloat(cs.fontSize) || 0;
+    const weight = parseInt(cs.fontWeight, 10) || 400;
+    const need = (size >= 24 || (size >= 18.66 && weight >= 700)) ? 3 : 4.5;
+    const r = ratio(eff, bg);
+    out.textTotal += 1;
+    if (r + 0.005 < need) {
+      out.textFails.push({ sel: name(el), fg: hex(eff), bg: hex(bg),
+                           ratio: Math.round(r * 100) / 100, need,
+                           text: (el.textContent || "").replace(/\s+/g, " ")
+                                 .trim().slice(0, 36) });
+    }
+  });
+
+  // placeholder text is a text node the walk above can never see
+  document.querySelectorAll("input, textarea").forEach(el => {
+    if (!el.getAttribute("placeholder") || !visible(el)) return;
+    if (inactive(el)) return;
+    const ph = getComputedStyle(el, "::placeholder");
+    const c = parse((ph && ph.color) || getComputedStyle(el).color);
+    const bg = surfaceOf(el);
+    if (!c || !bg) return;
+    const fg = over({ r: c.r, g: c.g, b: c.b, a: c.a * opacityOf(el) }, bg);
+    const r = ratio(fg, bg);
+    out.ph.push({ sel: name(el), ratio: Math.round(r * 100) / 100 });
+  });
+
+  // 1.4.11 — the boundary that identifies a control
+  const NOT_FIELD = ["checkbox", "radio", "range", "file", "hidden", "color"];
+  document.querySelectorAll("input, select, textarea").forEach(el => {
+    if (!visible(el)) return;
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    if (NOT_FIELD.indexOf(type) >= 0) { out.native += 1; return; }
+    if (inactive(el)) return;
+    const cs = getComputedStyle(el);
+    const outside = el.parentElement ? surfaceOf(el.parentElement) : null;
+    const inside = surfaceOf(el);
+    const bc = parse(cs.borderTopColor);
+    const bw = parseFloat(cs.borderTopWidth) || 0;
+    if (bw <= 0 || !bc || bc.a === 0 || !outside) {
+      if (inside && outside) {
+        out.fields.push({ sel: name(el), kind: "fill",
+          ratio: Math.round(ratio(inside, outside) * 100) / 100 });
+      }
+      return;
+    }
+    const border = over(bc, outside);
+    out.fields.push({ sel: name(el), kind: "border",
+      ratio: Math.round(ratio(border, outside) * 100) / 100,
+      inner: inside ? Math.round(ratio(border, inside) * 100) / 100 : null });
+  });
+  document.querySelectorAll(".toggle").forEach(el => {
+    if (!visible(el)) return;
+    const cs = getComputedStyle(el);
+    const border = parse(cs.borderTopColor);
+    const outside = surfaceOf(el.parentElement) || null;
+    if (!border || !outside) return;
+    const row = { sel: name(el),
+                  ratio: Math.round(ratio(over(border, outside), outside) * 100) / 100 };
+    if (el.getAttribute("aria-pressed") === "true") out.pressed.push(row);
+    else out.switches.push(row);
+  });
+
+  // who is excluded, and why — counted so the exclusion cannot go hollow
+  document.querySelectorAll("button, summary, .sniff-seg-btn").forEach(el => {
+    if (visible(el) && ownsText(el)) out.textIdentified += 1;
+  });
+
+  const root = getComputedStyle(document.documentElement);
+  const raw = String(root.getPropertyValue("--field-line")).trim();
+  const hm = raw.match(/^#([0-9a-f]{6})$/i);
+  const fl = hm
+    ? { r: parseInt(hm[1].slice(0, 2), 16), g: parseInt(hm[1].slice(2, 4), 16),
+        b: parseInt(hm[1].slice(4, 6), 16), a: 1 }
+    : parse(raw);
+  if (fl) {
+    out.fieldLine = { hex: hex(fl),
+      panel: Math.round(ratio(fl, { r: 255, g: 255, b: 255 }) * 100) / 100,
+      bg: Math.round(ratio(fl, paper) * 100) / 100 };
+  }
+  return out;
+}"""
+
+
+def test_contrast_aa(browser, api: Api) -> list[str]:
+    """Car AB-1: the two contrast numbers a console can actually promise.
+
+    Measured across every view at desktop and phone width. Nothing here is a
+    taste call: the ratios come out of the rendered pixels' computed colours,
+    and the reverse-proof leg injects a 1.35:1 border plus #cccccc text to
+    prove the auditor can still fail.
+    """
+    views = ["overview", "chat", "skills", "pipeline", "stream", "sniff",
+             "exchange", "community", "evolution", "help", "settings"]
+    text_total = skipped = unknown = 0
+    text_fails: list[dict] = []
+    field_bad: list[dict] = []
+    fields_seen: set[str] = set()
+    switch_bad: list[dict] = []
+    pressed_bad: list[dict] = []
+    ph_bad: list[dict] = []
+    native = text_identified = 0
+    fields_total = 0
+    field_line = None
+    errors: list[str] = []
+
+    for width in (1440, 390):
+        page, errs = open_console(browser, api, view="overview",
+                                  width=width)
+        errors += errs
+        # rest, not mid-fade: a card at 0.96 opacity is a frame
+        page.emulate_media(reduced_motion="reduce")
+        try:
+            for view in views:
+                page.evaluate(
+                    "v => { const b = document.querySelector("
+                    "'.nav-item[data-view=\"' + v + '\"]');"
+                    " if (b) b.click(); }", view)
+                page.wait_for_timeout(650)
+                if view == "settings":
+                    try:
+                        page.click('.set-tier-btn[data-tier="advanced"]')
+                        page.wait_for_timeout(450)
+                    except Exception:  # noqa: BLE001
+                        pass
+                res = page.evaluate(CONTRAST_AUDIT, False)
+                text_total += res["textTotal"]
+                skipped += res["skipped"]
+                unknown += res["unknown"]
+                native += res["native"]
+                text_identified += res["textIdentified"]
+                if not field_line:
+                    field_line = res["fieldLine"]
+                for f in res["textFails"]:
+                    f["view"], f["width"] = view, width
+                    text_fails.append(f)
+                for f in res["fields"]:
+                    fields_seen.add(f["sel"].split("#")[0]
+                                    + f.get("kind", ""))
+                    fields_total += 1
+                    worst = f["ratio"] if f.get("inner") in (None,) \
+                        else min(f["ratio"], f["inner"])
+                    if worst + 0.005 < 3:
+                        f["view"], f["width"] = view, width
+                        field_bad.append(f)
+                for f in res["switches"]:
+                    if f["ratio"] + 0.005 < 3:
+                        f["view"], f["width"] = view, width
+                        switch_bad.append(f)
+                for f in res["pressed"]:
+                    if f["ratio"] + 0.005 < 3:
+                        f["view"], f["width"] = view, width
+                        pressed_bad.append(f)
+                for f in res["ph"]:
+                    if f["ratio"] + 0.005 < 4.5:
+                        f["view"], f["width"] = view, width
+                        ph_bad.append(f)
+            # no sideways scroll is introduced by the darker edges
+            scroll = page.evaluate(
+                "() => ({w: document.documentElement.scrollWidth,"
+                " i: window.innerWidth})")
+            check(f"AB13 {width}px: the field edges add no sideways "
+                  f"scroll", scroll["w"] <= scroll["i"] + 1, str(scroll))
+            # ---- reverse proof: the auditor must still fail ------
+            page.evaluate(
+                "v => { const b = document.querySelector("
+                "'.nav-item[data-view=\"' + v + '\"]'); if (b) b.click(); }",
+                "chat")
+            page.wait_for_timeout(300)
+            probe = page.evaluate(CONTRAST_AUDIT, True)
+            caught_text = any(f["fg"] == "#cccccc"
+                              for f in probe["textFails"])
+            caught_field = any("abProbeField" in f["sel"]
+                               and f["ratio"] < 3
+                               for f in probe["fields"])
+            if width == 1440:
+                check("AB12 reverse proof: a 1.35:1 edge and #cccccc "
+                      "text are both caught",
+                      caught_text and caught_field,
+                      f"text={caught_text} field={caught_field} "
+                      f"fields={probe['fields'][-2:]}")
+        finally:
+            page.close()
+
+    worst_text = sorted(text_fails, key=lambda f: f["ratio"])[:3]
+    check(f"AB1 text contrast measured {text_total} elements across 11 views "
+          f"× 2 widths", text_total > 2400, str(text_total))
+    check("AB2 every measured text element clears 4.5:1 (3:1 large)",
+          not text_fails, str(worst_text))
+    check(f"AB3 unmeasurable text counted, not assumed ({unknown} over a "
+          f"background-image)", unknown == 0, str(unknown))
+    check(f"AB4 inactive text counted as skipped, never as pass ({skipped})",
+          skipped > 0, str(skipped))
+    check(f"AB5 the field boundary is information: {fields_total} field "
+          f"edges all clear 3:1", fields_total > 200 and not field_bad,
+          str(field_bad[:3]))
+    check("AB6 an unpressed switch is findable: track edge clears 3:1",
+          not switch_bad, str(switch_bad[:3]))
+    check("AB7 a pressed switch keeps a 3:1 edge (state, not only colour)",
+          not pressed_bad, str(pressed_bad[:3]))
+    check("AB8 placeholder text clears 4.5:1 too", not ph_bad,
+          str(ph_bad[:3]))
+    check(f"AB9 the exclusions are real sets, not empty ones (native "
+          f"{native}, text-identified {text_identified})",
+          native >= 20 and text_identified >= 100,
+          f"native={native} text={text_identified}")
+    check(f"AB10 --field-line is itself measured ({field_line})",
+          bool(field_line) and field_line["panel"] >= 3
+          and field_line["bg"] >= 3, str(field_line))
+    check("AB11 contrast legs raise zero page errors", not errors,
+          str(errors[:3]))
     return []
 
 
