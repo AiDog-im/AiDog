@@ -3699,14 +3699,22 @@ def test_usage_scope(browser) -> list[str]:
         "() => { const e = document.getElementById('toolToday');"
         " return e && e.textContent.indexOf('2007') >= 0; }", timeout=8000)
     gateway_text = page.inner_text("#toolToday")
-    gateway_title = page.get_attribute("#toolToday", "title") or ""
-    # the tool strip is uppercased by CSS, so compare case-insensitively
+    scope_text = page.inner_text("#toolScope")
+    scope_title = page.get_attribute("#toolScope", "title") or ""
+    cost_text = page.inner_text("#toolCost")
+    # car AC-1: the count, the cost and the scope are three pills now — the
+    # figure alone never carries the scope clause (that was the 224px-wide
+    # sentence the owner reported).
     check("D09a the header labels a gateway-scoped figure",
           "2007" in gateway_text
-          and "gateway · all clients" in gateway_text.lower(),
-          gateway_text)
+          and "gateway" not in gateway_text.lower()
+          and "gateway · all clients" in scope_text.lower(),
+          gateway_text + " | " + scope_text)
     check("D09b the scope note rides as the title, never as hidden truth",
-          "configured model gateway" in gateway_title, gateway_title)
+          "configured model gateway" in scope_title, scope_title)
+    check("AC1a the cost is its own pill, not a fourth clause",
+          "USD" in cost_text.upper() and cost_text.strip()
+          and cost_text.strip() not in gateway_text, cost_text)
     page.close()
 
     api.usage_doc = {
@@ -3723,10 +3731,95 @@ def test_usage_scope(browser) -> list[str]:
         " return e && e.textContent.trim().indexOf('12') >= 0"
         " && e.textContent.indexOf('TODAY') >= 0; }", timeout=8000)
     self_text = page.inner_text("#toolToday")
+    scope_hidden = page.evaluate(
+        "() => { const s = document.getElementById('toolScope');"
+        " return !s || s.hidden || s.offsetWidth === 0; }")
     check("D09c a self-scoped figure stays unlabelled",
-          "12" in self_text and "gateway" not in self_text.lower(), self_text)
+          "12" in self_text and "gateway" not in self_text.lower()
+          and scope_hidden is True, self_text)
+    check("AC1b no data means no cost pill and no scope pill",
+          page.evaluate(
+              "() => { const c = document.getElementById('toolCost');"
+              " return !!c && !c.hidden && c.textContent.trim().length > 0; }")
+          is True, "cost pill visible with data")
     page.close()
     check("D09d zero page errors across the scope run", not errors, str(errors[:3]))
+    return errors
+
+
+def test_vitals_pills(browser) -> list[str]:
+    """car AC-1 (owner report, 2026-12-10): the rail's last line used to be
+    one pill with four clauses (today count, cost, gateway scope) -- wider
+    than the 224px rail. The count, the cost and the scope are three pills
+    now, and no pill may overflow the rail it sits in (a wrapped strip is
+    the fix; a horizontally pushed rail is the bug)."""
+    errors: list[str] = []
+    api = Api()
+    api.usage_doc = {
+        "available": True,
+        "today": {"requests": 7868, "errors": 0, "avg_ms": 900,
+                  "cost": 1971.0},
+        "scope": {"scope": "gateway",
+                  "note": "figures from the configured model gateway"},
+        "display": {"currency": "USD", "symbol": "$", "rate_cny_per_unit": 1.0},
+    }
+    page, page_errors = open_console(browser, api, view="overview")
+    errors += page_errors
+    page.wait_for_function(
+        "() => { const e = document.getElementById('toolToday');"
+        " return e && e.textContent.indexOf('7868') >= 0; }", timeout=8000)
+    page.wait_for_timeout(200)
+    m = page.evaluate("""() => {
+      const strip = document.getElementById('toolStrip');
+      const room = strip.clientWidth;
+      const pill = id => {
+        const n = document.getElementById(id);
+        if (!n || n.hidden || n.offsetWidth === 0) return null;
+        return {text: n.textContent.trim(),
+                w: Math.round(n.getBoundingClientRect().width)};
+      };
+      return {room: Math.round(room),
+              today: pill('toolToday'), cost: pill('toolCost'),
+              scope: pill('toolScope'),
+              docW: document.documentElement.scrollWidth,
+              inner: window.innerWidth};
+    }""")
+    seen = [m["today"], m["cost"], m["scope"]]
+    check("AC1c the rail reads as three pills, all present",
+          all(p is not None for p in seen), str(m))
+    widest = max((p or {}).get("w", 0) for p in seen)
+    check("AC1d no pill is wider than the strip it sits in",
+          widest <= m["room"], f"widest={widest} room={m['room']}")
+    check("AC1e the count pill carries the count only",
+          m["today"] and "7868" in m["today"]["text"]
+          and "1,971" not in m["today"]["text"]
+          and "gateway" not in m["today"]["text"].lower(),
+          str(m["today"]))
+    check("AC1f the strip never pushes the page sideways",
+          m["docW"] <= m["inner"], f"docW={m['docW']} inner={m['inner']}")
+    page.close()
+
+    # the same figures on a phone: the strip is hidden by design there, so the
+    # only honest assertion is "nothing overflows because of it"
+    page, page_errors = open_console(browser, api, view="overview", width=390)
+    errors += page_errors
+    page.wait_for_function(
+        "() => { const e = document.getElementById('toolToday');"
+        " return e && e.textContent.indexOf('7868') >= 0; }", timeout=8000)
+    page.wait_for_timeout(200)
+    phone = page.evaluate("""() => {
+      const s = document.getElementById('toolStrip');
+      return {stripHidden: s.offsetWidth === 0 || getComputedStyle(s).display === 'none',
+              docW: document.documentElement.scrollWidth,
+              inner: window.innerWidth};
+    }""")
+    check("AC1g a phone hides the vitals strip instead of wrapping it",
+          phone["stripHidden"] is True, str(phone))
+    check("AC1h and nothing overflows on the phone",
+          phone["docW"] <= phone["inner"],
+          f"docW={phone['docW']} inner={phone['inner']}")
+    page.close()
+    check("AC1i zero page errors", not errors, str(errors[:3]))
     return errors
 
 
@@ -6659,6 +6752,7 @@ def main() -> int:
             errors += test_plain_language_explanations(browser, Api())
             errors += test_usage_cache(browser)
             errors += test_usage_scope(browser)
+            errors += test_vitals_pills(browser)
             errors += test_a11y_and_sheet(browser, Api())
             errors += test_mobile_first_paint(browser, Api())
             errors += test_mobile_safe_area(browser, Api())

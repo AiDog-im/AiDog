@@ -311,6 +311,14 @@ body {
   background: rgba(40, 146, 255, .05); border-radius: 999px;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tool.idle { color: var(--muted); background: transparent; }
+/* car AC-1 (owner report 2026-12-10): the TODAY pill carried the scope as a
+   fourth clause — "今日 7868 次 · USD 1,971 · 网关 · 含全部客户端" — which is
+   wider than the 224px rail and read as one long number. The scope is a
+   qualifier, not a figure, so it gets its own pill on the next line: same
+   strip, same wrapping, and the figure alone stays scannable. */
+.tool-scope { color: var(--muted); background: transparent;
+  border-style: dashed; letter-spacing: .04em; }
+.tool[hidden] { display: none; }
 
 /* ----------------------------------------------------------------- main --- */
 .main { grid-area: main; min-width: 0; padding: 24px 24px 0; }

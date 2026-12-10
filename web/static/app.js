@@ -5375,6 +5375,16 @@ function refreshTools() {
   document.getElementById("toolHb").textContent = `HB ${hbH}h${pad(hbM)}m`;
   const today = usageData && usageData.today;
   const el = document.getElementById("toolToday");
+  const costEl = document.getElementById("toolCost");
+  const scopeEl = document.getElementById("toolScope");
+  if (!today) {                     // no figure => no cost, no qualifier
+    [costEl, scopeEl].forEach(function (n) {
+      if (!n) return;
+      n.textContent = "";
+      n.title = "";
+      n.hidden = true;
+    });
+  }
   if (today) {
     // D-09 (car A-2 stress): the figures come from the configured model
     // gateway, which on a shared machine also serves other clients. The
@@ -5382,10 +5392,23 @@ function refreshTools() {
     // of implied, so "today" can never read as this product's whole bill.
     const gw = usageData && usageData.scope && usageData.scope.scope === "gateway";
     el.textContent = t("tool.today", "TODAY") + ` ${today.requests} ` +
-      t("tool.req", "req") + " · " + fmtCost(today.cost) +
-      (gw ? " · " + t("tool.gwScope", "gateway · all clients") : "");
-    if (gw && usageData.scope.note) el.title = usageData.scope.note;
+      t("tool.req", "req");
     el.classList.remove("idle");
+    // car AC-1 (owner report 2026-12-10): this pill used to carry four
+    // clauses (count / cost / gateway scope, four segments in the zh pack)
+    // — which is
+    // wider than the 224px rail and read as one long number. Each clause is
+    // its own pill now (count / cost / scope): one fact per pill, and the
+    // strip wraps them by line instead of squeezing one sentence.
+    if (costEl) {
+      costEl.textContent = fmtCost(today.cost);
+      costEl.hidden = false;
+    }
+    if (scopeEl) {
+      scopeEl.textContent = gw ? t("tool.gwScope", "gateway · all clients") : "";
+      scopeEl.title = gw && usageData.scope.note ? usageData.scope.note : "";
+      scopeEl.hidden = !gw;
+    }
   }
 }
 

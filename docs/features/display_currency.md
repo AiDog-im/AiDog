@@ -34,11 +34,47 @@ its ISO code, and every number that is not in that unit says so in words.
 
 - **Channel usage** (`GET /api/usage`) — the "cost today" tile and the
   7-day comparison line (`charge = today ÷ 7-day avg`).
-- **The toolbar** — the `TODAY n req · <amount>` line.
+- **The toolbar** — the `TODAY n req` pill and the `<amount>` pill beside it
+  (one fact per pill, see below).
 - **Self-metered window totals** (`GET /api/usage/self`) — the panel total
   and the per-model rows.
 - **The current month** block of the same panel.
 - The usage KPI label is unit-neutral (`COST TODAY`), never hardcoded `CNY`.
+
+## One fact per pill (car AC-1, v0.5.159)
+
+The rail's vitals strip used to end with a single pill carrying four clauses:
+
+```
+TODAY 7868 req · USD 1,971 · gateway · all clients
+```
+
+That is ~235 px of text in a **199 px** strip, so it wrapped inside its own
+pill (an unreadable "TODAY 7868 / req · USD 1,971 / gateway · all clients"
+three-line lozenge) and read as one long number. The clauses are now three
+pills — `#toolToday` (count), `#toolCost` (the formatted amount), `#toolScope`
+(the gateway qualifier, `hidden` unless the source is the gateway) — so the
+strip wraps **by line** and each pill is one statement:
+
+| Pill | Text | Shown when |
+|---|---|---|
+| `#toolToday` | `TODAY 7868 req` | `/api/usage` reported `today` |
+| `#toolCost` | `USD 1,971` | same |
+| `#toolScope` | `gateway · all clients` | `scope.scope == "gateway"` only |
+
+Three consequences worth keeping:
+
+- **The scope is a qualifier, not a figure.** Its note
+  (`scope.note`, "figures from the configured model gateway") rides the
+  scope pill's `title`; the count pill never repeats it. A self-scoped
+  install shows two pills and no scope word at all.
+- **No pill may be wider than the strip it sits in** — that is the gate, not
+  the pixel count: `AC1d` measures the widest of the three against
+  `#toolStrip.clientWidth` at the real rail width, so a longer locale string
+  or a six-digit request count fails loudly instead of pushing the rail.
+- **A phone hides the strip** (`.tool-strip { display: none }` under the
+  mobile breakpoint) instead of wrapping it into the topbar; `AC1g`/`AC1h`
+  assert the hiding and the absence of horizontal overflow.
 
 ## Where it does NOT apply — and says so
 
@@ -117,8 +153,9 @@ settings key, not a separate store.
   `currency` and `fx_rate` round-trip, and `/api/usage` answers with the
   `display` block and the CNY native path intact.
 - **Standing gates**: `python3 -m mycore.tests.run` → **5023/5023** ·
-  `python3 tests/web_console_p3.py` → **1024/1024** · locale packs
-  **2571** keys per pack.
+  `python3 tests/web_console_p3.py` → **1024/1024** ·
+  `python3 tests/frontend_touch4.py` → **709/709** (incl. `test_vitals_pills`,
+  `test_usage_scope`) · locale packs **2571** keys per pack.
 
 ## Honest limits
 
