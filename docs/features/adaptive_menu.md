@@ -338,5 +338,5 @@ actually picks something.
   repainting from the answer's own read model, an empty list explaining itself,
   and an unknown template never rendered on the card; both packs carry the new
   copy with the en/zh split asserted)
-- locale packs **2563** · `python3 tests/source_lang_check.py` → 0 CJK ·
+- locale packs **2565** · `python3 tests/source_lang_check.py` → 0 CJK ·
   `python3 deploy/check_publish.py` → READY (0)

@@ -144,5 +144,5 @@ counters are process-local and are not a claim about a provider's bill.
 - `python3 tests/frontend_touch4.py` → **471/471** (unchanged — this car adds
   no console control; the lane is a chat behaviour, the switches ride the
   settings document)
-- Standing numbers: core **4559** · smoke **933** · packs **2563** · modules
+- Standing numbers: core **4559** · smoke **933** · packs **2565** · modules
   **73** · capability docs **61** · LOC **47.7k**.

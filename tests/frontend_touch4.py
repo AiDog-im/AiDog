@@ -1948,6 +1948,211 @@ def test_cron_probe_ui(browser, api: Api) -> list[str]:
     return errors
 
 
+def test_focus_ring_and_names(browser, api: Api) -> list[str]:
+    """Car Z-1: one ring for every control, and a name for every control.
+
+    Both audits are measured, not asserted: before this car 230 of the
+    console's 710 Tab-reachable controls fell back to Chromium's 1px
+    `outline: auto` or to a glow with no ring, and five controls had no
+    accessible name at all (`soundToggle`, `decToggle`, `evoEnabled`,
+    `discToggle`, `evoBody`). A future car that adds an unnamed icon button
+    or an unstyled control fails here.
+    """
+    # `check()` records its own verdicts; this leg returns NO error strings,
+    # so a green run exits 0 (the harness treats a non-empty return as a page
+    # error, and a list of booleans once printed "[True, True, True]")
+
+    AUDIT = """(mode) => {
+      const nameOf = (el) => {
+        let n = el.getAttribute('aria-label') || '';
+        if (!n) {
+          const ref = el.getAttribute('aria-labelledby');
+          if (ref) n = ref.split(/\\s+/).map(id =>
+            (document.getElementById(id) || {}).textContent || '').join(' ');
+        }
+        if (!n && el.id) {
+          const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+          if (l) n = l.textContent;
+        }
+        if (!n) {
+          const l = el.closest('label');
+          if (l) n = l.textContent;
+        }
+        if (!n) n = el.getAttribute('placeholder') || '';
+        if (!n) n = el.getAttribute('title') || '';
+        if (!n) n = (el.textContent || el.value || '').trim();
+        return (n || '').trim();
+      };
+      const sel = 'a[href], button, input:not([type=hidden]), select, textarea,'
+                + ' summary, [tabindex]:not([tabindex="-1"])';
+      const res = {total: 0, unnamed: [], ring: 0, shadow: 0, bare: [], skipped: 0};
+      for (const el of document.querySelectorAll(sel)) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) continue;
+        const cs = getComputedStyle(el);
+        if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+        res.total++;
+        const tag = el.tagName.toLowerCase()
+          + (el.id ? '#' + el.id : '.' + String(el.className || '').split(' ')[0]);
+        if (!nameOf(el)) res.unnamed.push(tag);
+        if (mode !== 'ring') continue;
+        el.focus();
+        // a disabled control cannot take focus, so it owes no ring — but it
+        // must not be counted as a pass either
+        if (document.activeElement !== el) { res.skipped = (res.skipped || 0) + 1; continue; }
+        const fs = getComputedStyle(el);
+        const w = parseFloat(fs.outlineWidth) || 0;
+        if (fs.outlineStyle !== 'none' && w >= 2) res.ring++;
+        else if (fs.boxShadow && fs.boxShadow !== 'none') res.shadow++;
+        else res.bare.push(tag);
+        el.blur();
+      }
+      return res;
+    }"""
+
+    VIEWS = ["overview", "chat", "skills", "pipeline", "stream", "sniff",
+             "exchange", "community", "evolution", "help", "settings"]
+    total = ring_ok = skipped = 0
+    unnamed_all: list[str] = []
+    bare_all: list[str] = []
+    for view in VIEWS:
+        for width in (1440, 390):
+            page, errs = open_console(browser, api, view=view, width=width)
+            page.wait_for_selector("#cmdkBtn")
+            page.wait_for_timeout(900)
+            page.evaluate("() => { try { closeUnsavedAlert(); } catch (e) {} }")
+            # one Tab press puts the page in keyboard modality, so a
+            # programmatic focus() answers the :focus-visible question too
+            page.keyboard.press("Tab")
+            got = page.evaluate(AUDIT, "ring")
+            page.keyboard.press("Escape")
+            total += got["total"]
+            ring_ok += got["ring"]
+            skipped += got.get("skipped", 0)
+            unnamed_all += [f"{view}@{width}:{x}" for x in got["unnamed"]]
+            bare_all += [f"{view}@{width}:{x}" for x in got["bare"]]
+            check(f"R1 {view}@{width} every control has an accessible name",
+                not got["unnamed"], f"{got['total']} controls, "
+                f"unnamed={got['unnamed'][:4]}")
+            check(f"R2 {view}@{width} every control draws a ring — not a glow,"
+                f" not the browser default",
+                not got["bare"], f"ring={got['ring']} glow-only={got['shadow']} "
+                f"bare={got['bare'][:4]}")
+            if errs:
+                check(f"R3 {view}@{width} no page errors", False, str(errs[:2]))
+            page.close()
+
+    check("R4 the sweep really reached the console (a blank page cannot pass)",
+                total > 700 and len(unnamed_all) + len(bare_all) < total,
+                f"{total} controls audited")
+    check("R5 every audited control that can take focus draws the console's "
+                "own 2px ring", ring_ok + skipped == total,
+                f"{ring_ok} ring + {skipped} disabled = {total}")
+
+    # the five controls that had NO name before this car
+    page, _ = open_console(browser, api, view="settings")
+    page.wait_for_selector("#cmdkBtn"); page.wait_for_timeout(1300)
+    page.evaluate("() => { try { closeUnsavedAlert(); } catch (e) {} }")
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]', timeout=2000)
+    except Exception:
+        pass
+    page.wait_for_timeout(700)
+    got = page.evaluate("""() => {
+      const nm = (el) => {
+        let n = el.getAttribute('aria-label') || '';
+        if (!n) {
+          const ref = el.getAttribute('aria-labelledby');
+          if (ref) n = ref.split(/\\s+/).map(id =>
+            (document.getElementById(id) || {}).textContent || '').join(' ');
+        }
+        if (!n) n = (el.textContent || el.value || '').trim();
+        return n.trim();
+      };
+      const out = {};
+      for (const id of ['soundToggle', 'decToggle', 'evoEnabled', 'discToggle', 'evoBody']) {
+        const el = document.getElementById(id);
+        out[id] = el ? nm(el) : null;
+      }
+      return out;
+    }""")
+    for cid, expect in (("soundToggle", "sound"), ("decToggle", "decision"),
+                        ("evoEnabled", "loop"), ("discToggle", "sources"),
+                        ("evoBody", "lesson")):
+        value = got.get(cid) or ""
+        check(f"R6 #{cid} has a name (before this car: none at all)",
+                         expect in value.lower(), f"got {value!r}")
+    page.close()
+
+    # the switch is named by the SAME label a sighted reader sees, so the name
+    # follows the language instead of being a second hard-coded English string
+    zh, _ = open_console(browser, api, view="settings", lang="zh")
+    zh.wait_for_selector("#cmdkBtn"); zh.wait_for_timeout(1400)
+    pair = zh.evaluate("""() => {
+      const b = document.getElementById('soundToggle');
+      const ref = b.getAttribute('aria-labelledby');
+      const row = b.closest('.ctl-row');
+      const lab = row && row.querySelector('label');
+      return {name: ref ? (document.getElementById(ref) || {}).textContent.trim() : '',
+              label: lab ? lab.textContent.trim() : ''};
+    }""")
+    check("R7 the switch's name IS the visible label, in the active language",
+                     bool(pair["name"]) and pair["name"] == pair["label"]
+                     and any('\u4e00' <= c <= '\u9fff' for c in pair["name"]),
+                     f"name={pair['name']!r} label={pair['label']!r}")
+    zh.close()
+
+    # a name that erases itself when you type is not a name
+    page2, _ = open_console(browser, api, view="evolution")
+    page2.wait_for_selector("#cmdkBtn"); page2.wait_for_timeout(1000)
+    before = page2.evaluate("""() => (document.getElementById('evoBody') || {})
+        .getAttribute('aria-label')""")
+    page2.fill("#evoBody", "a lesson body")
+    after = page2.evaluate("""() => (document.getElementById('evoBody') || {})
+        .getAttribute('aria-label')""")
+    check("R8 the lesson box keeps its name after typing (a placeholder "
+                     "alone would vanish)", bool(before) and before == after,
+                     f"before={before!r} after={after!r}")
+    page2.close()
+
+    # the glyph toggle states its state, and the name survives the glyph flip
+    page3, _ = open_console(browser, api, view="settings")
+    page3.wait_for_selector("#cmdkBtn"); page3.wait_for_timeout(1200)
+    page3.evaluate("() => { try { closeUnsavedAlert(); } catch (e) {} }")
+    page3.click("#discToggle", force=True)
+    page3.wait_for_timeout(300)
+    state = page3.evaluate("""() => {
+      const b = document.getElementById('discToggle');
+      return {expanded: b.getAttribute('aria-expanded'), glyph: b.textContent.trim(),
+              name: (b.getAttribute('aria-label') || '').trim()};
+    }""")
+    check("R9 the discovery toggle states its state and keeps its name",
+                     state["expanded"] is not None and bool(state["name"])
+                     and state["glyph"] in ("+", "\u2212"), str(state))
+    page3.close()
+
+    # a ring must not push the page sideways on a phone
+    phone, _ = open_console(browser, api, view="settings", width=390)
+    phone.wait_for_selector("#cmdkBtn"); phone.wait_for_timeout(1000)
+    phone.keyboard.press("Tab")
+    over = phone.evaluate("""() => {
+      const doc = document.documentElement;
+      const guilty = [];
+      for (const el of document.querySelectorAll('button, a[href], input, select')) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 1) continue;
+        el.focus();
+        if (doc.scrollWidth > doc.clientWidth + 1) guilty.push(el.id || el.tagName);
+        el.blur();
+      }
+      return {overflow: doc.scrollWidth - doc.clientWidth, guilty: guilty.slice(0, 3)};
+    }""")
+    check("R10 a focus ring never pushes the phone page sideways",
+                     over["overflow"] <= 1, str(over))
+    phone.close()
+    return []
+
+
 def test_failure_copy(browser, api: Api) -> list[str]:
     """Car U-1: a slow turn SAYS how long, a failed turn names its cause and
     offers the one jump that fixes it. Both sentences come from the packs, and
@@ -6290,6 +6495,7 @@ def main() -> int:
             errors += test_palette(browser, Api())
             errors += test_cmdk_settings(browser, Api())
             errors += test_stream_render(browser, Api())
+            errors += test_focus_ring_and_names(browser, Api())
             errors += test_failure_copy(browser, Api())
             errors += test_tap_targets(browser, Api())
             errors += test_cron_target_ui(browser, Api())

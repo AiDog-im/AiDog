@@ -2250,7 +2250,12 @@ function discPaintBar() {
   const srcBox = document.getElementById("discSrcs");
   const pager = document.getElementById("discPager");
   const has = discState.ready && discState.models.length > 0;
-  if (tog) tog.textContent = discState.collapsed ? "+" : "\u2212";
+  if (tog) {
+    tog.textContent = discState.collapsed ? "+" : "\u2212";
+    // the glyph is the state; the name and `aria-expanded` say it too,
+    // because a lone "−" is not a name (car Z-1)
+    tog.setAttribute("aria-expanded", String(!discState.collapsed));
+  }
   if (srcBox) {
     const multi = has && !discState.collapsed &&
                   (discState.srcs || []).length > 1;
@@ -9582,6 +9587,23 @@ function associateSettingsLabels() {
       wire(lab, q.querySelector(CTL));
     }
   });
+  // Car Z-1: a row whose ONLY control is a switch. The pass above names
+  // fields, and a `.toggle` is not a field — so `soundToggle`, `decToggle`,
+  // `evoEnabled` sat in the DOM with no accessible name at all (a screen
+  // reader said "button, pressed" and nothing else). They are labelable via
+  // `aria-labelledby`; `for` would ALSO make the whole label click the
+  // switch, which is a different, louder behaviour than naming it.
+  document.querySelectorAll("label").forEach(lab => {
+    if (lab.htmlFor) return;
+    const p = lab.parentElement;
+    if (!p || p.querySelectorAll(":scope > label").length !== 1) return;
+    if (p.querySelector(CTL)) return;          // a field owns this row
+    const sw = p.querySelector(":scope > button.toggle");
+    if (!sw) return;
+    if (sw.getAttribute("aria-label") || sw.getAttribute("aria-labelledby")) return;
+    if (!lab.id) lab.id = "a11ylab-" + (++a11yCtlSeq);
+    sw.setAttribute("aria-labelledby", lab.id);
+  });
 }
 
 function initSettingsPanels() {
@@ -9997,6 +10019,18 @@ function settingsRelang() {
   paintChanChips();
   // car X-2: the credential trigger carries a glyph-free English label built
   // at render time, so the language switch has to relabel it explicitly
+  // car Z-1: the discovery bar's toggle is a glyph ( − / + ), so its name is
+  // packed and re-set on every language switch, like the credential trigger
+  (() => {
+    const t0 = document.getElementById("discToggle");
+    if (t0) t0.setAttribute("aria-label", t("myc.discToggle",
+      "show or hide the discovery sources"));
+    // the lesson box used to be named by its placeholder alone — a name that
+    // erases itself the moment someone types (car Z-1)
+    const b0 = document.getElementById("evoBody");
+    if (b0) b0.setAttribute("aria-label",
+      t("evo.bodyLabel", "skill body or lesson text"));
+  })();
   document.querySelectorAll("#chanList [data-chan-verify]").forEach(b => {
     b.textContent = t("chan.verify.btn", "CHECK CREDENTIALS");
     b.setAttribute("aria-label",

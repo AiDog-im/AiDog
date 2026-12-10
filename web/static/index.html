@@ -1245,7 +1245,10 @@
             </select>
             <input id="evoName" class="evo-input" maxlength="64" data-i18n-ph="evo.namePh" placeholder="skill slug (a-z0-9._-)">
             <input id="evoDesc" class="evo-input" maxlength="200" data-i18n-ph="evo.descPh" placeholder="one-line description">
-            <textarea id="evoBody" class="evo-input evo-body" rows="3" data-i18n-ph="evo.bodyPh" placeholder="skill body or lesson text"></textarea>
+            <textarea id="evoBody" class="evo-input evo-body" rows="3"
+                    data-i18n-ph="evo.bodyPh"
+                    aria-label="skill body or lesson text"
+                    placeholder="skill body or lesson text"></textarea>
             <div class="evo-actions">
               <button id="evoLearnBtn" class="btn primary" data-i18n="evo.learn">LEARN</button>
               <select id="evoPeriod" class="evo-input" aria-label="reflect period">
@@ -2286,7 +2289,9 @@
                   <span class="save-state" id="discMsg" role="status"></span>
                 </div>
                 <div id="discBar" class="disc-bar" hidden>
-                  <button type="button" class="disc-toggle" id="discToggle">&#8722;</button>
+                  <button type="button" class="disc-toggle" id="discToggle"
+                          aria-label="show or hide the discovery sources"
+                          aria-expanded="true">&#8722;</button>
                   <span class="disc-srcs" id="discSrcs" hidden></span>
                   <span class="disc-pager" id="discPager" hidden>
                     <button type="button" id="discPrev">&#8249;</button>

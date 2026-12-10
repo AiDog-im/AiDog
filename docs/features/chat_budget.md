@@ -132,7 +132,7 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
   for an unreadable read, a save that writes the whole `chat_caps` block, the
   zh repaint keeping the numbers exact, and the over-cap banner on the chat
   surface in both packs with zero page errors)
-- locale packs **2563** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2565** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
 - Standing numbers: core **4702** · smoke **969** · frontend **510** ·
-  packs **2563** · modules **80** · capability docs **65** · LOC **51.5k**.
+  packs **2565** · modules **80** · capability docs **65** · LOC **51.5k**.

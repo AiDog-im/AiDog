@@ -91,7 +91,7 @@ owner of an AI dog.
   (never a raw key) and AA, GO lands on a VISIBLE focused `#tokenInput` in
   Settings, dismiss restores the empty state, a 401 re-opens the door, and
   a tokened console never shows one)
-- locale packs **2563** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2565** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
 - Standing numbers: core **4702** · smoke **969** · frontend **510** ·
-  packs **2563** · modules **80** · capability docs **65** · LOC **51.5k**.
+  packs **2565** · modules **80** · capability docs **65** · LOC **51.5k**.

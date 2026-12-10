@@ -2561,5 +2561,7 @@
   "cron.probe.noTarget": "测试未发出 —— 这个任务没有可投递的去处",
   "cron.probe.failed": "测试失败 —— 路由拒绝了它",
   "cron.probe.unknown": "测试结果未知（记录读不出来）",
-  "cron.probe.ctlQueued": "测试已排队 —— 服务会在一分钟内发出"
+  "cron.probe.ctlQueued": "测试已排队 —— 服务会在一分钟内发出",
+  "myc.discToggle": "展开或收起发现来源",
+  "evo.bodyLabel": "技能正文或教训内容"
 }

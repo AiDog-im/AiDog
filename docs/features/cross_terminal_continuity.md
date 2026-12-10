@@ -97,7 +97,7 @@ the bot menu stays byte-identical.
   names each row's terminal and turns, OPEN only for console rows,
   CONTINUE HERE posts `{action:'continue', id}` and the transcript is
   reloaded from the server, the zh pack follows, zero page errors)
-- locale packs **2563** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2565** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
 - Standing numbers: core **4702** · smoke **969** · frontend **510** ·
-  packs **2563** · modules **80** · capability docs **65** · LOC **51.5k**.
+  packs **2565** · modules **80** · capability docs **65** · LOC **51.5k**.

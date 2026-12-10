@@ -2561,5 +2561,7 @@
   "cron.probe.noTarget": "test not sent — this job has nowhere to deliver",
   "cron.probe.failed": "test failed — the route refused it",
   "cron.probe.unknown": "test result unknown (unreadable record)",
-  "cron.probe.ctlQueued": "test queued — the service sends it within a minute"
+  "cron.probe.ctlQueued": "test queued — the service sends it within a minute",
+  "myc.discToggle": "show or hide the discovery sources",
+  "evo.bodyLabel": "skill body or lesson text"
 }
