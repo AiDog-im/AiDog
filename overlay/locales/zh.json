@@ -2534,5 +2534,20 @@
   "chan.rec.disabled": "路由已禁用",
   "chan.rec.unconfigured": "未配置",
   "chan.rec.refused": "发送前被拒绝",
-  "chan.rec.failed": "投递失败"
+  "chan.rec.failed": "投递失败",
+  "chan.verify.btn": "检查凭据",
+  "chan.verify.aria": "检查 {route} 的凭据",
+  "chan.verify.working": "检查中…",
+  "chan.verify.prefix": "凭据：{state}",
+  "chan.verify.okAt": "有效 · {age}前检查",
+  "chan.verify.at": "{age}前检查",
+  "chan.verify.cls.ok": "有效",
+  "chan.verify.cls.disabled": "路由已禁用",
+  "chan.verify.cls.no_credentials": "槽位为空",
+  "chan.verify.cls.unauthorized": "被供应商拒绝",
+  "chan.verify.cls.rejected": "供应商拒绝了请求",
+  "chan.verify.cls.unreachable": "无法连上供应商",
+  "chan.verify.cls.unsupported": "此路由没有只读检查 — 只有真发一条才能证明",
+  "chan.verify.cls.unknown": "结果未知",
+  "chan.signalUrl": "Signal 守护进程地址"
 }

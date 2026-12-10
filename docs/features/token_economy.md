@@ -119,7 +119,7 @@ counters are process-local and are not a claim about a provider's bill.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4898/4898** (the `tokenecon` lane: the
+- `python3 -m mycore.tests.run` → **4953/4953** (the `tokenecon` lane: the
   grammar with its nine refusals and the zero-value-echo rule, `safe_config`
   naming the field, the closed classifier (eleven positives in both
   languages, nine refusals including action verbs, a long brief, a command
@@ -136,7 +136,7 @@ counters are process-local and are not a claim about a provider's bill.
   exactly once; and the live Telegram leg: a state question answers with
   zero model calls and one `ZERO_TOKEN` line while the exchange is persisted,
   and a real question still reaches the model exactly once)
-- `python3 tests/web_console_p3.py` → **1005/1005** (the console legs: a state
+- `python3 tests/web_console_p3.py` → **1012/1012** (the console legs: a state
   question answers with `iterations=0` / `tool_calls=0` and the roster in
   `done.text` while the fixture model would have said "pong", the exchange is
   persisted as an assistant row, and `GET /api/capabilities` reports the
@@ -144,5 +144,5 @@ counters are process-local and are not a claim about a provider's bill.
 - `python3 tests/frontend_touch4.py` → **471/471** (unchanged — this car adds
   no console control; the lane is a chat behaviour, the switches ride the
   settings document)
-- Standing numbers: core **4559** · smoke **933** · packs **2536** · modules
+- Standing numbers: core **4559** · smoke **933** · packs **2551** · modules
   **73** · capability docs **61** · LOC **47.7k**.

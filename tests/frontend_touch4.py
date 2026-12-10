@@ -343,6 +343,10 @@ class Api:
         self.cron_post_status: int = 200
         self.cron_post_doc: dict | None = None
         self.chan_doc: dict | None = None
+        # Car X-2: POST /api/channels/verify. The doc is the server answer
+        # ({ok, class, credential_check}); the list records what was asked.
+        self.verify_posts: list[dict] = []
+        self.verify_doc: dict | None = None
         self.hist_doc: dict | None = None
         self.setup_fail = False
         self.chan_fail = False
@@ -565,6 +569,13 @@ class Api:
                 return route.fulfill(status=500, json={"error": "fixture"})
             return route.fulfill(
                 json=dict(self.chan_doc) if self.chan_doc is not None else {})
+        if method == "POST" and path == "/api/channels/verify":
+            try:
+                doc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                doc = {}
+            self.verify_posts.append(doc)
+            return route.fulfill(json=dict(self.verify_doc or {}))
         if method == "GET" and path == "/api/chat/history":
             self.history_queries.append(url.query)
             if self.hist_fail:
@@ -1441,6 +1452,195 @@ def test_channel_evidence(browser, api: Api) -> list[str]:
     check("X1 the reason word is translated in zh too",
           "\u672a\u914d\u7f6e" in (zh.get("email", {}).get("text") or ""),
           str(zh.get("email")))
+
+    page.close()
+    return errors
+
+
+CHANNELS_VERIFY = {"channels": [
+    {"name": "discord", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "credential_check": {"checked": True, "checked_age_sec": 120,
+                          "ok": True, "class": "ok"}},
+    {"name": "slack", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "credential_check": {"checked": True, "checked_age_sec": 45,
+                          "ok": False, "class": "unauthorized"}},
+    {"name": "email", "enabled": True, "configured": False,
+     "note": "missing CHANNEL_EMAIL_PASSWORD slot", "inbound": False,
+     "credential_check": {"checked": True, "checked_age_sec": 5,
+                          "ok": False, "class": "no_credentials"}},
+    {"name": "webhook", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "credential_check": {"checked": True, "checked_age_sec": 9,
+                          "ok": False, "class": "unsupported"}},
+    # A class this console does not know: print the word, invent nothing.
+    {"name": "signal", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "credential_check": {"checked": True, "checked_age_sec": 60,
+                          "ok": False, "class": "quarantined"}},
+    # Never checked (fresh install): no line at all, not a green tick.
+    {"name": "feishu", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "credential_check": {"checked": False, "checked_age_sec": None,
+                          "ok": False, "class": ""}},
+]}
+
+
+def _chan_verify_notes(page) -> dict:
+    """Every rendered credential note: text, class and visibility."""
+    return page.evaluate("""() => {
+      const out = {};
+      document.querySelectorAll('#chanList [data-chan-verify-note]').forEach(n => {
+        out[n.dataset.chanVerifyNote] = { hidden: n.hidden,
+                                          text: (n.textContent || '').trim(),
+                                          cls: n.className };
+      });
+      return out;
+    }""")
+
+
+def test_channel_credentials(browser, api: Api) -> list[str]:
+    """Car X-2: "the key works" is a different claim from "something was
+    delivered", so it gets its own line and its own explicit trigger.
+
+    Legs: the button exists per route and names its route; a passing check
+    reads valid with an age; a refused one names the way it failed and never
+    says valid; a route with no read-only call says exactly that; a never
+    checked route shows nothing; clicking the button asks the server for THAT
+    route and repaints from the server's record; the en/zh sentences and the
+    placeholders hold; and the button is a thumb target on a phone."""
+    errors: list[str] = []
+    api.chan_doc = dict(CHANNELS_VERIFY)
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    if not _wait_attached(page, '#chanList [data-chan-verify-note="discord"]'):
+        check("X2 the channel rows carry a credential note", False,
+              "#chanList verify notes missing")
+        page.close()
+        return errors
+    page.wait_for_timeout(400)
+    notes = _chan_verify_notes(page)
+
+    check("X2 a passing check reads valid, with its age",
+          notes.get("discord", {}).get("hidden") is False
+          and notes["discord"]["text"].startswith("credentials: valid")
+          and "2m ago" in notes["discord"]["text"]
+          and "in-ok" in notes["discord"]["cls"], str(notes.get("discord")))
+
+    check("X2 a refused key names HOW it failed and never claims valid",
+          notes.get("slack", {}).get("hidden") is False
+          and "refused by the provider" in notes["slack"]["text"]
+          and "valid" not in notes["slack"]["text"]
+          and "in-bad" in notes["slack"]["cls"], str(notes.get("slack")))
+
+    check("X2 empty slots are not a credential verdict",
+          notes.get("email", {}).get("hidden") is False
+          and "slots are empty" in notes["email"]["text"]
+          and "in-bad" in notes["email"]["cls"], str(notes.get("email")))
+
+    check("X2 a route with no read-only check says so instead of faking "
+          "green",
+          notes.get("webhook", {}).get("hidden") is False
+          and "no read-only check" in notes["webhook"]["text"]
+          and "in-ok" not in notes["webhook"]["cls"],
+          str(notes.get("webhook")))
+
+    check("X2 an unknown class prints the class word, not a guess",
+          notes.get("signal", {}).get("hidden") is False
+          and "quarantined" in notes["signal"]["text"]
+          and "undefined" not in notes["signal"]["text"]
+          and "{" not in notes["signal"]["text"], str(notes.get("signal")))
+
+    check("X2 a never-checked route shows nothing at all (shape-hide)",
+          notes.get("feishu", {}).get("hidden") is True
+          and notes["feishu"]["text"] == "", str(notes.get("feishu")))
+
+    btns = page.evaluate("""() => {
+      const out = {};
+      document.querySelectorAll('#chanList [data-chan-verify]').forEach(b => {
+        out[b.dataset.chanVerify] = { text: (b.textContent || '').trim(),
+                                      aria: b.getAttribute('aria-label') || '',
+                                      type: b.type };
+      });
+      return out;
+    }""")
+    check("X2 every route carries its own explicitly-labelled trigger",
+          isinstance(btns, dict) and len(btns) == 9
+          and all(v["text"] for v in btns.values())
+          and btns.get("discord", {}).get("aria") ==
+          "Check credentials for discord"
+          and all(v["type"] == "button" for v in btns.values()), str(btns)[:200])
+
+    # --- the click asks for THAT route and repaints from the server -----
+    api.verify_doc = {"ok": True, "class": "ok",
+                      "credential_check": {"checked": True,
+                                           "checked_age_sec": 0, "ok": True,
+                                           "class": "ok"}}
+    page.click('#chanList [data-chan-verify="feishu"]')
+    page.wait_for_timeout(500)
+    after = _chan_verify_notes(page)
+    check("X2 the trigger asks the server for exactly that route",
+          api.verify_posts and api.verify_posts[-1] == {"route": "feishu"},
+          str(api.verify_posts[-1:]))
+    check("X2 the answer repaints the row from the server's record",
+          after.get("feishu", {}).get("hidden") is False
+          and "valid" in after["feishu"]["text"]
+          and "in-ok" in after["feishu"]["cls"], str(after.get("feishu")))
+    check("X2 the trigger comes back enabled with its label restored",
+          page.evaluate("""() => {
+            const b = document.querySelector(
+              '#chanList [data-chan-verify="feishu"]');
+            return !b.disabled && b.textContent.trim() === 'CHECK CREDENTIALS';
+          }""") is True)
+
+    # --- the same key name means two things on two routes -------------
+    labels = page.evaluate("""() => {
+      const lab = r => {
+        const blk = document.querySelector(`#chanList [data-chan-route="${r}"]`);
+        const row = blk && blk.querySelector('.ctl-row');
+        const ls = blk ? blk.querySelectorAll('.ctl-row label') : [];
+        return Array.from(ls).map(l => (l.textContent || '').trim());
+      };
+      return { signal: lab('signal'), webhook: lab('webhook') };
+    }""")
+    check("X2 the signal route's url is not labelled a webhook address",
+          "Signal daemon URL" in labels["signal"]
+          and "Webhook URL" not in labels["signal"], str(labels["signal"]))
+    check("X2 ...while the webhook route keeps its own word",
+          "Webhook URL" in labels["webhook"], str(labels["webhook"]))
+
+    # --- Chinese -------------------------------------------------------
+    page.evaluate("() => document.getElementById('langBtn').click()")
+    page.wait_for_timeout(500)
+    zh = _chan_verify_notes(page)
+    zh_html = page.evaluate("() => document.documentElement.lang")
+    check("X2 the credential note is translated, not left in English",
+          zh_html == "zh" and zh.get("discord", {}).get("hidden") is False
+          and "credentials" not in zh["discord"]["text"]
+          and "\u6709\u6548" in zh["discord"]["text"], str(zh.get("discord")))
+    check("X2 the zh sentence substitutes its placeholders (no stray braces)",
+          all("{" not in (n.get("text") or "")
+              and "}" not in (n.get("text") or "") for n in zh.values()),
+          str(zh))
+    check("X2 the zh button label is translated too",
+          page.evaluate("""() => {
+            const b = document.querySelector(
+              '#chanList [data-chan-verify="discord"]');
+            return b.textContent.trim();
+          }""") == "\u68c0\u67e5\u51ed\u636e")
+
+    # --- phone: the trigger is a thumb target --------------------------
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(300)
+    tap = page.evaluate("""() => {
+      const b = document.querySelector('#chanList [data-chan-verify="discord"]');
+      const r = b.getBoundingClientRect();
+      return { w: Math.round(r.width), h: Math.round(r.height) };
+    }""")
+    check("X2 on a phone the trigger clears 24px (both axes)",
+          tap["h"] >= 24 and tap["w"] >= 24, str(tap))
 
     page.close()
     return errors
@@ -5942,6 +6142,7 @@ def main() -> int:
             errors += test_tap_targets(browser, Api())
             errors += test_cron_target_ui(browser, Api())
             errors += test_channel_evidence(browser, Api())
+            errors += test_channel_credentials(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())
             errors += test_write_banner_disclosure(browser, Api())

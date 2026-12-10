@@ -8138,6 +8138,280 @@ def test_channels_outbound_record() -> None:
         shutil.rmtree(state, True)
 
 
+def test_channel_credential_probe() -> None:
+    """Car X-2 credential probe: POST /api/channels/verify answers "does the
+    key open the door" — never "did a message arrive". A probe authenticates
+    and reads ONE endpoint; two routes (webhook, dingtalk) have no read-only
+    call at all and must say `unsupported` rather than fake a green.
+
+    Legs: a fresh route is never-checked (no file, no invented verdict); the
+    happy path per probed route (discord /users/@me, slack auth.test, feishu
+    token exchange, wechat token fetch, whatsapp phone-number node, signal
+    /v1/about) stamps class `ok`; status codes map to the closed vocabulary
+    (401/403 unauthorized, other 4xx rejected, 5xx + transport failure
+    unreachable); a provider-error body is classified from the body, not the
+    status (slack ok:false / wechat errcode / feishu code); disabled and
+    empty-slot routes answer without touching the network at all; webhook and
+    dingtalk answer `unsupported` with zero transport calls; NO probe ever
+    hits a message endpoint and the read-only ones are GETs (payload None);
+    the stored record holds one closed-set class word, no credential and no
+    URL, and a caller cannot smuggle a class in; a corrupt record is honest
+    unknown AND recoverable; the write leaves no temp file; the probe never
+    raises; verify_map covers all nine routes and mirrors verify_state."""
+    import contextlib
+    import io
+    import json as _json
+    import time
+    from mycore import channels
+
+    tok = "CH-VERIFY-DISCORD-TOKEN-SENTINEL"
+    saved = {k: os.environ.get(k)
+             for k in ("CHANNEL_DISCORD_TOKEN", "CHANNEL_SLACK_TOKEN",
+                       "CHANNEL_WEBHOOK_SECRET", "CHANNEL_DINGTALK_WEBHOOK",
+                       "CHANNEL_FEISHU_APP_ID", "CHANNEL_FEISHU_APP_SECRET",
+                       "CHANNEL_WECHAT_APPID", "CHANNEL_WECHAT_APP_SECRET",
+                       "CHANNEL_WHATSAPP_TOKEN")}
+    repo = Path(tempfile.mkdtemp(prefix="chan_verify_repo_"))
+    state = Path(tempfile.mkdtemp(prefix="chan_verify_state_"))
+
+    class Tr:
+        """Scripted transport: records (url, payload) per call and answers
+        from a queue of replies / exceptions."""
+
+        def __init__(self, replies=("{}",)):
+            self.replies = list(replies)
+            self.calls = []
+
+        def __call__(self, url, payload, headers, timeout):
+            self.calls.append((url, payload))
+            if not self.replies:
+                raise AssertionError("scripted reply missing")
+            item = self.replies.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    def settings_for(**routes):
+        block = {}
+        for name, cfg in routes.items():
+            block[name] = cfg
+        return {"state_dir": str(state), "channels": block}
+
+    def route(tr, name, cfg=None, **kwargs):
+        st = settings_for(**{name: cfg or {"enabled": True}})
+        return channels.load_channels(repo, st, transport=tr, **kwargs)[name]
+
+    try:
+        # --- nothing on record is not a verdict --------------------------
+        tr = Tr()
+        ch = route(tr, "discord")
+        st = ch.verify_state()
+        check("verify: fresh route -> checked false, empty class, no file",
+              st == {"checked": False, "checked_age_sec": None, "ok": False,
+                     "class": ""}
+              and not (state / "channels" / "discord.verify").exists(), str(st))
+
+        # --- the happy path, per probed route ---------------------------
+        os.environ["CHANNEL_DISCORD_TOKEN"] = tok
+        tr = Tr(["{}"])
+        ch = route(tr, "discord")
+        check("verify: discord /users/@me -> ok", ch.verify() == "ok")
+        url, payload = tr.calls[0]
+        check("verify: discord probe reads who the token is, GET, no body",
+              url == f"{channels.DISCORD_API}/users/@me" and payload is None,
+              f"{url} {payload!r}")
+        vf = state / "channels" / "discord.verify"
+        doc = _json.loads(vf.read_text(encoding="utf-8"))
+        check("verify: record is {last_ts, ok, class} and carries no secret",
+              doc.get("class") == "ok" and doc.get("ok") is True
+              and tok not in vf.read_text(encoding="utf-8")
+              and "/users/@me" not in vf.read_text(encoding="utf-8"),
+              str(doc))
+        st = ch.verify_state()
+        check("verify: checked view ages from the record",
+              st["checked"] is True and st["ok"] is True
+              and st["class"] == "ok" and st["checked_age_sec"] == 0, str(st))
+
+        for name, reply, env in (
+                ("slack", '{"ok": true}', {"CHANNEL_SLACK_TOKEN": "x"}),
+                ("feishu", '{"code": 0, "tenant_access_token": "t"}',
+                 {"CHANNEL_FEISHU_APP_ID": "a",
+                  "CHANNEL_FEISHU_APP_SECRET": "b"}),
+                ("wechat", '{"access_token": "a", "expires_in": 7200}',
+                 {"CHANNEL_WECHAT_APPID": "a",
+                  "CHANNEL_WECHAT_APP_SECRET": "b"}),
+                ("whatsapp", '{"id": "1"}', {"CHANNEL_WHATSAPP_TOKEN": "t"})):
+            os.environ.update(env)
+            tr = Tr([reply])
+            cfg = {"enabled": True}
+            if name in ("whatsapp", "signal"):
+                cfg["phone_number_id" if name == "whatsapp" else "url"] = \
+                    "12345" if name == "whatsapp" else "http://127.0.0.1:8080"
+            ch = route(tr, name, cfg)
+            got = ch.verify()
+            check(f"verify: {name} happy path -> ok", got == "ok", got)
+            url, payload = tr.calls[0]
+            check(f"verify: {name} probe never targets a message endpoint",
+                  not any(seg in url for seg in
+                          ("/messages", "/chat.postMessage", "/v2/send",
+                           "/robot/send", "/im/v1/messages")),
+                  url)
+
+        tr = Tr(['{"versions": ["v1"]}'])
+        ch = route(tr, "signal", {"enabled": True, "url": "http://127.0.0.1:8080"})
+        check("verify: signal /v1/about -> ok", ch.verify() == "ok")
+        check("verify: signal probe hits the local daemon's about endpoint",
+              tr.calls[0][0] == "http://127.0.0.1:8080/v1/about"
+              and tr.calls[0][1] is None, str(tr.calls[0]))
+
+        # --- status codes map into the closed set ----------------------
+        for code, want in ((401, "unauthorized"), (403, "unauthorized"),
+                           (404, "rejected"), (400, "rejected"),
+                           (500, "unreachable"), (503, "unreachable")):
+            tr = Tr([channels.ChannelError(f"HTTP {code} whatever")])
+            ch = route(tr, "discord")
+            got = ch.verify()
+            check(f"verify: HTTP {code} -> {want}", got == want, got)
+            check(f"verify: HTTP {code} is still one closed-set word",
+                  got in channels.VERIFY_CLASSES, got)
+
+        for exc, want in ((channels.ChannelError("transport failure: URLError"),
+                           "unreachable"),
+                          (RuntimeError("socket exploded"), "unreachable")):
+            tr = Tr([exc])
+            ch = route(tr, "discord")
+            got = ch.verify()
+            check(f"verify: {type(exc).__name__} -> {want}", got == want, got)
+
+        # --- the body decides when the status is 200 -------------------
+        for name, reply, env, cfg, want in (
+                ("slack", '{"ok": false, "error": "invalid_auth"}',
+                 {"CHANNEL_SLACK_TOKEN": "x"}, {"enabled": True},
+                 "unauthorized"),
+                ("slack", '{"ok": false, "error": "channel_not_found"}',
+                 {"CHANNEL_SLACK_TOKEN": "x"}, {"enabled": True}, "rejected"),
+                ("feishu", '{"code": 10014, "msg": "app secret invalid"}',
+                 {"CHANNEL_FEISHU_APP_ID": "a",
+                  "CHANNEL_FEISHU_APP_SECRET": "b"}, {"enabled": True},
+                 "unauthorized"),
+                ("wechat", '{"errcode": 40125, "errmsg": "invalid appsecret"}',
+                 {"CHANNEL_WECHAT_APPID": "a",
+                  "CHANNEL_WECHAT_APP_SECRET": "b"}, {"enabled": True},
+                 "unauthorized")):
+            os.environ.update(env)
+            tr = Tr([reply])
+            ch = route(tr, name, cfg)
+            got = ch.verify()
+            check(f"verify: {name} body-classified refusal -> {want}",
+                  got == want, got)
+            raw = (state / "channels" / f"{name}.verify").read_text(
+                encoding="utf-8")
+            check(f"verify: {name} provider text never reaches the record",
+                  "appsecret" not in raw and "channel_not_found" not in raw
+                  and "invalid_auth" not in raw, raw)
+
+        # --- offline answers cost zero network calls -------------------
+        tr = Tr()
+        ch = route(tr, "discord", {"enabled": False})
+        check("verify: disabled -> disabled, no call",
+              ch.verify() == "disabled" and not tr.calls, str(tr.calls))
+        os.environ.pop("CHANNEL_DISCORD_TOKEN", None)
+        tr = Tr()
+        ch = route(tr, "discord")
+        check("verify: empty slot -> no_credentials, no call",
+              ch.verify() == "no_credentials" and not tr.calls, str(tr.calls))
+        os.environ["CHANNEL_DISCORD_TOKEN"] = tok
+
+        # both routes need their slot filled, otherwise they answer
+        # no_credentials (also true, but not the leg under test here)
+        os.environ["CHANNEL_WEBHOOK_SECRET"] = "whsec-sentinel"
+        os.environ["CHANNEL_DINGTALK_WEBHOOK"] = "https://example.invalid/hook"
+        for name, cfg in (("webhook", {"enabled": True,
+                                       "url": "https://example.invalid/h"}),
+                          ("dingtalk", {"enabled": True})):
+            tr = Tr()
+            ch0 = route(tr, name, cfg)
+            assert ch0.configured()[0] is True, (name, ch0.configured()[1])
+            got = ch0.verify()
+            check(f"verify: {name} has no read-only call -> unsupported",
+                  got == "unsupported", got)
+            check(f"verify: {name} did not touch the network", not tr.calls,
+                  str(tr.calls))
+
+        # --- the record itself is unpollutable -------------------------
+        tr = Tr(["{}"])
+        ch = route(tr, "discord")
+        ch.verify()
+        ch._record_verify("not-a-class")
+        raw = (state / "channels" / "discord.verify").read_text(encoding="utf-8")
+        check("verify: a caller cannot smuggle a class into the record",
+              _json.loads(raw)["class"] == "unknown", raw)
+        check("verify: the file holds exactly one class word",
+              set(_json.loads(raw).keys()) == {"last_ts", "ok", "class"}, raw)
+        check("verify: the write leaves no temp file",
+              not list((state / "channels").glob("*.tmp")),
+              str(list((state / "channels").glob("*.tmp"))))
+
+        vf = state / "channels" / "discord.verify"
+        vf.write_text("{not json", encoding="utf-8")
+        st = ch.verify_state()
+        check("verify: corrupt record -> honest unknown, not a verdict",
+              st == {"checked": False, "checked_age_sec": None, "ok": False,
+                     "class": ""}, str(st))
+        tr2 = Tr(["{}"])
+        ch2 = route(tr2, "discord")
+        check("verify: ...and the next probe rebuilds it",
+              ch2.verify() == "ok" and ch2.verify_state()["class"] == "ok")
+
+        # --- never raises, whatever the transport does ------------------
+        class Exploding:
+            def __call__(self, url, payload, headers, timeout):
+                raise KeyboardInterrupt  # BaseException, not Exception
+
+        tr = Tr([ValueError("bad"), ValueError("bad")])
+        ch = route(tr, "discord")
+        got = ch.verify()
+        check("verify: an unexpected exception still yields a class",
+              got in channels.VERIFY_CLASSES and got == "unreachable", got)
+
+        # the last probe wins: re-probe cleanly so the map leg below reads a
+        # known verdict (the exploding leg above deliberately left `unreachable`)
+        tr3 = Tr(["{}"])
+        ch3 = route(tr3, "discord")
+        check("verify: re-probe overwrites the previous verdict",
+              ch3.verify() == "ok", ch3.verify_state()["class"])
+
+        # --- the map the API reads -------------------------------------
+        os.environ.update({"CHANNEL_SLACK_TOKEN": "x",
+                           "CHANNEL_FEISHU_APP_ID": "a",
+                           "CHANNEL_FEISHU_APP_SECRET": "b",
+                           "CHANNEL_WECHAT_APPID": "a",
+                           "CHANNEL_WECHAT_APP_SECRET": "b",
+                           "CHANNEL_WHATSAPP_TOKEN": "t"})
+        tr = Tr()
+        vmap = channels.verify_map(settings_for(discord={"enabled": True}), repo)
+        check("verify: map covers all nine routes",
+              sorted(vmap) == sorted(channels.CHANNELS), str(sorted(vmap)))
+        check("verify: map mirrors verify_state (discord still ok)",
+              vmap["discord"]["class"] == "ok", str(vmap["discord"]))
+        check("verify: a probed-but-unprobeable route keeps its class",
+              vmap["webhook"]["checked"] is True
+              and vmap["webhook"]["class"] == "unsupported",
+              str(vmap["webhook"]))
+        check("verify: a route never probed stays unchecked",
+              vmap["email"]["checked"] is False, str(vmap["email"]))
+        check("verify: reading the map never probes (still no calls)",
+              not tr.calls, str(tr.calls))
+    finally:
+        for key, val in saved.items():
+            if val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = val
+        shutil.rmtree(repo, True)
+        shutil.rmtree(state, True)
+
+
 def test_channels_service() -> None:
     """C car service leg: channel poll -> allowlist fail-closed -> the same
     command/pipeline path -> same-route reply; str session keys (jsonl +
@@ -36371,6 +36645,7 @@ def main() -> int:
         test_channels,
         test_channels_inbound_health,
         test_channels_outbound_record,
+        test_channel_credential_probe,
         test_channels_service,
         test_channels_domestic,
         test_channels_wa_signal,

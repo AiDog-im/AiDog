@@ -75,6 +75,17 @@ attempted" (honest unknown), corrupt JSON reads back as unknown. Inbound
 health says whether we can hear; this says whether we were ever heard —
 "configured" is a setting, not a delivery.
 
+Credential state (car X-2): <state>/channels/<route>.verify (JSON) —
+{last_ts, ok, class} written by an EXPLICIT read-only probe, never by page
+load. `class` is a closed set (VERIFY_CLASSES: ok / disabled / no_credentials
+/ unauthorized / rejected / unreachable / unsupported / unknown). A probe
+authenticates and reads one endpoint; it NEVER posts a message. Two routes
+have no read-only probe at all (webhook, dingtalk — every call there IS a
+message) and answer `unsupported`, which is the honest answer rather than a
+fake green. This file is separate from <route>.out on purpose: "the key works"
+and "something was delivered" are different claims, and neither may stand in
+for the other.
+
 Inbound allowlisting is the SERVICE layer's job (fail-closed there); the
 adapters only report what arrived. First poll on a fresh cursor delivers the
 current recent batch (no replay guard); every later poll is strictly
@@ -120,6 +131,12 @@ from .tg import (  # noqa: E402
 # the console can translate every member and nothing else can leak through:
 # provider bodies, HTTP status text and adapter messages never reach the file.
 OUT_REASONS = ("ok", "disabled", "unconfigured", "refused", "failed")
+
+# Closed set of credential-probe outcomes (car X-2). Same discipline as
+# OUT_REASONS: the console translates every member, and nothing else can be
+# stored. `unsupported` exists because two routes have no read-only probe.
+VERIFY_CLASSES = ("ok", "disabled", "no_credentials", "unauthorized",
+                  "rejected", "unreachable", "unsupported", "unknown")
 
 CHANNELS = ("discord", "slack", "email", "webhook",
             "dingtalk", "feishu", "wechat", "whatsapp", "signal")
@@ -179,7 +196,8 @@ SLOT_SIGNAL_TOKEN = "CHANNEL_SIGNAL_TOKEN"
 _TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 
 __all__ = ["CHANNELS", "Inbound", "ChannelError", "Channel", "Transport",
-           "load_channels", "status", "check_webhook_auth"]
+           "VERIFY_CLASSES", "load_channels", "status", "check_webhook_auth",
+           "outbound_health_map", "verify_map"]
 
 
 class ChannelError(RuntimeError):
@@ -648,6 +666,118 @@ class Channel:
             return "target is required"
         return ""
 
+    # ------------------------------------------------- credential probe (X-2) --
+    def _verify_path(self) -> Path:
+        return self.state / "channels" / f"{self.name}.verify"
+
+    def _load_verify(self) -> dict | None:
+        """Last probe record, or None (never probed / unreadable)."""
+        try:
+            raw = self._verify_path().read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not raw:
+            return None
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def _record_verify(self, cls: str) -> None:
+        """Persist one probe outcome (atomic temp + os.replace). The class is
+        coerced into VERIFY_CLASSES, so no provider text can reach the file.
+        Never raises: a write failure costs one sanitized VERIFY_FAIL line."""
+        try:
+            clean = cls if cls in VERIFY_CLASSES else "unknown"
+            path = self._verify_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            doc = {"last_ts": time.time(), "ok": clean == "ok",
+                   "class": clean}
+            tmp = path.parent / f"{path.name}.tmp"
+            tmp.write_text(json.dumps(doc), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception as e:  # noqa: BLE001 — the record never breaks a probe
+            self._log("VERIFY_FAIL", f"type={type(e).__name__}")
+
+    def verify_state(self) -> dict:
+        """Honest credential-check view for API rows:
+        {checked, checked_age_sec, ok, class}
+          checked        True when a probe outcome is on record;
+          checked_age_sec int seconds since it, None when none;
+          ok             the recorded verdict (False for every non-ok class);
+          class          the recorded class (one of VERIFY_CLASSES, "" when
+                         nothing is on record).
+        A missing or corrupt file is "never checked" — never a guessed ok."""
+        out = {"checked": False, "checked_age_sec": None, "ok": False,
+               "class": ""}
+        doc = self._load_verify()
+        if not isinstance(doc, dict):
+            return out
+        cls = doc.get("class")
+        if cls not in VERIFY_CLASSES:
+            return out
+        ts = doc.get("last_ts")
+        if not (isinstance(ts, (int, float)) and not isinstance(ts, bool)
+                and ts > 0):
+            return out
+        out["checked"] = True
+        out["class"] = cls
+        out["ok"] = cls == "ok"
+        out["checked_age_sec"] = max(0, int(time.time() - ts))
+        return out
+
+    @staticmethod
+    def _class_from_error(msg: str) -> str:
+        """Map a sanitized ChannelError to a probe class. Only the status code
+        matters: 401/403 is "the key was refused", any other 4xx is "the
+        provider rejected the request", 5xx and transport failures are
+        "could not reach it"."""
+        hit = re.search(r"HTTP (\d{3})", str(msg or ""))
+        if hit:
+            code = int(hit.group(1))
+            if code in (401, 403):
+                return "unauthorized"
+            if 400 <= code < 500:
+                return "rejected"
+            return "unreachable"
+        return "unreachable"
+
+    def _probe(self) -> str:
+        """Route-specific read-only credential probe -> one VERIFY_CLASSES
+        member. The base answers `unsupported`: a route that has no read-only
+        call must say so instead of pretending to have checked something."""
+        return "unsupported"
+
+    def verify(self) -> str:
+        """Run the read-only credential probe and RECORD the outcome.
+        Explicit only — no page load, no poll and no timer ever calls this.
+        Never raises; returns one VERIFY_CLASSES member."""
+        if not self.enabled:
+            self._record_verify("disabled")
+            return "disabled"
+        try:
+            ok, _reason = self.configured()
+        except Exception as e:          # noqa: BLE001 — probe never raises
+            self._log("VERIFY_FAIL", f"type={type(e).__name__}")
+            self._record_verify("unknown")
+            return "unknown"
+        if not ok:
+            self._record_verify("no_credentials")
+            return "no_credentials"
+        try:
+            cls = self._probe()
+        except ChannelError as e:
+            cls = self._class_from_error(str(e))
+        except Exception as e:          # noqa: BLE001 — sanitize unknowns too
+            self._log("VERIFY_FAIL", f"type={type(e).__name__}")
+            cls = "unreachable"
+        if cls not in VERIFY_CLASSES:
+            cls = "unknown"
+        self._record_verify(cls)
+        self._log("VERIFY", f"class={cls}")
+        return cls
+
     def record_refusal(self, reason: str) -> None:
         """Public seam for callers that refuse BEFORE send() is reached (the
         console's POST /api/channels/send answers 409 for a disabled or
@@ -827,6 +957,14 @@ class DiscordChannel(Channel):
             return False, f"missing {SLOT_DISCORD_TOKEN} slot"
         return True, ""
 
+    def _probe(self) -> str:
+        """GET /users/@me — who the bot token is. Read-only: identifies, sends
+        nothing. A 401 means Discord does not accept the token."""
+        token = self._secret(SLOT_DISCORD_TOKEN)
+        self._request("discord.verify", f"{DISCORD_API}/users/@me", None,
+                      {"Authorization": f"Bot {token}"})
+        return "ok"
+
     def _send(self, target: str, text: str) -> None:
         token = self._secret(SLOT_DISCORD_TOKEN)
         if len(text) > DISCORD_CONTENT_CAP:
@@ -894,6 +1032,19 @@ class SlackChannel(Channel):
     def _auth_headers(self) -> dict:
         return {"Authorization": f"Bearer {self._secret(SLOT_SLACK_TOKEN)}",
                 "Content-Type": "application/json"}
+
+    def _probe(self) -> str:
+        """auth.test — the canonical "is this token alive" call. Read-only;
+        slack answers 200 with ok:false for a bad token, so the body decides."""
+        doc = _json(self._request("slack.verify", f"{SLACK_API}/auth.test",
+                                  b"{}", self._auth_headers()), "slack.verify")
+        if isinstance(doc, dict) and doc.get("ok") is True:
+            return "ok"
+        err = str(doc.get("error") if isinstance(doc, dict) else "")
+        if err in ("invalid_auth", "not_authed", "account_inactive",
+                   "token_revoked", "token_expired", "invalid_token"):
+            return "unauthorized"
+        return "rejected"
 
     def _send(self, target: str, text: str) -> None:
         payload = json.dumps({"channel": target, "text": text}).encode("utf-8")
@@ -990,6 +1141,35 @@ class EmailChannel(Channel):
                 raise ChannelError(f"invalid header value ({hname})")
             clean[hname] = hval
         self._send(target, text, subject=subject, headers=clean)
+
+    def _probe(self) -> str:
+        """STARTTLS + LOGIN + NOOP, then QUIT. Reads the mailbox not at all and
+        sends nothing — but it does authenticate, which is the only way to
+        learn whether the SMTP password is still valid."""
+        host = str(self.cfg.get("smtp_host") or "").strip()
+        port = _port(self.cfg.get("smtp_port"), 587)
+        ssl_on = bool(self.cfg.get("smtp_ssl"))
+        user = self._secret(SLOT_SMTP_USER)
+        password = self._secret(SLOT_SMTP_PASS)
+        srv = self._smtp_factory(host, port, ssl_on, self.timeout)
+        try:
+            if not ssl_on:
+                srv.starttls()
+            srv.login(user, password)
+            try:
+                srv.noop()
+            except Exception:  # noqa: BLE001 — NOOP is a courtesy, not proof
+                pass
+            return "ok"
+        except smtplib.SMTPAuthenticationError:
+            return "unauthorized"
+        except smtplib.SMTPException:
+            return "rejected"
+        finally:
+            try:
+                srv.quit()
+            except Exception:  # noqa: BLE001 — teardown is best-effort
+                pass
 
     def _send(self, target: str, text: str, subject: str = "",
               headers: dict | None = None) -> None:
@@ -1272,6 +1452,27 @@ class FeishuChannel(Channel):
             raise ChannelError(f"{method}: code={str(code)[:40]}")
         return doc
 
+    def _probe(self) -> str:
+        """Exchange app_id/app_secret for a tenant_access_token. That exchange
+        IS the credential check; no message is sent. Codes 10003/10014 mean
+        the app secret is wrong, the 99991xxx family means the app is disabled
+        or the token was revoked — both are "the key was refused"."""
+        app_id = self._secret(SLOT_FEISHU_APP_ID)
+        app_secret = self._secret(SLOT_FEISHU_APP_SECRET)
+        doc = _json(self._request(
+            "feishu.verify",
+            f"{FEISHU_API}/auth/v3/tenant_access_token/internal",
+            json.dumps({"app_id": app_id,
+                        "app_secret": app_secret}).encode("utf-8"),
+            {"Content-Type": "application/json"}), "feishu.verify")
+        if (isinstance(doc, dict) and doc.get("code") == 0
+                and doc.get("tenant_access_token")):
+            return "ok"
+        code = doc.get("code") if isinstance(doc, dict) else None
+        if code in (10003, 10014, 99991661) + FEISHU_TOKEN_INVALID:
+            return "unauthorized"
+        return "rejected"
+
     def _send(self, target: str, text: str) -> None:
         payload = json.dumps({"receive_id": target, "msg_type": "text",
                               "content": json.dumps({"text": text})}) \
@@ -1532,6 +1733,23 @@ class WeChatChannel(Channel):
         _TOKEN_CACHE[appid] = (token, now + expires)
         return token
 
+    def _probe(self) -> str:
+        """client_credential token fetch. A stdin-free, message-free GET; the
+        numeric errcode decides. errmsg never surfaces (it can echo appsecret
+        fragments) — the class is all the console gets."""
+        appid = self._secret(SLOT_WECHAT_APPID)
+        secret = self._secret(SLOT_WECHAT_APP_SECRET)
+        url = (f"{WECHAT_API}/cgi-bin/token?grant_type=client_credential"
+               f"&appid={urllib.parse.quote(appid, safe='')}"
+               f"&secret={urllib.parse.quote(secret, safe='')}")
+        doc = _json(self._request("wechat.verify", url, None), "wechat.verify")
+        if isinstance(doc, dict) and doc.get("access_token"):
+            return "ok"
+        code = doc.get("errcode") if isinstance(doc, dict) else None
+        if code in (40013, 40125) + WECHAT_TOKEN_CODES:
+            return "unauthorized"
+        return "rejected"
+
     def _send(self, target: str, text: str) -> None:
         appid = self._secret(SLOT_WECHAT_APPID)
         body = _truncate_bytes(text, WECHAT_TEXT_CAP)   # 1024 BYTES, utf-8 safe
@@ -1584,6 +1802,16 @@ class WhatsAppChannel(Channel):
         if not str(self.cfg.get("phone_number_id") or "").strip():
             return False, "missing channels.whatsapp.phone_number_id setting"
         return True, ""
+
+    def _probe(self) -> str:
+        """GET the phone-number node with the Cloud API token. Reads metadata
+        (display number, quality) — meta data, never a message."""
+        token = self._secret(SLOT_WHATSAPP_TOKEN)
+        pnid = str(self.cfg.get("phone_number_id") or "").strip()
+        self._request("whatsapp.verify",
+                      f"{WHATSAPP_API}/{urllib.parse.quote(pnid, safe='')}",
+                      None, {"Authorization": f"Bearer {token}"})
+        return "ok"
 
     def _send(self, target: str, text: str) -> None:
         token = self._secret(SLOT_WHATSAPP_TOKEN)
@@ -1649,6 +1877,15 @@ class SignalChannel(Channel):
         if token:                       # optional auth — header only when set
             headers["Authorization"] = f"Bearer {token}"
         return headers
+
+    def _probe(self) -> str:
+        """/v1/about on the local daemon. Reaching it is the whole check; a
+        refused connection means the daemon is not running, which is exactly
+        what the console should say instead of "key works"."""
+        doc = _json(self._request("signal.verify",
+                                  f"{self._base_url()}/v1/about", None,
+                                  self._headers()), "signal.verify")
+        return "ok" if isinstance(doc, dict) else "rejected"
 
     def _send(self, target: str, text: str) -> None:
         if len(text) > SIGNAL_TEXT_CAP:
@@ -1816,6 +2053,18 @@ def outbound_health_map(settings, repo) -> dict[str, dict]:
     try:
         chans = load_channels(repo, settings, transport=None)
         return {name: chan.outbound_health() for name, chan in chans.items()}
+    except Exception:  # noqa: BLE001 — honest absence beats a fabricated row
+        return {}
+
+
+def verify_map(settings, repo) -> dict[str, dict]:
+    """Per-route credential-check view for GET /api/channels: route name ->
+    Channel.verify_state(). Fail-soft by contract: any load problem yields {}
+    so the API omits the field entirely (the console shows no credential line)
+    rather than implying a route was ever checked."""
+    try:
+        chans = load_channels(repo, settings, transport=None)
+        return {name: chan.verify_state() for name, chan in chans.items()}
     except Exception:  # noqa: BLE001 — honest absence beats a fabricated row
         return {}
 

@@ -1775,6 +1775,21 @@ footer .foot-docs { color: var(--blue-deep); }
     align-items: center; min-height: 24px; }
   .help-row { align-items: center; }
 }
+/* car X-2: the credential-check trigger sits under each route block. It is a
+   quiet, secondary action — it must not compete with the settings fields —
+   but on a phone it is still a thumb target, so the 24px floor applies there
+   (same rule as the W-1 block above: only the phone layout grows). */
+.chan-verify-btn {
+  margin-top: 6px; padding: 3px 10px; font: inherit;
+  font-size: var(--fs-sub); letter-spacing: .06em;
+  color: var(--navy); background: var(--wash);
+  border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
+}
+.chan-verify-btn:hover { border-color: var(--blue); color: var(--blue); }
+.chan-verify-btn:disabled { opacity: .6; cursor: progress; }
+@media (max-width: 760px) {
+  .chan-verify-btn { min-height: 24px; padding: 4px 12px; }
+}
 /* Non-text contrast (WCAG 1.4.11) for the pipeline's stage connector: it was
    painted in --line-solid (#e2eaf3) = 1.16:1, i.e. invisible on the paper
    ground. A separator is decoration; an arrow that says "then" is not. */

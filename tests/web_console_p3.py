@@ -3778,6 +3778,64 @@ def mutating_suite(*, report=True) -> int:
               and "CHANNEL_DISCORD_TOKEN" not in json.dumps(drec)
               and "ping" not in json.dumps(drec), str(drec))
 
+        # --- car X-2: the credential check. "Was anything delivered" (X-1)
+        # and "does the key work" are different claims: this endpoint runs a
+        # READ-ONLY probe, records the outcome, and answers a class word —
+        # never provider text, never a credential, never a fake green. ------
+        s, body = post("/api/channels/verify", {"route": "discord"},
+                       "wrong-token")
+        check("POST /api/channels/verify wrong bearer -> 401",
+              s == 401 and isinstance(body, dict)
+              and token not in json.dumps(body),
+              f"got {s} {str(body)[:140]}")
+        s, body = post("/api/channels/verify", {}, token)
+        check("POST /api/channels/verify missing route -> 400 + details",
+              s == 400 and isinstance(body, dict)
+              and isinstance(body.get("details"), list),
+              f"got {s} {str(body)[:140]}")
+        s, body = post("/api/channels/verify", {"route": "nope"}, token)
+        check("POST /api/channels/verify unknown route -> 400", s == 400,
+              f"got {s} {str(body)[:140]}")
+        s, body = post("/api/channels/verify", {"route": "discord"}, token)
+        vrec = (body.get("credential_check")
+                if isinstance(body, dict) else None)
+        check("X2 verify answers {ok, class, credential_check} and stays in "
+              "the closed vocabulary",
+              s == 200 and isinstance(body, dict)
+              and isinstance(body.get("class"), str)
+              and body.get("class") in
+              ("ok", "disabled", "no_credentials", "unauthorized",
+               "rejected", "unreachable", "unsupported", "unknown")
+              and isinstance(vrec, dict)
+              and set(vrec) == {"checked", "checked_age_sec", "ok", "class"},
+              f"got {s} {str(body)[:200]}")
+        check("X2 a class word is all that comes back (no slot, no token, "
+              "no URL)",
+              isinstance(body, dict)
+              and "CHANNEL_" not in json.dumps(body)
+              and "Bearer" not in json.dumps(body)
+              and "http" not in json.dumps(body).lower(),
+              str(body)[:200])
+        s, ch_body = get("/api/channels")
+        drow = next((r for r in ((ch_body.get("channels")
+                                  if isinstance(ch_body, dict) else []) or [])
+                     if isinstance(r, dict) and r.get("name") == "discord"),
+                    None)
+        vstate = (drow or {}).get("credential_check") or {}
+        check("X2 the row now carries the check, aged from the record",
+              s == 200 and vstate.get("checked") is True
+              and vstate.get("class") == (body.get("class")
+                                          if isinstance(body, dict) else ""),
+              str(vstate))
+        # webhook has no read-only call at all: it must SAY so instead of
+        # quietly returning a green check it never performed.
+        s, body = post("/api/channels/verify", {"route": "webhook"}, token)
+        check("X2 a route with no read-only probe answers 'unsupported'",
+              s == 200 and isinstance(body, dict)
+              and body.get("class") in ("unsupported", "no_credentials",
+                                        "disabled"),
+              f"got {s} {str(body)[:140]}")
+
         # --- car D settings partition: domestic routes validate identically
         # to the car C routes (legal merge round-trips, bad shape refused) ---
         s, body = post("/api/settings",

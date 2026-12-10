@@ -5978,6 +5978,14 @@ const CHAN_FIELD_KEYS = {
   imap_port: "chan.imapPort", url: "chan.url",
   phone_number_id: "chan.phoneId",
 };
+/* The same key name can mean two different things on two routes: `url` is the
+   webhook's receiver address on `webhook` and the local daemon's base address
+   on `signal`. Labelling the second one "Webhook URL" is a false statement on
+   the row (car X-2 caught it in a screenshot), so the route wins when it has
+   its own word. */
+const CHAN_ROUTE_FIELD_KEYS = {
+  "signal.url": "chan.signalUrl",
+};
 const CRED_GROUPS = ["core", "gateway", "web3", "channels", "media",
                      "connectors", "backup"];
 const CRED_HINTS = {
@@ -8169,11 +8177,12 @@ async function credVerify(names, oneWrap) {
 }
 
 /* -------------------------------------------------------------- channels -- */
-function chanField(key, kind, val) {
+function chanField(key, kind, val, route) {
   const row = document.createElement("div");
   row.className = "ctl-row";
   const label = document.createElement("label");
-  const lk = CHAN_FIELD_KEYS[key] || ("chan." + key);
+  const rk = route ? CHAN_ROUTE_FIELD_KEYS[route + "." + key] : "";
+  const lk = rk || CHAN_FIELD_KEYS[key] || ("chan." + key);
   label.dataset.i18n = lk;
   label.textContent = t(lk, key);
   row.appendChild(label);
@@ -8243,6 +8252,23 @@ function renderChannels() {
     onote.dataset.chanOutbound = route;
     onote.hidden = true;
     blk.appendChild(onote);
+    /* Car X-2: credential-check note + its explicit trigger. "The key works"
+       and "something was delivered" (X-1) are different claims, so they get
+       different lines. Hidden until a probe outcome exists (shape-hide). */
+    const vnote = document.createElement("div");
+    vnote.className = "stat-note chan-verify";
+    vnote.dataset.chanVerifyNote = route;
+    vnote.hidden = true;
+    blk.appendChild(vnote);
+    const vbtn = document.createElement("button");
+    vbtn.type = "button";
+    vbtn.className = "chan-verify-btn";
+    vbtn.dataset.chanVerify = route;
+    vbtn.textContent = t("chan.verify.btn", "CHECK CREDENTIALS");
+    vbtn.setAttribute("aria-label",
+      t("chan.verify.aria", "Check credentials for {route}")
+        .replace("{route}", route));
+    blk.appendChild(vbtn);
     /* car I: the per-route region note (shape-hidden outside the cn tier) */
     const rnote = document.createElement("div");
     rnote.className = "stat-note chan-region";
@@ -8250,7 +8276,7 @@ function renderChannels() {
     rnote.hidden = true;
     blk.appendChild(rnote);
     CHAN_SCHEMA[route].forEach(([key, kind]) =>
-      blk.appendChild(chanField(key, kind, sub[key])));
+      blk.appendChild(chanField(key, kind, sub[key], route)));
     if (route === "webhook") {
       // X8: endpoint hint line (plain note, never a form label/field)
       const ep = document.createElement("div");
@@ -8283,6 +8309,7 @@ function paintChanChips() {
   });
   paintInboundNotes();
   paintOutboundNotes();
+  paintVerifyNotes();
   paintWebhookHint();
 }
 
@@ -8417,6 +8444,118 @@ function paintOutboundNotes() {
     note.classList.add(cls);
     note.textContent = text;
   });
+}
+
+/* Car X-2: credential-check note. Five honest outcomes, one per class the
+   server can record:
+     ok            the key opened the door (and nothing was sent)
+     no_credentials a slot or setting is empty — the check never ran
+     disabled       the route is off
+     unauthorized / rejected / unreachable
+                    the door did not open, and we say which way it failed
+     unsupported    this route has no read-only call at all
+   Nothing on record = no line: "never checked" is silence, not a green tick. */
+function chanVerifyText(cls) {
+  const word = String(cls || "");
+  const known = ["ok", "disabled", "no_credentials", "unauthorized",
+                 "rejected", "unreachable", "unsupported", "unknown"];
+  if (known.indexOf(word) >= 0) return t("chan.verify.cls." + word, word);
+  // An unseen class is EVIDENCE, not an invitation to invent a sentence:
+  // print the word the server chose and let the reader judge it.
+  return word || t("chan.verify.cls.unknown", "unknown outcome");
+}
+
+function paintVerifyNotes() {
+  document.querySelectorAll("#chanList [data-chan-verify-note]").forEach(note => {
+    const route = note.dataset.chanVerifyNote;
+    const row = chanStatusRows.find(r => r && String(r.name) === route);
+    const v = (row && typeof row.credential_check === "object"
+               && row.credential_check !== null) ? row.credential_check : null;
+    note.classList.remove("in-ok", "in-bad", "in-warn", "in-unknown");
+    if (!v || v.checked !== true) {
+      note.hidden = true; note.textContent = ""; return;
+    }
+    const cls = String(v.class || "unknown");
+    const age = inboundAgeText(v.checked_age_sec);
+    const baseCls = cls === "ok" ? "in-ok"
+      : (cls === "unsupported" ? "in-unknown" : "in-bad");
+    const prefix = t("chan.verify.prefix", "credentials: {state}");
+    let state;
+    if (cls === "ok") {
+      state = t("chan.verify.okAt", "valid · checked {age} ago")
+        .replace("{age}", age === null ? "?" : age);
+    } else if (cls === "unsupported") {
+      state = chanVerifyText(cls);          // no age: nothing was checked
+    } else {
+      state = chanVerifyText(cls) +
+        (age === null ? "" : " · " +
+          t("chan.verify.at", "checked {age} ago").replace("{age}", age));
+    }
+    note.hidden = false;
+    note.classList.add(baseCls);
+    note.textContent = prefix.replace("{state}", state);
+  });
+}
+
+async function chanVerify(route) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  const note = document.querySelector(
+    `#chanList [data-chan-verify-note="${route}"]`);
+  const btn = document.querySelector(`#chanList [data-chan-verify="${route}"]`);
+  if (!token) {
+    if (note) {
+      note.hidden = false;
+      note.className = "stat-note chan-verify in-bad";
+      note.textContent = t("cred.needToken",
+        "access token required — set it in Access");
+    }
+    return;
+  }
+  const busy = t("chan.verify.working", "checking…");
+  if (btn) { btn.disabled = true; btn.textContent = busy; }
+  if (note) {
+    note.hidden = false;
+    note.className = "stat-note chan-verify in-unknown";
+    note.textContent = busy;
+  }
+  try {
+    const res = await fetch("/api/channels/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ route: route }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.ok && typeof body.credential_check === "object"
+        && body.credential_check) {
+      // Paint from the server's record, not from our guess: re-read the rows
+      // so the line matches what the next page load will show.
+      const rows = chanStatusRows.filter(r => r && String(r.name) !== route);
+      const row = chanStatusRows.find(r => r && String(r.name) === route);
+      if (row) row.credential_check = body.credential_check;
+      chanStatusRows = rows.concat(row ? [row] : []);
+      paintVerifyNotes();
+      return;
+    }
+    const details = Array.isArray(body.details) ? body.details : [];
+    const detail = details.length ? details.join("; ")
+      : (body.error || ("HTTP " + res.status));
+    if (note) {
+      note.className = "stat-note chan-verify in-bad";
+      note.textContent = res.status + " · " + detail;   // verbatim
+    }
+  } catch (e) {
+    if (note) {
+      note.className = "stat-note chan-verify in-bad";
+      note.textContent = String(e).slice(0, 80);
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = t("chan.verify.btn", "CHECK CREDENTIALS");
+    }
+  }
 }
 
 async function loadChanStatus() {
@@ -9856,6 +9995,14 @@ function settingsRelang() {
   renderEndpoints();       // v0.5.55: manager rows rebuilt with pack strings
   renderEndpointCooldown();
   paintChanChips();
+  // car X-2: the credential trigger carries a glyph-free English label built
+  // at render time, so the language switch has to relabel it explicitly
+  document.querySelectorAll("#chanList [data-chan-verify]").forEach(b => {
+    b.textContent = t("chan.verify.btn", "CHECK CREDENTIALS");
+    b.setAttribute("aria-label",
+      t("chan.verify.aria", "Check credentials for {route}")
+        .replace("{route}", b.dataset.chanVerify));
+  });
   updateHookCounts();
   document.querySelectorAll(".cred-status[data-err-detail]").forEach(el => {
     el.textContent = t("cred.err", "error: ") + el.dataset.errDetail;
@@ -17630,6 +17777,11 @@ if (orchListEl) orchListEl.addEventListener("click", e => {
 });
 const chanTestBtnEl = document.getElementById("chanTestBtn");
 if (chanTestBtnEl) chanTestBtnEl.addEventListener("click", chanSendTest);
+document.addEventListener("click", e => {
+  const btn = e.target && e.target.closest
+    ? e.target.closest("[data-chan-verify]") : null;
+  if (btn) chanVerify(btn.dataset.chanVerify);
+});
 const micBtnEl = document.getElementById("micBtn");
 if (micBtnEl) micBtnEl.addEventListener("click", () => { vsToggle(); });
 const imgGoEl = document.getElementById("imgGo");

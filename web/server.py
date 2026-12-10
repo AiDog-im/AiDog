@@ -7919,6 +7919,21 @@ def collect_channels() -> dict:
                     if isinstance(row, dict) else None)
             if isinstance(view, dict):
                 row["outbound_health"] = view
+    # Car X-2: the credential check. "Was anything delivered" (X-1) and "does
+    # the key work" are different claims; this field is only ever written by an
+    # explicit POST /api/channels/verify, never by page load. Shape-hide again:
+    # a missing or corrupt record reads as {checked: false}, and a failed map
+    # read omits the field entirely.
+    try:
+        verify = _channels.verify_map(settings, REPO)
+    except Exception:  # noqa: BLE001 — honest absence, rows stay untouched
+        verify = {}
+    if isinstance(verify, dict):
+        for row in rows:
+            view = (verify.get(row.get("name"))
+                    if isinstance(row, dict) else None)
+            if isinstance(view, dict):
+                row["credential_check"] = view
     return {"channels": rows, "webhook": webhook_facts}
 
 
@@ -11416,6 +11431,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_channel_webhook()
         if path == "/api/channels/send":
             return self._handle_channel_send()
+        if path == "/api/channels/verify":
+            return self._handle_channel_verify()
         if path == "/v1/chat/completions":
             return self._handle_openai_chat()
         if path == "/api/cron":
@@ -14453,6 +14470,52 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("webhook turn stopped reason=model_error\n")
             return self._json({"error": "turn failed"}, 500)
         return self._json({"ok": True, "reply": res.text})
+
+    def _handle_channel_verify(self) -> None:
+        """POST /api/channels/verify — {route}: run that route's READ-ONLY
+        credential probe and record the outcome (car X-2).
+
+        This answers "does the key open the door", never "did a message
+        arrive". The probe authenticates and reads one endpoint; it posts
+        nothing. Two routes have no read-only call at all (webhook, dingtalk —
+        every request there IS a message), so they answer class `unsupported`
+        instead of a fake green.
+
+        Contract: Bearer WEB_TOKEN (401), {route} required and known (400),
+        module missing (503), else 200 {ok, class, credential_check}.
+        `class` comes from the module's closed set; no provider text, no
+        credential, no URL ever reaches the caller."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        details: list[str] = []
+        known = channel_routes()
+        route = doc.get("route")
+        if route is None:
+            details.append("route is required")
+        elif not isinstance(route, str):
+            details.append("route must be a string")
+        elif route not in known:
+            details.append("route must be one of: " + ",".join(known))
+        if details:
+            return self._json({"error": "validation failed",
+                               "details": details}, 400)
+        try:
+            from mycore import channels as _channels
+            chans = _channels.load_channels(REPO, load_settings())
+            chan = chans.get(route)
+            if chan is None:
+                raise KeyError(route)
+        except Exception as e:  # noqa: BLE001 — honest degradation, no internals
+            sys.stderr.write(f"channels verify unavailable err={type(e).__name__}\n")
+            return self._json({"ok": False,
+                               "error": "channel module unavailable"}, 503)
+        cls = chan.verify()
+        view = chan.verify_state()
+        return self._json({"ok": cls == "ok", "class": cls,
+                           "credential_check": view}, 200)
 
     def _handle_channel_send(self) -> None:
         """POST /api/channels/send — outbound console trigger: Bearer WEB_TOKEN

@@ -201,6 +201,16 @@ def scan_site(g: dict[str, str], m: dict[str, str]) -> None:
                             (m["loc"], "LOC")):
             if want not in ev:
                 fail(rel, f"Evidence line lacks {label} {want}")
+        # The Evidence line also states the capability-doc count ("63
+        # capability documents") and that copy had no guard: it sat SIX
+        # documents behind the tree while every other surface agreed (car
+        # X-2 found it). Same lesson as the site's `caps.sub` last car —
+        # every human-readable number gets a local gate.
+        got = re.search(r"(\d+)\s+capability\s+documents", ev)
+        if not got:
+            fail(rel, "Evidence line lost its capability-documents figure")
+        else:
+            check(rel, "Evidence capability docs", got.group(1), m["docs"])
         cr = re.search(r"- Current release: ([0-9]+\.[0-9]+\.[0-9]+)", text)
         if not cr:
             fail(rel, "missing Current release line")

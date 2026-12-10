@@ -2534,5 +2534,20 @@
   "chan.rec.disabled": "route disabled",
   "chan.rec.unconfigured": "not configured",
   "chan.rec.refused": "refused before sending",
-  "chan.rec.failed": "delivery failed"
+  "chan.rec.failed": "delivery failed",
+  "chan.verify.btn": "CHECK CREDENTIALS",
+  "chan.verify.aria": "Check credentials for {route}",
+  "chan.verify.working": "checking…",
+  "chan.verify.prefix": "credentials: {state}",
+  "chan.verify.okAt": "valid · checked {age} ago",
+  "chan.verify.at": "checked {age} ago",
+  "chan.verify.cls.ok": "valid",
+  "chan.verify.cls.disabled": "route disabled",
+  "chan.verify.cls.no_credentials": "slots are empty",
+  "chan.verify.cls.unauthorized": "refused by the provider",
+  "chan.verify.cls.rejected": "the provider rejected the request",
+  "chan.verify.cls.unreachable": "the provider could not be reached",
+  "chan.verify.cls.unsupported": "this route has no read-only check — only a real message proves it",
+  "chan.verify.cls.unknown": "unknown outcome",
+  "chan.signalUrl": "Signal daemon URL"
 }
