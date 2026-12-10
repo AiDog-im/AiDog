@@ -173,6 +173,16 @@ def scan_site(g: dict[str, str], m: dict[str, str]) -> None:
             fail(rel, f"hero.badgeCore = {badge!r} lacks {g['core']}")
         if m["modules"] not in badge:
             fail(rel, f"hero.badgeCore = {badge!r} lacks {m['modules']} modules")
+        # The site's own prose states the capability-doc count ("... the
+        # capability docs, 67 of them in the repository today"). deploy_site.sh
+        # verifies it before a deploy; the LOCAL gate has to catch the same
+        # drift before a push, not after (v0.5.151: it was stuck at 65 for a
+        # whole release and only CI noticed).
+        sub = data.get("caps.sub", "")
+        for pat in (r"docs, (\d+) of them", r"\u80fd\u529b\u6587\u6863\uff0c(\d+) \u4efd"):
+            hit = re.search(pat, sub)
+            if hit:
+                check(rel, "caps.sub capability docs", hit.group(1), m["docs"])
         arch = data.get("arch.kB", "")
         if m["modules"] not in arch:
             fail(rel, f"arch.kB = {arch!r} lacks {m['modules']} modules")

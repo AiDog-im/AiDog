@@ -7947,6 +7947,197 @@ def test_channels_inbound_health() -> None:
         shutil.rmtree(state, True)
 
 
+def test_channels_outbound_record() -> None:
+    """Car X-1 outbound delivery record: the one place every send funnels
+    through (send / send_message / send_file) stamps an outcome into
+    <state>/channels/<route>.out, so "configured" can never masquerade as
+    "delivered". Legs: fresh route is never-attempted; accepted delivery
+    stamps ok_count + clears consec_fails; a failure increments both fail
+    counters and KEEPS the last good timestamp; a later success resets
+    consec_fails but never rewrites history; gate refusals record their class
+    without touching the transport; the vocabulary is closed (an unknown
+    class from a caller is coerced, never stored); corrupt JSON is honest
+    unknown AND still recoverable by the next write; the record never carries
+    a credential, a message body or provider text; the write is atomic (no
+    temp file left behind); and a write failure costs one sanitized OUT_FAIL
+    line without breaking the send contract."""
+    import contextlib
+    import io
+    import time
+    from mycore import channels
+
+    tok = "CH-OUT-DISCORD-TOKEN-SENTINEL"
+    body = "OUTBOUND-BODY-SENTINEL"
+    saved = {k: os.environ.get(k) for k in ("CHANNEL_DISCORD_TOKEN",)}
+    repo = Path(tempfile.mkdtemp(prefix="chan_out_repo_"))
+    state = Path(tempfile.mkdtemp(prefix="chan_out_state_"))
+
+    class Tr:
+        """Transport that fails on named call numbers and answers "{}" (an
+        accepted send) everywhere else — call-counted so the legs can assert
+        a refusal never reached the adapter."""
+
+        def __init__(self, fail_on=()):
+            self.fail_on = set(fail_on)
+            self.calls = 0
+
+        def __call__(self, url, payload, headers, timeout):
+            self.calls += 1
+            if self.calls in self.fail_on:
+                raise RuntimeError("boom")
+            return "{}"
+
+    try:
+        os.environ["CHANNEL_DISCORD_TOKEN"] = tok
+        settings = {"state_dir": str(state), "channels": {
+            "discord": {"enabled": True, "allow": []}}}
+        op = state / "channels" / "discord.out"
+
+        # --- never attempted is not a failure ----------------------------
+        tr = Tr(fail_on=(2,))          # call 1 ok, call 2 raises, rest ok
+        ch = channels.load_channels(repo, settings, transport=tr)["discord"]
+        v = ch.outbound_health()
+        check("out-rec: fresh route -> ever false, no counters, no reason",
+              v == {"ever": False, "ok_age_sec": None, "fail_age_sec": None,
+                    "ok_count": 0, "fail_count": 0, "consec_fails": 0,
+                    "last_reason": ""} and not op.exists(), str(v))
+
+        # --- accepted delivery -------------------------------------------
+        check("out-rec: accepted send returns True", ch.send("C1", body) is True)
+        raw = op.read_text(encoding="utf-8")
+        doc = json.loads(raw)
+        v = ch.outbound_health()
+        check("out-rec: success stamps ok_count 1 / consec 0 / reason ok",
+              doc.get("ok_count") == 1 and doc.get("fail_count") == 0
+              and doc.get("consec_fails") == 0 and doc.get("last_reason") == "ok"
+              and isinstance(doc.get("last_ok_ts"), float), raw)
+        check("out-rec: success view reports an age, ever true",
+              v["ever"] is True and isinstance(v["ok_age_sec"], int)
+              and v["ok_age_sec"] >= 0 and v["fail_age_sec"] is None,
+              str(v))
+
+        # --- failure keeps the last good timestamp -----------------------
+        ok_ts = doc["last_ok_ts"]
+        check("out-rec: failing send returns False", ch.send("C1", body) is False)
+        v = ch.outbound_health()
+        doc2 = json.loads(op.read_text(encoding="utf-8"))
+        check("out-rec: failure stamps fail_count 1 / consec 1 / reason failed",
+              doc2.get("fail_count") == 1 and doc2.get("consec_fails") == 1
+              and doc2.get("last_reason") == "failed", json.dumps(doc2))
+        check("out-rec: failure never rewrites the last good delivery",
+              doc2.get("last_ok_ts") == ok_ts
+              and isinstance(v["ok_age_sec"], int)
+              and isinstance(v["fail_age_sec"], int), str(v))
+
+        # --- a later success clears the streak, keeps the history --------
+        check("out-rec: recovery send succeeds", ch.send("C1", body) is True)
+        v = ch.outbound_health()
+        check("out-rec: success resets consec_fails but keeps fail_count",
+              v["consec_fails"] == 0 and v["fail_count"] == 1
+              and v["ok_count"] == 2 and v["last_reason"] == "ok", str(v))
+
+        # --- gate refusals record their class, transport untouched -------
+        calls_before = tr.calls
+        off = {"state_dir": str(state), "channels": {
+            "discord": {"enabled": False, "allow": []}}}
+        ch_off = channels.load_channels(repo, off, transport=tr)["discord"]
+        check("out-rec: disabled route refuses without a transport call",
+              ch_off.send("C1", body) is False
+              and ch_off.outbound_health()["last_reason"] == "disabled")
+        noslot = {"state_dir": str(state), "channels": {
+            "discord": {"enabled": True, "allow": []}}}
+        os.environ.pop("CHANNEL_DISCORD_TOKEN", None)
+        ch_ns = channels.load_channels(repo, noslot, transport=tr)["discord"]
+        check("out-rec: unconfigured route records 'unconfigured'",
+              ch_ns.send("C1", body) is False
+              and ch_ns.outbound_health()["last_reason"] == "unconfigured"
+              and tr.calls == calls_before)
+        os.environ["CHANNEL_DISCORD_TOKEN"] = tok
+        ch_ok = channels.load_channels(repo, settings, transport=tr)["discord"]
+        check("out-rec: empty text is a refusal, not a delivery",
+              ch_ok.send("C1", "   ") is False
+              and ch_ok.outbound_health()["last_reason"] == "refused"
+              and ch_ok.outbound_health()["ok_count"] == 2)
+        ch_ok.record_refusal("nonsense-class")
+        check("out-rec: a caller cannot smuggle a class into the record",
+              ch_ok.outbound_health()["last_reason"] == "failed"
+              and "nonsense" not in op.read_text(encoding="utf-8"))
+
+        # --- vocabulary + secrecy ----------------------------------------
+        raw = op.read_text(encoding="utf-8")
+        doc = json.loads(raw)
+        check("out-rec: the record holds a closed reason vocabulary",
+              doc.get("last_reason") in channels.OUT_REASONS, raw)
+        check("out-rec: no credential and no message body in the record",
+              tok not in raw and body not in raw
+              and set(doc) <= {"last_ok_ts", "last_fail_ts", "ok_count",
+                               "fail_count", "consec_fails", "last_reason"},
+              raw)
+        check("out-rec: the write is atomic (no temp file left behind)",
+              not list((state / "channels").glob("*.tmp")),
+              str(list((state / "channels").glob("*.tmp"))))
+
+        # --- corrupt file is honest unknown, and recoverable -------------
+        op.write_text("{not json", encoding="utf-8")
+        v = ch_ok.outbound_health()
+        check("out-rec: corrupt record reads as never attempted",
+              v["ever"] is False and v["last_reason"] == ""
+              and v["ok_count"] == 0, str(v))
+        ch_ok.send("C1", body)
+        v = ch_ok.outbound_health()
+        check("out-rec: the next attempt rebuilds a corrupt record",
+              v["ever"] is True and v["ok_count"] == 1
+              and v["last_reason"] == "ok", str(v))
+
+        # --- write failure never breaks send ----------------------------
+        op.unlink()
+        op.mkdir()                      # a directory squats on the file
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            got = ch_ok.send("C1", body)
+        check("out-rec: an unrecordable success still reports delivered",
+              got is True and "CHANNEL_OUT_FAIL" in buf.getvalue()
+              and tok not in buf.getvalue(), buf.getvalue()[-80:])
+        op.rmdir()
+
+        # --- every route carries the field, shaped the same way ---------
+        omap = channels.outbound_health_map(settings, repo)
+        check("out-rec: outbound_health_map covers every route",
+              set(omap) == set(channels.CHANNELS)
+              and all(set(r) == {"ever", "ok_age_sec", "fail_age_sec",
+                                 "ok_count", "fail_count", "consec_fails",
+                                 "last_reason"} for r in omap.values()),
+              str(sorted(omap)))
+
+        # --- send_message / send_file share the same recorder ------------
+        before = ch_ok.outbound_health()["ok_count"]
+        ch_ok.send_message("C1", body)
+        check("out-rec: send_message stamps a delivery too",
+              ch_ok.outbound_health()["ok_count"] == before + 1
+              and ch_ok.outbound_health()["last_reason"] == "ok",
+              str(ch_ok.outbound_health()))
+        before = ch_ok.outbound_health()["ok_count"]
+        ch_ok.send_message("C1", body, subject="hello")
+        check("out-rec: a route that cannot carry a subject refuses honestly",
+              ch_ok.outbound_health()["ok_count"] == before
+              and ch_ok.outbound_health()["last_reason"] == "refused",
+              str(ch_ok.outbound_health()))
+        missing = Path(tempfile.mkdtemp(prefix="chan_out_file_"))
+        ch_ok.send_file("C1", missing / "nope.bin")
+        check("out-rec: send_file refuses a missing file as 'refused'",
+              ch_ok.outbound_health()["last_reason"] == "refused",
+              str(ch_ok.outbound_health()))
+        shutil.rmtree(missing, True)
+    finally:
+        for key, val in saved.items():
+            if val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = val
+        shutil.rmtree(repo, True)
+        shutil.rmtree(state, True)
+
+
 def test_channels_service() -> None:
     """C car service leg: channel poll -> allowlist fail-closed -> the same
     command/pipeline path -> same-route reply; str session keys (jsonl +
@@ -36179,6 +36370,7 @@ def main() -> int:
         test_mcp,
         test_channels,
         test_channels_inbound_health,
+        test_channels_outbound_record,
         test_channels_service,
         test_channels_domestic,
         test_channels_wa_signal,

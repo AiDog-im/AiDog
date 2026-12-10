@@ -3717,6 +3717,33 @@ def mutating_suite(*, report=True) -> int:
               s == 409 and isinstance(body, dict) and body.get("ok") is False
               and "disabled" in str(body.get("error", "")),
               f"got {s} {str(body)[:140]}")
+        # --- car X-1: the outbound delivery record — the honest answer to
+        # "did this route ever actually send?", because "configured" is a
+        # setting and not a delivery. -------------------------------------
+        s, ch_body = get("/api/channels")
+        rows = (ch_body.get("channels")
+                if isinstance(ch_body, dict) else [])
+        shape = {"ever", "ok_age_sec", "fail_age_sec", "ok_count",
+                 "fail_count", "consec_fails", "last_reason"}
+        check("X1 every /api/channels row carries the outbound record",
+              s == 200 and isinstance(rows, list) and rows
+              and all(isinstance(r.get("outbound_health"), dict)
+                      and set(r["outbound_health"]) == shape for r in rows),
+              f"{s} {str(rows)[:200]}")
+        drow = next((r for r in rows if isinstance(r, dict)
+                     and r.get("name") == "discord"), None)
+        drec = (drow or {}).get("outbound_health") or {}
+        check("X1 a refused attempt is recorded, not hidden as 'never tried'",
+              isinstance(drec, dict) and drec.get("ever") is True
+              and drec.get("last_reason") == "disabled"
+              and drec.get("ok_count") == 0
+              and drec.get("fail_age_sec") == 0, str(drec))
+        check("X1 the record carries the class word only (no reason text)",
+              isinstance(drec, dict)
+              and isinstance(drec.get("last_reason"), str)
+              and drec.get("last_reason") in
+              ("ok", "disabled", "unconfigured", "refused", "failed"),
+              str(drec))
         # Enable discord with no CHANNEL_DISCORD_TOKEN slot on this machine:
         # the 409 reason must name the slot, never any value.
         s_en, _b_en = post("/api/settings",
@@ -3738,6 +3765,18 @@ def mutating_suite(*, report=True) -> int:
             check("POST /api/channels/send slot present -> not 409-config",
                   s_en == 200 and s in (200, 502),
                   f"enable={s_en} got {s} {str(body)[:140]}")
+        s, ch_body = get("/api/channels")
+        drow = next((r for r in ((ch_body.get("channels")
+                                  if isinstance(ch_body, dict) else []) or [])
+                     if isinstance(r, dict) and r.get("name") == "discord"),
+                    None)
+        drec = (drow or {}).get("outbound_health") or {}
+        check("X1 the attempt after enabling lands in the record with a "
+              "class word, no slot name and no message text",
+              s == 200 and drec.get("ever") is True
+              and drec.get("last_reason") in ("unconfigured", "ok", "failed")
+              and "CHANNEL_DISCORD_TOKEN" not in json.dumps(drec)
+              and "ping" not in json.dumps(drec), str(drec))
 
         # --- car D settings partition: domestic routes validate identically
         # to the car C routes (legal merge round-trips, bad shape refused) ---

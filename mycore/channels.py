@@ -64,6 +64,17 @@ costs one sanitized CHANNEL_HEALTH_FAIL line — it never breaks the
 never-raise poll contract. Only timestamps and counters live in the file:
 no credential, no message body, no sender.
 
+Delivery state (car X-1): <state>/channels/<route>.out (JSON, same
+directory as the cursor/health files) — {last_ok_ts, last_fail_ts,
+ok_count, fail_count, consec_fails, last_reason} in epoch seconds, written
+atomically by the ONE place every outbound path funnels through (send /
+send_message / send_file). `last_reason` is a closed class — "ok" |
+"disabled" | "unconfigured" | "refused" | "failed" — never provider text,
+never a credential, never a message body. A missing file means "never
+attempted" (honest unknown), corrupt JSON reads back as unknown. Inbound
+health says whether we can hear; this says whether we were ever heard —
+"configured" is a setting, not a delivery.
+
 Inbound allowlisting is the SERVICE layer's job (fail-closed there); the
 adapters only report what arrived. First poll on a fresh cursor delivers the
 current recent batch (no replay guard); every later poll is strictly
@@ -104,6 +115,11 @@ from .tg import (  # noqa: E402
     _multipart_body as tg_multipart_body,
     _safe_filename as tg_safe_filename,
 )
+
+# Closed set of outbound outcome classes (car X-1). Kept small and literal so
+# the console can translate every member and nothing else can leak through:
+# provider bodies, HTTP status text and adapter messages never reach the file.
+OUT_REASONS = ("ok", "disabled", "unconfigured", "refused", "failed")
 
 CHANNELS = ("discord", "slack", "email", "webhook",
             "dingtalk", "feishu", "wechat", "whatsapp", "signal")
@@ -519,6 +535,102 @@ class Channel:
             out["healthy"] = True        # consec_fails 0 + a success on record
         return out
 
+    # ------------------------------------------------------- outbound record --
+    def _out_path(self) -> Path:
+        return self.state / "channels" / f"{self.name}.out"
+
+    def _load_out(self) -> dict | None:
+        """Last delivery record, or None when there is none (never attempted)
+        or it cannot be trusted — corrupt JSON is honest unknown."""
+        try:
+            raw = self._out_path().read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not raw:
+            return None
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def _record_out(self, reason: str) -> None:
+        """Persist one outbound outcome (atomic temp + os.replace, the same
+        convention as the cursor and health files). `reason` is coerced into
+        the closed OUT_REASONS set, so no caller can smuggle text into the
+        record. Never raises: a write failure costs one sanitized
+        OUT_FAIL line and the send contract stays intact."""
+        try:
+            cls = reason if reason in OUT_REASONS else "failed"
+            path = self._out_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            doc = self._load_out()
+            if not isinstance(doc, dict):
+                doc = {}
+            now = time.time()
+            for key in ("ok_count", "fail_count", "consec_fails"):
+                prev = doc.get(key)
+                doc[key] = (prev if isinstance(prev, int)
+                            and not isinstance(prev, bool) and prev >= 0
+                            else 0)
+            doc.setdefault("last_ok_ts", None)
+            doc.setdefault("last_fail_ts", None)
+            doc["last_reason"] = cls
+            if cls == "ok":
+                doc["last_ok_ts"] = now
+                doc["ok_count"] += 1
+                doc["consec_fails"] = 0
+            else:
+                doc["last_fail_ts"] = now
+                doc["fail_count"] += 1
+                doc["consec_fails"] += 1
+            tmp = path.parent / f"{path.name}.tmp"
+            tmp.write_text(json.dumps(doc), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception as e:  # noqa: BLE001 — the record must never break send
+            self._log("OUT_FAIL", f"type={type(e).__name__}")
+
+    def outbound_health(self) -> dict:
+        """Honest outbound-delivery view for API rows:
+        {ever, ok_age_sec, fail_age_sec, ok_count, fail_count, consec_fails,
+         last_reason}.
+          ever          True when any attempt is on record (the only proof a
+                        route was ever actually used), False when none is —
+                        "configured" alone is a setting, not a delivery;
+          ok_age_sec    int seconds since the last accepted delivery, None
+                        when none is recorded;
+          fail_age_sec  int seconds since the last refused/failed attempt,
+                        None when none is recorded;
+          consec_fails  consecutive non-ok outcomes since the last ok (0 when
+                        the last attempt succeeded);
+          last_reason   the last outcome class, one of OUT_REASONS ("" when
+                        nothing is on record).
+        Timestamps, counters and one class word only — never a credential,
+        never a message body, never provider text."""
+        out = {"ever": False, "ok_age_sec": None, "fail_age_sec": None,
+               "ok_count": 0, "fail_count": 0, "consec_fails": 0,
+               "last_reason": ""}
+        doc = self._load_out()
+        if not isinstance(doc, dict):
+            return out
+        reason = doc.get("last_reason")
+        if reason not in OUT_REASONS:
+            return out                 # malformed record = honest unknown
+        for key in ("ok_count", "fail_count", "consec_fails"):
+            val = doc.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                out[key] = val
+        now = time.time()
+        for src, dst in (("last_ok_ts", "ok_age_sec"),
+                         ("last_fail_ts", "fail_age_sec")):
+            ts = doc.get(src)
+            if (isinstance(ts, (int, float)) and not isinstance(ts, bool)
+                    and ts > 0):
+                out[dst] = max(0, int(now - ts))
+        out["last_reason"] = reason
+        out["ever"] = bool(out["ok_count"] or out["fail_count"])
+        return out
+
     # ------------------------------------------------------------ surface ---
     def _outbound_gate(self, target: str, text: str) -> str:
         """The (enabled, configured, text, target) gate shared by send() and
@@ -536,22 +648,49 @@ class Channel:
             return "target is required"
         return ""
 
+    def record_refusal(self, reason: str) -> None:
+        """Public seam for callers that refuse BEFORE send() is reached (the
+        console's POST /api/channels/send answers 409 for a disabled or
+        unconfigured route without touching the adapter). The attempt still
+        happened and the owner still saw a refusal, so the record must say so
+        — otherwise the row keeps claiming "never attempted" right after the
+        user tried, which is the exact quiet lie this record exists to end.
+        Class is coerced into OUT_REASONS like every other write."""
+        self._record_out(reason)
+
+    @staticmethod
+    def _gate_class(reason: str) -> str:
+        """Map a gate refusal to its closed class. The gate text itself never
+        reaches the record — only this class word does."""
+        if reason.startswith("route disabled"):
+            return "disabled"
+        if reason.startswith("not configured"):
+            return "unconfigured"
+        return "refused"
+
     def send(self, target: str, text: str) -> bool:
         """Outbound. Returns True on accepted delivery, False on an honest
         failure (already logged, sanitized). Never raises, never echoes a
-        credential."""
+        credential. Every outcome — accepted, refused or failed — is stamped
+        into the delivery record, because a caller that forgets to look is
+        exactly the caller that needs it most."""
+        reason = self._outbound_gate(target, text)
+        if reason:
+            self._log("SEND_FAIL", reason)
+            self._record_out(self._gate_class(reason))
+            return False
         try:
-            reason = self._outbound_gate(target, text)
-            if reason:
-                raise ChannelError(reason)
             self._send(target.strip(), text)
-            return True
         except ChannelError as e:
             self._log("SEND_FAIL", str(e))
+            self._record_out("failed")
             return False
         except Exception as e:          # noqa: BLE001 — sanitize unknowns too
             self._log("SEND_FAIL", f"unexpected: {type(e).__name__}")
+            self._record_out("failed")
             return False
+        self._record_out("ok")
+        return True
 
     def send_message(self, target: str, text: str, subject: str = "",
                      headers: dict | None = None) -> bool:
@@ -560,19 +699,24 @@ class Channel:
         Same gates, same sanitizing contract as send(). A route that cannot
         carry a subject or a header REFUSES the request — it never silently
         drops one (a dropped List-Unsubscribe is a compliance defect)."""
+        reason = self._outbound_gate(target, text)
+        if reason:
+            self._log("SEND_FAIL", reason)
+            self._record_out(self._gate_class(reason))
+            return False
         try:
-            reason = self._outbound_gate(target, text)
-            if reason:
-                raise ChannelError(reason)
             self._send_message(target.strip(), text, subject=subject,
                                headers=headers or {})
-            return True
         except ChannelError as e:
             self._log("SEND_FAIL", str(e))
+            self._record_out("refused" if "cannot carry" in str(e) else "failed")
             return False
         except Exception as e:          # noqa: BLE001 — sanitize unknowns too
             self._log("SEND_FAIL", f"unexpected: {type(e).__name__}")
+            self._record_out("failed")
             return False
+        self._record_out("ok")
+        return True
 
     def _send_message(self, target: str, text: str, subject: str = "",
                       headers: dict | None = None) -> None:
@@ -622,22 +766,28 @@ class Channel:
         route degrades to a TEXT note naming the file and where it sits on
         the host — honest degradation, so a queued file is never silently
         dropped on a route that cannot carry it."""
+        cls = "failed"
         try:
             if not self.enabled:
+                cls = "disabled"
                 raise ChannelError("route disabled in settings")
             ok, reason = self.configured()
             if not ok:
+                cls = "unconfigured"
                 raise ChannelError(f"not configured: {reason}")
             tgt = target.strip() if isinstance(target, str) else ""
             if not tgt:
+                cls = "refused"
                 raise ChannelError("target is required")
             p = Path(path)
             if not p.is_file():
+                cls = "refused"
                 raise ChannelError("file not found")
             disp = str(name or "") or p.name
             if self.send_files:
                 self._send_file(tgt, p, disp,
                                 caption if isinstance(caption, str) else "")
+                self._record_out("ok")
                 return True
             # Honest text fallback (never a silent drop): name + size +
             # where the owner can pick the file up on this host.
@@ -648,12 +798,15 @@ class Channel:
             self._send(tgt, f"[file] {disp} ({size} bytes) — this route "
                             "cannot deliver files natively; the file is saved "
                             f"on the host at {p}")
+            self._record_out("ok")
             return True
         except ChannelError as e:
             self._log("SEND_FAIL", str(e))
+            self._record_out(cls)
             return False
         except Exception as e:          # noqa: BLE001 — sanitize unknowns too
             self._log("SEND_FAIL", f"unexpected: {type(e).__name__}")
+            self._record_out("failed")
             return False
 
     def _send_file(self, target: str, path: Path, name: str,
@@ -1653,6 +1806,18 @@ def status(settings, repo) -> list[dict]:
                      "note": note,
                      "inbound": bool(chan.inbound)})
     return rows
+
+
+def outbound_health_map(settings, repo) -> dict[str, dict]:
+    """Per-route outbound-delivery view for GET /api/channels: route name ->
+    Channel.outbound_health(). Fail-soft by contract: any load problem yields
+    {} so the API omits the field entirely (the console shows nothing) rather
+    than guessing that a route was used."""
+    try:
+        chans = load_channels(repo, settings, transport=None)
+        return {name: chan.outbound_health() for name, chan in chans.items()}
+    except Exception:  # noqa: BLE001 — honest absence beats a fabricated row
+        return {}
 
 
 def inbound_health_map(settings, repo) -> dict[str, dict]:

@@ -8236,6 +8236,13 @@ function renderChannels() {
     note.dataset.chanInbound = route;
     note.hidden = true;
     blk.appendChild(note);
+    /* Car X-1: outbound delivery note — hidden until paintChanChips sees an
+       object `outbound_health` (same shape-hide rule as inbound). */
+    const onote = document.createElement("div");
+    onote.className = "stat-note chan-outbound";
+    onote.dataset.chanOutbound = route;
+    onote.hidden = true;
+    blk.appendChild(onote);
     /* car I: the per-route region note (shape-hidden outside the cn tier) */
     const rnote = document.createElement("div");
     rnote.className = "stat-note chan-region";
@@ -8275,6 +8282,7 @@ function paintChanChips() {
     chip.title = row.note ? String(row.note) : "";   // server note, verbatim
   });
   paintInboundNotes();
+  paintOutboundNotes();
   paintWebhookHint();
 }
 
@@ -8347,6 +8355,62 @@ function paintInboundNotes() {
       cls = "in-warn";
     } else {
       text = t("chan.inbound.never", "inbound: not polled yet");
+      cls = "in-unknown";
+    }
+    note.hidden = false;
+    note.classList.add(cls);
+    note.textContent = text;
+  });
+}
+
+/* Car X-1: outbound delivery note. Inbound health answers "can we still
+   hear"; this answers "were we ever heard". A route that is configured but
+   has never carried a message says exactly that — `configured` is a setting,
+   not a delivery, and a console that shows only green settings lies by
+   omission. Reasons come from the server's closed set and are translated
+   through chan.rec.*; an unknown class renders as the class word itself
+   rather than inventing a sentence. Shape-hide: no object, nothing shown. */
+function chanReasonText(cls) {
+  const key = "chan.rec." + String(cls || "");
+  const known = ["ok", "disabled", "unconfigured", "refused", "failed"];
+  return known.indexOf(String(cls)) >= 0
+    ? t(key, String(cls)) : String(cls || "");
+}
+
+function paintOutboundNotes() {
+  document.querySelectorAll("#chanList [data-chan-outbound]").forEach(note => {
+    const route = note.dataset.chanOutbound;
+    const row = chanStatusRows.find(r => r && String(r.name) === route);
+    const h = (row && typeof row.outbound_health === "object"
+               && row.outbound_health !== null) ? row.outbound_health : null;
+    note.classList.remove("in-ok", "in-bad", "in-warn", "in-unknown");
+    if (!h) { note.hidden = true; note.textContent = ""; return; }
+    const nOk = Number(h.ok_count);
+    const okCount = Number.isFinite(nOk) && nOk > 0 ? Math.trunc(nOk) : 0;
+    const nFails = Number(h.consec_fails);
+    const fails = Number.isFinite(nFails) && nFails > 0 ? Math.trunc(nFails) : 0;
+    const okAge = inboundAgeText(h.ok_age_sec);
+    const failAge = inboundAgeText(h.fail_age_sec);
+    let text, cls;
+    if (okCount > 0 && fails === 0) {
+      text = t("chan.out.ok", "outbound: delivered \u00b7 {age} ago \u00b7 {n} total")
+        .replace("{age}", okAge === null ? "?" : okAge)
+        .replace("{n}", String(okCount));
+      cls = "in-ok";
+    } else if (okCount > 0) {
+      text = t("chan.out.failSince",
+               "outbound: {n} failed since the last delivery ({age} ago)")
+        .replace("{n}", String(fails))
+        .replace("{age}", okAge === null ? "?" : okAge);
+      cls = "in-bad";
+    } else if (h.ever === true) {
+      text = t("chan.out.never",
+               "outbound: never delivered \u00b7 last attempt {age} ago ({why})")
+        .replace("{age}", failAge === null ? "?" : failAge)
+        .replace("{why}", chanReasonText(h.last_reason));
+      cls = "in-bad";
+    } else {
+      text = t("chan.out.none", "outbound: never attempted");
       cls = "in-unknown";
     }
     note.hidden = false;

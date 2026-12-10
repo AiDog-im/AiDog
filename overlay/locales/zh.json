@@ -2525,5 +2525,14 @@
   "fed.ageNow": "{n} 秒前",
   "fed.ageMin": "{n} 分钟前",
   "fed.ageHour": "{n} 小时前",
-  "fed.ageDay": "{n} 天前"
+  "fed.ageDay": "{n} 天前",
+  "chan.out.ok": "出站：已送达 · {age}前 · 共 {n} 次",
+  "chan.out.failSince": "出站：上次送达后已失败 {n} 次（送达在 {age}前）",
+  "chan.out.never": "出站：从未送达 · 上次尝试在 {age}前（{why}）",
+  "chan.out.none": "出站：从未尝试",
+  "chan.rec.ok": "已受理",
+  "chan.rec.disabled": "路由已禁用",
+  "chan.rec.unconfigured": "未配置",
+  "chan.rec.refused": "发送前被拒绝",
+  "chan.rec.failed": "投递失败"
 }

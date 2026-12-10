@@ -7865,7 +7865,12 @@ def collect_channels() -> dict:
     E3 poll-health view (null = never polled / unreadable = honest unknown,
     never a guessed false). The field is OMITTED entirely when the health
     read fails (shape-hide: the console shows nothing rather than a lie);
-    existing row fields are never altered.
+    existing row fields are never altered. Row-level `outbound_health` —
+    {ever, ok_age_sec, fail_age_sec, ok_count, fail_count, consec_fails,
+    last_reason} — is the car X-1 delivery record: `ever` is the only proof a
+    route was ever attempted, and a route with `ok_count` 0 has never carried
+    a message no matter how configured it reads. Omitted (never null) when the
+    record cannot be read.
     Wave 4 (X8): the top-level `webhook` block is READ-ONLY inbound endpoint
     truth — the loopback address of POST /api/channels/webhook plus a
     secret_configured BOOL. The slot VALUE never enters this frame; the route
@@ -7900,6 +7905,20 @@ def collect_channels() -> dict:
             view = health.get(row.get("name")) if isinstance(row, dict) else None
             if isinstance(view, dict):
                 row["inbound_health"] = view
+    # Car X-1: the outbound twin. Inbound health says "we can still hear";
+    # this says "we were ever heard". Same shape-hide rule: a failed read
+    # omits the field so the console shows nothing rather than a guess, and
+    # the vocabulary is the module's closed set — no provider text rides here.
+    try:
+        out_health = _channels.outbound_health_map(settings, REPO)
+    except Exception:  # noqa: BLE001 — honest absence, rows stay untouched
+        out_health = {}
+    if isinstance(out_health, dict):
+        for row in rows:
+            view = (out_health.get(row.get("name"))
+                    if isinstance(row, dict) else None)
+            if isinstance(view, dict):
+                row["outbound_health"] = view
     return {"channels": rows, "webhook": webhook_facts}
 
 
@@ -14488,6 +14507,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False,
                                "error": "channel module unavailable"}, 503)
         if not chan.enabled:
+            # The attempt still happened: record the refusal so the row stops
+            # claiming "never attempted" the moment the owner tries (X-1).
+            try:
+                chan.record_refusal("disabled")
+            except Exception:  # noqa: BLE001 — a record must never block a 409
+                pass
             return self._json({"ok": False,
                                "error": "route disabled in settings"}, 409)
         try:
@@ -14498,6 +14523,10 @@ class Handler(BaseHTTPRequestHandler):
                                "error": "channel config check unavailable"}, 503)
         if not ok:
             # reason names a slot/settings key only — never a value
+            try:
+                chan.record_refusal("unconfigured")
+            except Exception:  # noqa: BLE001 — a record must never block a 409
+                pass
             return self._json({"ok": False,
                                "error": reason or "route not configured"}, 409)
         try:

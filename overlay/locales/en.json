@@ -2525,5 +2525,14 @@
   "fed.ageNow": "{n}s ago",
   "fed.ageMin": "{n}m ago",
   "fed.ageHour": "{n}h ago",
-  "fed.ageDay": "{n}d ago"
+  "fed.ageDay": "{n}d ago",
+  "chan.out.ok": "outbound: delivered · {age} ago · {n} total",
+  "chan.out.failSince": "outbound: {n} failed since the last delivery ({age} ago)",
+  "chan.out.never": "outbound: never delivered · last attempt {age} ago ({why})",
+  "chan.out.none": "outbound: never attempted",
+  "chan.rec.ok": "accepted",
+  "chan.rec.disabled": "route disabled",
+  "chan.rec.unconfigured": "not configured",
+  "chan.rec.refused": "refused before sending",
+  "chan.rec.failed": "delivery failed"
 }

@@ -210,7 +210,7 @@ model turn: it lands as data, exactly like a wire delivery.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **4875/4875** (the `federation` lane: the
+- `python3 -m mycore.tests.run` → **4898/4898** (the `federation` lane: the
   RFC 7748 public-key/shared-secret/single-scalar vectors and the zero-point
   refusal; the RFC 8439 block vector, the AEAD ciphertext+tag vector, and the
   tamper/tampered-AAD/truncation refusals; the RFC 5869 HKDF vector; the
@@ -227,7 +227,7 @@ model turn: it lands as data, exactly like a wire delivery.
   socket/urllib/http/ssl/subprocess; `mycore.courier` is proven to open
   neither socket nor HTTP, and `test_qr` pins the encoder against
   independent vectors and two goldens)
-- `python3 tests/web_console_p3.py` → **1001/1001** (the `GET/POST
+- `python3 tests/web_console_p3.py` → **1005/1005** (the `GET/POST
   /api/federation` legs: the loopback read model and its nine-field grammar,
   no key material in any read, a Bearer-gated `generate` that mints one
   identity and never returns the private half, `save` refusing a bad block by
@@ -241,7 +241,7 @@ model turn: it lands as data, exactly like a wire delivery.
   only; and the F4 legs — `seal` + `open` through the outbox, a bare file
   name (a path is 400), `missing`/`duplicate`/`unknown_peer`, and both
   actions refusing by word when the lane is `off`/`telegram`)
-- `python3 tests/frontend_touch4.py` → **575/575** (legs TK1–TK17 cover the console-key bootstrap (car T-1, not part of F); FE1–FE24: the
+- `python3 tests/frontend_touch4.py` → **584/584** (legs TK1–TK17 cover the console-key bootstrap (car T-1, not part of F); FE1–FE24: the
   FRIENDS card — address + COPY, GENERATE only without an identity, pairing by
   paste, the policy chip, one explicit SEND with the server's word on failure,
   the read-only thread that renders the untrusted block verbatim, the honest
@@ -255,6 +255,6 @@ model turn: it lands as data, exactly like a wire delivery.
   instances over a real loopback socket, and each refusal (wrong static,
   downgraded prologue, replayed frame, oversized text, rate limit, unpaired
   address, `enabled:false` binding nothing)
-- locale packs **2527** keys each; `python3 tests/source_lang_check.py` → 0 CJK
+- locale packs **2536** keys each; `python3 tests/source_lang_check.py` → 0 CJK
 - Standing numbers: core **4814** · smoke **980** · frontend **523** ·
-  packs **2527** · modules **80** · capability docs **65** · LOC **50.9k**.
+  packs **2536** · modules **80** · capability docs **65** · LOC **51.1k**.

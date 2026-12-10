@@ -1320,6 +1320,132 @@ CRON_NONE_JOB = {
 }
 
 
+# Car X-1 fixtures: four routes, four different delivery histories. The
+# console must say which is which — "configured" is a setting, not a delivery.
+CHANNELS_EVIDENCE = {"channels": [
+    {"name": "discord", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "outbound_health": {"ever": True, "ok_age_sec": 300, "fail_age_sec": None,
+                         "ok_count": 3, "fail_count": 0, "consec_fails": 0,
+                         "last_reason": "ok"}},
+    {"name": "slack", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "outbound_health": {"ever": True, "ok_age_sec": 300, "fail_age_sec": 12,
+                         "ok_count": 3, "fail_count": 2, "consec_fails": 2,
+                         "last_reason": "failed"}},
+    {"name": "email", "enabled": True, "configured": False,
+     "note": "missing CHANNEL_EMAIL_PASSWORD slot", "inbound": False,
+     "outbound_health": {"ever": True, "ok_age_sec": None, "fail_age_sec": 12,
+                         "ok_count": 0, "fail_count": 1, "consec_fails": 1,
+                         "last_reason": "unconfigured"}},
+    {"name": "webhook", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "outbound_health": {"ever": False, "ok_age_sec": None,
+                         "fail_age_sec": None, "ok_count": 0, "fail_count": 0,
+                         "consec_fails": 0, "last_reason": ""}},
+    # A backend that speaks a class this console does not know: the row must
+    # print the class word, never invent a sentence and never print undefined.
+    {"name": "signal", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "outbound_health": {"ever": True, "ok_age_sec": None, "fail_age_sec": 40,
+                         "ok_count": 0, "fail_count": 1, "consec_fails": 1,
+                         "last_reason": "mystery"}},
+    # And one row where the record could not be read at all (old backend or a
+    # failed read): shape-hide, nothing shown, nothing invented.
+    {"name": "feishu", "enabled": True, "configured": True, "note": "",
+     "inbound": False},
+]}
+
+
+def _chan_out_notes(page) -> dict:
+    """Every rendered outbound note: text, class and visibility per route."""
+    return page.evaluate("""() => {
+      const out = {};
+      document.querySelectorAll('#chanList [data-chan-outbound]').forEach(n => {
+        out[n.dataset.chanOutbound] = { hidden: n.hidden,
+                                        text: (n.textContent || '').trim(),
+                                        cls: n.className };
+      });
+      return out;
+    }""")
+
+
+def test_channel_evidence(browser, api: Api) -> list[str]:
+    """Car X-1: the outbound delivery note on each channel row.
+
+    A route that is configured but has never carried a message must SAY so;
+    a route that delivered and then broke must keep both facts; a route whose
+    record cannot be read must show nothing at all. Six legs, en and zh."""
+    errors: list[str] = []
+    api.chan_doc = dict(CHANNELS_EVIDENCE)
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    if not _wait_attached(page, '#chanList [data-chan-outbound="discord"]'):
+        check("X1 the channel rows carry a delivery note", False,
+              "#chanList notes missing")
+        page.close()
+        return errors
+    page.wait_for_timeout(400)
+    notes = _chan_out_notes(page)
+
+    check("X1 a delivered route says so, with its age and its count",
+          notes.get("discord", {}).get("hidden") is False
+          and notes["discord"]["text"].startswith("outbound: delivered")
+          and "5m ago" in notes["discord"]["text"]
+          and "3 total" in notes["discord"]["text"]
+          and "in-ok" in notes["discord"]["cls"], str(notes.get("discord")))
+
+    check("X1 a route that broke after delivering keeps BOTH facts",
+          notes.get("slack", {}).get("hidden") is False
+          and "2 failed since the last delivery" in notes["slack"]["text"]
+          and "5m ago" in notes["slack"]["text"]
+          and "in-bad" in notes["slack"]["cls"], str(notes.get("slack")))
+
+    check("X1 never-delivered is its own state, not a grey 'fine'",
+          notes.get("email", {}).get("hidden") is False
+          and "never delivered" in notes["email"]["text"]
+          and "12s ago" in notes["email"]["text"]
+          and "not configured" in notes["email"]["text"]
+          and "in-bad" in notes["email"]["cls"], str(notes.get("email")))
+
+    check("X1 configured-but-never-attempted reads exactly that",
+          notes.get("webhook", {}).get("hidden") is False
+          and notes["webhook"]["text"] == "outbound: never attempted"
+          and "in-unknown" in notes["webhook"]["cls"],
+          str(notes.get("webhook")))
+
+    check("X1 an unknown class prints the class word, not a guess",
+          notes.get("signal", {}).get("hidden") is False
+          and "mystery" in notes["signal"]["text"]
+          and "undefined" not in notes["signal"]["text"]
+          and "{" not in notes["signal"]["text"], str(notes.get("signal")))
+
+    check("X1 an unreadable record shows nothing at all (shape-hide)",
+          notes.get("feishu", {}).get("hidden") is True
+          and notes["feishu"]["text"] == "", str(notes.get("feishu")))
+
+    # --- the same six answers in Chinese -------------------------------
+    page.evaluate("() => document.getElementById('langBtn').click()")
+    page.wait_for_timeout(500)
+    zh = _chan_out_notes(page)
+    zh_html = page.evaluate("() => document.documentElement.lang")
+    check("X1 the delivery note is translated, not left in English",
+          zh_html == "zh" and zh.get("discord", {}).get("hidden") is False
+          and "\u51fa\u7ad9" in zh["discord"]["text"]
+          and "outbound" not in zh["discord"]["text"]
+          and "never attempted" not in zh["webhook"]["text"], str(zh))
+    check("X1 the zh sentence substitutes its placeholders (no stray braces)",
+          all("{" not in (n.get("text") or "") and "}" not in (n.get("text") or "")
+              for n in zh.values()), str(zh))
+    check("X1 the reason word is translated in zh too",
+          "\u672a\u914d\u7f6e" in (zh.get("email", {}).get("text") or ""),
+          str(zh.get("email")))
+
+    page.close()
+    return errors
+
+
 def test_cron_target_ui(browser, api: Api) -> list[str]:
     """Car V-1: the row that says "nowhere to deliver" can be FIXED on that
     row — type a target, pin the fallback chat, or clear an existing one. The
@@ -5815,6 +5941,7 @@ def main() -> int:
             errors += test_failure_copy(browser, Api())
             errors += test_tap_targets(browser, Api())
             errors += test_cron_target_ui(browser, Api())
+            errors += test_channel_evidence(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())
             errors += test_write_banner_disclosure(browser, Api())
