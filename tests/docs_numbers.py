@@ -291,6 +291,16 @@ def scan_fact_strip_docs(m: dict[str, str]) -> None:
         fail("site/index.html", "the capability-docs fact tile is gone")
         return
     check("site/index.html", "facts.docs tile", m2.group(1), m["docs"])
+    # The page's own sentence ALSO carries the count ("...the capability docs,
+    # 70 of them in the repository today..."). It is the no-JS fallback for
+    # caps.sub, and it drifted one release behind in v0.5.154 — caught only by
+    # the dev CI's deploy_site run, which is exactly the gate we do not want to
+    # be the first to notice. Pin every "<N> of them" copy here as well.
+    m3 = re.search(r"capability docs,\s*(\d+)\s+of them", index)
+    if not m3:
+        fail("site/index.html", "the caps.sub fallback sentence lost its doc count")
+    else:
+        check("site/index.html", "caps.sub capability docs", m3.group(1), m["docs"])
 
 
 def scan_product_handoff(g: dict[str, str], m: dict[str, str]) -> None:

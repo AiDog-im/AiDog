@@ -107,3 +107,16 @@ loses nothing. The button is a 24px thumb target on a phone.
   never-tested job, the service-absent question, a 24px phone target)
 - locale packs en + zh, one key per sentence (`cron.probe.*`), plus the
   service-side line (`cron.probe.text`)
+
+## A number in a page's own footnote
+
+The `caps.sub` sentence in `site/index.html` is the no-JS fallback for the card
+subtitle, and it carries the capability-doc count in prose ("…the capability
+docs, 70 of them in the repository today…"). v0.5.154 shipped it one release
+behind (69) because `docs_numbers` pinned the fact **tile** and the i18n JSON
+but not that sentence; only the dev CI's `deploy_site` run noticed, after the
+release was public. `tests/docs_numbers.py` now pins every `N of them` copy
+too (reverse-proofed: putting 69 back prints
+`FAIL site/index.html: caps.sub capability docs = '69', expected '70'`).
+Same rule as v0.5.152's llms Evidence line: a human-readable number without a
+local gate is a number that will eventually lie.
