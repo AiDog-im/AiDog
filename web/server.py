@@ -7934,6 +7934,22 @@ def collect_channels() -> dict:
                     if isinstance(row, dict) else None)
             if isinstance(view, dict):
                 row["credential_check"] = view
+    # Car AA-1: static topology. "Enabled + configured" is a setting, not a
+    # promise: a bot with no channel_ids, a webhook over plain http to a
+    # remote host, an SMTP port that disagrees with its TLS mode — each is
+    # decidable from this machine's own settings, with no network call and
+    # no credential value. Shape-hide again: a failed read omits the field so
+    # the console shows nothing rather than a guess.
+    try:
+        topo = _channels.topology_map(settings, REPO)
+    except Exception:  # noqa: BLE001 — honest absence, rows stay untouched
+        topo = {}
+    if isinstance(topo, dict):
+        for row in rows:
+            view = (topo.get(row.get("name"))
+                    if isinstance(row, dict) else None)
+            if isinstance(view, list) and view:
+                row["topology"] = view
     return {"channels": rows, "webhook": webhook_facts}
 
 

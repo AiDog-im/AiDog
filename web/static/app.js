@@ -8265,6 +8265,13 @@ function renderChannels() {
     vnote.dataset.chanVerifyNote = route;
     vnote.hidden = true;
     blk.appendChild(vnote);
+    /* Car AA-1: static topology note — "the settings contradict themselves".
+       Hidden until the server hands over a non-empty list (shape-hide). */
+    const tnote = document.createElement("div");
+    tnote.className = "stat-note chan-topology";
+    tnote.dataset.chanTopology = route;
+    tnote.hidden = true;
+    blk.appendChild(tnote);
     const vbtn = document.createElement("button");
     vbtn.type = "button";
     vbtn.className = "chan-verify-btn";
@@ -8314,6 +8321,7 @@ function paintChanChips() {
   });
   paintInboundNotes();
   paintOutboundNotes();
+  paintTopologyNotes();
   paintVerifyNotes();
   paintWebhookHint();
 }
@@ -8355,6 +8363,53 @@ function inboundAgeText(sec) {
   return n < 60 ? n + "s"
     : n < 3600 ? Math.round(n / 60) + "m"
     : Math.round(n / 3600) + "h";
+}
+
+/* Car AA-1: static topology note. A row can read enabled + configured and
+   still be unable to work: a bot with no channel_ids polls zero chats, a
+   webhook on plain http to a remote host sends the text in cleartext, an
+   SMTP port that disagrees with its TLS mode cannot complete a handshake.
+   Every one of those is decidable from this machine's own settings — no
+   network call, no credential — and none of them were visible before.
+   Severity is per class (the only warn is the one that is a fact about
+   where the daemon runs, not a defect); an unknown class prints the server's
+   own word plus its key rather than inventing a sentence, and the settings
+   KEY is named while its VALUE never is. Multiple findings join with " · ". */
+const CHAN_TOPO_SEVERITY = {
+  no_ids: "in-bad", plaintext: "in-bad", port_mismatch: "in-bad",
+  bad_phone_id: "in-bad", daemon_remote: "in-warn",
+};
+
+function chanTopoText(cls, key) {
+  const word = String(cls || "");
+  const k = String(key || "");
+  if (Object.prototype.hasOwnProperty.call(CHAN_TOPO_SEVERITY, word)) {
+    return t("chan.topo." + word, word).replace("{key}", k || "?");
+  }
+  return word + (k ? " · " + k : "");
+}
+
+function paintTopologyNotes() {
+  document.querySelectorAll("#chanList [data-chan-topology]").forEach(note => {
+    const route = note.dataset.chanTopology;
+    const row = chanStatusRows.find(r => r && String(r.name) === route);
+    const list = (row && Array.isArray(row.topology)) ? row.topology : [];
+    note.classList.remove("in-ok", "in-bad", "in-warn", "in-unknown");
+    if (!list.length) { note.hidden = true; note.textContent = ""; return; }
+    const parts = [];
+    let worst = "in-warn";
+    list.forEach(item => {
+      if (!item || typeof item !== "object") return;
+      const cls = String(item.class || "");
+      parts.push(chanTopoText(cls, item.key));
+      if (CHAN_TOPO_SEVERITY[cls] === "in-bad") worst = "in-bad";
+    });
+    if (!parts.length) { note.hidden = true; note.textContent = ""; return; }
+    note.hidden = false;
+    note.classList.add(worst);
+    note.textContent = t("chan.topo.prefix", "topology: {notes}")
+      .replace("{notes}", parts.join(" · "));
+  });
 }
 
 function paintInboundNotes() {

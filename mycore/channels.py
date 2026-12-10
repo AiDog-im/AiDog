@@ -138,6 +138,19 @@ OUT_REASONS = ("ok", "disabled", "unconfigured", "refused", "failed")
 VERIFY_CLASSES = ("ok", "disabled", "no_credentials", "unauthorized",
                   "rejected", "unreachable", "unsupported", "unknown")
 
+# Closed set of STATIC topology faults (car AA-1). Every member is decidable
+# from this machine's own settings with no network call and no credential
+# value: a route that reads green (enabled + configured) while the topology
+# makes delivery impossible. The console translates every member and prints
+# any other word verbatim; the settings KEY rides alongside (never a value).
+TOPOLOGY_CLASSES = ("no_ids", "plaintext", "port_mismatch",
+                    "bad_phone_id", "daemon_remote")
+
+# Hosts that are this machine. A destination URL on any of them never leaves
+# the box, so plain http is not a cleartext risk there (the documented signal
+# daemon case); 0.0.0.0 is a BIND address, never a destination.
+_LOOPBACK_NAMES = ("localhost", "::1", "[::1]", "ip6-localhost")
+
 CHANNELS = ("discord", "slack", "email", "webhook",
             "dingtalk", "feishu", "wechat", "whatsapp", "signal")
 
@@ -196,8 +209,9 @@ SLOT_SIGNAL_TOKEN = "CHANNEL_SIGNAL_TOKEN"
 _TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 
 __all__ = ["CHANNELS", "Inbound", "ChannelError", "Channel", "Transport",
-           "VERIFY_CLASSES", "load_channels", "status", "check_webhook_auth",
-           "outbound_health_map", "verify_map"]
+           "VERIFY_CLASSES", "TOPOLOGY_CLASSES", "load_channels", "status",
+           "check_webhook_auth", "outbound_health_map", "verify_map",
+           "topology_map"]
 
 
 class ChannelError(RuntimeError):
@@ -274,6 +288,34 @@ def _slot(repo: Path, name: str) -> str:
         return ""
     match = re.search(rf"(?m)^{re.escape(name)}=(\S[^\r\n]*)$", text)
     return match.group(1).strip() if match else ""
+
+
+def _url_parts(url: str) -> tuple[str, str]:
+    """(scheme, hostname) lowercased; ("", "") when unparsable. A URL with no
+    scheme is read as http — which is exactly what urllib would do, so a bare
+    host is reported as plaintext instead of silently passing."""
+    raw = str(url or "").strip()
+    if not raw:
+        return "", ""
+    try:
+        parts = urllib.parse.urlsplit(raw if "://" in raw else f"http://{raw}")
+        return parts.scheme.lower(), (parts.hostname or "").lower()
+    except ValueError:
+        return "", ""
+
+
+def _is_loopback(host: str) -> bool:
+    """True for this machine's own addresses: localhost, ::1 and the
+    127.0.0.0/8 block. 0.0.0.0 is a bind address, not a destination."""
+    if not host:
+        return False
+    if host in _LOOPBACK_NAMES:
+        return True
+    if not host.startswith("127."):
+        return False
+    parts = host.split(".")
+    return (len(parts) == 4
+            and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts))
 
 
 def _channels_block(settings) -> dict:
@@ -402,6 +444,51 @@ class Channel:
 
     def _secret(self, slot: str) -> str:
         return _slot(self.repo, slot)
+
+    # --------------------------------------------------- static topology ---
+    def topology(self) -> list[dict]:
+        """Static faults decidable from settings alone (car AA-1): no
+        network call, no credential value, no provider text. Each entry is
+        `{class, key}` — a closed-set class word plus the settings KEY that
+        has to change (never its value, never a hostname). Empty list = the
+        route's own settings do not contradict themselves.
+
+        Only routes that READ as working are reported: a disabled route is
+        not claiming anything, and an unconfigured route already carries the
+        reason in `note`. This is the "green row, impossible promise" case —
+        the same silent hole X-1 (delivery) and X-2 (credentials) chase."""
+        return []
+
+    def _topo(self, cls: str, key: str) -> dict:
+        return {"class": cls, "key": key}
+
+    def _claims_ready(self) -> bool:
+        """True when the row would read enabled + configured (i.e. green)."""
+        if not self.enabled:
+            return False
+        try:
+            return bool(self.configured()[0])
+        except Exception:       # noqa: BLE001 — a broken check is not "ready"
+            return False
+
+    def _no_ids(self, key: str) -> list[dict]:
+        """enabled + configured + the inbound id list is empty: the poller
+        walks zero chats, so inbound never arrives and the row never says so.
+        Names the settings key only."""
+        if not self._claims_ready() or _id_list(self.cfg.get(key)):
+            return []
+        return [self._topo("no_ids", key)]
+
+    def _plaintext(self, key: str, url: str) -> list[dict]:
+        """A destination URL on plain http to a host that is NOT this machine:
+        message text crosses the network in cleartext. A loopback URL is the
+        documented local-daemon case and is not reported."""
+        if not self._claims_ready():
+            return []
+        scheme, host = _url_parts(url)
+        if scheme != "http" or not host or _is_loopback(host):
+            return []
+        return [self._topo("plaintext", key)]
 
     def __repr__(self) -> str:      # defensive: no credential ever stored
         ok, _ = self.configured()
@@ -957,6 +1044,11 @@ class DiscordChannel(Channel):
             return False, f"missing {SLOT_DISCORD_TOKEN} slot"
         return True, ""
 
+    def topology(self) -> list[dict]:
+        # A bot token with no channel_ids polls nothing: inbound is silently
+        # empty while the row reads enabled + configured.
+        return self._no_ids("channel_ids")
+
     def _probe(self) -> str:
         """GET /users/@me — who the bot token is. Read-only: identifies, sends
         nothing. A 401 means Discord does not accept the token."""
@@ -1023,6 +1115,9 @@ class DiscordChannel(Channel):
 
 class SlackChannel(Channel):
     name = "slack"
+
+    def topology(self) -> list[dict]:
+        return self._no_ids("channel_ids")
 
     def configured(self) -> tuple[bool, str]:
         if not self._secret(SLOT_SLACK_TOKEN):
@@ -1124,6 +1219,24 @@ class EmailChannel(Channel):
         if not str(self.cfg.get("from") or "").strip():
             return False, "missing channels.email.from setting"
         return True, ""
+
+    def topology(self) -> list[dict]:
+        """Port/TLS agreement, decided locally. SMTP_SSL is implicit TLS
+        (465); the plain client then runs STARTTLS, which the standard
+        submission ports (587) and the relay port (25) speak. A mismatched
+        pair fails the handshake — after the row said configured, and with a
+        protocol error the user cannot act on. IMAP is always IMAP4_SSL, so
+        the plaintext 143 port is wrong by construction."""
+        if not self._claims_ready():
+            return []
+        out: list[dict] = []
+        port = _port(self.cfg.get("smtp_port"), 587)
+        ssl_on = bool(self.cfg.get("smtp_ssl"))
+        if (port in (25, 587, 2525) and ssl_on) or (port == 465 and not ssl_on):
+            out.append(self._topo("port_mismatch", "channels.email.smtp_port"))
+        if _port(self.cfg.get("imap_port"), 993) == 143:
+            out.append(self._topo("port_mismatch", "channels.email.imap_port"))
+        return out
 
     def _send_message(self, target: str, text: str, subject: str = "",
                       headers: dict | None = None) -> None:
@@ -1274,6 +1387,12 @@ class WebhookChannel(Channel):
             return False, f"missing {SLOT_WEBHOOK_SECRET} slot"
         return True, ""
 
+    def topology(self) -> list[dict]:
+        # The receiver URL is a setting; plain http to a remote host puts the
+        # message text on the wire in cleartext.
+        return self._plaintext("channels.webhook.url",
+                               str(self.cfg.get("url") or "").strip())
+
     def _send(self, target: str, text: str) -> None:
         url = str(self.cfg.get("url") or "").strip()
         payload = json.dumps({"text": text, "route": self.name,
@@ -1329,6 +1448,12 @@ class DingTalkChannel(Channel):
             return False, f"missing {SLOT_DINGTALK_WEBHOOK} slot"
         return True, ""
 
+    def topology(self) -> list[dict]:
+        # The robot URL lives in a secret slot; only its SCHEME is read here
+        # and only the slot name is reported (the value never leaves _secret).
+        return self._plaintext(SLOT_DINGTALK_WEBHOOK,
+                               self._secret(SLOT_DINGTALK_WEBHOOK))
+
     def _send(self, target: str, text: str) -> None:
         # `target` is a label only — the webhook URL decides the group.
         url = self._secret(SLOT_DINGTALK_WEBHOOK)
@@ -1371,16 +1496,13 @@ class FeishuChannel(Channel):
     name = "feishu"
     send_files = True      # file car: native im/v1/files upload + file msg
 
-    @property
-    def inbound_note(self) -> str:
-        """Ready-row honesty (0.5.87, Mac user report problem 6): the app
-        credentials alone do NOT make feishu inbound work — with no
-        `chat_ids` the poller walks zero chats, so `configured: true` must
-        not read as "will receive". Names the settings key, never a value;
-        an empty string keeps the historical silent-ready row."""
-        if not _id_list(self.cfg.get("chat_ids")):
-            return "no chat_ids configured — inbound polls nothing"
-        return ""
+    def topology(self) -> list[dict]:
+        """The app credentials alone do NOT make feishu inbound work — with
+        no `chat_ids` the poller walks zero chats, so `configured: true`
+        must not read as "will receive" (0.5.87 ready-row note, car AA-1:
+        the same fact now rides the topology line, where it is VISIBLE
+        instead of hidden in the status chip's tooltip)."""
+        return self._no_ids("chat_ids")
 
     def configured(self) -> tuple[bool, str]:
         if not self._secret(SLOT_FEISHU_APP_ID):
@@ -1803,6 +1925,15 @@ class WhatsAppChannel(Channel):
             return False, "missing channels.whatsapp.phone_number_id setting"
         return True, ""
 
+    def topology(self) -> list[dict]:
+        # The Cloud API path is /{phone_number_id}/messages: a pasted display
+        # number ("+1 555 0100") is a 404 at send time. An id is digits only.
+        if not self._claims_ready():
+            return []
+        pnid = str(self.cfg.get("phone_number_id") or "").strip()
+        return [] if re.fullmatch(r"[0-9]+", pnid) else [
+            self._topo("bad_phone_id", "channels.whatsapp.phone_number_id")]
+
     def _probe(self) -> str:
         """GET the phone-number node with the Cloud API token. Reads metadata
         (display number, quality) — meta data, never a message."""
@@ -1867,6 +1998,20 @@ class SignalChannel(Channel):
         if not str(self.cfg.get("url") or "").strip():
             return False, "missing channels.signal.url setting"
         return True, ""
+
+    def topology(self) -> list[dict]:
+        """Two independent reads on one URL: plain http to a remote host is a
+        cleartext risk like any other route, and a remote host contradicts
+        this route's own documented contract ("a LOCAL signal-cli REST
+        daemon"). Both are reported — they are different problems, and a
+        remote http URL has both."""
+        url = str(self.cfg.get("url") or "").strip()
+        out = self._plaintext("channels.signal.url", url)
+        if self._claims_ready():
+            _, host = _url_parts(url)
+            if host and not _is_loopback(host):
+                out.append(self._topo("daemon_remote", "channels.signal.url"))
+        return out
 
     def _base_url(self) -> str:
         return str(self.cfg.get("url") or "").strip().rstrip("/")
@@ -2067,6 +2212,32 @@ def verify_map(settings, repo) -> dict[str, dict]:
         return {name: chan.verify_state() for name, chan in chans.items()}
     except Exception:  # noqa: BLE001 — honest absence beats a fabricated row
         return {}
+
+
+def topology_map(settings, repo) -> dict[str, list[dict]]:
+    """Per-route static-topology view for GET /api/channels: route name ->
+    [{class, key}]. Closed set enforced HERE (a subclass cannot smuggle a
+    word in), one route's failure never hides another's, and any load problem
+    yields {} so the API omits the field entirely rather than guessing."""
+    try:
+        chans = load_channels(repo, settings, transport=None)
+    except Exception:  # noqa: BLE001 — honest absence beats a fabricated row
+        return {}
+    out: dict[str, list[dict]] = {}
+    for name, chan in chans.items():
+        try:
+            notes = chan.topology()
+        except Exception:  # noqa: BLE001 — one broken route, not nine
+            continue
+        if not isinstance(notes, list):
+            continue
+        clean = [note for note in notes
+                 if isinstance(note, dict)
+                 and note.get("class") in TOPOLOGY_CLASSES
+                 and isinstance(note.get("key"), str) and note["key"]]
+        if clean:
+            out[name] = clean
+    return out
 
 
 def inbound_health_map(settings, repo) -> dict[str, dict]:

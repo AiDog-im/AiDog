@@ -93,12 +93,12 @@ loses nothing. The button is a 24px thumb target on a phone.
 
 ## Standing gates
 
-- core **4981** (`test_cron_probe`, 28 legs: the three queue answers,
+- core **5023** (`test_cron_probe`, 28 legs: the three queue answers,
   mark-first, the closed set, junk-to-unknown, the REAL chain with the send
   point stubbed, the test line's own words, schedule/lost/`last_delivery`
   untouched, `no_target` without touching the chain, a raising transport,
   the failure line's type-name-only rule, and every UI key in both packs)
-- console smoke **1019** (7 legs: queued + flag on the job, the row's waiting
+- console smoke **1024** (7 legs: queued + flag on the job, the row's waiting
   age, 409 for a second request, 401 without the bearer, 404 for an unknown
   id, the display shape of a verdict, junk surfaced as `unknown`)
 - console UI **619** (16 legs: the button asks for its own job, the queued

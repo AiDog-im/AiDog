@@ -1500,6 +1500,151 @@ def _chan_verify_notes(page) -> dict:
     }""")
 
 
+CHANNELS_TOPOLOGY = {"channels": [
+    # Two findings on one route: cleartext AND a daemon that is not local.
+    {"name": "signal", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "topology": [{"class": "plaintext", "key": "channels.signal.url"},
+                  {"class": "daemon_remote", "key": "channels.signal.url"}]},
+    # Only the one that is a fact about this machine, not a defect.
+    {"name": "email", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "topology": [{"class": "daemon_remote",
+                   "key": "channels.email.smtp_port"}]},
+    # A class this console does not know: print the word and its key.
+    {"name": "discord", "enabled": True, "configured": True, "note": "",
+     "inbound": False,
+     "topology": [{"class": "quarantined", "key": "channel_ids"}]},
+    # An empty list is not a finding either — same shape-hide as absent.
+    {"name": "slack", "enabled": True, "configured": True, "note": "",
+     "inbound": False, "topology": []},
+    {"name": "webhook", "enabled": True, "configured": True, "note": "",
+     "inbound": False},
+]}
+
+
+def _chan_topo_notes(page) -> dict:
+    """Every rendered topology note: text, classes and visibility."""
+    return page.evaluate("""() => {
+      const out = {};
+      document.querySelectorAll('#chanList [data-chan-topology]').forEach(n => {
+        out[n.dataset.chanTopology] = { hidden: n.hidden,
+                                         text: (n.textContent || '').trim(),
+                                         cls: n.className };
+      });
+      return out;
+    }""")
+
+
+def test_channel_topology(browser, api: Api) -> list[str]:
+    """Car AA-1: "the settings contradict themselves" is a claim of its own.
+
+    A row can read enabled + configured and still be unable to work — a bot
+    with no channel_ids polls zero chats, a webhook over plain http to a
+    remote host sends the text in cleartext. Those were invisible before this
+    line existed. Legs: two findings join and name their settings KEY; the
+    severity follows the worst class present (and the local-daemon fact is a
+    warning, not a defect); an unknown class prints the server's own word
+    plus its key rather than inventing a sentence; an empty or absent list
+    renders nothing at all (shape-hide, never "topology: "); the line carries
+    no URL and no hostname; it is a separate element from the credential
+    note, so a row can carry both; the zh sentence substitutes its
+    placeholders; and on a phone it does not push the page sideways."""
+    errors: list[str] = []
+    api.chan_doc = dict(CHANNELS_TOPOLOGY)
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    if not _wait_attached(page, '#chanList [data-chan-topology="signal"]'):
+        check("AA1 the channel rows carry a topology note", False,
+              "#chanList topology notes missing")
+        page.close()
+        return errors
+    page.wait_for_timeout(400)
+    notes = _chan_topo_notes(page)
+
+    check("AA1 two findings on one route join, naming their settings key",
+          notes.get("signal", {}).get("hidden") is False
+          and notes["signal"]["text"].startswith("topology:")
+          and "channels.signal.url" in notes["signal"]["text"]
+          and " \u00b7 " in notes["signal"]["text"]
+          and "cleartext" in notes["signal"]["text"]
+          and "local daemon" in notes["signal"]["text"],
+          str(notes.get("signal")))
+
+    check("AA1 severity follows the worst class present (bad wins over warn)",
+          "in-bad" in notes.get("signal", {}).get("cls", ""),
+          str(notes.get("signal", {}).get("cls")))
+
+    check("AA1 a local-daemon fact on its own is a warning, not a defect",
+          notes.get("email", {}).get("hidden") is False
+          and "in-warn" in notes["email"]["cls"]
+          and "in-bad" not in notes["email"]["cls"], str(notes.get("email")))
+
+    check("AA1 an unknown class prints the server's word and its key "
+          "(no invented sentence, no stray braces)",
+          notes.get("discord", {}).get("hidden") is False
+          and "quarantined" in notes["discord"]["text"]
+          and "channel_ids" in notes["discord"]["text"]
+          and "{" not in notes["discord"]["text"]
+          and "undefined" not in notes["discord"]["text"],
+          str(notes.get("discord")))
+
+    check("AA1 an empty list renders nothing (never 'topology: ')",
+          notes.get("slack", {}).get("hidden") is True
+          and notes["slack"]["text"] == "", str(notes.get("slack")))
+    check("AA1 an absent field renders nothing (shape-hide)",
+          notes.get("webhook", {}).get("hidden") is True
+          and notes["webhook"]["text"] == "", str(notes.get("webhook")))
+
+    # The sentence may name the scheme ("plain http"); what it must never
+    # carry is the URL itself or the host it points at.
+    check("AA1 the line carries no URL and no hostname",
+          "://" not in json.dumps(notes)
+          and "192.168" not in json.dumps(notes)
+          and "example.com" not in json.dumps(notes), str(notes)[:200])
+
+    check("AA1 it is its own element (a row can carry the credential note "
+          "too)",
+          page.evaluate("""() => {
+            const sig = document.querySelector(
+              '#chanList [data-chan-topology="signal"]');
+            const ver = document.querySelector(
+              '#chanList [data-chan-verify-note="signal"]');
+            return !!sig && !!ver && sig !== ver;
+          }""") is True)
+
+    # --- Chinese -------------------------------------------------------
+    page.evaluate("() => document.getElementById('langBtn').click()")
+    page.wait_for_timeout(500)
+    zh = _chan_topo_notes(page)
+    check("AA1 the topology note is translated, not left in English",
+          page.evaluate("() => document.documentElement.lang") == "zh"
+          and zh.get("signal", {}).get("hidden") is False
+          and "topology" not in zh["signal"]["text"]
+          and "\u62d3\u6251" in zh["signal"]["text"],
+          str(zh.get("signal")))
+    check("AA1 the zh sentence substitutes its placeholders",
+          all("{" not in (n.get("text") or "")
+              and "}" not in (n.get("text") or "") for n in zh.values()),
+          str(zh))
+    check("AA1 the zh note still names the settings key, never a value",
+          "channels.signal.url" in zh.get("signal", {}).get("text", ""),
+          str(zh.get("signal")))
+
+    # --- phone: a long note must wrap, not push the page sideways -----
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(300)
+    scroll = page.evaluate("""() => ({
+      sw: document.documentElement.scrollWidth,
+      cw: document.documentElement.clientWidth })""")
+    check("AA1 on a phone the note wraps (no horizontal scroll)",
+          scroll["sw"] <= scroll["cw"] + 1, str(scroll))
+
+    page.close()
+    return errors
+
+
 def test_channel_credentials(browser, api: Api) -> list[str]:
     """Car X-2: "the key works" is a different claim from "something was
     delivered", so it gets its own line and its own explicit trigger.
@@ -6501,6 +6646,7 @@ def main() -> int:
             errors += test_cron_target_ui(browser, Api())
             errors += test_channel_evidence(browser, Api())
             errors += test_channel_credentials(browser, Api())
+            errors += test_channel_topology(browser, Api())
             errors += test_cron_probe_ui(browser, Api())
             errors += test_history_fold(browser, Api(paged_history=True))
             errors += test_banner_default_and_packs(browser, Api())

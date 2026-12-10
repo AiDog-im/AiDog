@@ -3836,6 +3836,70 @@ def mutating_suite(*, report=True) -> int:
                                         "disabled"),
               f"got {s} {str(body)[:140]}")
 
+        # --- car AA-1: static topology. A row can read enabled + configured
+        # and still be unable to work; every finding is decidable from this
+        # machine's own settings, with no network call and no credential
+        # value. signal is the slot-free route, so this leg is real on any
+        # machine: its URL alone makes it configured. --------------------
+        s, ch_body = get("/api/channels")
+        rows = (ch_body.get("channels")
+                if isinstance(ch_body, dict) else []) or []
+        check("AA1 /api/channels topology is a non-empty list of closed-set "
+              "findings when present (never null, never [])",
+              s == 200 and all(
+                  ("topology" not in r) or
+                  (isinstance(r.get("topology"), list) and r["topology"]
+                   and all(isinstance(n, dict) and n.get("class") in
+                           ("no_ids", "plaintext", "port_mismatch",
+                            "bad_phone_id", "daemon_remote")
+                           and isinstance(n.get("key"), str) and n["key"]
+                           for n in r["topology"]))
+                  for r in rows if isinstance(r, dict)),
+              f"{s} {str(rows)[:200]}")
+        s, body = post("/api/settings",
+                       {"channels": {"signal": {"enabled": True,
+                                                "url": "http://192.168.1.9:8080"}}},
+                       token)
+        s2, ch_body = get("/api/channels")
+        srow = next((r for r in ((ch_body.get("channels")
+                                 if isinstance(ch_body, dict) else []) or [])
+                     if isinstance(r, dict) and r.get("name") == "signal"),
+                    None)
+        topo = (srow or {}).get("topology")
+        check("AA1 a remote daemon URL is reported twice over (cleartext + "
+              "not this machine), naming settings keys",
+              s == 200 and isinstance(topo, list)
+              and [n.get("class") for n in topo] == ["plaintext",
+                                                     "daemon_remote"]
+              and all(n.get("key") == "channels.signal.url" for n in topo),
+              f"set={s} {str(topo)[:200]}")
+        check("AA1 the topology line carries no hostname and no URL",
+              "192.168" not in json.dumps(topo)
+              and "http" not in json.dumps(topo).lower(), str(topo))
+        s, body = post("/api/settings",
+                       {"channels": {"signal": {"enabled": True,
+                                                "url": "http://127.0.0.1:8080"}}},
+                       token)
+        s2, ch_body = get("/api/channels")
+        srow = next((r for r in ((ch_body.get("channels")
+                                 if isinstance(ch_body, dict) else []) or [])
+                     if isinstance(r, dict) and r.get("name") == "signal"),
+                    None)
+        check("AA1 the documented local daemon is silent (field absent, "
+              "not an empty list)",
+              s == 200 and s2 == 200 and isinstance(srow, dict)
+              and "topology" not in srow, str(srow)[:200])
+        s, body = post("/api/settings",
+                       {"channels": {"signal": {"enabled": False}}}, token)
+        s2, ch_body = get("/api/channels")
+        srow = next((r for r in ((ch_body.get("channels")
+                                 if isinstance(ch_body, dict) else []) or [])
+                     if isinstance(r, dict) and r.get("name") == "signal"),
+                    None)
+        check("AA1 a disabled route claims nothing -> silent",
+              s == 200 and isinstance(srow, dict) and "topology" not in srow,
+              str(srow)[:200])
+
         # --- car D settings partition: domestic routes validate identically
         # to the car C routes (legal merge round-trips, bad shape refused) ---
         s, body = post("/api/settings",

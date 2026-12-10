@@ -2563,5 +2563,11 @@
   "cron.probe.unknown": "test result unknown (unreadable record)",
   "cron.probe.ctlQueued": "test queued — the service sends it within a minute",
   "myc.discToggle": "show or hide the discovery sources",
-  "evo.bodyLabel": "skill body or lesson text"
+  "evo.bodyLabel": "skill body or lesson text",
+  "chan.topo.prefix": "topology: {notes}",
+  "chan.topo.no_ids": "{key} is empty — inbound polls nothing",
+  "chan.topo.plaintext": "{key} is plain http — message text crosses the network in cleartext",
+  "chan.topo.port_mismatch": "{key} disagrees with the TLS mode — the connection cannot complete",
+  "chan.topo.bad_phone_id": "{key} is not a numeric id — the API path will 404",
+  "chan.topo.daemon_remote": "{key} points at another machine — this route documents a local daemon"
 }

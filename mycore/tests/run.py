@@ -8412,6 +8412,249 @@ def test_channel_credential_probe() -> None:
         shutil.rmtree(state, True)
 
 
+def test_channel_topology() -> None:
+    """Car AA-1 static topology: a row can read enabled + configured and
+    still be unable to work. Every finding here is decidable from this
+    machine's own settings — no network call, no credential value — and each
+    one used to be a silent hole (the row showed a green setting, the route
+    showed nothing).
+
+    Legs: a fresh route with no ids reports `no_ids` naming the KEY; a
+    populated list is silent; a disabled route is silent (it claims nothing)
+    and an unconfigured route is silent (its `note` already says why); plain
+    http to a REMOTE host is `plaintext` while loopback (and https) is not —
+    including the bare-host form urllib would read as http; dingtalk reads the
+    scheme of its secret-slot URL and reports the slot NAME, never the value;
+    email reports a TLS/port disagreement in both directions plus the
+    plaintext IMAP port, and a matching pair is silent; whatsapp demands a
+    numeric phone_number_id (a pasted display number is a 404 at send time);
+    signal reports cleartext AND remote-daemon independently (both are true
+    of the same URL) while a loopback daemon is silent; the map enforces the
+    closed set, one broken route never hides another's finding, every emitted
+    class is a member of TOPOLOGY_CLASSES, no credential value and no hostname
+    appears in the payload, and computing the map makes zero transport calls."""
+    import tempfile
+    from mycore import channels
+
+    saved = {k: os.environ.get(k) for k in (
+        "CHANNEL_DISCORD_TOKEN", "CHANNEL_SLACK_TOKEN", "CHANNEL_WEBHOOK_SECRET",
+        "CHANNEL_DINGTALK_WEBHOOK", "CHANNEL_SMTP_USER", "CHANNEL_SMTP_PASS",
+        "CHANNEL_IMAP_USER", "CHANNEL_IMAP_PASS", "CHANNEL_WHATSAPP_TOKEN",
+        "CHANNEL_FEISHU_APP_ID", "CHANNEL_FEISHU_APP_SECRET")}
+    repo = Path(tempfile.mkdtemp(prefix="chan_topo_repo_"))
+    state = Path(tempfile.mkdtemp(prefix="chan_topo_state_"))
+    tok = "TOPO-SENTINEL-TOKEN"
+
+    class Tr:
+        """Any network call is a failure: topology is a settings reader."""
+
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, url, payload, headers, timeout):
+            self.calls.append((url, payload))
+            raise AssertionError("topology must not touch the network")
+
+    def topo(**routes):
+        block = {"state_dir": str(state), "channels": dict(routes)}
+        tr = Tr()
+        rows = channels.load_channels(repo, block, transport=tr)[
+            list(routes)[0]] if routes else None
+        return tr, rows
+
+    def notes_for(name, cfg, **kwargs):
+        block = {"state_dir": str(state), "channels": {name: cfg}}
+        chan = channels.load_channels(repo, block, transport=Tr(), **kwargs)[name]
+        return chan.topology()
+
+    try:
+        os.environ["CHANNEL_DISCORD_TOKEN"] = tok
+        os.environ["CHANNEL_SLACK_TOKEN"] = "slack-sentinel"
+        os.environ["CHANNEL_FEISHU_APP_ID"] = "feishu-sentinel-id"
+        os.environ["CHANNEL_FEISHU_APP_SECRET"] = "feishu-sentinel-secret"
+
+        # --- the silent hole: enabled + configured + no ids ------------
+        got = notes_for("discord", {"enabled": True})
+        check("topo: discord with no channel_ids -> no_ids naming the key",
+              got == [{"class": "no_ids", "key": "channel_ids"}], str(got))
+        check("topo: slack reads the same hole the same way",
+              notes_for("slack", {"enabled": True}) ==
+              [{"class": "no_ids", "key": "channel_ids"}])
+        check("topo: feishu's ready-note moved here, chat_ids named",
+              notes_for("feishu", {"enabled": True}) ==
+              [{"class": "no_ids", "key": "chat_ids"}])
+        for name in ("discord", "slack", "feishu"):
+            check(f"topo: {name} with ids is silent",
+                  notes_for(name, {"enabled": True, "channel_ids": ["1"],
+                                   "chat_ids": ["oc_1"]}) == [])
+        check("topo: a disabled route claims nothing -> silent",
+              notes_for("discord", {"enabled": False}) == [])
+        os.environ.pop("CHANNEL_DISCORD_TOKEN")
+        check("topo: an unconfigured route already says why in `note`",
+              notes_for("discord", {"enabled": True}) == [])
+        os.environ["CHANNEL_DISCORD_TOKEN"] = tok
+
+        # --- plaintext -------------------------------------------------
+        os.environ["CHANNEL_WEBHOOK_SECRET"] = "whsec-sentinel"
+        for url, want in (
+                ("http://hooks.example.com/x", True),
+                ("http://127.0.0.1:9999/x", False),
+                ("http://localhost:9999/x", False),
+                ("http://[::1]:9999/x", False),
+                ("https://hooks.example.com/x", False),
+                # urllib would read a bare host as http: report it, do not
+                # let the missing scheme hide the cleartext
+                ("hooks.example.com/x", True)):
+            got = notes_for("webhook", {"enabled": True, "url": url})
+            check(f"topo: webhook {url!r} plaintext={want}",
+                  (got == [{"class": "plaintext", "key": "channels.webhook.url"}])
+                  == want, str(got))
+        check("topo: 0.0.0.0 is a bind address, not a destination",
+              notes_for("webhook", {"enabled": True,
+                                    "url": "http://0.0.0.0:9999/x"}) != [])
+
+        os.environ["CHANNEL_DINGTALK_WEBHOOK"] = "http://oapi.example.com/robot"
+        got = notes_for("dingtalk", {"enabled": True})
+        check("topo: dingtalk reports its SLOT, never the URL value",
+              got == [{"class": "plaintext", "key": "CHANNEL_DINGTALK_WEBHOOK"}]
+              and "oapi" not in json.dumps(got), str(got))
+        os.environ["CHANNEL_DINGTALK_WEBHOOK"] = "https://oapi.example.com/robot"
+        check("topo: dingtalk over https is silent",
+              notes_for("dingtalk", {"enabled": True}) == [])
+
+        # --- email port/TLS agreement ---------------------------------
+        for key in ("CHANNEL_SMTP_USER", "CHANNEL_SMTP_PASS",
+                    "CHANNEL_IMAP_USER", "CHANNEL_IMAP_PASS"):
+            os.environ[key] = "smtp-sentinel"
+        base = {"enabled": True, "smtp_host": "smtp.example.com",
+                "imap_host": "imap.example.com", "from": "a@example.com"}
+        for port, ssl_on, want in ((587, True, True), (465, False, True),
+                                   (2525, True, True), (25, True, True),
+                                   (465, True, False), (587, False, False),
+                                   (25, False, False)):
+            got = notes_for("email", dict(base, smtp_port=port, smtp_ssl=ssl_on,
+                                          imap_port=993))
+            key = "channels.email.smtp_port"
+            check(f"topo: email smtp {port}/ssl={ssl_on} mismatch={want}",
+                  ({"class": "port_mismatch", "key": key} in got) == want,
+                  str(got))
+        got = notes_for("email", dict(base, smtp_port=465, smtp_ssl=True,
+                                      imap_port=143))
+        check("topo: IMAP 143 is plaintext by construction (IMAP4_SSL always)",
+              got == [{"class": "port_mismatch",
+                       "key": "channels.email.imap_port"}], str(got))
+        check("topo: email with a matching pair is silent",
+              notes_for("email", dict(base, smtp_port=465, smtp_ssl=True,
+                                      imap_port=993)) == [])
+
+        # --- whatsapp id shape -----------------------------------------
+        os.environ["CHANNEL_WHATSAPP_TOKEN"] = "wa-sentinel"
+        # an empty id is NOT a topology finding: `configured()` is false, so
+        # the row already carries "missing channels.whatsapp.phone_number_id
+        # setting" — one fact, one place
+        for pnid, want in (("1234567890", False), ("+1 555 0100", True),
+                           ("", False), ("12a34", True)):
+            got = notes_for("whatsapp", {"enabled": True,
+                                         "phone_number_id": pnid})
+            key = "channels.whatsapp.phone_number_id"
+            check(f"topo: whatsapp id {pnid!r} flagged={want}",
+                  (got == [{"class": "bad_phone_id", "key": key}]) == want,
+                  str(got))
+        check("topo: whatsapp accepts a unicode-digit id only as digits-ascii",
+              notes_for("whatsapp", {"enabled": True,
+                                     "phone_number_id": "\u0661\u0662"}) != [])
+
+        # --- signal: two independent reads on one URL -------------------
+        got = notes_for("signal", {"enabled": True,
+                                   "url": "http://192.168.1.9:8080"})
+        check("topo: signal remote http -> plaintext AND daemon_remote",
+              got == [{"class": "plaintext", "key": "channels.signal.url"},
+                      {"class": "daemon_remote", "key": "channels.signal.url"}],
+              str(got))
+        check("topo: signal https remote -> daemon_remote only",
+              notes_for("signal", {"enabled": True,
+                                   "url": "https://signal.example.com"}) ==
+              [{"class": "daemon_remote", "key": "channels.signal.url"}])
+        check("topo: signal on this machine is the documented case -> silent",
+              notes_for("signal", {"enabled": True,
+                                   "url": "http://127.0.0.1:8080"}) == [])
+
+        # --- the map: closed set, isolated failures, zero calls --------
+        block = {"state_dir": str(state), "channels": {
+            "discord": {"enabled": True},
+            "webhook": {"enabled": True, "url": "http://hooks.example.com/x"},
+            "email": dict(base, smtp_port=587, smtp_ssl=True, imap_port=993),
+            "signal": {"enabled": True, "url": "http://localhost:8080"},
+        }}
+        tr = Tr()
+        tmap = channels.topology_map(block, repo)
+        check("topo: map covers exactly the routes with findings",
+              set(tmap) == {"discord", "webhook", "email"}, str(tmap))
+        check("topo: a loopback signal URL keeps its row silent",
+              "signal" not in tmap)
+        flat = [n for notes in tmap.values() for n in notes]
+        check("topo: every emitted class is a closed-set member",
+              all(n["class"] in channels.TOPOLOGY_CLASSES for n in flat), str(flat))
+        dumped = json.dumps(tmap)
+        check("topo: no credential value and no hostname in the payload",
+              "SENTINEL" not in dumped and "example.com" not in dumped
+              and "192.168" not in dumped, dumped)
+        check("topo: computing the map makes zero transport calls",
+              not tr.calls, str(tr.calls))
+
+        class Broken(channels.Channel):
+            name = "broken"
+
+            def topology(self):
+                raise RuntimeError("settings exploded")
+
+        original = channels.load_channels
+
+        def patched(repo_, settings_, **kwargs):
+            chans = original(repo_, settings_, **kwargs)
+            chans["broken"] = Broken(repo_, {"enabled": True}, state=state)
+            return chans
+
+        channels.load_channels = patched
+        try:
+            tmap = channels.topology_map(block, repo)
+        finally:
+            channels.load_channels = original
+        check("topo: one broken route never hides the others' findings",
+              set(tmap) == {"discord", "webhook", "email"}, str(tmap))
+
+        class Smuggler(channels.Channel):
+            name = "smuggler"
+
+            def topology(self):
+                return [{"class": "totally_made_up", "key": "x"},
+                        {"class": "no_ids", "key": ""},
+                        {"class": "no_ids", "key": "channel_ids"},
+                        "not a dict"]
+
+        channels.load_channels = lambda repo_, settings_, **kw: {"s": Smuggler(
+            repo_, {"enabled": True}, state=state)}
+        try:
+            tmap = channels.topology_map(block, repo)
+        finally:
+            channels.load_channels = original
+        check("topo: the map filters the closed set and empty keys (no smuggling)",
+              tmap == {"s": [{"class": "no_ids", "key": "channel_ids"}]}, str(tmap))
+        # settings that are not a document at all: every route is
+        # unconfigured, so every row is silent and the map is empty — a
+        # shape-hide read must not fabricate a finding
+        check("topo: an unreadable document yields {} (shape-hide, no guess)",
+              channels.topology_map(None, Path("/nonexistent-topo-x")) == {})
+    finally:
+        for key, val in saved.items():
+            if val is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = val
+        shutil.rmtree(repo, True)
+        shutil.rmtree(state, True)
+
+
 def test_channels_service() -> None:
     """C car service leg: channel poll -> allowlist fail-closed -> the same
     command/pipeline path -> same-route reply; str session keys (jsonl +
@@ -26189,12 +26432,30 @@ def test_macos_report() -> None:
           errs == [], str(errs))
 
     # --- Feishu inbound honesty: credentials alone are not "will receive" --
-    empty = ch.FeishuChannel(REPO, cfg={"enabled": True, "chat_ids": []})
-    filled = ch.FeishuChannel(REPO, cfg={"enabled": True, "chat_ids": ["oc_1"]})
-    check("mac: feishu with no chat_ids says inbound polls nothing",
-          "no chat_ids" in empty.inbound_note, repr(empty.inbound_note))
-    check("mac: feishu with chat_ids keeps the silent-ready note",
-          filled.inbound_note == "", repr(filled.inbound_note))
+    # 0.5.87 put this fact in the status chip's TOOLTIP (invisible unless you
+    # hover); car AA-1 gave it a line of its own, so the assertion moved with
+    # it — the fact is still produced, now where a reader can see it.
+    # Feishu is "ready" only with its app slots present: a row that is not
+    # configured already says why in `note`, so the finding needs the slots.
+    _slot_saved = {k: os.environ.get(k) for k in
+                   ("CHANNEL_FEISHU_APP_ID", "CHANNEL_FEISHU_APP_SECRET")}
+    os.environ["CHANNEL_FEISHU_APP_ID"] = "cli_mac_slot"
+    os.environ["CHANNEL_FEISHU_APP_SECRET"] = "mac-slot-secret"
+    try:
+        empty = ch.FeishuChannel(REPO, cfg={"enabled": True, "chat_ids": []})
+        filled = ch.FeishuChannel(REPO, cfg={"enabled": True,
+                                            "chat_ids": ["oc_1"]})
+        check("mac: feishu with no chat_ids says inbound polls nothing",
+              empty.topology() == [{"class": "no_ids", "key": "chat_ids"}],
+              repr(empty.topology()))
+        check("mac: feishu with chat_ids keeps the silent-ready row",
+              filled.topology() == [], repr(filled.topology()))
+    finally:
+        for _k, _v in _slot_saved.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
 
     # --- doctor: a keyless 401 is an ANSWERED endpoint, not an unreachable one
     class _H(_BH):
@@ -36646,6 +36907,7 @@ def main() -> int:
         test_channels_inbound_health,
         test_channels_outbound_record,
         test_channel_credential_probe,
+        test_channel_topology,
         test_channels_service,
         test_channels_domestic,
         test_channels_wa_signal,

@@ -2563,5 +2563,11 @@
   "cron.probe.unknown": "测试结果未知（记录读不出来）",
   "cron.probe.ctlQueued": "测试已排队 —— 服务会在一分钟内发出",
   "myc.discToggle": "展开或收起发现来源",
-  "evo.bodyLabel": "技能正文或教训内容"
+  "evo.bodyLabel": "技能正文或教训内容",
+  "chan.topo.prefix": "拓扑：{notes}",
+  "chan.topo.no_ids": "{key} 为空 —— 入站轮询不到任何会话",
+  "chan.topo.plaintext": "{key} 是明文 http —— 消息正文以明文经过网络",
+  "chan.topo.port_mismatch": "{key} 与 TLS 模式不符 —— 连接无法完成",
+  "chan.topo.bad_phone_id": "{key} 不是纯数字 id —— 接口路径会 404",
+  "chan.topo.daemon_remote": "{key} 指向另一台机器 —— 本路由的契约是本地守护进程"
 }
