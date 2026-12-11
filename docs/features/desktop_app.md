@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2, 0.5.162)
+# AiDog Desktop (car HUB-2->HUB-4, 0.5.162->0.5.164)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -82,6 +82,56 @@ MIME map. Same loopback origin as the console, therefore:
 The window is self-contained: inline CSS/JS only, no external script, style,
 font or image, and it opens offline. The one sprite is inline SVG.
 
+## Tool frames: shapes, never content (car HUB-4, 0.5.164)
+
+The mockups drew tool cards with a duration, a size and a diff. The server sent
+`{name, ok}` — so the first port could only print a status word, which is the
+"reduced reading" the design car rejected. The contract now carries the shapes:
+
+```
+event: tool  {name, ok: null,  path?}                    # the call
+event: tool  {name, ok: true|false, ms, chars, lines, path?}   # its result
+```
+
+- `ms` is measured around `registry.dispatch` (`time.monotonic`), so it is the
+  tool's own time, not the turn's.
+- `chars` / `lines` are the result's length and line count — the card can say
+  how much came back without ever holding what came back.
+- `path` is a **repo-relative POSIX path**, produced by `_tool_path_hint()`:
+  only when `args["path"]` is a string, non-empty, ≤512 bytes, free of NUL and
+  of `://`, and resolves inside the repository. Anything else is `""` — the
+  event is *dropped*, not sanitised.
+- **No tool argument and no result text ever reaches the browser.** A tool's
+  answer can hold a secret, a machine path or a customer record; a window
+  renders a card, so a card is all it gets. The event's key set is closed and
+  a gate asserts it.
+
+Each layout draws what the mockup drew, from those numbers:
+
+| layout | what it shows |
+|---|---|
+| `cockpit` | one row per call: name, path, `42ms · done`, and the size when the card is opened |
+| `deck` | one quiet row per call: name, path, `42ms`, verdict (failure in red) |
+| `studio` | the card, its duration and verdict, plus a file list and one artifact chip naming the file this turn produced |
+| `presence` | nothing — the quiet face is one line and one input, by design |
+
+**Two states the window refuses to fake** — proving the cards in a browser
+found both:
+
+- a boot-time `GET /api/chat/history` that lands *after* a turn finished must
+  not overwrite the rows that turn wrote (`state.turnGen` guards the read), or
+  a fast first message disappears from the transcript;
+- a frame with no `ms` is **silence**, not `0ms` (`Number(null)` is `0`, which
+  would have printed a measurement nobody measured). An older frame — the
+  `{name, ok}` shape 0.5.163 shipped — therefore draws a verdict and no
+  duration, and the gate asserts exactly that, so a mixed install shows a card
+  rather than a blank.
+
+**What stays design-only, and why** — the mockups also drew marks no tool
+reports: added/removed line counts (`+12 −9`), a palette caret, a diff preview
+of the previous turn. Those are rendered only when the numbers exist (never as
+a zero dressed up as a measurement), and the parity audit lists them by name.
+
 ## What it deliberately does not do
 
 - **No duplicated console views.** No settings page, no skills, no pipeline,
@@ -117,6 +167,24 @@ font or image, and it opens offline. The one sprite is inline SVG.
   around the window is absent.
 - **desktop `23/23`** — the Electron shell's own legs (repo/supervisor), with
   the main window repointed at `/app`.
+- **core `+7`** — the tool frame's key set is closed (`name`, `ok`, `ms`,
+  `chars`, `lines`), the duration is the dispatch's own and non-negative, the
+  size and line count match the result text, the log row carries the same three
+  numbers, and a **failed** tool still reports its size (a card that says
+  "failed" and nothing else is a blank).
+- **console smoke `+10`** — `_tool_path_hint()` is the whole privacy promise,
+  so every escape is a leg: relative and absolute paths inside the repo become
+  repo-relative, `..`-escapes, absolute paths outside, URLs, NUL bytes,
+  over-long values, the repo root itself, a non-string `path` and a non-dict
+  args all yield `""`.
+- **console UI `+23`** — `test_tool_frames` serves the shipped `/app` files
+  (not a fixture) and drives one real turn through the stream handler: one
+  row per call, the tool's own duration, the path, the size kept inside a
+  closed card, the operator opening it, a failure that is not a zero, deck's
+  quiet row and its three ask-card ids, studio's card + separator + file list
+  + chip that switches the canvas, the run bar naming the open turn, an
+  OLDER `{name, ok}` frame that still draws a verdict and no invented
+  duration, and the zh pack saying all of it with the same numbers.
 
 ## Packaged builds
 

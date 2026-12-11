@@ -2847,5 +2847,14 @@
   "hub.a.run.secs": "{n} 秒",
   "hub.d.hist": "⌘K 历史",
   "hub.d.lastAgo": "上次：{text}，{ago}",
-  "hub.b.tools": "这一轮的工具调用"
+  "hub.b.tools": "这一轮的工具调用",
+  "hub.tool.lines": "{n} 行",
+  "hub.b.diff": "看差异",
+  "hub.c.files": "{n} 个文件",
+  "hub.c.sep": "{when} · 第 {n} 轮",
+  "hub.c.preview": "预览 · {path}",
+  "hub.c.preview.console": "全文留在控制台；这个窗口不渲染自己没读过的文件。",
+  "hub.c.tree.note": "只列这一轮碰过的文件 —— 这不是文件管理器",
+  "hub.c.chip.meta": "这一轮产出 · {size}",
+  "hub.c.chip.open": "在产物里看"
 }

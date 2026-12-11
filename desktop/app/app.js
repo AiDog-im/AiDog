@@ -34,6 +34,9 @@ const state = {
   elapsed: 0,
   tools: [],
   history: [],
+  // A turn number: a boot-time history read that lands after a turn has
+  // finished must not overwrite the transcript that turn just wrote.
+  turnGen: 0,
   live: "",
   abort: null,
   recorder: null,
@@ -44,6 +47,7 @@ const state = {
   drawerOff: false,
   canvas: "split",
   row: null,
+  fileSel: "",
   pal: { open: false, items: [], i: 0 },
   doorReason: "",
 };
@@ -166,6 +170,33 @@ function pct(used, cap) {
   return Math.min(100, Math.max(0, Math.round((u / c) * 100)));
 }
 
+/* Car HUB-4: the tool frame carries three numbers (ms / chars / lines), never
+   the result text — a tool's answer can hold a secret, a machine path or a
+   customer record. These two render those numbers as a duration and a size. */
+function durMs(ms) {
+  // A number we do not have is not a number we can print: an older frame (or
+  // a tool that reports no timing) must stay silent, never read as "0ms".
+  if (ms === null || ms === undefined || ms === "") return "";
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return "";
+  return n >= 1000 ? (n / 1000).toFixed(1) + "s" : n + "ms";
+}
+
+function sizeLabel(chars) {
+  if (chars === null || chars === undefined || chars === "") return "";
+  const n = Number(chars);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return n >= 1024 ? (n / 1024).toFixed(1) + " kB" : n + " B";
+}
+
+/* What the card can say about a result it never saw: how big it was, and how
+   many lines. `detail` (when a tool provides it) always wins over this. */
+function toolSize(x) {
+  const size = sizeLabel(x.chars);
+  const lines = Number(x.lines) > 0 ? t("hub.tool.lines", "{n} lines").replace("{n}", String(x.lines)) : "";
+  return [lines, size].filter(Boolean).join(" · ");
+}
+
 /* ------------------------------------------------------------------ boot */
 async function boot() {
   const saved = localStorage.getItem(MODE_KEY) || "";
@@ -234,10 +265,13 @@ async function refreshLists() {
 }
 
 async function loadHistory() {
+  const gen = state.turnGen;
   try {
     const d = await readJson(await api("/api/chat/history?limit=60"));
+    if (state.turnGen !== gen) return;  // a turn landed while this read flew
     state.history = Array.isArray(d.messages) ? d.messages : [];
   } catch (e) {
+    if (state.turnGen !== gen) return;
     state.history = [];
   }
   paintThreads();
@@ -512,6 +546,12 @@ const ICON_TOOL = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" s
   '<path d="M4.2 2.6h4.3l3.3 3.3v7.5H4.2z"/><path d="M8.4 2.7v3.3h3.2"/></svg>';
 const ICON_CHEV = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
   'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.4l4 4 4-4"/></svg>';
+const ICON_FILE = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M4.2 2.6h4.3l3.3 3.3v7.5H4.2z"/><path d="M8.4 2.7v3.3h3.2"/></svg>';
+const ICON_FOLDER = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M2.4 4.8h3.9l1.3 1.7h6v6.3a.8.8 0 0 1-.8.8H3.2a.8.8 0 0 1-.8-.8z"/></svg>';
 const ICON_TICK = '<svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
   'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 8.4l3 3 5.8-6.6"/></svg>';
 
@@ -526,12 +566,21 @@ function paintThreads() {
   if ($("aOlder")) $("aOlder").hidden = !(state.history.length >= 60);
   if ($("aHints")) $("aHints").innerHTML = hintsA();
   if ($("bLog")) $("bLog").innerHTML = turns.map(shapeB).join("") + toolRowsB() + askCardB();
-  if ($("cStream")) $("cStream").innerHTML = turns.map(shapeC).join("");
+  if ($("cStream")) {
+    const users = state.history.filter((m) => m && m.role === "user" && m.content).length;
+    const sep = turns.length
+      ? '<div class="c-sep">' + esc(t("hub.c.sep", "{when} · turn {n}")
+        .replace("{when}", clock(turnStamp(turns[0])))
+        .replace("{n}", String(Math.max(1, users)))) + "</div>"
+      : "";
+    $("cStream").innerHTML = sep + turns.map(shapeC).join("") + toolCardsC() + artChipC();
+  }
   if ($("aThread")) scrollTail($("aThread"));
   if ($("bLog")) scrollTail($("bLog"));
   if ($("cStream")) scrollTail($("cStream"));
   paintDrawer();
   paintStudioArtifact();
+  paintStudioFiles();
 }
 
 function turnStamp(m) {
@@ -550,12 +599,23 @@ function toolCardsA() {
   return state.tools.map((x) => {
     const status = x.ok === false ? t("hub.tool.fail", "failed")
       : x.ok === true ? t("hub.tool.ok", "done") : t("hub.tool.running", "running");
-    const out = x.detail ? '<pre class="a-out">' + esc(x.detail) + "</pre>" : "";
+    const out = x.detail
+      ? '<pre class="a-out">' + esc(x.detail) + "</pre>"
+      : (toolSize(x) ? '<pre class="a-out">' + esc(toolSize(x)) + "</pre>" : "");
+    /* The mock drew `+12 −9` (added/removed lines). No tool reports them yet:
+       the frame carries the result's size, not a diff. Render the pair only
+       when the numbers exist — never a zero dressed up as a measurement. */
+    const diff = (x.add != null || x.del != null)
+      ? '<span class="a-plus">+' + esc(String(x.add || 0)) + "</span>" +
+        '<span class="a-minus">−' + esc(String(x.del || 0)) + "</span>"
+      : "";
+    const met = [durMs(x.ms), status].filter(Boolean).join(" · ");
     return '<div class="a-tool"><button class="a-th" type="button" aria-expanded="false">' +
       '<span class="a-ic" aria-hidden="true">' + ICON_TOOL + "</span>" +
       '<span class="a-act">' + esc(x.name) + "</span>" +
       (x.path ? '<span class="a-arg">' + esc(x.path) + "</span>" : "") +
-      '<span class="a-met"><span>' + esc(status) + "</span></span>" +
+      diff +
+      '<span class="a-met"><span>' + esc(met) + "</span></span>" +
       '<span class="a-cv" aria-hidden="true">' + ICON_CHEV + "</span></button>" + out + "</div>";
   }).join("");
 }
@@ -570,7 +630,9 @@ function toolRowsB() {
       return '<div class="b-tool">' + ICON_TOOL +
         "<span>" + esc(x.name) + "</span>" +
         (x.path ? "<span>" + esc(x.path) + "</span>" : "") +
-        '<span class="b-t-dim">' + esc(status) + "</span></div>";
+        (durMs(x.ms) ? '<span class="b-t-dim">' + esc(durMs(x.ms)) + "</span>" : "") +
+        '<span class="b-t-ok' + (x.ok === false ? " bad" : "") + '">' + esc(status) +
+        "</span></div>";
     }).join("") + "</div>";
 }
 
@@ -578,7 +640,7 @@ function runBarA() {
   if (!state.busy) return "";
   const secs = Math.max(0, Math.round((Date.now() - state.startedAt) / 1000));
   return '<div class="a-run" id="aRun"><i class="a-br" aria-hidden="true"></i>' +
-    "<span>" + esc(t("hub.a.run", "working")) + " · " + secs + "s</span></div>";
+    '<span id="aRunT">' + esc(t("hub.a.run", "working")) + " · " + secs + "s</span></div>";
 }
 
 function hintsA() {
@@ -640,12 +702,80 @@ function askCardA() {
 
 function askCardB() {
   if (!state.pending) return "";
-  return '<div class="b-ask"><span class="dot warn" aria-hidden="true"></span>' +
+  return '<div class="b-ask" id="bAsk"><span class="dot warn" aria-hidden="true"></span>' +
     '<span class="b-ask-t">' + esc(state.pending) + "</span>" +
     '<span class="b-ask-a">' +
+      '<button class="btn ghost" id="bDiff" type="button" data-console="1">' + esc(t("hub.b.diff", "see the diff")) + "</button>" +
       '<button class="btn ghost" type="button" data-console="1">' + esc(t("hub.later", "Later")) + "</button>" +
-      '<button class="btn primary" type="button" data-console="1">' + esc(t("hub.approve", "Approve")) + "</button>" +
+      '<button class="btn primary" id="bApprove" type="button" data-console="1">' + esc(t("hub.approve", "Approve")) + "</button>" +
     "</span></div>";
+}
+
+/* ---- studio: tool cards, artifact chip, files pane (design C) ---- */
+function toolCardsC() {
+  return state.tools.map((x) => {
+    const status = x.ok === false ? t("hub.tool.fail", "failed")
+      : x.ok === true ? t("hub.tool.ok", "done") : t("hub.tool.running", "running");
+    const meta = [durMs(x.ms), status].filter(Boolean).join(" · ");
+    const body = x.detail || toolSize(x);
+    return '<div class="c-tool"><button class="c-tool-h" type="button" aria-expanded="false">' +
+      ICON_FILE +
+      '<span class="c-tool-k">' + esc(x.name) + (x.path ? " " + esc(x.path) : "") + "</span>" +
+      '<span class="c-tool-m">' + esc(meta) + "</span></button>" +
+      (body ? '<div class="c-tool-d">' + esc(body) + "</div>" : "") + "</div>";
+  }).join("");
+}
+
+/* The chip answers one question: did this turn leave something behind, and
+   where? It names the file and points at the pane — it never opens it. */
+function artChipC() {
+  const done = state.tools.filter((x) => x.path && x.ok === true).slice(-1)[0];
+  if (!done) return "";
+  const size = toolSize(done) || t("hub.tool.ok", "done");
+  return '<div class="c-artchip">' + ICON_FILE +
+    "<div><b>" + esc(done.path) + "</b><span>" +
+    esc(t("hub.c.chip.meta", "produced this turn · {size}").replace("{size}", size)) +
+    "</span></div>" +
+    '<button class="btn c-chip-open" type="button" data-view="files">' +
+    esc(t("hub.c.chip.open", "open in the artifact pane")) + "</button></div>";
+}
+
+function paintStudioFiles() {
+  if (!$("cTree")) return;
+  const files = state.tools.filter((x) => x.path);
+  if (!files.length) {
+    $("cTree").innerHTML = '<p class="c-tree-note">' +
+      esc(t("hub.a.noFiles", "No file was touched in this turn.")) + "</p>";
+    if ($("cFP")) $("cFP").innerHTML = "";
+    return;
+  }
+  if (!files.some((x) => x.path === state.fileSel)) state.fileSel = files[0].path;
+  const prof = (state.status && state.status.profile) || "";
+  $("cTree").innerHTML =
+    '<div class="c-grp-h" style="padding:0 6px 6px">' + ICON_FOLDER +
+      "<span>" + esc(prof || t("hub.a.thisMachine", "this machine")) + "</span>" +
+      "<b>" + esc(t("hub.c.files", "{n} files").replace("{n}", String(files.length))) + "</b></div>" +
+    files.map((x) => (
+      '<button class="c-frow' + (x.path === state.fileSel ? " on" : "") + '" type="button"' +
+      (x.path === state.fileSel ? ' aria-current="true"' : "") +
+      ' data-file="' + esc(x.path) + '">' + ICON_FILE +
+      '<span class="c-fname">' + esc(x.path) + "</span>" +
+      '<span class="c-dstat">' + esc(x.ok === false ? t("hub.tool.fail", "failed")
+        : x.ok === true ? t("hub.tool.ok", "done") : t("hub.tool.running", "running")) + "</span></button>"
+    )).join("") +
+    '<p class="c-tree-note">' +
+      esc(t("hub.c.tree.note", "only the files this turn touched — this is not a file manager")) + "</p>";
+
+  const sel = files.find((x) => x.path === state.fileSel) || files[0];
+  if ($("cFP")) {
+    $("cFP").innerHTML = '<span class="lbl" id="cPrevT">' +
+      esc(t("hub.c.preview", "preview · {path}").replace("{path}", sel.path)) + "</span>" +
+      '<pre id="cPrevD">' + esc([
+        toolSize(sel),
+        t("hub.c.preview.console",
+          "The full text stays in the console; this window never renders a file it did not read."),
+      ].filter(Boolean).join("\n")) + "</pre>";
+  }
 }
 
 function scrollTail(el) {
@@ -802,6 +932,7 @@ async function sendTurn(text, kind) {
   if (state.busy) return;
   state.busy = true;
   state.tools = [];
+  state.fileSel = "";
   state.live = "";
   state.lastElapsed = state.elapsed;
   state.elapsed = 0;
@@ -848,6 +979,7 @@ async function sendTurn(text, kind) {
     }
   } finally {
     clearInterval(tick);
+    state.turnGen += 1;
     state.busy = false;
     state.abort = null;
     state.elapsed = Math.max(0, (Date.now() - state.startedAt) / 1000);
@@ -921,16 +1053,26 @@ function stream(res) {
         const row = !open
           ? [...state.tools].reverse().find((x) => x.name === name && x.ok === null)
           : null;
+        /* The frame carries shapes, never content: a name, a verdict, and
+           three integers (ms / chars / lines) plus a repo-relative path. Each
+           is copied only when it is the type it claims to be. */
+        const shape = {
+          ms: Number.isFinite(payload.ms) ? payload.ms : null,
+          chars: Number.isFinite(payload.chars) ? payload.chars : null,
+          lines: Number.isFinite(payload.lines) ? payload.lines : null,
+        };
         if (row) {
           row.ok = !!payload.ok;
           if (payload.path) row.path = String(payload.path);
           if (payload.detail) row.detail = String(payload.detail);
+          Object.assign(row, shape);
         } else {
           state.tools.push({
             name,
             ok: open ? null : !!payload.ok,
             path: payload.path ? String(payload.path) : "",
             detail: payload.detail ? String(payload.detail) : "",
+            ...shape,
           });
         }
         paintDrawer();
@@ -969,6 +1111,7 @@ async function newConversation() {
     await api("/api/chat", { method: "POST", json: { action: "clear" } });
     state.history = [];
     state.tools = [];
+    state.fileSel = "";
     state.live = "";
     paintThreads();
     paintDrawer();
@@ -1297,6 +1440,26 @@ function bindWindow() {
   $("winConsole").addEventListener("click", openConsole);
 }
 
+/* A tool card expands on request only (rule 2: producing something never
+   opens anything by itself). The header owns the state; CSS owns the look. */
+function toggleToolCard(head) {
+  const card = head.parentElement;
+  const open = card.classList.toggle("open");
+  head.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+/* One canvas view at a time: the tabs and the artifact chip both call this. */
+function setCanvasView(view) {
+  const canvas = document.querySelector(".c-canvas");
+  if (!canvas || !view) return;
+  canvas.dataset.view = view;
+  for (const x of document.querySelectorAll(".c-tab")) {
+    const on = x.dataset.view === view;
+    x.classList.toggle("on", on);
+    x.setAttribute("aria-selected", on ? "true" : "false");
+  }
+}
+
 /* ------------------------------------------------------------------ bind */
 function bind() {
   bindWindow();
@@ -1340,12 +1503,7 @@ function bind() {
   });
   $("aThread").addEventListener("click", (e) => {
     const b = e.target.closest(".a-th");
-    if (b) {
-      const out = b.parentElement.querySelector(".a-out");
-      const open = b.getAttribute("aria-expanded") === "true";
-      b.setAttribute("aria-expanded", open ? "false" : "true");
-      if (out) out.classList.toggle("on", !open);
-    }
+    if (b) toggleToolCard(b);
   });
   for (const tab of document.querySelectorAll(".a-tab")) {
     tab.addEventListener("click", () => {
@@ -1432,13 +1590,22 @@ function bind() {
     document.querySelector(".c-canvas").dataset.view = state.canvas;
   });
   for (const tab of document.querySelectorAll(".c-tab")) {
-    tab.addEventListener("click", () => {
-      for (const x of document.querySelectorAll(".c-tab")) {
-        const on = x.dataset.view === tab.dataset.view || (tab.dataset.view === "chat" && x.dataset.view === "artifact" && false);
-        x.classList.toggle("on", on);
-        x.setAttribute("aria-selected", on ? "true" : "false");
-      }
-      document.querySelector(".c-canvas").dataset.view = tab.dataset.view;
+    tab.addEventListener("click", () => setCanvasView(tab.dataset.view));
+  }
+  if ($("cStream")) {
+    $("cStream").addEventListener("click", (e) => {
+      const chip = e.target.closest(".c-chip-open");
+      if (chip) { setCanvasView(chip.dataset.view); return; }
+      const head = e.target.closest(".c-tool-h");
+      if (head) toggleToolCard(head);
+    });
+  }
+  if ($("cTree")) {
+    $("cTree").addEventListener("click", (e) => {
+      const row = e.target.closest(".c-frow");
+      if (!row) return;
+      state.fileSel = row.dataset.file || "";
+      paintStudioFiles();
     });
   }
   for (const x of document.querySelectorAll(".c-check-h")) {

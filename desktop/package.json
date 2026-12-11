@@ -1,7 +1,7 @@
 {
   "name": "aidog-desktop",
   "productName": "aidog-desktop",
-  "version": "0.5.163",
+  "version": "0.5.164",
   "private": true,
   "description": "AiDog Desktop -- the everyday window (four layouts) and the HUD, over the local loopback console",
   "main": "main.js",

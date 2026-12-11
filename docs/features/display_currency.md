@@ -152,10 +152,10 @@ settings key, not a separate store.
 - **`tmp/e2e_settings_matrix.py`** `L3` — the seven top-level keys including
   `currency` and `fx_rate` round-trip, and `/api/usage` answers with the
   `display` block and the CNY native path intact.
-- **Standing gates**: `python3 -m mycore.tests.run` → **5092/5092** ·
-  `python3 tests/web_console_p3.py` → **1045/1045** ·
-  `python3 tests/frontend_touch4.py` → **783/783** (incl. `test_vitals_pills`,
-  `test_usage_scope`) · locale packs **2849** keys per pack.
+- **Standing gates**: `python3 -m mycore.tests.run` → **5099/5099** ·
+  `python3 tests/web_console_p3.py` → **1055/1055** ·
+  `python3 tests/frontend_touch4.py` → **806/806** (incl. `test_vitals_pills`,
+  `test_usage_scope`) · locale packs **2858** keys per pack.
 
 ## Honest limits
 

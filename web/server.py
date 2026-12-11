@@ -1255,6 +1255,35 @@ ENV_OVERRIDE_VARS = ("MYCORE_BASE_URL", "MYCORE_MODEL", "MYCORE_UPSTREAMS",
 
 # ---------------------------------------------------------------- helpers ----
 
+# Car HUB-4: the only tool ARGUMENT a window may draw.
+TOOL_PATH_MAX = 512
+
+
+def _tool_path_hint(args) -> str:
+    """The one argument a tool card may name, or "" when it must not.
+
+    A tool call's arguments can carry machine paths, commands and credentials,
+    so the stream ships NONE of them — except a `path` that stays inside the
+    repository, which the operator already typed into the conversation. Every
+    other shape (absolute path, URL, NUL, ../-escape, over-long string) is
+    dropped rather than sanitised: the card then says just the tool's name.
+    """
+    if not isinstance(args, dict):
+        return ""
+    raw = args.get("path")
+    if not isinstance(raw, str) or not raw or len(raw) > TOOL_PATH_MAX:
+        return ""
+    if "\x00" in raw or "://" in raw:
+        return ""
+    try:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = REPO / candidate
+        rel = candidate.resolve().relative_to(REPO.resolve())
+    except (OSError, ValueError):
+        return ""
+    return rel.as_posix() if rel.parts else ""
+
 
 def proc_alive(pattern: str) -> bool:
     if not pattern:
@@ -14107,14 +14136,36 @@ class Handler(BaseHTTPRequestHandler):
                 cancel.set()
             return ok
 
+        # per-turn: the repo-relative path of each open tool call, keyed by
+        # tool name (the stream is sequential, so name lookup is exact).
+        open_paths: dict[str, str] = {}
+
         def on_event(kind: str, data: dict) -> None:
             # Names only — tool ARGUMENTS may carry machine paths, never sent.
+            # HUB-4 carves exactly one exception out of that rule: a `path`
+            # argument that resolves inside the repository (the operator typed
+            # it), plus the result's own three numbers — how long the tool ran,
+            # how much came back, how many lines. Shapes, never content.
             if kind == "tool_call":
-                alive[0] = send_frame("tool", {"name": data.get("name", "?"),
-                                                "ok": None})
+                name = data.get("name", "?")
+                hint = _tool_path_hint(data.get("args"))
+                if hint:
+                    open_paths[name] = hint
+                frame = {"name": name, "ok": None}
+                if hint:
+                    frame["path"] = hint
+                alive[0] = send_frame("tool", frame)
             elif kind == "tool_result":
-                alive[0] = send_frame("tool", {"name": data.get("name", "?"),
-                                                "ok": bool(data.get("ok"))})
+                name = data.get("name", "?")
+                frame = {"name": name, "ok": bool(data.get("ok"))}
+                for key in ("ms", "chars", "lines"):
+                    value = data.get(key)
+                    if type(value) is int and value >= 0:
+                        frame[key] = value
+                hint = open_paths.pop(name, "")
+                if hint:
+                    frame["path"] = hint
+                alive[0] = send_frame("tool", frame)
 
         def on_delta(piece: str) -> None:
             if alive[0]:

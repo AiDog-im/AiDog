@@ -37261,6 +37261,68 @@ def test_progress_copy() -> None:
           _mission.ZH["tasks_done"])
 
 
+def test_tool_frame_receipt() -> None:
+    """Car HUB-4: the tool result frame carries shapes, never content.
+
+    A window that draws tool cards needs to know how long the tool ran and how
+    much came back. It must NOT need to know what came back: the answer may
+    hold a secret, a machine path or a customer record. So the frame is a
+    closed set of a name, a verdict and three integers.
+    """
+    events: list[tuple[str, dict]] = []
+    with tempfile.TemporaryDirectory() as td:
+        reg = build_registry(allowed_roots=[td])
+        target = str(Path(td) / "out.txt")
+        chat = ScriptedChat([
+            fake_response(calls=[("write_file",
+                                  {"path": target, "content": "x" * 40})]),
+            fake_response(text="ok."),
+        ])
+        msgs = [{"role": "user", "content": "write"}]
+        res = run_turn(msgs, chat.chat, reg,
+                       on_event=lambda k, d: events.append((k, d)))
+
+    calls = [d for k, d in events if k == "tool_call"]
+    results = [d for k, d in events if k == "tool_result"]
+    check("hub4: one call frame and one result frame",
+          len(calls) == 1 and len(results) == 1, f"{len(calls)}/{len(results)}")
+    frame = results[0]
+    check("hub4: the result frame's key set is closed",
+          set(frame) == {"name", "ok", "ms", "chars", "lines"},
+          str(sorted(frame)))
+    check("hub4: the dispatch is timed",
+          type(frame.get("ms")) is int and frame["ms"] >= 0, str(frame.get("ms")))
+
+    tool_msg = next(m for m in msgs if m.get("role") == "tool")["content"]
+    check("hub4: chars is the result's own length",
+          frame.get("chars") == len(tool_msg), f"{frame.get('chars')} != {len(tool_msg)}")
+    check("hub4: lines counts the result's lines",
+          frame.get("lines") == (tool_msg.count("\n") + 1 if tool_msg else 0),
+          str(frame.get("lines")))
+    check("hub4: the log row carries the same three numbers",
+          res.tool_log and res.tool_log[0].get("ms") == frame["ms"]
+          and res.tool_log[0].get("chars") == frame["chars"]
+          and res.tool_log[0].get("lines") == frame["lines"],
+          str(res.tool_log[0]) if res.tool_log else "no log")
+
+    # A failed tool is still a result with a size -- the card must be able to
+    # say "failed, and here is how much came back", never a blank.
+    events.clear()
+    with tempfile.TemporaryDirectory() as td:
+        missing = str(Path(td) / "missing.txt")
+        chat = ScriptedChat([
+            fake_response(calls=[("read_file", {"path": missing})]),
+            fake_response(text="refused."),
+        ])
+        msgs = [{"role": "user", "content": "try"}]
+        run_turn(msgs, chat.chat, build_registry(allowed_roots=[td]),
+                 on_event=lambda k, d: events.append((k, d)))
+    failed = [d for k, d in events if k == "tool_result"][0]
+    check("hub4: a failed tool still reports its size",
+          failed.get("ok") is False and type(failed.get("chars")) is int
+          and failed["chars"] > 0, str(failed))
+
+
 def main() -> int:
     # Car A (P8): per-suite accounting — every suite reports its own
     # pass/fail delta so a regression names its suite, not just a total.
@@ -37423,6 +37485,7 @@ def main() -> int:
         test_cron_delivery,
         test_cron_target,
         test_cron_probe,
+        test_tool_frame_receipt,
         test_console_stop_report,
     ]
     rows = []

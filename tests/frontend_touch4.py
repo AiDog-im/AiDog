@@ -504,6 +504,19 @@ class Api:
             return route.fulfill(
                 body=(ROOT / rel).read_text(encoding="utf-8"),
                 content_type=content_type)
+        if method == "GET" and (path == "/app" or path.startswith("/app/")):
+            # Car HUB-4: the desktop window is its own page. Serve it from the
+            # shipped files, with the console's own containment rule, so the
+            # gate renders what users get instead of a fixture of it.
+            app_dir = (ROOT / "desktop" / "app").resolve()
+            rel = "index.html" if path in ("/app", "/app/") else path[len("/app/"):]
+            target = (app_dir / rel).resolve()
+            if not str(target).startswith(str(app_dir) + "/") or not target.is_file():
+                return route.fulfill(status=404, body="not found")
+            ctype = {".html": "text/html", ".js": "text/javascript",
+                     ".css": "text/css"}.get(target.suffix, "text/plain")
+            return route.fulfill(body=target.read_text(encoding="utf-8"),
+                                 content_type=ctype)
         if method == "GET" and path == "/api/status":
             return route.fulfill(json=dict(self.status))
         if method == "GET" and path == "/api/companion":
@@ -7615,6 +7628,7 @@ def main() -> int:
             errors += test_fed_letters_offline(browser)
             errors += test_migrate_card(browser)
             errors += test_backup_scope(browser)
+            errors += test_tool_frames(browser)
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
@@ -9036,6 +9050,253 @@ def test_contrast_aa(browser, api: Api) -> list[str]:
           bool(field_line) and field_line["panel"] >= 3
           and field_line["bg"] >= 3, str(field_line))
     check("AB11 contrast legs raise zero page errors", not errors,
+          str(errors[:3]))
+    return []
+
+
+# ---------------- car HUB-4 · the tool frame, drawn --------------------
+# The mockups drew a duration, a size and a diff. The server sent a status word,
+# so the first port could only print one -- the "reduced reading" the design car
+# rejected. The frame now carries shapes (ms / chars / lines / a repo path) and
+# never content, and every layout must draw those numbers in its own register.
+TOOL_SSE = (
+    'event: delta\ndata: {"text":"One look."}\n\n'
+    'event: tool\ndata: {"name":"read_file","ok":null,'
+    '"path":"tests/web_console_p3.py"}\n\n'
+    'event: tool\ndata: {"name":"read_file","ok":true,"ms":42,"chars":1676,'
+    '"lines":29,"path":"tests/web_console_p3.py"}\n\n'
+    'event: tool\ndata: {"name":"grep","ok":null}\n\n'
+    'event: tool\ndata: {"name":"grep","ok":false,"ms":3100,"chars":0,'
+    '"lines":0}\n\n'
+    'event: done\ndata: {"text":"One look.","stop":"final","speak":false}\n\n'
+)
+
+
+def open_app(browser, api: Api, mode: str, *, lang: str = "en",
+             width: int = 1280):
+    """The window as its own page: /app, the same stub, the same packs."""
+    if lang != "en":
+        api.settings_doc = dict(SETTINGS, language=lang)
+    page = browser.new_page(viewport={"width": width, "height": 900},
+                            service_workers="block")
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(
+        "window.localStorage.setItem('aidog_token', %s);"
+        % json.dumps(TOKEN))
+    page.add_init_script(
+        "window.localStorage.setItem('aidog_desktop_mode', %s);"
+        % json.dumps(mode))
+    page.route("**/*", api.route)
+    page.goto(f"{ORIGIN}/app")
+    # boot() applies the stored mode only after its first reads land; typing
+    # before that would type into the presence field and prove nothing.
+    page.wait_for_selector(f'html[data-mode="{mode}"]', state="attached")
+    page.wait_for_timeout(100)
+    return page, errors
+
+
+def _run_turn(page) -> None:
+    """Drive one turn through the real stream handler (no injected state)."""
+    page.wait_for_selector("#aText, #bInput, #cTa, #dInput", state="attached")
+    page.evaluate("() => activeInput().focus()")
+    page.keyboard.type("look")
+    page.keyboard.press("Enter")
+    # wait for the turn itself to close, not for a fixed delay: a slow frame
+    # would otherwise be read as "the window drew nothing".
+    page.wait_for_function("() => state.busy === false", timeout=10_000)
+    page.wait_for_timeout(200)
+
+
+def test_tool_frames(browser) -> list[str]:
+    """Car HUB-4: the card says how long and how much, never what.
+
+    Legs: cockpit renders one row per CALL with its duration and path (and the
+    size only when the card is opened); a failed row says so; deck renders the
+    same facts in its quiet register; studio draws the card, the turn
+    separator, the file list and the artifact chip, and the chip switches the
+    canvas; the run bar names the open turn; an OLD frame (no numbers) still
+    renders; and the zh pack says all of it in Chinese."""
+    api = Api()
+    api.chat_sse = TOOL_SSE
+    page, errors = open_app(browser, api, "cockpit")
+    try:
+        _run_turn(page)
+        rows = page.evaluate("""() => [...document.querySelectorAll('.a-tool')]
+            .map(x => ({
+                act: x.querySelector('.a-act')?.textContent || '',
+                arg: x.querySelector('.a-arg')?.textContent || '',
+                met: x.querySelector('.a-met')?.textContent || '',
+                out: x.querySelector('.a-out')?.textContent || '',
+                shown: x.querySelector('.a-out')
+                       ? getComputedStyle(x.querySelector('.a-out')).display !== 'none'
+                       : false,
+                exp: x.querySelector('.a-th')?.getAttribute('aria-expanded') || '',
+            }))""")
+        check("HU4-1 cockpit: one row per call, not per frame",
+              len(rows) == 2, str([r["act"] for r in rows]))
+        check("HU4-2 cockpit: the duration is the tool's own",
+              rows[0]["met"] == "42ms \u00b7 ok", rows[0]["met"])
+        check("HU4-3 cockpit: the row names the file it acted on",
+              rows[0]["arg"] == "tests/web_console_p3.py", rows[0]["arg"])
+        check("HU4-4 cockpit: the size is there but the card is closed",
+              "29 lines" in rows[0]["out"] and "1.6 kB" in rows[0]["out"]
+              and rows[0]["shown"] is False and rows[0]["exp"] == "false",
+              f"{rows[0]['out']!r} shown={rows[0]['shown']}")
+        page.evaluate("() => document.querySelectorAll('.a-th')[0].click()")
+        page.wait_for_timeout(200)
+        opened = page.evaluate(
+            "() => document.querySelectorAll('.a-th')[0]"
+            ".getAttribute('aria-expanded')")
+        shown = page.evaluate(
+            "() => getComputedStyle(document.querySelectorAll('.a-tool .a-out')[0])"
+            ".display")
+        check("HU4-5 cockpit: the operator opens the card, and it says so",
+              opened == "true" and shown != "none", f"{opened} {shown}")
+        check("HU4-6 cockpit: a failed call is a failure, not a zero",
+              rows[1]["met"] == "3.1s \u00b7 failed", rows[1]["met"])
+        check("HU4-7 cockpit: a call with no path and no output draws no body",
+              rows[1]["arg"] == "" and rows[1]["out"] == "",
+              f"{rows[1]['arg']!r} {rows[1]['out']!r}")
+    finally:
+        page.close()
+
+    api = Api()
+    api.chat_sse = TOOL_SSE
+    page, errs = open_app(browser, api, "deck")
+    errors += errs
+    try:
+        _run_turn(page)
+        deck = page.evaluate("""() => [...document.querySelectorAll('.b-tool')]
+            .map(x => ({
+                dim: x.querySelector('.b-t-dim')?.textContent || '',
+                ok: x.querySelector('.b-t-ok')?.textContent || '',
+                bad: x.querySelector('.b-t-ok')?.classList.contains('bad') || false,
+            }))""")
+        check("HU4-8 deck: the row carries its duration and verdict",
+              [r["dim"] for r in deck] == ["42ms", "3.1s"], str(deck))
+        check("HU4-9 deck: only a failure wears the red verdict",
+              deck[0]["ok"] == "ok" and deck[0]["bad"] is False
+              and deck[1]["ok"] == "failed" and deck[1]["bad"] is True,
+              str(deck))
+        page.evaluate("() => { state.pending = 'May I push?'; paintThreads(); }")
+        page.wait_for_timeout(200)
+        ids = page.evaluate(
+            "() => ['bAsk','bApprove','bDiff'].map(i => !!document.getElementById(i))")
+        check("HU4-10 deck: the ask card keeps the design's three ids",
+              all(ids), str(ids))
+    finally:
+        page.close()
+
+    api = Api()
+    api.chat_sse = TOOL_SSE
+    page, errs = open_app(browser, api, "studio")
+    errors += errs
+    try:
+        _run_turn(page)
+        studio = page.evaluate("""() => ({
+            sep: document.querySelector('.c-sep')?.textContent || '',
+            cards: document.querySelectorAll('.c-tool').length,
+            meta: [...document.querySelectorAll('.c-tool-m')]
+                  .map(x => x.textContent),
+            files: [...document.querySelectorAll('.c-frow .c-fname')]
+                   .map(x => x.textContent),
+            stat: [...document.querySelectorAll('.c-frow .c-dstat')]
+                  .map(x => x.textContent),
+            chip: document.querySelector('.c-artchip')?.textContent || '',
+        })""")
+        check("HU4-11 studio: the turn separator says which turn",
+              "turn 1" in studio["sep"], studio["sep"])
+        check("HU4-12 studio: one card per call with its numbers",
+              studio["cards"] == 2 and studio["meta"] == [
+                  "42ms \u00b7 ok", "3.1s \u00b7 failed"],
+              str(studio["meta"]))
+        check("HU4-13 studio: the files pane lists what this turn touched",
+              studio["files"] == ["tests/web_console_p3.py"]
+              and studio["stat"] == ["ok"], str(studio))
+        check("HU4-14 studio: the artifact chip names the file and its size",
+              "tests/web_console_p3.py" in studio["chip"]
+              and "29 lines" in studio["chip"] and "1.6 kB" in studio["chip"],
+              studio["chip"])
+        page.evaluate("() => document.querySelector('.c-tool-h').click()")
+        page.wait_for_timeout(200)
+        expanded = page.evaluate("""() => ({
+            exp: document.querySelector('.c-tool-h').getAttribute('aria-expanded'),
+            disp: getComputedStyle(document.querySelector('.c-tool-d')).display,
+        })""")
+        check("HU4-15 studio: a card opens on request and says so",
+              expanded["exp"] == "true" and expanded["disp"] != "none",
+              str(expanded))
+        page.evaluate("() => document.querySelector('.c-chip-open').click()")
+        page.wait_for_timeout(200)
+        view = page.evaluate(
+            "() => document.querySelector('.c-canvas').dataset.view")
+        check("HU4-16 studio: the chip switches the canvas to the files",
+              view == "files", view)
+        page.evaluate("""() => {
+            state.busy = true;
+            state.startedAt = Date.now() - 3000;
+            paintThreads();
+        }""")
+        page.wait_for_timeout(200)
+        run = page.evaluate("() => document.getElementById('aRunT')?.textContent || ''")
+        check("HU4-17 cockpit: the open turn's run bar names it",
+              run.startswith("working \u00b7 3"), run)
+        page.evaluate("() => { state.busy = false; paintThreads(); }")
+    finally:
+        page.close()
+
+    # An OLD frame (the shape 0.5.163 sent) must still render -- a window that
+    # needs numbers it does not have would blank the card on a mixed install.
+    api = Api()
+    api.chat_sse = ('event: tool\ndata: {"name":"read","ok":null}\n\n'
+                    'event: tool\ndata: {"name":"read","ok":true}\n\n'
+                    'event: done\ndata: {"text":"","stop":"final"}\n\n')
+    page, errs = open_app(browser, api, "cockpit")
+    errors += errs
+    try:
+        _run_turn(page)
+        old = page.evaluate("""() => {
+            const row = document.querySelector('.a-tool');
+            return {met: row?.querySelector('.a-met')?.textContent || '',
+                    out: row?.querySelector('.a-out')?.textContent || ''};
+        }""")
+        check("HU4-18 an older frame still draws (verdict only, no invented "
+              "duration)", old["met"] == "ok" and old["out"] == "",
+              str(old))
+    finally:
+        page.close()
+
+    api = Api()
+    api.chat_sse = TOOL_SSE
+    page, errs = open_app(browser, api, "studio", lang="zh")
+    errors += errs
+    try:
+        _run_turn(page)
+        zh = page.evaluate("""() => ({
+            sep: document.querySelector('.c-sep')?.textContent || '',
+            meta: [...document.querySelectorAll('.c-tool-m')]
+                  .map(x => x.textContent),
+            chip: document.querySelector('.c-artchip')?.textContent || '',
+            stat: [...document.querySelectorAll('.c-frow .c-dstat')]
+                  .map(x => x.textContent),
+        })""")
+        check("HU4-19 zh: the turn separator is Chinese",
+              "\u7b2c 1 \u8f6e" in zh["sep"], zh["sep"])
+        check("HU4-20 zh: verdicts are Chinese with the same numbers",
+              zh["meta"] == ["42ms \u00b7 \u5b8c\u6210",
+                             "3.1s \u00b7 \u5931\u8d25"], str(zh["meta"]))
+        check("HU4-21 zh: the chip and the file rows are Chinese",
+              "\u8fd9\u4e00\u8f6e\u4ea7\u51fa" in zh["chip"]
+              and "\u884c" in zh["chip"]
+              and zh["stat"] == ["\u5b8c\u6210"], str(zh))
+        raw = page.evaluate("() => document.body.innerText")
+        check("HU4-22 zh: no raw key reaches the screen",
+              "hub.c." not in raw and "hub.tool." not in raw, "raw keys")
+    finally:
+        page.close()
+
+    check("HU4-23 the tool-frame legs raise zero page errors", not errors,
           str(errors[:3]))
     return []
 

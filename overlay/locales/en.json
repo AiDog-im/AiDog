@@ -2847,5 +2847,14 @@
   "hub.a.run.secs": "{n}s",
   "hub.d.hist": "⌘K history",
   "hub.d.lastAgo": "Last: {text}, {ago}",
-  "hub.b.tools": "tools this turn"
+  "hub.b.tools": "tools this turn",
+  "hub.tool.lines": "{n} lines",
+  "hub.b.diff": "see the diff",
+  "hub.c.files": "{n} files",
+  "hub.c.sep": "{when} · turn {n}",
+  "hub.c.preview": "preview · {path}",
+  "hub.c.preview.console": "The full text stays in the console; this window never renders a file it did not read.",
+  "hub.c.tree.note": "only the files this turn touched — this is not a file manager",
+  "hub.c.chip.meta": "produced this turn · {size}",
+  "hub.c.chip.open": "open in the artifact pane"
 }

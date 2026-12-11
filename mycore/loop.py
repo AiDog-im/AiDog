@@ -399,11 +399,22 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
         for call in calls:
             total_calls += 1
             emit("tool_call", {"name": call["name"], "args": call["arguments"]})
+            # Car HUB-4: the result frame carries the three facts a window can
+            # draw without ever seeing the result text — how long the tool ran
+            # (measured here, around the dispatch), how much came back, and how
+            # many lines it was. Shapes, never content: the answer may contain
+            # a secret, a machine path or a customer record.
+            started = time.monotonic()
             result = registry.dispatch(call["name"], call["arguments"])
+            ms = int((time.monotonic() - started) * 1000)
             ok = not result.startswith("ERROR:")
+            chars = len(result)
+            lines = result.count("\n") + 1 if chars else 0
             preview = result if len(result) <= 160 else result[:160] + "…"
-            tool_log.append({"name": call["name"], "ok": ok, "preview": preview})
-            emit("tool_result", {"name": call["name"], "ok": ok})
+            tool_log.append({"name": call["name"], "ok": ok, "preview": preview,
+                             "ms": ms, "chars": chars, "lines": lines})
+            emit("tool_result", {"name": call["name"], "ok": ok, "ms": ms,
+                                 "chars": chars, "lines": lines})
             messages.append(_tool_result_message(call["id"], call["name"], result))
 
     # ---- segment spent: either continue, or wrap up once ------------------

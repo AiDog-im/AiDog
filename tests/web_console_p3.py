@@ -8614,6 +8614,49 @@ def mutating_suite(*, report=True) -> int:
                   f"got {s1}/{s2}/{s3} {str(b1)[:60]} {str(b2)[:60]} "
                   f"{str(b3)[:60]}")
 
+    # --- HUB-4: the one tool argument a window may draw -------------------
+    # The stream ships no tool arguments (they can carry machine paths,
+    # commands and credentials) except a `path` that stays inside the repo.
+    # The filter is the whole privacy promise, so every escape is a leg.
+    from web.server import _tool_path_hint  # noqa: PLC0415 — lazy on purpose
+
+    inside = str(REPO / "README.md")
+    check("hub4: a relative path inside the repo becomes repo-relative",
+          _tool_path_hint({"path": "README.md"}) == "README.md",
+          _tool_path_hint({"path": "README.md"}))
+    check("hub4: an absolute path inside the repo is made relative",
+          _tool_path_hint({"path": inside}) == "README.md",
+          _tool_path_hint({"path": inside}))
+    check("hub4: a ..-escape is dropped",
+          _tool_path_hint({"path": "../secrets.env"}) == "",
+          _tool_path_hint({"path": "../secrets.env"}))
+    check("hub4: an absolute path outside the repo is dropped",
+          _tool_path_hint({"path": "/etc/passwd"}) == "",
+          _tool_path_hint({"path": "/etc/passwd"}))
+    check("hub4: a URL is dropped",
+          _tool_path_hint({"path": "https://example.com/x"}) == "",
+          _tool_path_hint({"path": "https://example.com/x"}))
+    check("hub4: a NUL byte is dropped",
+          _tool_path_hint({"path": "README.md\x00"}) == "",
+          _tool_path_hint({"path": "README.md\x00"}))
+    check("hub4: an over-long path is dropped",
+          _tool_path_hint({"path": "a" * 600}) == "",
+          str(len(_tool_path_hint({"path": "a" * 600}))))
+    check("hub4: the repo root itself names no file",
+          _tool_path_hint({"path": "."}) == ""
+          and _tool_path_hint({"path": ""}) == "",
+          _tool_path_hint({"path": "."}))
+    check("hub4: only the `path` key is read, and only as a string",
+          _tool_path_hint({"command": "rm -rf /"}) == ""
+          and _tool_path_hint({"path": ["README.md"]}) == ""
+          and _tool_path_hint(None) == ""
+          and _tool_path_hint("README.md") == "",
+          "argument grammar")
+    check("hub4: the drill-down name is a repo path, never a machine path",
+          _tool_path_hint({"path": "tests/test_gateway.py"})
+          == "tests/test_gateway.py",
+          _tool_path_hint({"path": "tests/test_gateway.py"}))
+
     return summary()
 
 
