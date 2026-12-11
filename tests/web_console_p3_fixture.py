@@ -31,6 +31,9 @@ SOURCE = (
     # 404 would masquerade as a product defect (and vice versa).
     "web/static/index.html", "web/static/icon-*.png",
     "overlay/locales/*.json",
+    # Car HUB-2: the desktop window's own tree is served from this origin, so
+    # the disposable install must carry it or /app 404s and the gate lies.
+    "desktop/app/*.html", "desktop/app/*.css", "desktop/app/*.js",
     "overlay/agent/CAPABILITY_MAP.md", "deploy/aidog_setup.py",
     "deploy/aidog_update.py", "deploy/bridge/README.md", "deploy/bridge/worker.js",
     "deploy/ckx/*.mjs", "docs/features/capabilities.md",

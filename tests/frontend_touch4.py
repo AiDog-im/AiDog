@@ -5699,6 +5699,13 @@ def test_hub_next_steps() -> list[str]:
     files = (pkg.get("build") or {}).get("files") or []
     check("HS7 the packaged shell ships the card module (build.files)",
           "nextsteps.js" in files, str(files))
+    # car HUB-2: the shell is a product surface, so its version may not drift
+    # from the release the folder it wraps was cut from (it had drifted 88
+    # releases behind while nobody read this file).
+    repo_version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    check("HS7b the shell version mirrors VERSION",
+          pkg.get("version") == repo_version,
+          f"package {pkg.get('version')} vs VERSION {repo_version}")
     for rel in ("desktop/README.md", "docs/installation.md"):
         text = (ROOT / rel).read_text(encoding="utf-8")
         missing = [line for line in hub if line not in text]
@@ -6108,12 +6115,15 @@ def test_conversation_card(browser) -> list[str]:
       return {
         typed: g('convConsoleTyped').value, cvoice: g('convConsoleVoice').value,
         tgTyped: g('convTgTyped').value, tgVoice: g('convTgVoice').value,
+        dTyped: g('convDesktopTyped').value,
+        dVoice: g('convDesktopVoice').value,
         max: g('convMaxChars').value, lang: g('convVoiceLang').value,
         cast: g('convCast').value, tone: g('convTone').value,
         tones: opts('convTone'), casts: opts('convCast'),
         mods: opts('convConsoleTyped'),
         aria: ['convConsoleTyped', 'convConsoleVoice', 'convTgTyped',
-               'convTgVoice', 'convMaxChars', 'convVoiceLang', 'convCast',
+               'convTgVoice', 'convDesktopTyped', 'convDesktopVoice',
+               'convMaxChars', 'convVoiceLang', 'convCast',
                'convTone'].every(id => (g(id).getAttribute('aria-label') || '')
                                         .length > 8),
         focused: document.activeElement ? document.activeElement.id : '',
@@ -6127,6 +6137,12 @@ def test_conversation_card(browser) -> list[str]:
           str(conv))
     check("CV4 every select offers exactly the module's three modalities",
           sorted(set(conv["mods"])) == ["both", "text", "voice"], str(conv))
+    # Car HUB-2: the desktop window is the fourth channel, and its stored block
+    # is absent from this fixture on purpose — the card must show the module's
+    # shipped default (typed stays text, a spoken input gets a spoken answer)
+    # rather than the first <option> of an unrelated channel.
+    check("CV4b the desktop row shows the shipped default when unconfigured",
+          conv["dTyped"] == "text" and conv["dVoice"] == "voice", str(conv))
     check("CV5 the tone list is the stored cast's own tones (server catalog)",
           conv["tones"] == ["firm", "deep"], str(conv["tones"]))
     check("CV6 every control carries a real aria-label",
@@ -6173,6 +6189,16 @@ def test_conversation_card(browser) -> list[str]:
     # reset it (the fixture ships it False on purpose).
     check("CV10b a cell change never resets a field the card cannot show",
           sent.get("cast_style") is False, str(sent.get("cast_style")))
+    # ...and the desktop channel travels in the same whole-block write
+    api.settings_posts.clear()
+    page.select_option("#convDesktopVoice", "both")
+    _await_write(page, api.settings_posts)
+    sent = ((api.settings_posts[-1] or {}).get("mycore") or {}).get(
+        "conversation") or {}
+    check("CV10d the desktop channel is written with its siblings",
+          sent.get("desktop") == {"typed": "text", "voice": "both"}
+          and sent.get("tg") == {"typed": "both", "voice": "voice"},
+          str(sent)[:240])
     check("CV11 the success note renders the saved copy",
           "✓" in page.inner_text("#convMsg"), page.inner_text("#convMsg"))
 
@@ -6245,7 +6271,8 @@ def test_conversation_card(browser) -> list[str]:
     packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
                               .read_text(encoding="utf-8"))
              for lang in ("en", "zh")}
-    keys = ["sec.conversation", "conv.hint", "conv.consoleTyped",
+    keys = ["sec.conversation", "conv.hint", "conv.desktopTyped",
+            "conv.desktopVoice", "conv.consoleTyped",
             "conv.maxChars", "conv.cast", "conv.tone", "conv.preview",
             "conv.byokHint"]
     check("CV17 both packs carry the conversation copy",

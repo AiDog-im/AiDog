@@ -284,7 +284,19 @@ function buildTrayMenu() {
   if (!state.tray) return;
   const hasHud = isAlive(state.hudWin);
   const menu = Menu.buildFromTemplate([
-    { label: 'Open console', click: () => openConsole() },
+    { label: 'Open AiDog Desktop', click: () => openConsole() },
+    {
+      label: 'Open console',
+      click: () => {
+        if (isAlive(state.mainWin)) {
+          state.mainWin.show();
+          state.mainWin.focus();
+          state.mainWin.loadURL(state.base + '/').catch((err) => log(err.message));
+        } else {
+          openConsole();
+        }
+      },
+    },
     {
       label: 'HUD controls',
       enabled: hasHud,
@@ -319,7 +331,7 @@ function createTray() {
     log(`tray unavailable: ${err.message}`);
     return null;
   }
-  tray.setToolTip("I'm AiDog desktop shell");
+  tray.setToolTip("AiDog Desktop");
   try {
     tray.on('click', () => openConsole());
   } catch {
@@ -404,7 +416,11 @@ async function boot() {
 
   const main = createMainWindow();
   const loadMain = trackLoad(main, 'main'); // listeners before loadURL
-  main.loadURL(state.base + '/');
+  // Car HUB-2: the main window is AiDog Desktop (the owner's everyday face),
+  // served from the same loopback origin as the console (so the token, the
+  // locale packs and every /api route are shared). The console keeps its own
+  // URL and stays one click away from inside the app.
+  main.loadURL(state.base + '/app');
   main.once('ready-to-show', () => main.show());
 
   let loadHud = Promise.resolve();

@@ -36341,6 +36341,7 @@ def test_conversation() -> None:
     check("conversation: an absent block ships 'speak when spoken to'",
           cfg["tg"] == {"typed": "text", "voice": "voice"}
           and cfg["console"] == {"typed": "text", "voice": "voice"}
+          and cfg["desktop"] == {"typed": "text", "voice": "voice"}
           and cfg["max_voice_chars"] == 300 and cfg["voice_lang"] == "auto",
           str(cfg))
     check("conversation: the shipped cast is one of the built-ins",
@@ -36365,6 +36366,19 @@ def test_conversation() -> None:
     check("conversation: an unknown channel or kind answers text",
           cv.reply_modality(base, "fax", "voice") == "text"
           and cv.reply_modality(base, "tg", "telepathy") == "text")
+    # Car HUB-2: the desktop window is its own channel — the same pure decision
+    # answers it, so the app never reads the matrix itself and a voice input in
+    # the window gets a voice answer by default.
+    check("conversation: the desktop window is a channel of its own",
+          "desktop" in cv.CHANNELS and cfg["desktop"] == {"typed": "text",
+                                                         "voice": "voice"},
+          str(cfg.get("desktop")))
+    check("conversation: desktop typed stays text, desktop voice speaks",
+          cv.reply_modality(base, "desktop", "typed") == "text"
+          and cv.reply_modality(base, "desktop", "voice") == "voice")
+    check("conversation: a desktop block is parsed like any other channel",
+          cv.reply_modality(cv.parse_config(
+              {"desktop": {"typed": "voice"}}), "desktop", "typed") == "voice")
     check("conversation: a reply over max_voice_chars is text only",
           cv.reply_modality(base, "tg", "voice", chars=300) == "voice"
           and cv.reply_modality(base, "tg", "voice", chars=301) == "text")

@@ -12822,6 +12822,8 @@ function convPrefill() {
   convSetSelect("convConsoleVoice", chan("console").voice || "voice");
   convSetSelect("convTgTyped", chan("tg").typed || "text");
   convSetSelect("convTgVoice", chan("tg").voice || "voice");
+  convSetSelect("convDesktopTyped", chan("desktop").typed || "text");
+  convSetSelect("convDesktopVoice", chan("desktop").voice || "voice");
   convSetNumber("convMaxChars", cv.max_voice_chars, 300);
   convSetSelect("convVoiceLang", cv.voice_lang || "auto");
   convSetSelect("convCast", cv.cast || "warm-female");
@@ -12861,6 +12863,7 @@ async function convWrite() {
   const conv = Object.assign({}, cur, {
     console: { typed: val("convConsoleTyped"), voice: val("convConsoleVoice") },
     tg: { typed: val("convTgTyped"), voice: val("convTgVoice") },
+    desktop: { typed: val("convDesktopTyped"), voice: val("convDesktopVoice") },
     max_voice_chars: maxChars,
     voice_lang: val("convVoiceLang"),
     cast: val("convCast")
@@ -18260,6 +18263,7 @@ if (missionReportingEl) missionReportingEl.addEventListener("change",
    follow the cast (a persona offers only its own tones), so the cast select
    repaints them BEFORE the write. */
 ["convConsoleTyped", "convConsoleVoice", "convTgTyped", "convTgVoice",
+ "convDesktopTyped", "convDesktopVoice",
  "convMaxChars", "convVoiceLang"].forEach(id => {
   const el = document.getElementById(id);
   if (el) el.addEventListener("change", () => convWrite());

@@ -40,7 +40,10 @@ OUT_ROOT = REPO / "dist" / "portable"
 # Everything the console actually reads at run time. Tests, docs sources,
 # .git, data/, tmp/ and the publish tooling stay out: a portable folder is a
 # product, not a checkout.
-INCLUDE_DIRS = ("mycore", "lib", "web", "overlay", "deploy")
+# `desktop/app` is the everyday window (`GET /app`), served by the same
+# loopback console — it travels, the Electron shell around it does not (a
+# portable folder is the console, not an installer).
+INCLUDE_DIRS = ("mycore", "lib", "web", "overlay", "deploy", "desktop/app")
 INCLUDE_FILES = ("VERSION", "release.json")
 # deploy/ carries operator scripts we do not need in the folder; keeping them
 # would only invite confusion ("why is there a Cloudflare deploy here?").

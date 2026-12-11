@@ -3,8 +3,9 @@
 Design authority: docs/design/conversation_mode_design.md (car A-4) and
 docs/design/voice_cast_design.md (car V-A, the `cast` half of the same block).
 
-The owner speaks or types, on the console or on Telegram, and wants to decide
-the REPLY modality for each combination — plus which persona sounds.
+The owner speaks or types, on the console, on Telegram or in the desktop app,
+and wants to decide the REPLY modality for each combination — plus which
+persona sounds.
 
     channel x input kind -> text | voice | both
 
@@ -26,7 +27,7 @@ from __future__ import annotations
 
 from . import voicecast
 
-CHANNELS = ("console", "tg")
+CHANNELS = ("console", "tg", "desktop")
 INPUT_KINDS = ("typed", "voice")
 MODALITIES = ("text", "voice", "both")
 VOICE_LANGS = ("auto", "en", "zh")
@@ -39,6 +40,9 @@ DEFAULT_SETTINGS: dict = {
     # note with a voice note: the reason the owner asked for this car.
     "console": {"typed": "text", "voice": "voice"},
     "tg": {"typed": "text", "voice": "voice"},
+    # AiDog Desktop (car HUB-3): the desktop window answers a spoken turn in
+    # kind, and a typed turn stays text until the owner says otherwise.
+    "desktop": {"typed": "text", "voice": "voice"},
     "max_voice_chars": 300,
     "voice_lang": "auto",
     # The cast half of the SAME block (voicecast owns its grammar), so the
@@ -55,6 +59,7 @@ def _fresh() -> dict:
     caller mutating one install's config cannot leak into another's."""
     return {"console": dict(DEFAULT_SETTINGS["console"]),
             "tg": dict(DEFAULT_SETTINGS["tg"]),
+            "desktop": dict(DEFAULT_SETTINGS["desktop"]),
             "max_voice_chars": DEFAULT_SETTINGS["max_voice_chars"],
             "voice_lang": DEFAULT_SETTINGS["voice_lang"],
             "cast": DEFAULT_SETTINGS["cast"],

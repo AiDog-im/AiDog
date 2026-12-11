@@ -541,6 +541,11 @@ from pathlib import Path
 WEB_DIR = Path(__file__).resolve().parent
 REPO = WEB_DIR.parent
 STATIC = WEB_DIR / "static"
+# Car HUB-2: the desktop app's own static tree. It is served from this same
+# loopback origin (so the browser token, the locale packs and every /api route
+# are shared with the console) but it is a separate surface: the window the
+# owner keeps open all day, not a second copy of the console.
+DESKTOP_APP = REPO / "desktop" / "app"
 
 # Locale packs: single source of truth = overlay/locales/*.json, discovered by
 # the stdlib-only loader. The repo root goes to the FRONT of sys.path so this
@@ -989,7 +994,17 @@ DEFAULT_SETTINGS: dict = {
     # without an absence check. Shipped OFF: the kill switch is the default, and
     # `physical_address` must be filled before any message may be sent.
     "pipeline": dict(pipeline.DEFAULT_SETTINGS),
+    # AiDog Desktop (car HUB-2): which of the four window layouts the desktop
+    # shell opens. The app writes this one key; `presence` is the shipped
+    # default (the owner's 2026-12-11 ruling: the tray companion is the
+    # everyday face, the other three are a choice).
+    "desktop": {"mode": "presence"},
 }
+
+# Car HUB-2: the four layouts AiDog Desktop can wear. The first one is the
+# default; an unknown word is refused by the settings grammar rather than
+# silently ignored, so a corrupted file cannot leave the app with no layout.
+DESKTOP_MODES = ("presence", "cockpit", "deck", "studio")
 # The Need-A partitions (owner profiling, outer-web search) live INSIDE the
 # `mycore` block — `mycore.profiling` and `mycore.search` are the only
 # readers (mycore/profiling.py:settings_block, mycore/prosearch.py:settings_block)
@@ -1004,7 +1019,7 @@ ALLOWED_TOP = ("language", "refresh_sec", "sound", "voice_volume",
                "evolution", "channels", "hooks", "media", "web3", "mission",
                "bridge", "guardrails", "obedience", "ledger", "extensions",
                "skills", "outbound_proxy", "region", "botmenu",
-               "pipeline", "x402")
+               "pipeline", "x402", "desktop")
 # Car I: the only legal region.code values (explicit owner choice, never a
 # detected value — see the DEFAULT_SETTINGS note).
 REGION_CODES = ("global", "cn")
@@ -2364,6 +2379,26 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                           + "|".join(REGION_CODES))
         else:
             clean["region"] = {"code": reg["code"]}
+    if "desktop" in patch:
+        # Car HUB-2: the desktop layout key. One word from a closed set — a
+        # typo is refused instead of quietly leaving the window with no shell.
+        dt = patch["desktop"]
+        if not isinstance(dt, dict):
+            errors.append("desktop must be an object")
+        else:
+            dt_unknown = set(dt) - {"mode"}
+            if dt_unknown:
+                errors.append("unknown desktop key: "
+                              + ", ".join(sorted(dt_unknown)))
+            clean_dt: dict = {}
+            if "mode" in dt:
+                if dt["mode"] in DESKTOP_MODES:
+                    clean_dt["mode"] = dt["mode"]
+                else:
+                    errors.append("desktop.mode must be one of: "
+                                  + "|".join(DESKTOP_MODES))
+            if clean_dt:
+                clean["desktop"] = clean_dt
     if "botmenu" in patch:
         # Discoverability car: the Telegram command-menu partition — an
         # object with the two known keys only; refusals name the field and
@@ -11505,6 +11540,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_agent_settings_plans()
         if path.startswith("/api/media/"):
             return self._serve_media(path[len("/api/media/"):])
+        if path == "/app" or path == "/app/":
+            target = DESKTOP_APP / "index.html"
+            if target.is_file():
+                return self._send(200, target.read_bytes(),
+                                  "text/html; charset=utf-8")
+            return self._json({"error": "not found"}, 404)
+        if path.startswith("/app/"):
+            rel = urllib.parse.unquote(path[len("/app/"):])
+            target = (DESKTOP_APP / rel).resolve()
+            if target.is_relative_to(DESKTOP_APP.resolve()) and target.is_file():
+                return self._send(200, target.read_bytes(),
+                                  MIME.get(target.suffix,
+                                           "text/plain; charset=utf-8"))
+            return self._json({"error": "not found"}, 404)
         if path.startswith("/static/i18n/"):
             return self._locale_pack(path[len("/static/i18n/"):])
         if path.startswith("/static/"):
@@ -13686,6 +13735,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "validation failed",
                                    "details": ["model must be one of: "
                                                + ", ".join(allowed)]}, 400)
+        # Car HUB-3: which surface asked. Only the desktop app sends it; an
+        # absent field keeps every existing client byte-identical.
+        surface = doc.get("surface")
+        if surface not in (None, "desktop"):
+            return self._json({"error": "validation failed",
+                               "details": ["surface must be 'desktop' "
+                                           "when present"]}, 400)
+        input_kind = doc.get("input") or "typed"
+        if input_kind not in ("typed", "voice"):
+            return self._json({"error": "validation failed",
+                               "details": ["input must be typed|voice"]}, 400)
         if doc.get("action") == "clear":
             return self._json({"ok": True, "archived": clear_chat_session()})
         if doc.get("action") == "resume":
@@ -13817,7 +13877,9 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             self._sse_start()
-            ok = self._run_chat_turn(text, model, image=image)
+            ok = self._run_chat_turn(text, model, image=image,
+                                     desktop=(surface == "desktop"),
+                                     input_kind=input_kind)
         except Exception as e:  # noqa: BLE001 — never leak internals to the stream
             sys.stderr.write(f"chat turn failed err={type(e).__name__}\n")
             self._sse("error", {"error": "internal"})
@@ -13828,7 +13890,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
     def _run_chat_turn(self, text: str, model: str | None = None,
-                       image: str | None = None) -> bool:
+                       image: str | None = None, *, desktop: bool = False,
+                       input_kind: str = "typed") -> bool:
         """Drive one turn over the console session and stream its events.
         Returns False when the client disconnected (observers must stop).
         `model` (X7) is a whitelist member already validated by the caller:
@@ -14018,7 +14081,8 @@ class Handler(BaseHTTPRequestHandler):
                 messages, pre_ids, cfg, image, content, sess, alive,
                 cancel, turn_id, base_len, queue=queue, key=key,
                 taken=taken, owner_row=owner_row, steer_take=steer_take,
-                steer_gate_open=steer_gate_open, registry=registry)
+                steer_gate_open=steer_gate_open, registry=registry,
+                desktop=desktop, input_kind=input_kind)
         finally:
             # Car A-5: the lazy schema window closes with the turn — success,
             # error or an early zero-token answer. The registry is built per
@@ -14030,7 +14094,9 @@ class Handler(BaseHTTPRequestHandler):
     def _drive_chat_turn(self, messages, pre_ids, cfg, image, content, sess,
                          alive, cancel, turn_id, base_len=0, *, queue=None,
                          key="", taken=None, owner_row=None, steer_take=None,
-                         steer_gate_open=None, registry=None) -> bool:
+                         steer_gate_open=None, registry=None,
+                         desktop: bool = False,
+                         input_kind: str = "typed") -> bool:
         """The model/observer half of _run_chat_turn (split so the
         active-turn counter in the caller covers the whole turn in a
         finally — a crash must not leave the tail stuck at "working")."""
@@ -14295,11 +14361,29 @@ class Handler(BaseHTTPRequestHandler):
                 rows=(len(ids or {}) if ids else 0)))
         except Exception as e:  # noqa: BLE001 — the audit never breaks the stream
             sys.stderr.write(f"chat turn audit failed err={type(e).__name__}\n")
-        return self._sse("done", {"text": receipt, "stop": res.stop,
-                                  "iterations": res.iterations,
-                                  "tool_calls": res.tool_calls,
-                                  "error_kind": error_kind,
-                                  "ids": ids, "queued": queued_left})
+        payload = {"text": receipt, "stop": res.stop,
+                   "iterations": res.iterations,
+                   "tool_calls": res.tool_calls,
+                   "error_kind": error_kind,
+                   "ids": ids, "queued": queued_left}
+        if desktop:
+            # Car HUB-3: ONE decision, made here. The desktop app never reads
+            # the reply matrix itself — it asks this turn and plays what the
+            # same `conversation.reply_modality` every other delivery path
+            # calls has already decided ("voice"/"both" -> speak; a reply
+            # longer than max_voice_chars is text only, never truncated).
+            try:
+                conv_cfg, _conv_err = conversation.safe_config(
+                    (load_settings().get("mycore") or {}).get("conversation"))
+                modality = conversation.reply_modality(
+                    conv_cfg, "desktop", input_kind, chars=len(receipt or ""))
+                payload["speak"] = modality in ("voice", "both")
+                if payload["speak"]:
+                    payload["speak_lang"] = str(conv_cfg.get("voice_lang") or "auto")
+            except Exception as e:  # noqa: BLE001 — never break a finished turn
+                sys.stderr.write(f"desktop speak decision failed "
+                                 f"err={type(e).__name__}\n")
+        return self._sse("done", payload)
 
     # ------------------------------------------------- OpenAI v1 gateway ---
     def _openai_error(self, code: int, message: str, type_: str) -> None:

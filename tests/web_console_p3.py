@@ -2149,6 +2149,7 @@ def mutating_suite(*, report=True) -> int:
           s == 200 and isinstance(_cv, dict)
           and _cv.get("tg") == {"typed": "text", "voice": "voice"}
           and _cv.get("console") == {"typed": "text", "voice": "voice"}
+          and _cv.get("desktop") == {"typed": "text", "voice": "voice"}
           and _cv.get("max_voice_chars") == 300
           and _cv.get("voice_lang") == "auto"
           and _cv.get("cast") == "warm-female" and _cv.get("tone") == "warm"
@@ -2212,6 +2213,100 @@ def mutating_suite(*, report=True) -> int:
             s, body = cv_patch(part)
             check(f"POST conversation refuses {part!r} -> 400",
                   s == 400 and needle in str(body), f"got {s} {body}")
+
+    # --- Car HUB-2: AiDog Desktop — its own channel, its own layout ---------
+    # The desktop window is a FOURTH conversation channel and a settings block
+    # of its own. Two contracts matter here: the window never reads the reply
+    # matrix itself (the server decides, once), and its layout is a closed set
+    # so a hand-edited settings file cannot leave the window without a face.
+    s, st = get("/api/settings")
+    _dk = st.get("desktop") if isinstance(st, dict) else None
+    check("GET settings always carries the desktop block (default layout)",
+          s == 200 and isinstance(_dk, dict) and _dk.get("mode") == "presence",
+          str(_dk)[:160])
+    check("GET settings exposes the desktop channel in the reply matrix",
+          isinstance((st.get("mycore") or {}).get("conversation"), dict)
+          and (st["mycore"]["conversation"].get("desktop")
+               == {"typed": "text", "voice": "voice"}),
+          str((st.get("mycore") or {}).get("conversation", {}).get("desktop")))
+    if token:
+        s, body = post("/api/settings", {"desktop": {"mode": "cockpit"}}, token)
+        s2, st2 = get("/api/settings")
+        check("POST desktop.mode round-trips (closed set)",
+              s == 200 and (st2.get("desktop") or {}).get("mode") == "cockpit",
+              f"got {s} {str(body)[:160]}")
+        for part, needle in (
+                ({"desktop": "cockpit"}, "must be an object"),
+                ({"desktop": {"mode": "flying"}}, "must be one of"),
+                ({"desktop": {"zz": 1}}, "unknown desktop key")):
+            s, body = post("/api/settings", part, token)
+            check(f"POST desktop refuses {part!r} -> 400",
+                  s == 400 and needle in str(body), f"got {s} {body}")
+        s, body = post("/api/settings", {"mycore": {"conversation": {
+            "desktop": {"typed": "loud"}}}}, token)
+        check("POST conversation refuses a bad desktop cell -> 400",
+              s == 400 and "must be one of: text|voice|both" in str(body),
+              f"got {s} {body}")
+        # the layout goes back to the shipped default for the rest of the run
+        post("/api/settings", {"desktop": {"mode": "presence"}}, token)
+
+    # the app is served from the SAME loopback origin, so it shares the token,
+    # the locale packs and every /api route with the console (the module's own
+    # get_raw does the reading — this leg must not shadow it).
+
+    s, ct, raw = get_raw("/app")
+    html = raw.decode("utf-8", "replace")
+    check("GET /app serves the desktop window (html, no network)",
+          s == 200 and "text/html" in ct
+          and 'id="orb"' in html and 'id="composer"' in html, f"got {s} {ct}")
+    # the SVG namespace is an identifier, not a fetch: what must be absent is
+    # any REMOTE reference the window would need a network for
+    check("GET /app is self-contained (no external script/style/URL)",
+          not any(bad in html for bad in ('src="http', "src='http", 'href="http',
+                                          "href='http", "url(http", "@import",
+                                          'src="//')),
+          [ln for ln in html.splitlines() if "http" in ln][:3])
+    s, ct, raw = get_raw("/app/app.js")
+    check("GET /app/app.js is served as javascript from the tree",
+          s == 200 and "javascript" in ct and b"surface: \"desktop\"" in raw,
+          f"got {s} {ct}")
+    s, ct, raw = get_raw("/app/../web/server.py")
+    check("GET /app cannot escape its directory", s != 200, f"got {s} {ct}")
+    s, ct, raw = get_raw("/app/nothing-here.js")
+    check("GET /app unknown file -> 404", s == 404, f"got {s}")
+
+    if token:
+        # ONE decision, made server-side: the `done` frame says whether the
+        # window should speak. The app never derives it from settings.
+        s, ct, evs = post_sse("/api/chat",
+                              {"text": "Reply with exactly: pong",
+                               "surface": "desktop", "input": "voice"}, token)
+        done = next((d for e, d in evs if e == "done"), {})
+        check("POST /api/chat desktop+voice -> done says speak",
+              s == 200 and done.get("speak") is True
+              and isinstance(done.get("speak_lang"), str)
+              and done.get("text") == "pong", str(done)[:200])
+        s, ct, evs = post_sse("/api/chat",
+                              {"text": "Reply with exactly: pong",
+                               "surface": "desktop", "input": "typed"}, token)
+        done = next((d for e, d in evs if e == "done"), {})
+        check("POST /api/chat desktop+typed -> done stays quiet",
+              s == 200 and done.get("speak") is False
+              and done.get("text") == "pong", str(done)[:200])
+        s, ct, evs = post_sse("/api/chat", {"text": "Reply with exactly: pong"},
+                              token)
+        done = next((d for e, d in evs if e == "done"), {})
+        check("POST /api/chat console turn carries no speak field at all",
+              s == 200 and "speak" not in done and done.get("text") == "pong",
+              str(done)[:200])
+        s, body = post("/api/chat", {"text": "hi", "surface": "hub"}, token)
+        check("POST /api/chat unknown surface -> 400",
+              s == 400 and "surface" in str(body), f"got {s} {body}")
+        s, body = post("/api/chat", {"text": "hi", "input": "shout"}, token)
+        check("POST /api/chat unknown input kind -> 400",
+              s == 400 and "input" in str(body), f"got {s} {body}")
+        # NOTE: no `clear` here — later legs (B-4) read the LIVE `web` session
+        # and a clear here would archive it out from under them.
 
     # --- Car A-3: the observation-budget partition (mycore.proactive) -------
     # The constraint ships ON and the feature OFF: a fresh install bounds

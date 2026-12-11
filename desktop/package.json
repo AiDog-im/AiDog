@@ -1,9 +1,9 @@
 {
   "name": "aidog-desktop",
   "productName": "aidog-desktop",
-  "version": "0.5.73",
+  "version": "0.5.162",
   "private": true,
-  "description": "I'm AiDog desktop shell -- transparent HUD window over the local web console",
+  "description": "AiDog Desktop -- the everyday window (four layouts) and the HUD, over the local loopback console",
   "main": "main.js",
   "license": "UNLICENSED",
   "scripts": {
@@ -28,6 +28,7 @@
       "supervisor.js",
       "nextsteps.js",
       "error.html",
+      "app/**",
       "assets/**",
       "package.json"
     ],

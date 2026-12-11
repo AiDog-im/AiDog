@@ -111,8 +111,19 @@ def main() -> int:
 
         for need in ("launch.py", "VERSION", "web/server.py",
                      "mycore/loop.py", "lib/profile_paths.py", "overlay",
-                     "README-PORTABLE.txt"):
+                     "README-PORTABLE.txt",
+                     # car HUB-2: `GET /app` serves this directory, so a
+                     # folder without it answers 404 for the everyday window
+                     "desktop/app/index.html", "desktop/app/app.js",
+                     "desktop/app/app.css"):
             check(f"portable: carries {need}", (base / need).exists(), need)
+        # ...and the Electron shell around that window is NOT product bytes
+        # for a portable folder (an installer is not this download).
+        check("portable: the Electron shell stays out",
+              not (base / "desktop/package.json").exists()
+              and not (base / "desktop/main.js").exists(),
+              sorted(p.name for p in (base / "desktop").iterdir())
+              if (base / "desktop").is_dir() else "no desktop/")
 
         launchers = ("Start AiDog.cmd", "Start AiDog.command", "start-aidog.sh")
         check("portable: all three launchers shipped",
@@ -199,6 +210,19 @@ def main() -> int:
                 check("portable: the folder's console answers for the key legs",
                       False, "no /api/health")
                 return 1
+            # car HUB-2: the file existing is not the claim — the console in
+            # THIS folder must answer it (a 404 here is what a user would see
+            # when they open the everyday window).
+            status, _, app_html = http(url, "GET", "/app")
+            check("portable: the folder's console serves the everyday window",
+                  status == 200 and "<title>AiDog Desktop</title>" in app_html,
+                  f"{status} {app_html[:80]}")
+            status, _, app_js = http(url, "GET", "/app/app.js")
+            check("portable: and its script with a javascript type",
+                  status == 200 and "function" in app_js, status)
+            status, _, _ = http(url, "GET", "/app/../web/server.py")
+            check("portable: the window cannot read past its own folder",
+                  status == 404, status)
             status, setup, raw = http(url, "GET", "/api/setup")
             check("portable: an empty key slot offers CREATE MY KEY",
                   status == 200 and isinstance(setup, dict)
