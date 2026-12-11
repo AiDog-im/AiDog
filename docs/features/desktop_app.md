@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-4, 0.5.162->0.5.164)
+# AiDog Desktop (car HUB-2->HUB-5, 0.5.162->0.5.165)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -165,7 +165,7 @@ a zero dressed up as a measurement), and the parity audit lists them by name.
   folder's **own** console for `/app` (html), `/app/app.js` (javascript),
   proves `/app/../web/server.py` is a 404, and proves the Electron shell
   around the window is absent.
-- **desktop `23/23`** — the Electron shell's own legs (repo/supervisor), with
+- **desktop `37/37`** — the Electron shell's own legs (repo/supervisor), with
   the main window repointed at `/app`.
 - **core `+7`** — the tool frame's key set is closed (`name`, `ok`, `ms`,
   `chars`, `lines`), the duration is the dispatch's own and non-negative, the
@@ -185,6 +185,21 @@ a zero dressed up as a measurement), and the parity audit lists them by name.
   + chip that switches the canvas, the run bar naming the open turn, an
   OLDER `{name, ok}` frame that still draws a verdict and no invented
   duration, and the zh pack saying all of it with the same numbers.
+- **desktop `+14`** (car HUB-5) — the bundled console, decided in pure Node
+  with fakes: no `resourcesPath`/`userData` means no plan; a dev tree and a
+  `console/` folder missing its runtime or its `server.py` are half a console
+  and resolve to `null`; a first run copies into `<userData>/console`; the same
+  `VERSION` already installed copies nothing; a new `VERSION` copies again; an
+  installed folder that lost its runtime is reinstalled; the copy filter refuses
+  every `DATA_KEEP` path (and everything under it) while letting `VERSION`,
+  `web/server.py`, `runtime/python.exe`, `launch.py` and `desktop/app/app.js`
+  through; the spawn is `<userData>/console/runtime/python.exe server.py` with
+  `cwd` in its `web/`, `PYTHONUTF8=1` and `PYTHONHOME` removed; a healthy
+  listener wins over the bundled copy (no copy, no spawn); a build without a
+  console keeps the attach-only sentence; a bundled console that never becomes
+  healthy is killed; and the **packaging contract** — `package.json` carries an
+  `extraResources` entry landing at `to: "console"`, the staged folder is
+  gitignored, and the supervisor agrees on the folder name.
 
 ## Packaged builds
 
@@ -194,17 +209,40 @@ a zero dressed up as a measurement), and the parity audit lists them by name.
 | `aidog-desktop-<ver>-mac-x64.zip` · `-mac-arm64.zip` | `npx electron-builder --mac dir --x64 --arm64`, then `tmp/zip_app.py` | the window as `AiDog Desktop.app`, both architectures |
 | `aidog-portable-<os>.zip` | `deploy/portable/build.py --runtime <dir>` | the **console** with its own interpreter |
 
+The Windows `.exe` is packed **after** the Windows portable folder is staged at
+`desktop/console-win/` (gitignored): `electron-builder` copies it verbatim to
+`<resources>/console`, so the window and the console it carries are always the
+same build. `npm run pack:win:portable` fails loudly when that folder is absent —
+a window that claims to carry a console and does not is worse than one that
+never claimed it.
+
 The first two are the window, not the console, and they say so:
 
-- **Windows is attach-only by design** (`supervisor.js`, decision from car J):
-  there is no `python3`/`tmux` on a bare Windows box to spawn, so a spawn that
-  cannot exist is refused up front with one sentence naming the real options —
-  start the console (portable `Start AiDog.cmd`, or `bash
-  deploy/boot_services.sh` under WSL2) and reopen, or point `AIDOG_WEB_PORT` at
-  a console already running.
+- **The Windows build carries its own console** (car HUB-5, 0.5.165). The `.exe`
+  contains a full portable folder at `<resources>/console`
+  (`runtime/python.exe`, `web/server.py`, `VERSION`); on first launch the shell
+  installs it into `<userData>/console` and runs `server.py` from there, then
+  polls `/api/health` exactly like the Linux path. It runs from userData, not
+  from the app bundle, because a portable exe unpacks to a temp directory that
+  dies with the process — a console run in place would lose the model key, the
+  sessions and every setting between two launches. A new `VERSION` re-copies the
+  program and keeps the person: `state/`, `profiles/`, `secrets.env`,
+  `web/settings.json`, `web/port.local` are filtered out of every refresh
+  (`DATA_KEEP` in `supervisor.js`, asserted by a gate).
+  An **already-healthy listener always wins** — the window never starts a second
+  console, and a hostile one still fails the `WEB_TOKEN` challenge (W4-02) before
+  the shell loads the origin.
+  A Windows build that carries no console (a dev `--dir` pack, or a build from
+  before 0.5.165) keeps the car-J answer: attach-only, one honest sentence naming
+  the real options — start the console (portable `Start AiDog.cmd`, or `bash
+  deploy/boot_services.sh` under WSL2) and reopen, or point `AIDOG_WEB_PORT` at a
+  console already running.
 - **macOS** attaches the same way, or spawns `python3 server.py` from the AiDog
   folder it can identify (`AIDOG_REPO`, a dev-relative dir, or a checkout it sits
-  inside). It carries no interpreter.
+  inside). The `.app` carries no interpreter yet: the arm64 binary cannot run on
+  an x64 Mac, so a single bundle would have to pick one — shipping a
+  Windows-only bundle this car and leaving macOS honest beats shipping an app
+  that starts the wrong Python.
 - The console that needs no Python at all is `aidog-portable-<os>.zip`.
 
 Both `.exe` and `.app` are **unsigned**. A build machine cannot sign what it has

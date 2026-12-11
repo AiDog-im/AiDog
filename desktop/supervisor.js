@@ -27,6 +27,26 @@ const PROBE_TIMEOUT_MS = 1500;
 const READY_TIMEOUT_MS = 10000;
 const READY_INTERVAL_MS = 250;
 
+// Car HUB-5: a packaged Windows shell CARRIES its console at
+// <resources>/console (a portable folder: runtime/python.exe, web/server.py,
+// VERSION). The program is installed once into <userData>/console and run
+// THERE, because a portable exe unpacks to a temp directory that dies with
+// the process -- running it in place would lose the model key, the sessions
+// and every setting between two launches.
+//
+// What an upgrade must never overwrite: the person's data. The copy filter
+// below keeps these paths out of every refresh (the program files around them
+// are replaced wholesale, so a new VERSION ships new code plus the old
+// profiles).
+const CONSOLE_DIR = 'console';
+const DATA_KEEP = [
+  'state',
+  'profiles',
+  'secrets.env',
+  'web/settings.json',
+  'web/port.local',
+];
+
 function defaultLogger() {
   /* silent by default */
 }
@@ -119,9 +139,81 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+function isDir(p, fsLike) {
+  try {
+    return fsLike.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isFile(p, fsLike) {
+  try {
+    return fsLike.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// VERSION of a portable folder, '' when absent/unreadable. Two different
+// strings mean "this build ships a different console" -- the copy predicate.
+function folderVersion(dir, fsLike) {
+  try {
+    return String(fsLike.readFileSync(path.join(dir, 'VERSION'), 'utf8')).trim();
+  } catch {
+    return '';
+  }
+}
+
 /**
- * ensureConsole({ repo, base, fetchImpl, spawnImpl, logger, readyTimeoutMs, readyIntervalMs })
+ * bundledConsolePlan({ resourcesPath, userData, fsLike }) -> null | {src, dst, copy}
+ * - null when this build carries no usable console (dev tree, mac app today);
+ *   the caller then falls back to attach-only, which stays the honest answer
+ *   for a build that really does not have one.
+ * - copy: true when <userData>/console is missing/partial or carries another
+ *   VERSION (first run, or an upgraded window).
+ */
+function bundledConsolePlan({ resourcesPath, userData, fsLike } = {}) {
+  const f = fsLike || fs;
+  const rs = String(resourcesPath || '').trim();
+  const ud = String(userData || '').trim();
+  if (!rs || !ud) return null;
+  const src = path.join(rs, CONSOLE_DIR);
+  const runtime = path.join(src, 'runtime', 'python.exe');
+  if (!isDir(src, f) || !isFile(path.join(src, 'web', 'server.py'), f) || !isFile(runtime, f)) {
+    return null;
+  }
+  const dst = path.join(ud, CONSOLE_DIR);
+  const complete =
+    isFile(path.join(dst, 'web', 'server.py'), f) &&
+    isFile(path.join(dst, 'runtime', 'python.exe'), f);
+  const copy = !complete || folderVersion(dst, f) !== folderVersion(src, f);
+  return { src, dst, copy };
+}
+
+// Copy filter for one bundled folder: keep the program, never the person.
+// Paths are compared repo-relative and POSIX-normalised so the same filter
+// holds on every platform.
+function bundledKeepFilter(src) {
+  const root = path.resolve(src);
+  return (source) => {
+    const rel = path.relative(root, path.resolve(source)).split(path.sep).join('/');
+    if (!rel) return true;
+    return !DATA_KEEP.some((keep) => rel === keep || rel.startsWith(`${keep}/`));
+  };
+}
+
+function defaultCopier(src, dst, filter) {
+  fs.mkdirSync(dst, { recursive: true });
+  fs.cpSync(src, dst, { recursive: true, force: true, filter });
+}
+
+/**
+ * ensureConsole({ repo, base, fetchImpl, spawnImpl, logger, readyTimeoutMs, readyIntervalMs,
+ *                 platform, bundled, resourcesPath, userData, fs, copier })
  * - base: optional override; default derived from AIDOG_WEB_PORT of process.env.
+ * - bundled: pass a plan (or null) to skip resolution; omitted = resolve from
+ *   resourcesPath/userData (car HUB-5).
  * Returns { mode, base, child? } -- child only when mode === 'spawned'.
  */
 async function ensureConsole(opts = {}) {
@@ -135,6 +227,7 @@ async function ensureConsole(opts = {}) {
   const pinned = opts.repo ? readPinnedPort(opts.repo) : null;
   const base = opts.base || baseUrl(env, pinned);
   const repo = opts.repo;
+  const platform = opts.platform || process.platform;
   const readyTimeoutMs = opts.readyTimeoutMs ?? READY_TIMEOUT_MS;
   const readyIntervalMs = opts.readyIntervalMs ?? READY_INTERVAL_MS;
 
@@ -143,28 +236,56 @@ async function ensureConsole(opts = {}) {
     return { mode: 'attached', base };
   }
 
-  if (!repo) {
-    throw new Error(
-      `Local console at ${base} is not reachable and no install directory is known to start one.`
-    );
-  }
-
-  // Car J (owner #5): the Windows shell is attach-only by design — there is
-  // no python3/tmux stack for it to spawn, so fail fast with the honest
-  // instruction instead of waiting out a spawn that cannot exist.
-  const platform = opts.platform || process.platform;
+  // A console this build carries beats the build's own limitation: install it
+  // (first run / new VERSION) and run it from <userData>/console, where its
+  // settings, secrets and sessions survive the next launch. An already-healthy
+  // listener above always wins -- the window never starts a second console.
+  const childEnv = { ...env, AIDOG_WEB_PORT: portFromEnv(env, pinned) };
+  let spec = null;
   if (platform === 'win32') {
-    throw new Error(
-      `Local console at ${base} is not running. The Windows shell only attaches: ` +
-      `start the console where it runs (WSL2: bash deploy/boot_services.sh) ` +
-      `or point AIDOG_WEB_PORT at a running one, then reopen.`
-    );
+    const plan = 'bundled' in opts
+      ? opts.bundled
+      : bundledConsolePlan({ resourcesPath: opts.resourcesPath, userData: opts.userData, fs: opts.fs });
+    if (plan) {
+      if (plan.copy) {
+        logger(`installing the console this build carries into ${plan.dst}`);
+        (opts.copier || defaultCopier)(plan.src, plan.dst, bundledKeepFilter(plan.src));
+      }
+      // An embeddable Windows runtime must not inherit PYTHONHOME, and the
+      // console's own logs are UTF-8 regardless of the system code page.
+      childEnv.PYTHONUTF8 = '1';
+      childEnv.PYTHONIOENCODING = 'utf-8';
+      delete childEnv.PYTHONHOME;
+      spec = {
+        cmd: path.join(plan.dst, 'runtime', 'python.exe'),
+        args: ['server.py'],
+        cwd: path.join(plan.dst, 'web'),
+      };
+    }
   }
 
-  logger(`console unhealthy at ${base} -- spawning python3 server.py in ${repo}/web`);
-  const child = spawnImpl('python3', ['server.py'], {
-    cwd: require('path').join(repo, 'web'),
-    env: { ...env, AIDOG_WEB_PORT: portFromEnv(env, pinned) },
+  if (!spec) {
+    if (!repo) {
+      throw new Error(
+        `Local console at ${base} is not reachable and no install directory is known to start one.`
+      );
+    }
+    // Car J (owner #5) stays the honest answer for a Windows build that
+    // carries no console: there is no python3 stack on the box to call.
+    if (platform === 'win32') {
+      throw new Error(
+        `Local console at ${base} is not running. This Windows build carries no console, so the ` +
+        `window only attaches: start the console where it runs (WSL2: bash deploy/boot_services.sh) ` +
+        `or point AIDOG_WEB_PORT at a running one, then reopen.`
+      );
+    }
+    logger(`console unhealthy at ${base} -- spawning python3 server.py in ${repo}/web`);
+    spec = { cmd: 'python3', args: ['server.py'], cwd: path.join(repo, 'web') };
+  }
+
+  const child = spawnImpl(spec.cmd, spec.args, {
+    cwd: spec.cwd,
+    env: childEnv,
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   child.on?.('error', (err) => logger(`spawn error: ${err.message}`));
@@ -203,4 +324,16 @@ function stopSpawned(state) {
   }
 }
 
-module.exports = { ensureConsole, stopSpawned, probeHealth, verifyConsole, readWebToken, PROBE_TIMEOUT_MS, READY_TIMEOUT_MS };
+module.exports = {
+  ensureConsole,
+  stopSpawned,
+  probeHealth,
+  verifyConsole,
+  readWebToken,
+  bundledConsolePlan,
+  bundledKeepFilter,
+  DATA_KEEP,
+  CONSOLE_DIR,
+  PROBE_TIMEOUT_MS,
+  READY_TIMEOUT_MS,
+};

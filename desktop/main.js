@@ -19,7 +19,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { resolveRepo, baseUrl } = require('./repo');
-const { ensureConsole, stopSpawned } = require('./supervisor');
+const { ensureConsole, stopSpawned, bundledConsolePlan } = require('./supervisor');
 const { nextSteps } = require('./nextsteps');
 
 const argv = process.argv.slice(1);
@@ -444,7 +444,16 @@ async function boot() {
   state.repo = resolved.repo;
   state.base = resolved.base;
 
-  if (!state.repo) {
+  // Car HUB-5: the packaged Windows shell carries its own console, so "no
+  // local install found" is no longer the same thing as "nothing to run".
+  // The plan is resolved once here and handed to the supervisor (which also
+  // makes the decision testable without Electron).
+  const bundled = bundledConsolePlan({
+    resourcesPath: process.resourcesPath,
+    userData: app.getPath('userData'),
+  });
+
+  if (!state.repo && !bundled) {
     // No local install known: honest error page; no HUD, tray offers Quit.
     showErrorPage('Local console not found: no web/server.py found near the app, cwd, or AIDOG_REPO.');
     createTray();
@@ -456,7 +465,7 @@ async function boot() {
 
   let consoleState;
   try {
-    consoleState = await ensureConsole({ repo: state.repo, base: state.base });
+    consoleState = await ensureConsole({ repo: state.repo, base: state.base, bundled });
   } catch (err) {
     showErrorPage(err.message);
     createTray();

@@ -252,7 +252,7 @@ Every release is cut only after these run green on a clean tree:
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |
 | Profile isolation (offline, subprocess cross-check) | **63/63** |
-| Desktop shell (`node --test`) | **23/23** |
+| Desktop shell (`node --test`) | **37/37** |
 | `aidog doctor` | **0 FAIL · 0 WARN** (honest environment WARN only when egress is fully gone) |
 | Publish gate (deny-by-default manifest) | **READY** |
 | Real-machine E2E | profiles **18/18** · channels **12/12** · domestic channels **46/46** · pipeline **39/39** · web3 read-only **33/33** · web3 approval **61/61** · frontend coverage **62/62** · frontend UI **45/45** · activation **81/81** · activation UI **50/50** · settings matrix **63/63** + UI **20/20** · missions **54/54** · mission-orch **63/63** · mission-pause **73/73** · skills catalog (schema green, render legs need Chromium) · skills remote **58/58** · skills install API **65/65** · skills UI **23/23** · skills parity **124/124** · gateway UI **26/26** · ckx round-trip **39/39** · console UI probes **21/21** + **22/22** · region API **28/28** · region UI **20/20** |

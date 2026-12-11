@@ -14,6 +14,7 @@ __pycache__/
 *.log
 node_modules/
 desktop/dist/
+desktop/console-win/
 # portable build output (deploy/portable/build.py writes here)
 dist/
 

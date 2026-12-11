@@ -1,7 +1,7 @@
 {
   "name": "aidog-desktop",
   "productName": "aidog-desktop",
-  "version": "0.5.164",
+  "version": "0.5.165",
   "private": true,
   "description": "AiDog Desktop -- the everyday window (four layouts) and the HUD, over the local loopback console",
   "main": "main.js",
@@ -13,6 +13,7 @@
     "pack:dir": "electron-builder --linux --dir",
     "pack:tar": "electron-builder --linux tar.gz",
     "pack:win": "electron-builder --win zip",
+    "pack:win:portable": "electron-builder --win portable --x64",
     "pack:mac": "electron-builder --mac"
   },
   "build": {
@@ -44,7 +45,13 @@
         "zip"
       ],
       "icon": "assets/icon.ico",
-      "artifactName": "${name}-${version}-win-${arch}.${ext}"
+      "artifactName": "${name}-${version}-win-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "console-win",
+          "to": "console"
+        }
+      ]
     },
     "mac": {
       "target": [

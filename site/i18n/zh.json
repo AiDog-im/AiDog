@@ -133,7 +133,7 @@
   "caps.c6T": "9 路通道网关",
   "caps.c6B": "Telegram 与九路适配器平等并列——Discord / Slack / Email / Webhook / 钉钉 / 飞书 / 微信 / WhatsApp / Signal——每路如实报状态，未配置就保持沉默。",
   "caps.c7T": "桌面 HUD 外壳",
-  "caps.c7B": "Electron 无边框外壳：透明度滑杆、始终置顶、托盘 —— Linux 与 Windows 便携包均已验证（两端 selftest 全绿）；macOS 老实说还没做；桌面套件 23/23。",
+  "caps.c7B": "Electron 无边框外壳：透明度滑杆、始终置顶、托盘 —— Linux、Windows、macOS 三端打包均已验证；Windows 版自带控制台，裸机上窗口自己就能起一个；桌面套件 37/37。",
   "caps.c8T": "多 profile 隔离",
   "caps.c8B": "AIDOG_PROFILE 选择完全隔离的 profile——设置、密钥、状态、身体层各归各——63/63 隔离闸与 18 腿实机 E2E 作证。",
   "caps.c9T": "终端后端与代码执行",
