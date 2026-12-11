@@ -117,3 +117,40 @@ font or image, and it opens offline. The one sprite is inline SVG.
   around the window is absent.
 - **desktop `23/23`** — the Electron shell's own legs (repo/supervisor), with
   the main window repointed at `/app`.
+
+## Packaged builds
+
+| artifact | how it is made | what it is |
+|---|---|---|
+| `aidog-desktop-<ver>-win-x64.exe` | `npx electron-builder --win portable --x64` | the window as one portable file (no install, no admin) |
+| `aidog-desktop-<ver>-mac-x64.zip` · `-mac-arm64.zip` | `npx electron-builder --mac dir --x64 --arm64`, then `tmp/zip_app.py` | the window as `AiDog Desktop.app`, both architectures |
+| `aidog-portable-<os>.zip` | `deploy/portable/build.py --runtime <dir>` | the **console** with its own interpreter |
+
+The first two are the window, not the console, and they say so:
+
+- **Windows is attach-only by design** (`supervisor.js`, decision from car J):
+  there is no `python3`/`tmux` on a bare Windows box to spawn, so a spawn that
+  cannot exist is refused up front with one sentence naming the real options —
+  start the console (portable `Start AiDog.cmd`, or `bash
+  deploy/boot_services.sh` under WSL2) and reopen, or point `AIDOG_WEB_PORT` at
+  a console already running.
+- **macOS** attaches the same way, or spawns `python3 server.py` from the AiDog
+  folder it can identify (`AIDOG_REPO`, a dev-relative dir, or a checkout it sits
+  inside). It carries no interpreter.
+- The console that needs no Python at all is `aidog-portable-<os>.zip`.
+
+Both `.exe` and `.app` are **unsigned**. A build machine cannot sign what it has
+no certificate for, so the expectations are written down instead of discovered:
+SmartScreen warns once, and Gatekeeper refuses an unnotarised app until it is
+opened with a right-click (or the quarantine bit is cleared).
+`CSC_IDENTITY_AUTO_DISCOVERY=false` stops electron-builder hunting for a keychain
+that does not exist, and `--mac` on Linux produces `.app` + zip but never a
+`.dmg` (that target needs macOS).
+
+The mac zips are written by `tmp/zip_app.py` with `ditto` semantics because
+electron-builder's 7za target follows the Electron Framework's version symlinks:
+one 223 MB binary stored three times, 367 MB where the app is 130 MB.
+
+The shell is only a window: it loads `http://127.0.0.1:<port>/app` from the
+console it attaches to, so the packaged binary and a browser tab render the same
+files from the same origin.

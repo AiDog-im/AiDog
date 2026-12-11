@@ -6,7 +6,14 @@
 // Contract (window.aidogShell, all Promise/callback based):
 //   isElectron, platform, getOpacity, setOpacity, getAlwaysOnTop,
 //   setAlwaysOnTop, getClickThrough, setClickThrough, openConsole,
+//   hideWindow, minimize, toggleMaximize, collapseToHud, expandFromHud,
+//   hudNote, captureWindow,
 //   onOpacityChange, onAlwaysOnTopChange, onClickThroughChange
+//
+// Window chrome (car HUB-2): the window draws its own title bar, so the three
+// traffic lights and the HUD fold go through this bridge. Each one targets the
+// window that owns this preload; captureWindow writes one PNG into the app's
+// temp folder and returns { ok, path }.
 //
 // Window targeting (documented behavior):
 //   - opacity: applies to the window that owns this preload (main or HUD).
@@ -41,6 +48,14 @@ contextBridge.exposeInMainWorld('aidogShell', {
   setClickThrough: (flag) => ipcRenderer.invoke('shell:set-click-through', !!flag),
 
   openConsole: () => ipcRenderer.invoke('shell:open-console'),
+
+  hideWindow: () => ipcRenderer.invoke('shell:hide-window'),
+  minimize: () => ipcRenderer.invoke('shell:minimize'),
+  toggleMaximize: () => ipcRenderer.invoke('shell:toggle-maximize'),
+  collapseToHud: () => ipcRenderer.invoke('shell:collapse-to-hud'),
+  expandFromHud: () => ipcRenderer.invoke('shell:expand-from-hud'),
+  hudNote: (payload) => ipcRenderer.invoke('shell:hud-note', payload),
+  captureWindow: () => ipcRenderer.invoke('shell:capture-window'),
 
   onOpacityChange: subscribe('shell:opacity-changed'),
   onAlwaysOnTopChange: subscribe('shell:always-on-top-changed'),

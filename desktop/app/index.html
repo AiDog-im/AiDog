@@ -1,205 +1,491 @@
-<!doctype html>
+<!DOCTYPE html>
+<!-- AiDog Desktop — the window itself.
+
+     Every layout below is transplanted from the approved design (tmp/hub-design,
+     car HUB-1): same wrappers, same class names, same copy slots. What changed is
+     only what has to change in a product: no invented readings (JS fills them from
+     this machine's own loopback API), no annotation layer, no demo transcript.
+
+     Copy lives in the locale packs; the English text here is the fallback. -->
 <html lang="en" data-mode="presence">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
 <title>AiDog Desktop</title>
+<!-- absolute: /app has no trailing slash, so a relative href would jump out of the folder -->
 <link rel="stylesheet" href="/app/app.css">
 </head>
 <body>
-<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
-  <symbol id="i-drop" viewBox="0 0 16 16"><path d="M8 2.2c2.3 2.6 4.1 4.6 4.1 6.8A4.1 4.1 0 0 1 8 13.1 4.1 4.1 0 0 1 3.9 9C3.9 6.8 5.7 4.8 8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
-  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.2 10.2 13.4 13.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
-  <symbol id="i-send" viewBox="0 0 16 16"><path d="M2.4 8h11M9.6 3.8 13.8 8l-4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-  <symbol id="i-mic" viewBox="0 0 16 16"><rect x="6" y="2.2" width="4" height="7.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.6 8.2a4.4 4.4 0 0 0 8.8 0M8 12.6v1.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
-  <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.4" y="4.4" width="7.2" height="7.2" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
-  <symbol id="i-tool" viewBox="0 0 16 16"><path d="M10.6 2.6a3.2 3.2 0 0 0-4 4L3 10.2l2.8 2.8 3.6-3.6a3.2 3.2 0 0 0 4-4L11.2 7 9 4.8l1.6-2.2Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
-  <symbol id="i-console" viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="10" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.6 6.4 6.8 8.2 4.6 10M8.2 10h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M6 3.6v8.8M10 3.6v8.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
-  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5.4 3.4 12 8l-6.6 4.6V3.4Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
-  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 2.2 13 4v4.2c0 3-2.2 4.9-5 5.6-2.8-.7-5-2.6-5-5.6V4l5-1.8Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
-  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.4 4.4 11.6 11.6M11.6 4.4 4.4 11.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
-</svg>
 
 <div class="win">
-  <header class="bar" id="bar">
-    <button class="brand" id="brandBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="modeMenu">
-      <svg class="ic ic-brand" aria-hidden="true"><use href="#i-drop"></use></svg>
-      <span class="brand-name">AiDog Desktop</span>
-      <span class="mode-pill" id="modePill" data-i18n="hub.mode.presence">Presence</span>
+  <!-- the real title bar: the three dots are hiding / minimizing / maximizing -->
+  <header class="winbar">
+    <span class="lights">
+      <button class="lt red" id="winHide" type="button" title="Hide to tray" aria-label="Hide to tray"></button>
+      <button class="lt amber" id="winMin" type="button" title="Minimize" aria-label="Minimize"></button>
+      <button class="lt green" id="winMax" type="button" title="Maximize" aria-label="Maximize"></button>
+    </span>
+    <span class="wintitle">
+      <span class="drop" aria-hidden="true"></span><b>I'm AiDog</b>
+      <span id="winSub" data-i18n="hub.win.sub">· everyday window</span>
+    </span>
+    <span class="sp"></span>
+    <button class="winicon" id="winHud" type="button" data-i18n-t="hub.win.hud"
+            title="Fold into the HUD" aria-label="Fold into the HUD">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 5.2h11M2.5 10.8h11"/></svg>
     </button>
-    <div class="chips" id="chips">
-      <button class="chip chip-model" id="chipModel" aria-haspopup="menu" aria-expanded="false" aria-controls="modelMenu">
-        <span class="dot" id="dotModel" data-state="unknown"></span>
-        <span id="chipModelText">—</span>
-      </button>
-      <span class="chip" id="chipToday" title="">—</span>
-      <button class="chip" id="chipGate" aria-label="control state">
-        <span class="dot" id="dotGate" data-state="unknown"></span>
-        <span id="chipGateText">—</span>
-      </button>
-      <span class="chip chip-clock" id="chipClock">—</span>
-    </div>
-    <div class="bar-acts">
-      <button class="ghost" id="pauseBtn" aria-pressed="false" aria-label="Pause the dog">
-        <svg class="ic" aria-hidden="true"><use href="#i-pause"></use></svg>
-        <span id="pauseText" data-i18n="hub.act.pause">Pause</span>
-      </button>
-      <a class="ghost" id="consoleLink" href="/">
-        <svg class="ic" aria-hidden="true"><use href="#i-console"></use></svg>
-        <span data-i18n="hub.act.console">Console</span>
-      </a>
-    </div>
+    <button class="winicon" id="winConsole" type="button" data-i18n-t="hub.win.console"
+            title="Open the console" aria-label="Open the console">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/><path d="M1.8 6.3h12.4"/></svg>
+    </button>
   </header>
 
-  <aside class="rail" id="rail" aria-label="Today and plans">
-      <div class="rail-in">
-        <label class="rail-search" for="railSearch">
-          <svg class="ic" aria-hidden="true"><use href="#i-search"></use></svg>
-          <input id="railSearch" type="search" placeholder="Search sessions" data-i18n-ph="hub.search.ph" autocomplete="off">
-        </label>
-        <section class="rail-sec">
-          <h2><span data-i18n="hub.rail.attention">Attention</span> <span class="badge" id="remindCount" hidden></span></h2>
-          <ul class="rail-list" id="railRemind"></ul>
-        </section>
-        <section class="rail-sec">
-          <h2><span data-i18n="hub.rail.today">Today</span> <span class="count" id="todayCount"></span></h2>
-          <ul class="rail-list" id="railToday"></ul>
-        </section>
-        <section class="rail-sec">
-          <h2><span data-i18n="hub.rail.plans">Plans</span></h2>
-          <ul class="rail-list" id="railPlan"></ul>
-        </section>
-        <div class="rail-foot">
-          <a href="/" id="railConsole">
-            <svg class="ic" aria-hidden="true"><use href="#i-console"></use></svg>
-            <span data-i18n="hub.act.console">Console</span>
-          </a>
-          <span class="ver" id="railVer">v—</span>
+  <!-- ==================================================================== A · cockpit -->
+  <section class="scene" data-scene="cockpit">
+    <div class="app">
+      <div class="a-shell">
+
+        <header class="a-band">
+          <span class="a-where">
+            <span class="drop" aria-hidden="true"></span>
+            <b id="aWhere">—</b>
+            <span class="a-sep">·</span>
+            <span id="aPart">—</span>
+            <span class="a-ro" data-i18n="hub.a.readonly" data-i18n-t="hub.a.readonly.tip"
+                  title="This strip only reports; settings live in the console">read-only</span>
+          </span>
+
+          <span class="a-chips">
+            <button class="chip" id="aModel" type="button" aria-haspopup="listbox" aria-expanded="false"
+                    data-i18n-t="hub.a.model.tip" title="Switch model">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.4" y="3.4" width="11.2" height="9.2" rx="2"/><path d="M5.6 6.6h.01M10.4 6.6h.01M5.8 10h4.4"/></svg>
+              <span class="a-mn" id="aModelName">—</span>
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.4l4 4 4-4"/></svg>
+            </button>
+            <span class="chip" id="aCost" title="">
+              <span data-i18n="hub.today">today</span>
+              <b class="a-num" id="aSpent">—</b>
+              <span class="a-bar" aria-hidden="true"><i id="aBar"></i></span>
+              <span class="a-num" id="aCap">—</span>
+            </span>
+            <span class="chip" id="aGateway" title="">
+              <i class="dot" id="aGwDot"></i>
+              <span data-i18n="hub.gateway">local gateway</span>
+            </span>
+          </span>
+
+          <span class="a-rt">
+            <span class="a-time" id="aTime">—</span>
+            <button class="a-tg" id="aDrawerBtn" type="button" aria-pressed="true"
+                    data-i18n-t="hub.a.drawer.tip" title="Fold the right drawer" aria-label="This turn">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M10.2 2.8v10.4"/></svg>
+            </button>
+          </span>
+
+          <div class="a-menu" id="aMenu" role="listbox" aria-label="Available models" hidden>
+            <div class="a-mh" data-i18n="hub.a.model.head">model · same conversation</div>
+            <div id="aMenuList"></div>
+            <div class="a-mf" data-i18n="hub.a.model.foot">Switching keeps the conversation.</div>
+          </div>
+        </header>
+
+        <div class="a-body">
+
+          <aside class="a-rail" aria-label="Today and reminders">
+            <button class="a-srch" id="aSearch" type="button"><span data-i18n="hub.a.search">Search conversations, memory…</span><span class="kbd">⌘K</span></button>
+
+            <div class="a-grp" id="aAskGroup" hidden>
+              <div class="a-gt"><span data-i18n="hub.a.alerts">needs you</span><span class="a-cnt" id="aAskCount">0</span></div>
+              <div id="aAskRows"></div>
+            </div>
+
+            <div class="a-grp">
+              <div class="a-gt"><span data-i18n="hub.a.today">today</span><span class="a-cnt" id="aTodayCount">0</span></div>
+              <div id="aTodayRows"></div>
+            </div>
+
+            <div class="a-grp" id="aCronGroup" hidden>
+              <div class="a-gt" data-i18n="hub.a.plans">plans</div>
+              <div id="aCronRows"></div>
+            </div>
+
+            <div class="a-foot">
+              <button class="a-console" id="aConsole" type="button" data-i18n-t="hub.a.console.tip" title="Every other view lives in the console">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/><path d="M1.8 6.3h12.4"/></svg>
+                <span data-i18n="hub.a.console">Open the console</span>
+              </button>
+              <span class="a-ver" id="aVer">—</span>
+            </div>
+          </aside>
+
+          <main class="a-main" aria-label="Conversation">
+            <div class="a-thread scroll" id="aThread" tabindex="0">
+              <div class="a-turns" id="aTurns"></div>
+              <div class="a-older" id="aOlder" hidden data-i18n="hub.a.older">older turns are above; scroll up</div>
+            </div>
+
+            <div class="a-in">
+              <div class="a-hints" id="aHints"></div>
+              <textarea class="a-ta" id="aText" rows="1" data-i18n-ph="hub.input.more"
+                        placeholder="What should I do next?"></textarea>
+              <div class="a-ibar">
+                <button class="a-ib" type="button" aria-pressed="false" data-i18n-t="hub.attach"
+                        title="Attach" aria-label="Attach">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.9 6.6l-4 4a2.1 2.1 0 01-3-3l4.8-4.8a3 3 0 014.2 4.2l-4.8 4.8"/></svg>
+                </button>
+                <button class="a-ib" id="aMic" type="button" aria-pressed="false" data-i18n-t="hub.mic"
+                        title="Hold to speak" aria-label="Speak">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.2" width="4" height="7.2" rx="2"/><path d="M3.6 7.6a4.4 4.4 0 008.8 0M8 12v1.8"/></svg>
+                </button>
+                <button class="a-ib" id="aStop" type="button" data-i18n-t="hub.stop" title="Stop" aria-label="Stop" hidden>
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.4"/></svg>
+                </button>
+                <span class="a-key"><span class="kbd">Enter</span> <span data-i18n="hub.send">send</span> ·
+                  <span class="kbd">Esc</span> <span data-i18n="hub.interrupt">interrupt</span></span>
+                <button class="btn primary" id="aSend" type="button">
+                  <span data-i18n="hub.send">send</span>
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h9M8.6 4l4 4-4 4"/></svg>
+                </button>
+              </div>
+            </div>
+          </main>
+
+          <aside class="a-drawer" id="aDrawer" aria-label="This turn">
+            <div class="a-din">
+              <div class="a-dhead">
+                <div class="a-dtitle"><span data-i18n="hub.a.turnTitle">this turn</span> <span class="a-live" id="aLive"><i></i><span data-i18n="hub.running">running</span></span></div>
+                <div class="a-tabs" role="tablist" aria-label="Three views of this turn">
+                  <button class="a-tab on" type="button" role="tab" aria-selected="true" data-tab="tools" data-i18n="hub.a.tab.tools">tools</button>
+                  <button class="a-tab" type="button" role="tab" aria-selected="false" data-tab="files" data-i18n="hub.a.tab.files">files</button>
+                  <button class="a-tab" type="button" role="tab" aria-selected="false" data-tab="prev" data-i18n="hub.a.tab.preview">preview</button>
+                </div>
+              </div>
+
+              <div class="a-dbody">
+                <div class="a-pane on" data-pane="tools">
+                  <ol class="a-steps" id="aSteps"></ol>
+                </div>
+                <div class="a-pane" data-pane="files">
+                  <div class="a-files" id="aFiles"></div>
+                  <div class="a-meta" id="aFilesMeta"></div>
+                </div>
+                <div class="a-pane" data-pane="prev">
+                  <div class="a-prev" id="aPrev" aria-label="Rendered preview"></div>
+                  <div class="a-cap" id="aPvCap"></div>
+                </div>
+              </div>
+
+              <div class="a-sum" id="aSum"></div>
+              <div class="a-dfoot" data-i18n="hub.a.dfoot">tools / files / preview describe this turn only; the next turn replaces the whole block.</div>
+            </div>
+          </aside>
+
         </div>
       </div>
-  </aside>
+    </div>
+  </section>
 
-  <main class="stage">
-      <div class="orb-area" id="orbArea">
-        <div class="orb" id="orb" data-state="idle" aria-hidden="true"><span class="orb-core"></span></div>
-        <p class="orb-state" id="orbState">—</p>
-        <p class="orb-sub" id="orbSub"></p>
-        <div class="orb-last" id="orbLast" hidden></div>
-      </div>
+  <!-- ==================================================================== B · deck -->
+  <section class="scene" data-scene="deck">
+    <div class="app">
+      <div class="b-main">
+        <div class="b-core">
 
-      <div class="log" id="log" aria-label="Conversation"></div>
+          <header class="b-status">
+            <span class="drop" aria-hidden="true"></span>
+            <span id="bStatus">—</span>
+            <span class="b-dots" id="bDots" aria-hidden="true"></span>
+          </header>
 
-      <aside class="drawer" id="drawer" aria-label="This turn">
-        <div class="drawer-head">
-          <div class="tabs" role="tablist" aria-label="This turn">
-            <button role="tab" class="tab on" id="tabTools" aria-selected="true" aria-controls="drawerBody" data-i18n="hub.tab.tools">Tools</button>
-            <button role="tab" class="tab" id="tabTurn" aria-selected="false" aria-controls="drawerBody" data-i18n="hub.tab.turn">This turn</button>
+          <div class="b-log scroll" id="bLog" tabindex="0" aria-label="Conversation"></div>
+
+          <div class="b-compose">
+            <div class="b-input">
+              <button class="b-ib" type="button" data-i18n-t="hub.attach" title="Attach" aria-label="Attach">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.4v9.2M3.4 8h9.2"/></svg>
+              </button>
+              <button class="b-ib" id="bMic" type="button" data-i18n-t="hub.mic" title="Speak" aria-label="Speak">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.2" width="4" height="7.2" rx="2"/><path d="M4 7.6v.7a4 4 0 0 0 8 0v-.7M8 12.3v1.5"/></svg>
+              </button>
+              <input id="bInput" type="text" data-i18n-ph="hub.b.ph" placeholder="Say something, Enter sends" aria-label="Message">
+              <button class="b-go" id="bGo" type="button" data-i18n-t="hub.b.go" title="Send (Enter)" aria-label="Send">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8H3.4M13 8l-4-4M13 8l-4 4"/></svg>
+              </button>
+            </div>
+            <div class="b-hint">
+              <span><span class="kbd">⌘K</span> <span data-i18n="hub.b.hint.pal">commands</span></span>
+              <span><span class="kbd">⌘⇧N</span> <span data-i18n="hub.b.hint.new">new conversation</span></span>
+              <span><span class="kbd">Esc</span> <span data-i18n="hub.b.hint.stop">interrupt</span></span>
+            </div>
           </div>
-          <button class="ghost ghost-sm" id="drawerClose" aria-label="Close panel">
-            <svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg>
+
+        </div>
+
+        <footer class="b-bar">
+          <button class="b-barbtn" id="bPaletteBtn" type="button" data-i18n-t="hub.palette.tip" title="Open the command palette">
+            <span class="kbd">⌘K</span> <span data-i18n="hub.palette.name">commands</span>
+          </button>
+          <span class="b-sep" aria-hidden="true"></span>
+          <button class="b-barbtn" id="bSlashBtn" type="button" data-i18n-t="hub.b.slash.tip" title="Slash commands">
+            <span class="kbd">/</span> <span data-i18n="hub.b.slash">slash</span>
+          </button>
+          <span class="b-sep" aria-hidden="true"></span>
+          <button class="b-barbtn" id="bCopyBtn" type="button" data-i18n-t="hub.b.copy.tip" title="Copy the last answer">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="8.2" height="8.2" rx="1.6"/><path d="M10.6 5.4V3.8A1.6 1.6 0 0 0 9 2.2H3.8A1.6 1.6 0 0 0 2.2 3.8V9a1.6 1.6 0 0 0 1.6 1.6h1.6"/></svg>
+            <span data-i18n="hub.b.copy">copy last</span>
+          </button>
+          <span class="b-sp"></span>
+          <span class="b-barstatus">
+            <span class="mono" id="bModel">—</span>
+            <span id="bSpent">—</span>
+            <span id="bGw"><i></i><span data-i18n="hub.gateway">gateway</span></span>
+            <span class="mono" id="bClock">—</span>
+          </span>
+          <button class="b-gear" id="bSetBtn" type="button" data-i18n-t="hub.b.set.tip" title="Settings" aria-label="Settings">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.4M8 12.7v1.4M2.7 8H1.3M14.7 8h-1.4M4.2 4.2l-1-1M12.8 12.8l-1-1M11.8 4.2l1-1M3.2 12.8l1-1"/></svg>
+          </button>
+        </footer>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- the palette, the settings sheet and the veil are window-level dialogs:
+       the design draws them over the deck, but every layout keeps the same
+       two keys (⌘K, ⌘,), so they live one level up and float over whichever
+       scene is showing. Position comes from the deck's own rules (app.css). -->
+  <div class="b-veil" id="bVeil"></div>
+
+  <div class="b-palette" id="bPalette" role="dialog" aria-label="Command palette" aria-modal="true">
+    <div class="b-pal-head">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2l3.1 3.1"/></svg>
+      <input class="b-pal-q" id="bPalInput" type="text" data-i18n-ph="hub.palette.ph"
+             placeholder="type a command" aria-label="Command" autocomplete="off">
+      <span class="kbd b-kbd-esc" id="bPalEsc">Esc</span>
+    </div>
+    <div id="bPalList"></div>
+    <div class="b-pal-foot">
+      <span><span class="kbd">↑</span><span class="kbd">↓</span> <span data-i18n="hub.palette.pick">choose</span></span>
+      <span><span class="kbd">↵</span> <span data-i18n="hub.palette.run">run</span></span>
+      <span><span class="kbd">Esc</span> <span data-i18n="hub.palette.close">close</span></span>
+      <span class="b-ft-r" data-i18n="hub.palette.foot">only what can be finished here</span>
+    </div>
+  </div>
+
+  <div class="b-settings" id="bSettings" role="dialog" aria-label="Settings" aria-modal="true">
+    <div class="b-set-head">
+      <b data-i18n="hub.settings">settings</b>
+      <span class="b-set-sub" data-i18n="hub.b.set.sub">writes the same settings.json</span>
+      <button class="b-set-x" id="bSetClose" type="button" data-i18n-t="hub.close" title="Close" aria-label="Close">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+      </button>
+    </div>
+
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="hub.model">model</b><span id="bSetGw">—</span></div>
+      <div class="b-set-v" id="bSetModels"></div>
+    </div>
+
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="hub.b.set.budget">today's budget</b><span data-i18n="hub.b.set.budget.sub">stops at the cap</span></div>
+      <div class="b-budget">
+        <div class="b-budget-line"><span data-i18n="hub.b.set.used">used</span><span id="bBudgetLine">—</span></div>
+        <div class="b-track" aria-hidden="true"><i id="bBudgetBar"></i></div>
+      </div>
+    </div>
+    <div class="b-set-note" data-i18n="hub.b.set.note">the cap is changed on the console's budget page; this only reports it.</div>
+
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="hub.language">language</b><span data-i18n="hub.b.set.lang.sub">interface only</span></div>
+      <div class="b-set-v" style="align-items:center">
+        <span class="b-lang-group" id="bLangs"></span>
+      </div>
+    </div>
+
+    <div class="b-set-foot">
+      <span data-i18n="hub.b.set.now">applies immediately</span>
+      <span class="b-sp"></span>
+      <span data-i18n="hub.b.set.more">more in the console</span>
+    </div>
+  </div>
+
+  <div class="b-toast" id="bToast" role="status" aria-live="polite"></div>
+
+  <!-- ==================================================================== C · studio -->
+  <section class="scene" data-scene="studio">
+    <div class="app ca">
+
+      <nav class="c-rail" aria-label="Conversations">
+        <div class="c-rail-h">
+          <span class="lbl" data-i18n="hub.c.sessions">conversations</span>
+          <span class="c-rail-n" id="cCount">0</span>
+        </div>
+        <div class="c-rail-body scroll" id="cRailBody"></div>
+        <div class="c-rail-f">
+          <button class="btn c-new" id="cNew" type="button">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 3.6v8.8M3.6 8h8.8"/></svg>
+            <span data-i18n="hub.c.new">new conversation</span>
           </button>
         </div>
-        <div class="drawer-body" id="drawerBody" role="tabpanel" aria-labelledby="tabTools"></div>
-        <div class="drawer-foot">
-          <span id="drawerSummary">—</span>
-          <a href="/" class="mini-link" data-i18n="hub.act.console">Console</a>
+      </nav>
+
+      <section class="c-canvas" data-view="split" aria-label="Work canvas">
+        <div class="c-tabs">
+          <div role="tablist" aria-label="Canvas tabs" style="display:flex;align-items:stretch">
+            <button class="c-tab on" type="button" role="tab" data-view="chat" aria-selected="true" data-i18n="hub.c.tab.chat">conversation</button>
+            <button class="c-tab on" type="button" role="tab" data-view="artifact" aria-selected="true"><span data-i18n="hub.c.tab.artifact">artifact</span><span class="c-cnt" id="cArtCount">0</span></button>
+            <button class="c-tab" type="button" role="tab" data-view="files" aria-selected="false"><span data-i18n="hub.c.tab.files">files</span><span class="c-cnt" id="cFileCount">0</span></button>
+          </div>
+          <div class="c-tabtools">
+            <button class="winicon c-ic" id="cSplit" type="button" aria-pressed="true"
+                    data-i18n-t="hub.c.split.tip" title="Split: conversation | artifact">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><path d="M8 3v10"/></svg>
+            </button>
+            <button class="winicon c-ic" id="cConsole" type="button" data-i18n-t="hub.c.console.tip" title="Open in the console">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 2.6h4.2v4.2"/><path d="M13.4 2.6 8 8"/><path d="M12.2 9.6v3.1a.7.7 0 0 1-.7.7H3.2a.7.7 0 0 1-.7-.7V4.4a.7.7 0 0 1 .7-.7h3.1"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="c-body">
+          <div class="c-pane c-pane-chat">
+            <div class="c-stream scroll" id="cStream"></div>
+            <div class="c-compose">
+              <div class="c-card">
+                <textarea class="c-ta" id="cTa" rows="1" data-i18n-ph="hub.input.more"
+                          placeholder="What should I do next?" aria-label="Input"></textarea>
+                <div class="c-crow">
+                  <button class="c-ib" type="button" data-i18n-t="hub.attach" title="Attach" aria-label="Attach">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6.6 6.9 10.7a1.7 1.7 0 0 1-2.4-2.4l4.4-4.4a2.5 2.5 0 0 1 3.5 3.5l-4.4 4.4"/></svg>
+                  </button>
+                  <button class="c-ib" id="cMic" type="button" data-i18n-t="hub.mic" title="Hold to speak" aria-label="Speak">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="6.2" y="2.4" width="3.6" height="6.6" rx="1.8"/><path d="M4.3 8.1a3.7 3.7 0 0 0 7.4 0M8 11.8v1.7"/></svg>
+                  </button>
+                  <button class="c-ib" id="cStop" type="button" data-i18n-t="hub.stop" title="Stop" aria-label="Stop">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="4.8" y="4.8" width="6.4" height="6.4" rx="1.3"/></svg>
+                  </button>
+                  <span class="sp"></span>
+                  <span class="c-hintk">Enter</span>
+                  <button class="btn primary c-send" id="cSend" type="button" data-i18n="hub.send">send</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="c-pane c-pane-artifact">
+            <div class="c-art-h">
+              <div>
+                <div class="c-art-t" id="cArtTitle">—</div>
+                <div class="c-art-m" id="cArtMeta">—</div>
+              </div>
+              <span class="c-art-badge" data-i18n="hub.c.art.badge">read-only preview</span>
+            </div>
+            <div class="c-md scroll" id="cMd"></div>
+            <p class="c-art-note" id="cArtNote"></p>
+            <div class="c-art-f">
+              <button class="btn" type="button" id="cArtOpen">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 2.6h4.2v4.2"/><path d="M13.4 2.6 8 8"/><path d="M12.2 9.6v3.1a.7.7 0 0 1-.7.7H3.2a.7.7 0 0 1-.7-.7V4.4a.7.7 0 0 1 .7-.7h3.1"/></svg>
+                <span data-i18n="hub.c.art.open">show on the console</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="c-pane c-pane-files">
+            <div class="c-files">
+              <div class="c-tree" id="cTree"></div>
+              <div class="c-fprev" id="cFP"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="c-insp" aria-label="This turn">
+        <div class="c-insp-h">
+          <span class="c-insp-t" data-i18n="hub.a.turnTitle">this turn</span>
+          <span class="c-ok" id="cOk"><i class="dot"></i><span>—</span></span>
+        </div>
+        <div class="c-insp-sub" id="cInspSub">—</div>
+
+        <div class="c-insp-body scroll" id="cInspBody"></div>
+
+        <div class="c-next">
+          <span class="lbl" data-i18n="hub.c.next">next</span>
+          <div id="cNexts"></div>
+          <p class="c-receipt" id="cReceipt" hidden></p>
         </div>
       </aside>
-  </main>
 
-  <div class="composer-wrap">
-    <form class="composer" id="composer">
-      <div class="chips-row" id="hintChips">
-        <button type="button" class="hint" id="hintClear" data-i18n="hub.hint.clear">Clear conversation</button>
-        <button type="button" class="hint" id="hintModel" data-i18n="hub.hint.model">Switch model</button>
-        <button type="button" class="hint" id="hintTurn" data-i18n="hub.hint.turn">This turn</button>
-        <button type="button" class="hint" id="hintPause" data-i18n="hub.hint.pause">Pause me</button>
-      </div>
-      <div class="composer-box">
-        <button type="button" class="ghost round" id="micBtn" aria-pressed="false" aria-label="Speak">
-          <svg class="ic" aria-hidden="true"><use href="#i-mic"></use></svg>
-        </button>
-        <textarea id="input" rows="1" placeholder="Say something to me" data-i18n-ph="hub.input.ph" aria-label="Message"></textarea>
-        <button type="submit" class="primary round" id="sendBtn" aria-label="Send">
-          <svg class="ic" aria-hidden="true"><use href="#i-send"></use></svg>
-        </button>
-        <button type="button" class="ghost round" id="stopBtn" hidden aria-label="Stop">
-          <svg class="ic" aria-hidden="true"><use href="#i-stop"></use></svg>
-        </button>
-      </div>
-    </form>
-  </div>
-
-  <footer class="foot" id="foot">
-    <button class="ghost ghost-sm" id="paletteBtn" aria-haspopup="dialog">
-      <kbd>&#8984;K</kbd><span data-i18n="hub.palette.name">Commands</span>
-    </button>
-    <div class="foot-right">
-      <span id="footModel">—</span>
-      <span id="footToday">—</span>
-      <span id="footGate">—</span>
-      <span id="footClock">—</span>
     </div>
-  </footer>
+  </section>
+
+  <!-- ==================================================================== D · presence -->
+  <section class="scene" data-scene="presence">
+    <div class="app d-app" id="dApp">
+      <section class="d-main" aria-label="One orb, one sentence">
+        <div class="d-top">
+          <span class="drop" aria-hidden="true"></span>
+          <b>I'm AiDog</b>
+          <span class="d-sep" aria-hidden="true"></span>
+          <button class="d-hist" id="dHist" type="button" aria-expanded="false" data-i18n="hub.d.hist">⌘K history</button>
+          <span class="d-peek" id="dPeek" role="status" data-i18n="hub.d.peek">History is not here. The console's Conversations view is the only list; this window keeps one key, ⌘K, and it goes to the same place.</span>
+        </div>
+
+        <div class="d-center">
+          <div class="d-orbwrap">
+            <span class="d-halo" aria-hidden="true"></span>
+            <span class="d-ripple r1" aria-hidden="true"></span>
+            <span class="d-ripple r2" aria-hidden="true"></span>
+            <div class="d-orb" id="dOrb" aria-hidden="true"></div>
+          </div>
+          <p class="d-status" id="dStatus" role="status">—</p>
+          <p class="d-last" id="dLast"></p>
+        </div>
+
+        <div class="d-bottom">
+          <form class="d-pill" id="dForm" onsubmit="return false">
+            <button class="d-ib" id="dMic" type="button" aria-pressed="false" data-i18n-t="hub.mic.hold" title="Hold ⌘ to speak" aria-label="Speak">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.9" y="1.7" width="4.2" height="7.1" rx="2.1"/><path d="M3.6 7.4a4.4 4.4 0 0 0 8.8 0M8 11.8v1.7M6.1 13.5h3.8"/></svg>
+            </button>
+            <button class="d-ib" id="dShot" type="button" data-i18n-t="hub.d.shot" title="Take a screenshot for me" aria-label="Screenshot">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.8 2.3v3.5H2.3M13.7 5.8H10.2V2.3M10.2 13.7v-3.5h3.5M2.3 10.2h3.5v3.5"/></svg>
+            </button>
+            <button class="d-ib" id="dTodo" type="button" data-i18n-t="hub.d.todo" title="Today" aria-label="Today">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.1 4.2h7.4M6.1 8h7.4M6.1 11.8h7.4"/><path d="M2.6 4.1l1 1.1 1.6-1.9"/><path d="M2.6 8.9l1 1.1 1.6-1.9"/></svg>
+            </button>
+            <span class="d-attach" id="dAttach"></span>
+            <input class="d-input" id="dInput" type="text" autocomplete="off"
+                   data-i18n-ph="hub.input.ph" placeholder="Say something, or hold ⌘ to speak" aria-label="Say something to me">
+            <span class="d-key" aria-hidden="true">↵</span>
+          </form>
+          <button class="d-fold" id="dFold" type="button" aria-pressed="false">
+            <span data-i18n="hub.d.fold">fold into HUD</span>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.4 2.6h4v4M6.6 13.4h-4v-4M13.4 2.6 9.2 6.8M2.6 13.4l4.2-4.2"/></svg>
+          </button>
+        </div>
+      </section>
+
+    </div>
+  </section>
 </div>
 
-<div class="menu" id="modeMenu" role="menu" aria-label="Window layout" hidden>
-  <button role="menuitemradio" data-mode="presence" aria-checked="true">
-    <strong data-i18n="hub.mode.presence.n">Presence</strong>
-    <span data-i18n="hub.mode.presence.d">A breathing dot, one input. The everyday face.</span>
-  </button>
-  <button role="menuitemradio" data-mode="cockpit" aria-checked="false">
-    <strong data-i18n="hub.mode.cockpit.n">Cockpit</strong>
-    <span data-i18n="hub.mode.cockpit.d">Status strip, today on the left, this turn on the right.</span>
-  </button>
-  <button role="menuitemradio" data-mode="deck" aria-checked="false">
-    <strong data-i18n="hub.mode.deck.n">Deck</strong>
-    <span data-i18n="hub.mode.deck.d">One column, driven by keyboard.</span>
-  </button>
-  <button role="menuitemradio" data-mode="studio" aria-checked="false">
-    <strong data-i18n="hub.mode.studio.n">Studio</strong>
-    <span data-i18n="hub.mode.studio.d">Sessions by project, artifacts, an inspector.</span>
-  </button>
-</div>
-
-<div class="menu" id="modelMenu" role="menu" aria-label="Model" hidden></div>
-
-<div class="veil" id="palette" hidden>
-  <div class="palette" role="dialog" aria-modal="true" aria-label="Commands">
-    <div class="palette-in">
-      <svg class="ic" aria-hidden="true"><use href="#i-search"></use></svg>
-      <input id="paletteInput" type="text" placeholder="What do you want to do?" data-i18n-ph="hub.palette.ph" autocomplete="off">
-      <kbd>Esc</kbd>
-    </div>
-    <div class="palette-list" id="paletteList" role="listbox" aria-label="Commands"></div>
-    <div class="palette-foot">
-      <span><kbd>&#8593;</kbd><kbd>&#8595;</kbd> <span data-i18n="hub.palette.pick">pick</span></span>
-      <span><kbd>&#8629;</kbd> <span data-i18n="hub.palette.run">run</span></span>
-      <span><kbd>Esc</kbd> <span data-i18n="hub.palette.close">close</span></span>
-    </div>
-  </div>
-</div>
-
-<div class="veil" id="door" hidden>
-  <div class="door" role="dialog" aria-modal="true" aria-labelledby="doorTitle" aria-describedby="doorDesc">
-    <h2 id="doorTitle" data-i18n="hub.door.title">This window needs its key</h2>
-    <p id="doorDesc" data-i18n="hub.door.desc">I answer through this machine only. Paste the access token this install already has, or mint one here — it stays in this browser.</p>
-    <label class="door-row" for="doorInput">
-      <span data-i18n="hub.door.field">Access token</span>
-      <input id="doorInput" type="password" autocomplete="off" spellcheck="false">
-    </label>
+<div class="door" id="door" hidden>
+  <div class="door-card" role="dialog" aria-modal="true" aria-labelledby="doorTitle">
+    <h1 id="doorTitle" data-i18n="hub.door.title">This window needs the console's key</h1>
+    <p data-i18n="hub.door.sub">Both windows run on the same loopback origin, so one key is enough. It is kept in this browser's storage, never sent anywhere else.</p>
+    <input id="doorInput" type="password" autocomplete="off" spellcheck="false"
+           data-i18n-ph="hub.door.ph" placeholder="paste the token from the console" aria-label="Token">
     <div class="door-acts">
-      <button class="primary" id="doorGo" data-i18n="hub.door.go">Use this token</button>
-      <button class="ghost" id="doorMint" data-i18n="hub.door.mint">Create one</button>
-      <button class="ghost" id="doorClose" data-i18n="hub.door.later">Later</button>
+      <button class="btn primary" id="doorGo" type="button" data-i18n="hub.door.ok">Unlock</button>
+      <button class="btn" id="doorMint" type="button" data-i18n="hub.door.mint">Create one here</button>
+      <button class="btn ghost" id="doorClose" type="button" data-i18n="hub.close">Close</button>
     </div>
     <p class="door-note" id="doorNote"></p>
   </div>
 </div>
 
-<p class="sr-only" id="announce" role="status" aria-live="polite"></p>
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="sr-only" id="announce" role="status" aria-live="polite"></div>
+<div class="sr-only" id="announceAlert" role="alert" aria-live="assertive"></div>
 
 <script src="/app/app.js"></script>
 </body>

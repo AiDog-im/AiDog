@@ -260,7 +260,7 @@ Every release is cut only after these run green on a clean tree:
 Catalog scope: **32 registered tools** · **9 exchange venues** · **28
 real-machine E2E suites** — all green.
 
-Locale packs: `en` (default) + `zh`, **2706 keys** each, parity lint in CI;
+Locale packs: `en` (default) + `zh`, **2849 keys** each, parity lint in CI;
 the marketing site ships its own **424-key** bilingual pack.
 
 ## Documentation

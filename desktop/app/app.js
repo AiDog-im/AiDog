@@ -1,15 +1,16 @@
 /* AiDog Desktop — the window's own logic.
 
-   One data layer, four layouts. Everything on screen comes from this machine's
-   own loopback API (the same /api/* the console calls); nothing here invents a
-   reading, and the reply modality is decided by the server (the turn's `done`
-   frame carries `speak`), never re-derived from settings in the browser.
+   Four layouts (transplanted 1:1 from the approved design), one data layer.
+   Everything on screen comes from this machine's own loopback API — the same
+   /api/* the console calls. Nothing here invents a reading, and the reply
+   modality is decided by the server (the turn's `done` frame carries `speak`),
+   never re-derived from settings in the browser.
 
-   The three iron rules this file follows:
+   Three rules this file keeps:
      1. the transcript is never a live region — a streamed answer mutates once
         per token, so announcements go through ONE sr-only sentence writer;
      2. a tool that produced something never opens a panel or takes focus;
-     3. mode is a choice (persisted in settings.desktop.mode), never automatic. */
+     3. the layout is a choice (settings.desktop.mode), never automatic. */
 "use strict";
 
 const TOKEN_KEY = "aidog_token";
@@ -20,32 +21,37 @@ const $ = (id) => document.getElementById(id);
 const state = {
   dict: {},
   lang: "en",
-  settings: null,
-  status: null,
-  control: null,
-  usage: null,
+  settings: {},
+  status: {},
+  control: {},
+  usage: {},
   voice: null,
   sessions: [],
   cron: [],
   mode: "presence",
-  drawerTab: "tools",
   busy: false,
   startedAt: 0,
+  elapsed: 0,
   tools: [],
   history: [],
+  live: "",
   abort: null,
   recorder: null,
   chunks: [],
-  search: "",
-  palette: { items: [], index: 0, open: false },
-  doorReason: "",
   paused: false,
+  pending: "",
+  drawerTab: "tools",
+  drawerOff: false,
+  canvas: "split",
+  row: null,
+  pal: { open: false, items: [], i: 0 },
+  doorReason: "",
 };
 
 /* ------------------------------------------------------------------ i18n */
 function t(key, fallback) {
   const v = state.dict[key];
-  return v === undefined || v === "" ? (fallback || key) : v;
+  return v === undefined || v === "" ? (fallback === undefined ? key : fallback) : v;
 }
 
 function applyI18n() {
@@ -55,16 +61,26 @@ function applyI18n() {
   for (const el of document.querySelectorAll("[data-i18n-ph]")) {
     el.placeholder = t(el.dataset.i18nPh, el.placeholder);
   }
-  const pill = $("modePill");
-  if (pill) pill.textContent = t("hub.mode." + state.mode, state.mode);
+  for (const el of document.querySelectorAll("[data-i18n-t]")) {
+    el.title = t(el.dataset.i18nT, el.title);
+  }
   document.documentElement.lang = state.lang;
+}
+
+async function loadPack() {
+  try {
+    const res = await fetch("/static/i18n/" + state.lang + ".json");
+    state.dict = res.ok ? await res.json() : {};
+  } catch (e) {
+    state.dict = {};
+  }
 }
 
 /* ------------------------------------------------------------------- api */
 async function api(path, opts) {
   const o = Object.assign({ headers: {} }, opts || {});
   const tok = localStorage.getItem(TOKEN_KEY) || "";
-  if (tok) o.headers["Authorization"] = "Bearer " + tok;
+  if (tok) o.headers.Authorization = "Bearer " + tok;
   if (o.json !== undefined) {
     o.method = o.method || "POST";
     o.headers["Content-Type"] = "application/json";
@@ -88,17 +104,25 @@ async function readJson(res) {
   }
 }
 
+/* ---------------------------------------------------------------- output */
 function toast(msg) {
-  const el = $("toast");
+  const el = $("bToast");
+  if (!el) return;
   el.textContent = msg;
-  el.hidden = false;
+  el.classList.add("on");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => { el.hidden = true; }, 3200);
+  toast._t = setTimeout(() => el.classList.remove("on"), 3200);
 }
 
 function announce(msg) {
   const el = $("announce");
-  el.textContent = "";          // a region whose text does not change is silence
+  el.textContent = "";            // unchanged text is silence, so clear first
+  requestAnimationFrame(() => { el.textContent = msg; });
+}
+
+function announceAlert(msg) {
+  const el = $("announceAlert");
+  el.textContent = "";
   requestAnimationFrame(() => { el.textContent = msg; });
 }
 
@@ -111,9 +135,8 @@ function fmtInt(n) {
   return Number(n || 0).toLocaleString(state.lang === "zh" ? "zh-CN" : "en-US");
 }
 
-/* money: costs are computed in CNY and displayed with the usage read's own
-   rate (a manual rate wins; 0 = auto, which the server already resolved). */
-function fmtMoney(cny) {
+/* money lives in CNY on this machine; the usage read carries the display rate */
+function money(cny) {
   const d = (state.usage && state.usage.display) || null;
   const symbol = (d && d.symbol) || "$";
   const rate = (d && Number(d.rate_cny_per_unit)) || 0;
@@ -125,8 +148,7 @@ function fmtMoney(cny) {
 
 function clock(ts) {
   const d = ts ? new Date(ts) : new Date();
-  return String(d.getHours()).padStart(2, "0") + ":" +
-         String(d.getMinutes()).padStart(2, "0");
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 }
 
 function ago(sec) {
@@ -137,12 +159,18 @@ function ago(sec) {
   return t("hub.ago.day", "{n}d").replace("{n}", Math.floor(s / 86400));
 }
 
+function pct(used, cap) {
+  const u = Number(used) || 0;
+  const c = Number(cap) || 0;
+  if (c <= 0) return 0;
+  return Math.min(100, Math.max(0, Math.round((u / c) * 100)));
+}
+
 /* ------------------------------------------------------------------ boot */
 async function boot() {
   const saved = localStorage.getItem(MODE_KEY) || "";
   state.mode = MODES.includes(saved) ? saved : "presence";
-  document.documentElement.dataset.mode = state.mode;
-  syncModeMenu();
+  applyMode(state.mode);
 
   try {
     state.settings = await readJson(await api("/api/settings"));
@@ -151,103 +179,47 @@ async function boot() {
   }
   state.lang = state.settings.language || "en";
   const mode = state.settings.desktop && state.settings.desktop.mode;
-  if (MODES.includes(mode)) {
-    state.mode = mode;
-    document.documentElement.dataset.mode = mode;
-    syncModeMenu();
-  }
+  if (MODES.includes(mode)) applyMode(mode);
+
   await loadPack();
   applyI18n();
-  renderOrb();
+  bind();
+  paintStatic();
 
-  await Promise.allSettled([pollCore(), pollLists(), loadHistory(), loadVoice()]);
+  await refreshAll();
   paintAll();
 
   const every = Math.max(5, Number(state.settings.refresh_sec) || 10) * 1000;
-  setInterval(pollCore, every);
-  setInterval(pollLists, 30000);
-  setInterval(() => { if (!state.busy) paintClock(); }, 20000);
-
-  $("input").addEventListener("input", autoGrow);
-  $("composer").addEventListener("submit", (e) => { e.preventDefault(); sendTyped(); });
-  $("input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendTyped(); }
-  });
-  $("stopBtn").addEventListener("click", stopTurn);
-  $("micBtn").addEventListener("click", toggleMic);
-  $("pauseBtn").addEventListener("click", () => setPaused(!state.paused));
-  $("railSearch").addEventListener("input", (e) => {
-    state.search = e.target.value.trim().toLowerCase();
-    renderRailLists();
-  });
-  $("railConsole").addEventListener("click", (e) => { e.preventDefault(); openConsole(); });
-  $("consoleLink").addEventListener("click", (e) => { e.preventDefault(); openConsole(); });
-
-  $("brandBtn").addEventListener("click", (e) => { e.stopPropagation(); toggleMenu("modeMenu", $("brandBtn")); });
-  $("chipModel").addEventListener("click", (e) => { e.stopPropagation(); toggleModelMenu(); });
-  $("modeMenu").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-mode]");
-    if (b) setMode(b.dataset.mode);
-  });
-  $("hintClear").addEventListener("click", clearConversation);
-  $("hintModel").addEventListener("click", (e) => { e.stopPropagation(); toggleModelMenu(); });
-  $("hintTurn").addEventListener("click", () => {
-    document.documentElement.classList.remove("drawer-off");
-    setDrawerTab("turn");
-  });
-  $("hintPause").addEventListener("click", () => setPaused(!state.paused));
-  $("tabTools").addEventListener("click", () => setDrawerTab("tools"));
-  $("tabTurn").addEventListener("click", () => setDrawerTab("turn"));
-  $("drawerClose").addEventListener("click", () => {
-    document.documentElement.classList.add("drawer-off");
-    renderDrawer();
-  });
-
-  $("paletteBtn").addEventListener("click", openPalette);
-  $("paletteInput").addEventListener("input", () => renderPalette());
-  $("paletteInput").addEventListener("keydown", paletteKeys);
-  $("palette").addEventListener("click", (e) => {
-    if (e.target === $("palette")) closePalette();
-  });
-  $("paletteList").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-cmd]");
-    if (b) runCommand(b.dataset.cmd);
-  });
-
-  $("doorGo").addEventListener("click", useToken);
-  $("doorMint").addEventListener("click", mintToken);
-  $("doorClose").addEventListener("click", closeDoor);
-  $("doorInput").addEventListener("keydown", (e) => { if (e.key === "Enter") useToken(); });
-
-  document.addEventListener("click", () => { hideMenu("modeMenu"); hideMenu("modelMenu"); });
-  document.addEventListener("keydown", onKey);
+  setInterval(refreshCore, every);
+  setInterval(refreshLists, 30000);
+  setInterval(paintClock, 20000);
 }
 
-async function loadPack() {
-  try {
-    const res = await fetch("/static/i18n/" + state.lang + ".json");
-    state.dict = res.ok ? await res.json() : {};
-  } catch (e) {
-    state.dict = {};
-  }
+function paintStatic() {
+  const v = (state.status && state.status.version) || "";
+  if ($("aVer")) $("aVer").textContent = v ? "v" + v : "";
 }
 
-async function pollCore() {
-  const jobs = [
-    api("/api/status").then(readJson).then((d) => { state.status = d; }),
+/* ------------------------------------------------------------- data pull */
+async function refreshAll() {
+  await Promise.allSettled([refreshCore(), refreshLists(), loadHistory(), loadVoice()]);
+}
+
+async function refreshCore() {
+  await Promise.allSettled([
+    api("/api/status").then(readJson).then((d) => { state.status = d || {}; }),
     api("/api/control").then(readJson).then((d) => {
-      state.control = d;
-      state.paused = !!(d && d.paused);
+      state.control = d || {};
+      state.paused = !!state.control.paused;
     }),
-    api("/api/usage").then(readJson).then((d) => { state.usage = d; }),
-  ];
-  await Promise.allSettled(jobs);
-  paintBar();
-  paintRailAttention();
-  paintFoot();
+    api("/api/usage").then(readJson).then((d) => { state.usage = d || {}; }),
+  ]);
+  paintTop();
+  paintPresence();
+  paintPending();
 }
 
-async function pollLists() {
+async function refreshLists() {
   await Promise.allSettled([
     api("/api/sessions?limit=40").then(readJson).then((d) => {
       state.sessions = Array.isArray(d.sessions) ? d.sessions : [];
@@ -256,24 +228,9 @@ async function pollLists() {
       state.cron = Array.isArray(d.jobs) ? d.jobs : [];
     }),
   ]);
-  renderRailLists();
-}
-
-async function loadVoice() {
-  // The mic needs a RECORDER (the browser's) and /api/stt; the TTS engine is
-  // only consulted when a reply is spoken. Hiding the mic because synthesis is
-  // absent would take away transcription the machine actually has.
-  try {
-    state.voice = await readJson(await api("/api/voice"));
-  } catch (e) {
-    state.voice = null;
-  }
-  const canRecord = !!(navigator.mediaDevices && window.MediaRecorder);
-  $("micBtn").hidden = !canRecord;
-  const engine = state.voice && state.voice.available;
-  $("micBtn").title = engine
-    ? t("hub.mic.tip", "Speak; I answer in kind when this window is set to voice.")
-    : t("hub.mic.tipNoEngine", "Speak; answers stay on screen (no speech engine here).");
+  paintRail();
+  paintStudioRail();
+  paintPending();
 }
 
 async function loadHistory() {
@@ -283,341 +240,590 @@ async function loadHistory() {
   } catch (e) {
     state.history = [];
   }
-  renderLog();
+  paintThreads();
+}
+
+async function loadVoice() {
+  try {
+    state.voice = await readJson(await api("/api/voice"));
+  } catch (e) {
+    state.voice = null;
+  }
+  const canRecord = !!(navigator.mediaDevices && window.MediaRecorder);
+  for (const id of ["aMic", "bMic", "cMic", "dMic"]) {
+    const el = $(id);
+    if (el) el.hidden = !canRecord;
+  }
+}
+
+/* --------------------------------------------------------------- readings */
+function modelName() {
+  const mc = state.settings.mycore || {};
+  return mc.model || (state.status.config && state.status.config.model_default) || "";
+}
+
+function models() {
+  const mc = state.settings.mycore || {};
+  const rows = Array.isArray(mc.models) ? mc.models.slice() : [];
+  if (mc.model && !rows.includes(mc.model)) rows.unshift(mc.model);
+  return rows.filter(Boolean);
+}
+
+function gatewayUp() {
+  const panels = (state.status && state.status.panels) || [];
+  const g = panels.find((p) => p && p.id === "gateway");
+  if (!g) return false;
+  return g.state === "up";
+}
+
+function todayCost() {
+  return (state.usage && state.usage.today && state.usage.today.cost) || 0;
+}
+
+function budgetUsd() {
+  const b = (state.control && state.control.budget) || null;
+  const usd = (b && b.usd) || null;
+  return {
+    cap: usd ? Number(usd.limit || 0) : 0,
+    used: usd ? Number(usd.used || 0) : 0,
+    state: (usd && usd.state) || "off",
+  };
+}
+
+/* the one thing that waits for a nod, if any (honest: gate and budget only) */
+function pendingNote() {
+  const gate = (state.control && state.control.gate) || null;
+  if (gate && gate.allowed === false) return t("hub.pending.gate", "A step is held at the approval gate.");
+  const b = budgetUsd();
+  if (b.state === "blocked") return t("hub.pending.budget", "Today's budget cap is reached.");
+  if (state.paused) return t("hub.pending.paused", "I am paused and will not start a new turn.");
+  return "";
+}
+
+function lastAssistant() {
+  for (let i = state.history.length - 1; i >= 0; i -= 1) {
+    if (state.history[i].role === "assistant" && state.history[i].content) return state.history[i];
+  }
+  return null;
+}
+
+/* "last said" comes from the session list, not from the message rows: the
+   history endpoint carries ids and text only, and inventing a timestamp there
+   would be a reading we do not have. */
+function lastTurnAgo() {
+  const s = (state.sessions && state.sessions[0]) || null;
+  if (!s || !s.when) return "";
+  const secs = Date.now() / 1000 - Number(s.when);
+  if (!Number.isFinite(secs) || secs < 0) return "";
+  return ago(secs);
+}
+
+function isToday(ts) {
+  const d = new Date((Number(ts) || 0) * 1000);
+  const n = new Date();
+  return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+}
+
+function todaySessions() {
+  return state.sessions.filter((s) => isToday(s.when));
 }
 
 /* ----------------------------------------------------------------- paint */
 function paintAll() {
-  paintBar();
-  paintFoot();
-  renderRailLists();
-  paintRailAttention();
-  renderLog();
-  renderDrawer();
-  renderOrb();
-}
-
-function paintBar() {
-  const s = state.settings || {};
-  const st = state.status || {};
-  const mc = s.mycore || {};
-  const model = (st.config && st.config.model_default) || mc.model || "—";
-  $("chipModelText").textContent = model;
-  $("footModel").textContent = model;
-  $("dotModel").dataset.state = state.status ? "ok" : "unknown";
-
-  const today = state.usage && state.usage.today;
-  if (today) {
-    const money = fmtMoney(today.cost);
-    $("chipToday").textContent = t("hub.chip.today", "{cost} today").replace("{cost}", money);
-    $("chipToday").title = t("hub.chip.today.title", "{n} requests · {tok} tokens")
-      .replace("{n}", fmtInt(today.requests))
-      .replace("{tok}", fmtInt((today.input_tokens || 0) + (today.output_tokens || 0)));
-    $("footToday").textContent = money;
-  } else {
-    $("chipToday").textContent = "—";
-    $("footToday").textContent = "—";
-  }
-
-  const c = state.control || {};
-  let gateState = "ok";
-  let gateWord = t("hub.gate.ready", "Ready");
-  if (c.paused) { gateState = "warn"; gateWord = t("hub.gate.paused", "Paused"); }
-  else if (c.gate && c.gate.allowed === false) { gateState = "bad"; gateWord = String(c.gate.code || "held"); }
-  else if (!state.control) { gateState = "unknown"; gateWord = "—"; }
-  $("dotGate").dataset.state = gateState;
-  $("chipGateText").textContent = gateWord;
-  $("footGate").textContent = gateWord;
-  $("pauseBtn").setAttribute("aria-pressed", state.paused ? "true" : "false");
-  $("pauseText").textContent = state.paused
-    ? t("hub.act.resume", "Resume") : t("hub.act.pause", "Pause");
-  $("pauseBtn").setAttribute("aria-label", state.paused
-    ? t("hub.act.resume", "Resume") : t("hub.act.pause", "Pause"));
-  const uses = document.querySelector("#pauseBtn use");
-  if (uses) uses.setAttribute("href", state.paused ? "#i-play" : "#i-pause");
-
-  paintClock();
-  const ver = (st.version || (state.settings && state.settings.version) || "").trim();
-  $("railVer").textContent = ver ? "v" + ver : "v—";
+  paintTop();
+  paintPresence();
+  paintRail();
+  paintStudioRail();
+  paintThreads();
+  paintDrawer();
+  paintStudioInspector();
 }
 
 function paintClock() {
-  const word = clock();
-  $("chipClock").textContent = word;
-  $("footClock").textContent = word;
+  const c = clock();
+  if ($("aTime")) $("aTime").textContent = c;
+  if ($("bClock")) $("bClock").textContent = c;
 }
 
-function paintFoot() {
-  const s = state.settings || {};
-  const st = state.status || {};
-  const model = (st.config && st.config.model_default) || (s.mycore || {}).model || "—";
-  $("footModel").textContent = model;
-}
+function paintTop() {
+  paintClock();
+  paintStatic();
+  const m = modelName();
+  if ($("aModelName")) $("aModelName").textContent = m || "—";
+  if ($("bModel")) $("bModel").textContent = m || "—";
 
-/* the attention list is COMPUTED from readings, never a stored list */
-function attentionItems() {
-  const items = [];
-  const c = state.control || {};
-  const st = state.status || {};
-  if (c.paused) {
-    items.push({ k: "warn", text: t("hub.att.paused", "I am paused"), meta: c.reason || "",
-                 action: "resume" });
-  } else if (c.gate && c.gate.allowed === false) {
-    items.push({ k: "bad", text: t("hub.att.held", "A new turn is held"), meta: String(c.gate.code || ""),
-                 detail: c.gate.detail || "" });
+  const b = budgetUsd();
+  const spent = b.used > 0 ? b.used : todayCost();
+  const capText = b.cap > 0 ? money(b.cap) : t("hub.noCap", "no cap");
+  if ($("aSpent")) $("aSpent").textContent = money(spent);
+  if ($("aCap")) $("aCap").textContent = capText;
+  if ($("aBar")) $("aBar").style.width = pct(spent, b.cap) + "%";
+  if ($("aCost")) {
+    $("aCost").title = t("hub.cost.tip", "today {used} of {cap}")
+      .replace("{used}", money(spent)).replace("{cap}", capText);
   }
-  const svc = st.mycore && st.mycore.service;
-  if (svc && svc.state && svc.state !== "running") {
-    items.push({ k: "bad", text: t("hub.att.service", "Kernel service is {state}").replace("{state}", svc.state), meta: "" });
+  if ($("bSpent")) $("bSpent").textContent = t("hub.chip.today", "today {cost}").replace("{cost}", money(spent));
+
+  const up = gatewayUp();
+  if ($("aGwDot")) $("aGwDot").className = "dot " + (up ? "ok" : "bad");
+  if ($("aGateway")) $("aGateway").title = t("hub.gateway.tip", "local gateway on this machine");
+  if ($("bGw")) {
+    const i = $("bGw").querySelector("i");
+    if (i) i.className = up ? "ok" : "bad";
   }
-  const tg = (st.panels || []).find((p) => p.id === "telegram");
-  if (tg && tg.state && tg.state !== "up") {
-    items.push({ k: "warn", text: t("hub.att.channel", "Telegram is {state}").replace("{state}", tg.state), meta: "" });
+  if ($("bSetGw")) $("bSetGw").textContent = t("hub.localGateway", "local gateway on this machine");
+  if ($("bBudgetLine")) {
+    $("bBudgetLine").innerHTML = "<b>" + esc(money(spent)) + "</b> / " + esc(capText);
   }
-  const lost = state.cron.filter((j) => Number(j.lost_count || 0) > 0).length;
-  if (lost) {
-    items.push({ k: "warn", text: t("hub.att.cron", "{n} plan(s) fired with nowhere to go").replace("{n}", lost), meta: "" });
-  }
-  const budget = (c.budget && c.budget.usd) || null;
-  if (budget && budget.state && budget.state !== "off" && budget.used != null && budget.limit) {
-    const used = Number(budget.used), limit = Number(budget.limit);
-    if (limit > 0 && used / limit >= 0.9) {
-      items.push({ k: "warn", text: t("hub.att.budget", "Today's budget is nearly spent"), meta: Math.round(used / limit * 100) + "%" });
-    }
-  }
-  return items;
+  if ($("bBudgetBar")) $("bBudgetBar").style.width = pct(spent, b.cap) + "%";
+
+  const prof = (state.status && state.status.profile) || "";
+  if ($("aWhere")) $("aWhere").textContent = prof || t("hub.a.thisMachine", "this machine");
+  if ($("aPart")) $("aPart").textContent = state.paused ? t("hub.paused", "paused") : t("hub.gate.ready", "ready");
 }
 
-function paintRailAttention() {
-  const list = $("railRemind");
-  const items = attentionItems();
-  $("remindCount").hidden = items.length === 0;
-  $("remindCount").textContent = String(items.length);
-  if (!items.length) {
-    list.innerHTML = '<li class="rail-empty">' + esc(t("hub.att.empty", "Nothing is waiting on you.")) + "</li>";
-    return;
-  }
-  list.innerHTML = items.map((it, i) => (
-    '<li><button class="rail-item" data-att="' + i + '">' +
-      '<span class="flag" data-k="' + it.k + '"></span>' +
-      '<span class="t">' + esc(it.text) + "</span>" +
-      (it.meta ? '<span class="m">' + esc(it.meta) + "</span>" : "") +
-    "</button></li>"
-  )).join("");
-  list.querySelectorAll("[data-att]").forEach((b) => {
-    b.addEventListener("click", () => {
-      const it = items[Number(b.dataset.att)];
-      if (it.action === "resume") setPaused(false);
-      else if (it.detail) toast(it.detail);
-    });
-  });
-}
+function paintPresence() {
+  const app = $("dApp");
+  if (!app) return;
+  app.classList.toggle("is-working", state.busy);
+  app.classList.toggle("is-listening", isListening());
+  let line;
+  if (isListening()) line = t("hub.orb.listening", "Listening…");
+  else if (state.busy) line = t("hub.orb.thinking", "Here. Doing what you asked.");
+  else if (state.paused) line = t("hub.d.paused", "Here. Paused until you say go.");
+  else line = t("hub.orb.idle", "Here. Not busy.");
+  if ($("dStatus")) $("dStatus").textContent = line;
 
-function dayStart() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d.getTime() / 1000;
-}
-
-function todaySessions() {
-  const from = dayStart();
-  const q = state.search;
-  let rows = state.sessions.filter((r) => Number(r.when || 0) >= from);
-  if (!rows.length) rows = state.sessions.slice(0, 6);
-  if (q) {
-    rows = rows.filter((r) => String(r.summary || "").toLowerCase().includes(q) ||
-                              String(r.id).toLowerCase().includes(q));
-  }
-  return rows.slice(0, 6);
-}
-
-function renderRailLists() {
-  const today = todaySessions();
-  $("todayCount").textContent = today.length ? String(today.length) : "";
-  const card = state.mode === "studio";
-  $("railToday").innerHTML = today.length ? today.map((r) => (
-    '<li><button class="' + (card ? "rail-card" : "rail-item") + '" data-sid="' + esc(r.id) + '" title="' + esc(r.summary || r.id) + '">' +
-      (card
-        ? '<span class="s">' + esc(r.summary || r.id) + "</span>" +
-          '<span class="sub">' + esc(String(r.terminal || "console")) + " · " +
-            fmtInt(r.turns || 0) + " " + esc(t("hub.turns", "turns")) + "</span>" +
-          '<span class="tm">' + esc(clock(Number(r.when) * 1000)) + "</span>"
-        : '<span class="t">' + esc(r.summary || r.id) + "</span>" +
-          '<span class="m">' + esc(clock(Number(r.when) * 1000)) + "</span>") +
-    "</button></li>"
-  )).join("") : '<li class="rail-empty">' + esc(t("hub.today.empty", "No conversation today.")) + "</li>";
-  $("railToday").querySelectorAll("[data-sid]").forEach((b) => {
-    b.addEventListener("click", () => resumeSession(b.dataset.sid, b));
-  });
-
-  const plans = state.cron.slice().sort((a, b) => (a.paused ? 1 : 0) - (b.paused ? 1 : 0)).slice(0, 4);
-  $("railPlan").innerHTML = plans.length ? plans.map((j) => (
-    '<li><div class="rail-item" title="' + esc(j.text || j.spec || "") + '">' +
-      '<span class="flag" data-k="' + (j.paused ? "warn" : "info") + '"></span>' +
-      '<span class="t">' + esc(j.name || j.text || j.spec || j.id) + "</span>" +
-      '<span class="m">' + esc(j.paused ? t("hub.plan.paused", "paused") : (j.next || "")) + "</span>" +
-    "</div></li>"
-  )).join("") : '<li class="rail-empty">' + esc(t("hub.plan.empty", "Nothing scheduled.")) + "</li>";
-}
-
-/* ------------------------------------------------------------- transcript */
-function rowHtml(role, text) {
-  if (role === "user") {
-    return '<div class="row me"><div class="who">' + esc(t("hub.me", "You")) + "</div>" +
-           '<div class="txt">' + esc(text) + "</div></div>";
-  }
-  return '<div class="row ai"><div class="who"><svg class="ic" aria-hidden="true"><use href="#i-drop"></use></svg></div>' +
-         '<div class="txt">' + esc(text) + "</div></div>";
-}
-
-function renderLog() {
-  const log = $("log");
-  if (!state.history.length) {
-    log.innerHTML = '<div class="sep">' + esc(t("hub.log.new", "A new conversation")) + "</div>";
-    return;
-  }
-  log.innerHTML = state.history.map((m) => rowHtml(m.role, m.content)).join("");
-  // A layout switch rebuilds the transcript from history; this turn's tool
-  // lines are not in history (they are not messages), so they are re-attached
-  // rather than silently dropped — the panel and the log must agree.
-  for (const t0 of state.tools) log.appendChild(toolLine(t0.name, t0.ok));
-  scrollLog();
-}
-
-function toolLine(name, ok) {
-  const line = document.createElement("div");
-  line.className = "tool-line";
-  line.dataset.ok = ok === null || ok === undefined ? "" : (ok ? "1" : "0");
-  line.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-tool"></use></svg>' +
-    '<span class="nm">' + esc(name || "?") + "</span>" +
-    '<span class="st">' + esc(ok === null || ok === undefined ? t("hub.tool.running", "running")
-                                                             : ok ? t("hub.tool.ok", "ok") : t("hub.tool.fail", "failed")) + "</span>";
-  return line;
-}
-
-function scrollLog() {
-  const log = $("log");
-  log.scrollTop = log.scrollHeight;
-}
-
-function pushRow(role, text) {
-  const log = $("log");
-  if (log.querySelector(".sep") && !log.querySelector(".row")) log.innerHTML = "";
-  const wrap = document.createElement("div");
-  wrap.innerHTML = rowHtml(role, text);
-  const el = wrap.firstElementChild;
-  log.appendChild(el);
-  scrollLog();
-  return el;
-}
-
-function pushTool(name, ok) {
-  const line = toolLine(name, ok);
-  $("log").appendChild(line);
-  scrollLog();
-  return line;
-}
-
-function renderDrawer() {
-  const body = $("drawerBody");
-  const tabTools = $("tabTools"), tabTurn = $("tabTurn");
-  tabTools.classList.toggle("on", state.drawerTab === "tools");
-  tabTurn.classList.toggle("on", state.drawerTab === "turn");
-  tabTools.setAttribute("aria-selected", state.drawerTab === "tools" ? "true" : "false");
-  tabTurn.setAttribute("aria-selected", state.drawerTab === "turn" ? "true" : "false");
-
-  if (state.drawerTab === "tools") {
-    body.innerHTML = state.tools.length ? state.tools.map((t0) => (
-      '<div class="d-item"><svg class="ic" aria-hidden="true"><use href="#i-tool"></use></svg>' +
-        '<span class="nm">' + esc(t0.name) + "</span>" +
-        '<span class="ms">' + esc(t0.ok === null ? t("hub.tool.running", "running")
-                                                 : t0.ok ? t("hub.tool.ok", "ok") : t("hub.tool.fail", "failed")) + "</span></div>"
-    )).join("") : '<p class="d-empty">' + esc(t("hub.drawer.empty", "No tool action in this turn yet.")) + "</p>";
-  } else {
-    const elapsed = state.startedAt ? (Date.now() - state.startedAt) / 1000 : 0;
-    body.innerHTML =
-      '<dl class="d-kv">' +
-      "<dt>" + esc(t("hub.turn.time", "Elapsed")) + "</dt><dd>" + (elapsed ? elapsed.toFixed(1) + "s" : "—") + "</dd>" +
-      "<dt>" + esc(t("hub.turn.tools", "Tool calls")) + "</dt><dd>" + String(state.tools.length) + "</dd>" +
-      "<dt>" + esc(t("hub.turn.model", "Model")) + "</dt><dd>" + esc($("chipModelText").textContent) + "</dd>" +
-      "<dt>" + esc(t("hub.turn.mode", "Layout")) + "</dt><dd>" + esc(t("hub.mode." + state.mode, state.mode)) + "</dd>" +
-      "</dl>";
-  }
-  const last = state.history.filter((m) => m.role === "assistant").slice(-1)[0];
-  const chars = last ? String(last.content || "").length : 0;
-  $("drawerSummary").textContent = chars
-    ? (state.tools.length + " · " + fmtInt(chars) + " " + t("hub.chars", "chars"))
-    : t("hub.drawer.idle", "This panel describes one turn only");
-}
-
-function setDrawerTab(tab) {
-  state.drawerTab = tab;
-  renderDrawer();
-}
-
-/* the orb: the presence mode's only voice, and the state of the dog */
-function renderOrb() {
-  const orb = $("orb");
-  let word = t("hub.orb.idle", "Here. Nothing running.");
+  const last = lastAssistant();
   let sub = "";
-  if (state.busy) word = t("hub.orb.thinking", "Thinking about it…");
-  if ($("micBtn").getAttribute("aria-pressed") === "true") word = t("hub.orb.listening", "Listening…");
-  if (orb.dataset.audio === "1") word = t("hub.orb.speaking", "Saying it out loud…");
-  orb.dataset.state = $("micBtn").getAttribute("aria-pressed") === "true" ? "listening"
-    : orb.dataset.audio === "1" ? "speaking" : state.busy ? "thinking" : "idle";
-  $("orbState").textContent = word;
-  const last = state.history.filter((m) => m.role === "assistant").slice(-1)[0];
-  const box = $("orbLast");
   if (last && last.content) {
-    box.hidden = false;
-    box.textContent = String(last.content);
+    /* one readable sentence: fenced blocks and markdown noise never reach
+       the presence line — the owner reads a summary, not the wire format */
+    const flat = String(last.content)
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/`{1,3}/g, "")
+      .replace(/[*_>#]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const tail = flat.slice(0, 42) + (flat.length > 42 ? "…" : "");
+    const age = lastTurnAgo();
+    sub = age
+      ? t("hub.d.lastAgo", "Last: {text}, {ago}").replace("{text}", tail).replace("{ago}", age)
+      : t("hub.d.last", "Last: {v}").replace("{v}", tail);
   } else {
-    box.hidden = true;
+    sub = t("hub.d.last.none", "Nothing said yet.");
   }
-  if (last && last.when) sub = ago(Date.now() / 1000 - Number(last.when));
-  $("orbSub").textContent = sub;
+  if ($("dLast")) $("dLast").textContent = sub;
+  if ($("dHist")) $("dHist").title = t("hub.d.hist.tip", "⌘K — the same place as the console's conversation list");
 }
 
-/* ------------------------------------------------------------------ turns */
-function autoGrow() {
-  const el = $("input");
+function paintPending() {
+  state.pending = pendingNote();
+  if ($("bDots")) {
+    const up = gatewayUp();
+    const b = budgetUsd();
+    $("bDots").innerHTML =
+      '<i class="' + (up ? "ok" : "bad") + '"></i>' +
+      '<i class="' + (b.state === "blocked" ? "bad" : "ok") + '"></i>' +
+      '<i class="' + (state.pending ? "warn" : "ok") + '"></i>';
+  }
+  if ($("bStatus")) {
+    const m = lastTurnAgo();
+    const here = "<b>" + esc(t("hub.here", "Here.")) + "</b> ";
+    $("bStatus").innerHTML = here + (m
+      ? esc(t("hub.b.lastAt", "last said {v}").replace("{v}", m))
+      : esc(t("hub.d.last.none", "Nothing said yet.")));
+  }
+}
+
+/* ---- cockpit rail ---- */
+function paintRail() {
+  if (!$("aTodayRows")) return;
+  const today = todaySessions();
+  $("aTodayCount").textContent = String(today.length);
+  $("aTodayRows").innerHTML = today.length
+    ? today.map((s) => (
+      '<button class="a-item' + (state.row === s.id ? " sel" : "") + '" type="button" data-sess="' + esc(s.id) + '">' +
+        '<span class="a-nm">' + esc(String(s.summary || s.id)) + "</span>" +
+        '<span class="a-t">' + esc(clock((s.when || 0) * 1000)) + "</span>" +
+      "</button>"
+    )).join("")
+    : '<p class="a-none">' + esc(t("hub.today.empty", "Nothing today yet.")) + "</p>";
+
+  const pend = state.pending;
+  $("aAskGroup").hidden = !pend;
+  if (pend) {
+    $("aAskCount").textContent = "1";
+    $("aAskRows").innerHTML =
+      '<button class="a-item" type="button" id="aAskRow">' +
+        '<i class="dot bad"></i>' +
+        '<span class="a-nm">' + esc(t("hub.a.needsYou", "needs you")) + "</span>" +
+        '<span class="a-cn">' + esc(pend.length > 14 ? pend.slice(0, 14) + "…" : pend) + "</span>" +
+      "</button>";
+    const row = $("aAskRow");
+    if (row) row.addEventListener("click", openConsole);
+  }
+
+  const cron = state.cron;
+  $("aCronGroup").hidden = !cron.length;
+  if (cron.length) {
+    $("aCronRows").innerHTML = cron.slice(0, 3).map((j) => (
+      '<button class="a-cron" type="button" data-console="1">' +
+        "<b><span class=\"a-cm\">" + esc(String(j.schedule || j.when || "")) + "</span> · " +
+        esc(String(j.title || j.name || j.id || "")) + "</b>" +
+        "<span>" + esc(String(j.next || j.next_run || "")) + "</span>" +
+      "</button>"
+    )).join("");
+  }
+}
+
+/* ---- studio rail: sessions grouped by the terminal that owns them ---- */
+function paintStudioRail() {
+  if (!$("cRailBody")) return;
+  const rows = state.sessions;
+  $("cCount").textContent = String(rows.length);
+  const groups = new Map();
+  for (const s of rows) {
+    const key = String(s.terminal || "console");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  let html = "";
+  for (const [key, list] of groups) {
+    html += '<div class="c-grp"><div class="c-grp-h">' +
+      '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.6a1 1 0 0 1 1-1h2.9l1.5 1.7H13a1 1 0 0 1 1 1v5.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg>' +
+      "<span>" + esc(key) + "</span><b>" + list.length + "</b></div>";
+    for (const s of list.slice(0, 12)) {
+      html += '<button class="c-sess' + (state.row === s.id ? " on" : "") + '" type="button" data-sess="' + esc(s.id) + '">' +
+        '<span class="c-sess-t">' + esc(String(s.summary || s.id)) + "</span>" +
+        '<span class="c-sess-s">' + esc(ago(Date.now() / 1000 - (s.when || 0))) + " · " +
+        esc(t("hub.c.steps", "{n} steps").replace("{n}", String(s.turns || 0))) + "</span>" +
+      "</button>";
+    }
+    html += "</div>";
+  }
+  $("cRailBody").innerHTML = html || '<p class="c-none">' + esc(t("hub.c.none", "No conversations yet.")) + "</p>";
+}
+
+/* ---- transcript, three shapes ---- */
+
+const ICON_TOOL = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M4.2 2.6h4.3l3.3 3.3v7.5H4.2z"/><path d="M8.4 2.7v3.3h3.2"/></svg>';
+const ICON_CHEV = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.4l4 4 4-4"/></svg>';
+const ICON_TICK = '<svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 8.4l3 3 5.8-6.6"/></svg>';
+
+function paintThreads() {
+  const turns = threadModel();
+  if ($("aTurns")) {
+    const day = turns.length
+      ? '<div class="a-day">' + esc(t("hub.a.today", "today") + " " + clock(turnStamp(turns[0]))) + "</div>"
+      : "";
+    $("aTurns").innerHTML = day + turns.map(shapeA).join("") + toolCardsA() + runBarA() + askCardA();
+  }
+  if ($("aOlder")) $("aOlder").hidden = !(state.history.length >= 60);
+  if ($("aHints")) $("aHints").innerHTML = hintsA();
+  if ($("bLog")) $("bLog").innerHTML = turns.map(shapeB).join("") + toolRowsB() + askCardB();
+  if ($("cStream")) $("cStream").innerHTML = turns.map(shapeC).join("");
+  if ($("aThread")) scrollTail($("aThread"));
+  if ($("bLog")) scrollTail($("bLog"));
+  if ($("cStream")) scrollTail($("cStream"));
+  paintDrawer();
+  paintStudioArtifact();
+}
+
+function turnStamp(m) {
+  return Number(m && (m.ts || m.when) || 0) * 1000 || Date.now();
+}
+
+function threadModel() {
+  const out = state.history.filter((m) => m && m.content);
+  if (state.busy) out.push({ role: "assistant", content: state.live, live: true });
+  return out;
+}
+
+/* One tool card per call: the action, what it acted on, and how it ended.
+   Nothing here opens a panel by itself -- the operator opens it (rule 2). */
+function toolCardsA() {
+  return state.tools.map((x) => {
+    const status = x.ok === false ? t("hub.tool.fail", "failed")
+      : x.ok === true ? t("hub.tool.ok", "done") : t("hub.tool.running", "running");
+    const out = x.detail ? '<pre class="a-out">' + esc(x.detail) + "</pre>" : "";
+    return '<div class="a-tool"><button class="a-th" type="button" aria-expanded="false">' +
+      '<span class="a-ic" aria-hidden="true">' + ICON_TOOL + "</span>" +
+      '<span class="a-act">' + esc(x.name) + "</span>" +
+      (x.path ? '<span class="a-arg">' + esc(x.path) + "</span>" : "") +
+      '<span class="a-met"><span>' + esc(status) + "</span></span>" +
+      '<span class="a-cv" aria-hidden="true">' + ICON_CHEV + "</span></button>" + out + "</div>";
+  }).join("");
+}
+
+/* the deck keeps tools as one quiet block under the answer (design B) */
+function toolRowsB() {
+  if (!state.tools.length) return "";
+  return '<div class="b-tools" aria-label="' + esc(t("hub.b.tools", "tools this turn")) + '">' +
+    state.tools.map((x) => {
+      const status = x.ok === false ? t("hub.tool.fail", "failed")
+        : x.ok === true ? t("hub.tool.ok", "done") : t("hub.tool.running", "running");
+      return '<div class="b-tool">' + ICON_TOOL +
+        "<span>" + esc(x.name) + "</span>" +
+        (x.path ? "<span>" + esc(x.path) + "</span>" : "") +
+        '<span class="b-t-dim">' + esc(status) + "</span></div>";
+    }).join("") + "</div>";
+}
+
+function runBarA() {
+  if (!state.busy) return "";
+  const secs = Math.max(0, Math.round((Date.now() - state.startedAt) / 1000));
+  return '<div class="a-run" id="aRun"><i class="a-br" aria-hidden="true"></i>' +
+    "<span>" + esc(t("hub.a.run", "working")) + " · " + secs + "s</span></div>";
+}
+
+function hintsA() {
+  const rows = [
+    [t("hub.a.hint.diff", "see the diff"), t("hub.a.hint.diff", "see the diff")],
+    [t("hub.a.hint.tests", "run the full suite"), t("hub.a.hint.tests", "run the full suite")],
+    [t("hub.a.hint.push", "push it"), t("hub.a.hint.push", "push it")],
+  ];
+  return '<span class="a-hlbl">' + esc(t("hub.a.hint.label", "carry on")) + "</span>" +
+    rows.map(([label, fill]) => (
+      '<button class="a-hint" type="button" data-fill="' + esc(fill) + '">' + esc(label) + "</button>"
+    )).join("");
+}
+
+function shapeA(m) {
+  if (m.role === "user") {
+    return '<div class="a-me"><div class="a-bub">' + esc(m.content) + "</div></div>";
+  }
+  const body = m.content
+    ? "<p>" + fmtInline(m.content) + "</p>"
+    : '<p class="a-think">' + esc(t("hub.orb.thinking", "working…")) + "</p>";
+  return '<div class="a-ai' + (m.live ? " live" : "") + '">' +
+    '<span class="a-ava" aria-hidden="true"></span>' +
+    '<div class="a-ai-b"><div class="a-who"><b>' + esc(t("hub.self", "AiDog")) + "</b>" +
+    "<span>" + esc(clock(turnStamp(m))) + "</span></div>" + body + "</div></div>";
+}
+
+/* Two inline marks only: **strong** and `code`. The console renders the full
+   markdown; this window shows the same answer with its two most common marks
+   honoured and everything else literal (nothing invented, nothing dropped). */
+function fmtInline(text) {
+  return esc(text)
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+}
+
+function shapeB(m) {
+  if (m.role === "user") return '<p class="b-msg b-you">' + fmtInline(m.content) + "</p>";
+  return '<p class="b-msg b-me">' + (m.content ? fmtInline(m.content) : esc(t("hub.orb.thinking", "working…"))) + "</p>";
+}
+
+function shapeC(m) {
+  if (m.role === "user") {
+    return '<div class="c-you"><div class="c-bub">' + esc(m.content) + "</div></div>";
+  }
+  return '<div class="c-me"><span class="c-av" aria-hidden="true"><span class="drop"></span></span>' +
+    '<p class="c-said">' + (m.content ? fmtInline(m.content) : esc(t("hub.orb.thinking", "working…"))) + "</p></div>";
+}
+
+function askCardA() {
+  if (!state.pending) return "";
+  return '<div class="a-ask" id="aAsk"><div class="a-askb">' +
+    '<p class="a-ask-t">' + esc(state.pending) + "</p>" +
+    '<div class="a-acts">' +
+      '<button class="btn primary a-bs" id="aAllow" type="button">' + esc(t("hub.approve", "Approve")) + "</button>" +
+      '<button class="btn a-bs" id="aLater" type="button">' + esc(t("hub.later", "Later")) + "</button>" +
+    "</div></div></div>";
+}
+
+function askCardB() {
+  if (!state.pending) return "";
+  return '<div class="b-ask"><span class="dot warn" aria-hidden="true"></span>' +
+    '<span class="b-ask-t">' + esc(state.pending) + "</span>" +
+    '<span class="b-ask-a">' +
+      '<button class="btn ghost" type="button" data-console="1">' + esc(t("hub.later", "Later")) + "</button>" +
+      '<button class="btn primary" type="button" data-console="1">' + esc(t("hub.approve", "Approve")) + "</button>" +
+    "</span></div>";
+}
+
+function scrollTail(el) {
+  if (!el) return;
+  const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  if (near || state.busy) el.scrollTop = el.scrollHeight;
+}
+
+/* ---- cockpit drawer: tools / files / preview of THIS turn ---- */
+function paintDrawer() {
+  if (!$("aSteps")) return;
+  const tools = state.tools;
+  $("aLive").hidden = !state.busy;
+  if (!tools.length) {
+    $("aSteps").innerHTML = '<li class="a-step none"><p>' +
+      esc(t("hub.drawer.empty", "No tool has run in this turn yet.")) + "</p></li>";
+  } else {
+    $("aSteps").innerHTML = tools.map((x) => {
+      const status = x.ok === false ? t("hub.tool.fail", "failed")
+        : x.ok === true ? t("hub.tool.ok", "done") : t("hub.tool.running", "running");
+      const glyph = x.ok === true ? ICON_TICK : "";
+      return '<li class="a-step ' + (x.ok === false ? "fail" : x.ok === true ? "done" : "run") + '">' +
+        '<span class="a-sd" aria-hidden="true">' + glyph + "</span>" +
+        '<div class="a-srow"><code>' + esc(x.name) + "</code>" +
+        '<span class="a-sp2">' + esc(x.path || "") + "</span>" +
+        '<span class="a-sr">' + esc(status) + "</span></div>" +
+        (x.detail ? "<p>" + esc(x.detail) + "</p>" : "") + "</li>";
+    }).join("");
+  }
+
+  const files = tools.filter((x) => x.path);
+  $("aFiles").innerHTML = files.length
+    ? files.map((x) => (
+      '<div class="a-frow"><span class="a-fic" aria-hidden="true">' + ICON_TOOL + "</span>" +
+      '<span class="a-fp">' + esc(x.path) + "</span>" +
+      '<span class="a-fd">' + esc(x.ok === false ? t("hub.tool.fail", "failed") : t("hub.tool.ok", "done")) + "</span></div>"
+    )).join("")
+    : '<p class="a-none">' + esc(t("hub.a.noFiles", "No file was touched in this turn.")) + "</p>";
+  $("aFilesMeta").innerHTML = "<span>" +
+    esc(t("hub.a.filesCount", "{n} files in this turn").replace("{n}", String(files.length))) + "</span>";
+
+  const last = lastAssistant();
+  const text = state.busy ? state.live : (last ? last.content : "");
+  $("aPrev").innerHTML = text
+    ? text.split("\n").filter(Boolean).slice(0, 24).map((line) => (
+      '<div class="a-pv-l">' + esc(line.slice(0, 120)) + "</div>"
+    )).join("")
+    : '<div class="a-pv-empty">' + esc(t("hub.a.noPreview", "Nothing to preview yet.")) + "</div>";
+  $("aPvCap").textContent = t("hub.a.previewCap", "the last answer, as it stands");
+
+  const secs = state.busy ? (Date.now() - state.startedAt) / 1000 : state.elapsed;
+  $("aSum").innerHTML = "<b>" + esc(secs ? secs.toFixed(1) + "s" : "—") + "</b><i>·</i><b>" +
+    esc(t("hub.a.calls", "{n} tools").replace("{n}", String(tools.length))) + "</b>" +
+    '<button class="a-sl" type="button" data-console="1">' + esc(t("hub.consoleArrow", "console →")) + "</button>";
+}
+
+/* ---- studio: artifact pane and the inspector ---- */
+function paintStudioArtifact() {
+  if (!$("cArtTitle")) return;
+  const last = lastAssistant();
+  $("cArtCount").textContent = last ? "1" : "0";
+  $("cFileCount").textContent = String(state.tools.filter((x) => x.path).length);
+  if (!last) {
+    $("cArtTitle").textContent = t("hub.c.art.none", "no artifact yet");
+    $("cArtMeta").textContent = t("hub.c.art.noneMeta", "the next finished answer shows up here");
+    $("cMd").innerHTML = '<p class="c-quiet">' + esc(t("hub.c.art.noneHint", "Nothing has been produced in this conversation.")) + "</p>";
+    return;
+  }
+  const flat = String(last.content || "");
+  $("cArtTitle").textContent = t("hub.c.art.answer", "last answer");
+  $("cArtMeta").textContent = t("hub.c.art.meta", "this conversation · {n} chars").replace("{n}", fmtInt(flat.length));
+  $("cMd").innerHTML = flat.split("\n").map((line) => {
+    const s = line.trim();
+    if (!s) return "";
+    if (/^#{1,6}\s/.test(s)) return "<h3>" + esc(s.replace(/^#{1,6}\s+/, "")) + "</h3>";
+    if (/^[-*]\s/.test(s)) return "<p>• " + esc(s.replace(/^[-*]\s+/, "")) + "</p>";
+    return "<p>" + esc(s) + "</p>";
+  }).join("");
+}
+
+function paintStudioInspector() {
+  if (!$("cInspBody")) return;
+  const tools = state.tools;
+  const took = state.elapsed || state.lastElapsed;
+  $("cInspSub").textContent = state.busy
+    ? t("hub.tool.running", "running")
+    : (took ? t("hub.c.took", "took {n}s").replace("{n}", took.toFixed(1)) : "—");
+  const ok = !state.busy && tools.every((x) => x.ok !== false);
+  $("cOk").innerHTML = '<i class="dot ' + (state.busy ? "warn" : ok ? "ok" : "bad") + '"></i><span>' +
+    esc(state.busy ? t("hub.tool.running", "running") : ok ? t("hub.tool.ok", "done") : t("hub.tool.fail", "failed")) + "</span>";
+
+  const lastUser = [...state.history].reverse().find((m) => m.role === "user");
+  let html = lastUser ? '<p class="c-req">「' + esc(String(lastUser.content).slice(0, 200)) + "」</p>" : "";
+  if (!tools.length) {
+    html += '<p class="c-scope">' + esc(t("hub.drawer.empty", "No tool has run in this turn.")) + "</p>";
+  } else {
+    html += tools.slice(0, 6).map((x) => (
+      '<div class="c-check"><button class="c-check-h" type="button" aria-expanded="false">' +
+        '<svg class="c-chev" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 4.4 9.8 8l-3.6 3.6"/></svg>' +
+        '<span class="c-check-k">' + esc(t("hub.c.tool", "tool")) + "</span>" +
+        '<span class="c-check-v">' + esc(x.name) + "</span></button>" +
+      '<div class="c-check-d"><p>' + esc(x.ok === false ? t("hub.tool.fail", "failed") : t("hub.tool.ok", "done")) + "</p></div>" +
+      "</div>"
+    )).join("");
+  }
+  const files = tools.filter((x) => x.path);
+  if (files.length) {
+    html += '<div class="c-files-mini"><span class="lbl">' + esc(t("hub.c.touched", "files touched in this turn")) + "</span>" +
+      files.map((x) => '<div class="c-mini"><span>' + esc(x.path) + "</span><span class=\"c-dstat\">" +
+        esc(x.ok === false ? t("hub.tool.fail", "failed") : t("hub.tool.ok", "done")) + "</span></div>").join("") + "</div>";
+  }
+  $("cInspBody").innerHTML = html;
+
+  $("cNexts").innerHTML =
+    '<button class="c-nb" type="button" data-console="1">' +
+      '<span>' + esc(t("hub.c.nextConsole", "Finish on the console")) + "</span>" +
+      '<span class="c-nb-s">' + esc(t("hub.c.nextConsoleSub", "approvals, settings")) + "</span></button>" +
+    '<button class="c-nb" type="button" data-mode="deck">' +
+      '<span>' + esc(t("hub.c.nextDeck", "Switch to the deck")) + "</span>" +
+      '<span class="c-nb-s">⌘3</span></button>';
+}
+
+/* ------------------------------------------------------------- the ask */
+function isListening() {
+  return !!(state.recorder && state.recorder.state === "recording");
+}
+
+/* ---------------------------------------------------------------- input */
+function activeInput() {
+  if (state.mode === "cockpit") return $("aText");
+  if (state.mode === "deck") return $("bInput");
+  if (state.mode === "studio") return $("cTa");
+  return $("dInput");
+}
+
+function autoGrow(el) {
+  if (!el || el.tagName !== "TEXTAREA") return;
   el.style.height = "auto";
-  el.style.height = Math.min(180, el.scrollHeight) + "px";
+  el.style.height = Math.min(160, el.scrollHeight) + "px";
 }
 
-function sendTyped() {
-  const el = $("input");
+function sendFromActive() {
+  const el = activeInput();
+  if (!el) return;
   const text = el.value.trim();
   if (!text || state.busy) return;
   el.value = "";
-  autoGrow();
+  autoGrow(el);
   sendTurn(text, "typed");
 }
 
-function appendHistory(role, text) {
-  state.history.push({ role, content: text });
-}
-
+/* ----------------------------------------------------------------- turn */
 async function sendTurn(text, kind) {
   if (state.busy) return;
   state.busy = true;
   state.tools = [];
+  state.live = "";
+  state.lastElapsed = state.elapsed;
+  state.elapsed = 0;
   state.startedAt = Date.now();
-  const log = $("log");
-  if (log.querySelector(".sep") && !log.querySelector(".row")) log.innerHTML = "";
-  pushRow("user", text);
-  appendHistory("user", text);
-  const aiRow = pushRow("assistant", "");
-  const bubble = aiRow.querySelector(".txt");
-  bubble.classList.add("caret");
-  $("sendBtn").hidden = true;
-  $("stopBtn").hidden = false;
-  renderOrb();
-  renderDrawer();
-  paintDrawerTick();
+  state.history.push({ role: "user", content: text });
+  paintThreads();
+  paintPresence();
+  paintDrawer();
+  paintStudioInspector();
+  setSendState(false);
 
   const ctrl = new AbortController();
   state.abort = ctrl;
+  const tick = setInterval(() => {
+    if (!state.busy) return;
+    const s = Math.floor((Date.now() - state.startedAt) / 1000);
+    if ($("aSum")) paintDrawer();
+    if ($("cInspSub")) {
+      $("cInspSub").textContent = t("hub.running") + " · " + s + "s";
+    }
+  }, 1000);
+
   try {
     const res = await api("/api/chat", {
       method: "POST",
@@ -626,49 +832,63 @@ async function sendTurn(text, kind) {
     });
     if (!res.ok) {
       const body = await readJson(res);
-      throw new Error((body.details && body.details[0]) || body.error || ("HTTP " + res.status));
+      const why = (body.details && body.details[0]) || body.error || ("HTTP " + res.status);
+      throw new Error(why);
     }
-    await stream(res, bubble, aiRow);
+    await stream(res);
   } catch (err) {
     if (err.name === "AbortError") {
-      bubble.classList.remove("caret");
-      aiRow.classList.add("sys");
-      bubble.textContent = t("hub.turn.stopped", "Stopped by you.");
+      state.history.push({ role: "assistant", content: t("hub.turn.stopped", "Stopped by you.") });
+      announce(t("hub.ann.stopped", "Stopped."));
     } else if (err.code === 401) {
-      bubble.classList.remove("caret");
-      bubble.textContent = t("hub.turn.locked", "I need this window's key before I can answer.");
       openDoor(t("hub.door.why401", "The token this window held was refused."));
     } else {
-      bubble.classList.remove("caret");
-      aiRow.classList.add("err");
-      bubble.textContent = String(err.message || err).slice(0, 300);
-      announce(t("hub.ann.error", "The turn failed.") + " " + bubble.textContent.slice(0, 120));
+      state.history.push({ role: "assistant", content: String(err.message || err).slice(0, 300) });
+      announceAlert(t("hub.ann.error", "The turn failed."));
     }
   } finally {
-    bubble.classList.remove("caret");
+    clearInterval(tick);
     state.busy = false;
     state.abort = null;
-    $("sendBtn").hidden = false;
-    $("stopBtn").hidden = true;
-    renderOrb();
-    renderDrawer();
-    pollCore();
-    pollLists();
+    state.elapsed = Math.max(0, (Date.now() - state.startedAt) / 1000);
+    setSendState(true);
+    paintThreads();
+    paintPresence();
+    paintDrawer();
+    paintStudioInspector();
+    refreshCore();
+    refreshLists();
   }
 }
 
-function stream(res, bubble, aiRow) {
+function setSendState(idle) {
+  for (const id of ["aSend", "bGo", "cSend"]) {
+    const el = $(id);
+    if (el) el.hidden = !idle;
+  }
+  for (const id of ["aStop", "cStop"]) {
+    const el = $(id);
+    if (el) el.hidden = idle;
+  }
+}
+
+function stream(res) {
   return new Promise((resolve, reject) => {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
     let text = "";
     let done = null;
+    let painted = false;
+
+    const paint = () => {
+      if (painted) return;
+      painted = true;
+      requestAnimationFrame(() => { painted = false; paintThreads(); });
+    };
+
     const pump = () => reader.read().then(({ value, done: finished }) => {
-      if (finished) {
-        finish();
-        return;
-      }
+      if (finished) { finish(); return; }
       buf += dec.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf("\n\n")) >= 0) {
@@ -690,37 +910,49 @@ function stream(res, bubble, aiRow) {
       try { payload = data ? JSON.parse(data) : {}; } catch (e) { return; }
       if (event === "delta") {
         text += String(payload.text || "");
-        bubble.textContent = text;
-        scrollLog();
+        state.live = text;
+        paint();
       } else if (event === "tool") {
-        state.tools.push({ name: String(payload.name || "?"), ok: payload.ok });
-        pushTool(payload.name, payload.ok);
-        renderDrawer();
+        /* one card per CALL: the stream announces the call (ok: null) and
+           then its result (ok: true/false). The result lands on the open card
+           instead of opening a second one. */
+        const name = String(payload.name || "?");
+        const open = payload.ok === null || payload.ok === undefined;
+        const row = !open
+          ? [...state.tools].reverse().find((x) => x.name === name && x.ok === null)
+          : null;
+        if (row) {
+          row.ok = !!payload.ok;
+          if (payload.path) row.path = String(payload.path);
+          if (payload.detail) row.detail = String(payload.detail);
+        } else {
+          state.tools.push({
+            name,
+            ok: open ? null : !!payload.ok,
+            path: payload.path ? String(payload.path) : "",
+            detail: payload.detail ? String(payload.detail) : "",
+          });
+        }
+        paintDrawer();
+        paintThreads();
+        paintStudioInspector();
       } else if (event === "done") {
         done = payload;
-        if (payload.text) {
-          text = String(payload.text);
-          bubble.textContent = text;
-        }
+        if (payload.text) { text = String(payload.text); state.live = text; }
       } else if (event === "error") {
         reject(new Error(String(payload.error || "internal")));
       }
     }
 
     function finish() {
-      if (!done) {
-        appendHistory("assistant", text || "");
-        resolve();
-        return;
-      }
-      bubble.textContent = text || t("hub.turn.empty", "No output.");
-      appendHistory("assistant", text || "");
-      const chars = (text || "").length;
+      const out = text || (done && done.text) || "";
+      state.history.push({ role: "assistant", content: out, ts: Date.now() / 1000 });
+      state.live = "";
+      const chars = out.length;
       announce(chars
         ? t("hub.ann.answer", "Answer ready.") + " " + fmtInt(chars) + " " + t("hub.chars", "chars")
         : t("hub.ann.empty", "No output."));
-      renderDrawer();
-      if (done.speak) speak(text, done.speak_lang);
+      if (done && done.speak) speak(out, done.speak_lang);
       resolve();
     }
 
@@ -728,39 +960,36 @@ function stream(res, bubble, aiRow) {
   });
 }
 
-function paintDrawerTick() {
-  if (state.drawerTab !== "turn" || !state.busy) return;
-  renderDrawer();
-  setTimeout(paintDrawerTick, 500);
-}
-
 function stopTurn() {
   if (state.abort) state.abort.abort();
 }
 
-async function clearConversation() {
+async function newConversation() {
   try {
     await api("/api/chat", { method: "POST", json: { action: "clear" } });
     state.history = [];
     state.tools = [];
-    renderLog();
-    renderDrawer();
-    renderOrb();
+    state.live = "";
+    paintThreads();
+    paintDrawer();
+    paintStudioArtifact();
     toast(t("hub.cleared", "Started a new conversation."));
+    announce(t("hub.cleared", "Started a new conversation."));
   } catch (e) {
     if (e.code === 401) openDoor(t("hub.door.why401", "The token this window held was refused."));
     else toast(t("hub.failed", "That did not work.") + " " + (e.message || ""));
   }
 }
 
-async function resumeSession(id, btn) {
+async function resumeSession(id) {
   try {
     const res = await api("/api/chat", { method: "POST", json: { action: "resume", id } });
     const body = await readJson(res);
     if (!res.ok) throw new Error((body.details && body.details[0]) || body.error || "failed");
-    $("railToday").querySelectorAll(".rail-item").forEach((b) => b.classList.remove("on"));
-    if (btn) btn.classList.add("on");
+    state.row = id;
     await loadHistory();
+    paintRail();
+    paintStudioRail();
     toast(t("hub.resumed", "Picked this conversation back up."));
   } catch (e) {
     if (e.code === 401) openDoor(t("hub.door.why401", "The token this window held was refused."));
@@ -768,11 +997,11 @@ async function resumeSession(id, btn) {
   }
 }
 
-/* ------------------------------------------------------------------ voice */
+/* ---------------------------------------------------------------- voice */
 async function toggleMic() {
-  if ($("micBtn").getAttribute("aria-pressed") === "true") { stopMic(); return; }
+  if (isListening()) { stopMic(); return; }
   if (!navigator.mediaDevices || !window.MediaRecorder) {
-    toast(t("hub.mic.absent", "No speech engine here"));
+    toast(t("hub.mic.absent", "No recorder in this window."));
     return;
   }
   try {
@@ -786,18 +1015,23 @@ async function toggleMic() {
     };
     mr.start();
     state.recorder = mr;
-    $("micBtn").setAttribute("aria-pressed", "true");
-    $("micBtn").setAttribute("aria-label", t("hub.mic.stop", "Stop listening"));
-    renderOrb();
+    for (const id of ["aMic", "bMic", "cMic", "dMic"]) {
+      const el = $(id);
+      if (el) el.setAttribute("aria-pressed", "true");
+    }
+    paintPresence();
+    announce(t("hub.mic.start", "Listening."));
   } catch (e) {
     toast(t("hub.mic.denied", "I could not reach the microphone."));
   }
 }
 
 function stopMic() {
-  $("micBtn").setAttribute("aria-pressed", "false");
-  $("micBtn").setAttribute("aria-label", t("hub.mic.start", "Speak"));
-  renderOrb();
+  for (const id of ["aMic", "bMic", "cMic", "dMic"]) {
+    const el = $(id);
+    if (el) el.setAttribute("aria-pressed", "false");
+  }
+  paintPresence();
   if (state.recorder && state.recorder.state !== "inactive") state.recorder.stop();
   state.recorder = null;
 }
@@ -811,12 +1045,7 @@ async function transcribe(blob) {
     });
     const body = await readJson(res);
     const text = String((body && body.text) || "").trim();
-    if (!res.ok || !text) {
-      toast(t("hub.mic.empty", "I did not catch that."));
-      return;
-    }
-    $("input").value = text;
-    autoGrow();
+    if (!res.ok || !text) { toast(t("hub.mic.empty", "I did not catch that.")); return; }
     sendTurn(text, "voice");
   } catch (e) {
     toast(t("hub.mic.failed", "Transcription failed."));
@@ -826,7 +1055,6 @@ async function transcribe(blob) {
 async function speak(text, lang) {
   const clean = String(text || "").slice(0, 2000);
   if (!clean) return;
-  const orb = $("orb");
   const sayLang = !lang || lang === "auto" ? (state.lang || "en") : lang;
   try {
     const res = await api("/api/say", {
@@ -839,58 +1067,46 @@ async function speak(text, lang) {
     const url = URL.createObjectURL(new Blob([buf], { type: "audio/mpeg" }));
     const audio = new Audio(url);
     audio.volume = Math.min(1, Math.max(0, Number((state.settings || {}).voice_volume ?? 80) / 100));
-    orb.dataset.audio = "1";
-    renderOrb();
-    audio.onended = () => { orb.dataset.audio = "0"; URL.revokeObjectURL(url); renderOrb(); };
-    audio.onerror = () => { orb.dataset.audio = "0"; URL.revokeObjectURL(url); renderOrb(); };
+    audio.onended = () => URL.revokeObjectURL(url);
+    audio.onerror = () => URL.revokeObjectURL(url);
     await audio.play();
-  } catch (e) {
-    orb.dataset.audio = "0";
-    renderOrb();
-  }
+  } catch (e) { /* silence is the honest fallback */ }
 }
 
-/* ------------------------------------------------------------- pause/gate */
+/* ---------------------------------------------------------------- pause */
 async function setPaused(on) {
   try {
     const res = await api("/api/control", { method: "POST", json: { action: on ? "pause" : "resume" } });
     const body = await readJson(res);
     if (!res.ok) throw new Error((body.details && body.details[0]) || body.error || "failed");
     state.paused = on;
-    toast(on ? t("hub.paused", "I will not start a new turn until you resume me.")
+    toast(on ? t("hub.paused.ok", "I will not start a new turn until you resume me.")
              : t("hub.resumed.ok", "Back on."));
-    await pollCore();
+    await refreshCore();
+    paintPresence();
+    paintPending();
   } catch (e) {
     if (e.code === 401) openDoor(t("hub.door.why401", "The token this window held was refused."));
     else toast(t("hub.failed", "That did not work.") + " " + (e.message || ""));
   }
 }
 
-/* ------------------------------------------------------------------ modes */
-function syncModeMenu() {
-  for (const b of document.querySelectorAll("#modeMenu [data-mode]")) {
-    b.setAttribute("aria-checked", b.dataset.mode === state.mode ? "true" : "false");
-  }
-  $("modePill").textContent = t("hub.mode." + state.mode, state.mode);
-}
-
-function setMode(mode) {
-  if (!MODES.includes(mode)) return;
+/* ---------------------------------------------------------------- modes */
+function applyMode(mode) {
   state.mode = mode;
   document.documentElement.dataset.mode = mode;
   localStorage.setItem(MODE_KEY, mode);
-  syncModeMenu();
-  hideMenu("modeMenu");
+  const sub = $("winSub");
+  if (sub) sub.textContent = t("hub.win.sub", "· everyday window");
+}
+
+function setMode(mode, persist) {
+  if (!MODES.includes(mode) || mode === state.mode) return;
+  applyMode(mode);
   announce(t("hub.mode.switched", "Layout: ") + t("hub.mode." + mode, mode));
-  renderRailLists();          // studio draws sessions as cards, the rest as rows
-  if (mode !== "presence") {
-    document.documentElement.classList.remove("drawer-off");
-    renderLog();
-    renderDrawer();
-  } else {
-    renderOrb();
-  }
-  saveMode(mode);
+  applyI18n();
+  paintAll();
+  if (persist !== false) saveMode(mode);
 }
 
 async function saveMode(mode) {
@@ -903,74 +1119,20 @@ async function saveMode(mode) {
     }
   } catch (e) {
     if (e.code === 401) {
-      toast(t("hub.mode.local.token", "Layout applied to this window. It is kept for next launch after a key is entered."));
+      toast(t("hub.mode.local.token", "Layout applied to this window; it is kept for the next launch once a key is entered."));
     }
   }
 }
 
-/* ------------------------------------------------------------------ menus */
-function toggleMenu(id, anchor) {
-  const el = $(id);
-  const open = el.hidden;
-  hideMenu("modeMenu");
-  hideMenu("modelMenu");
-  if (!open) return;
-  const r = anchor.getBoundingClientRect();
-  el.style.top = Math.round(r.bottom + 4) + "px";
-  el.style.left = Math.round(r.left) + "px";
-  el.hidden = false;
-  anchor.setAttribute("aria-expanded", "true");
-}
-
-function hideMenu(id) {
-  const el = $(id);
-  if (!el || el.hidden) return;
-  el.hidden = true;
-  const btn = id === "modeMenu" ? $("brandBtn") : $("chipModel");
-  if (btn) btn.setAttribute("aria-expanded", "false");
-}
-
-function models() {
-  const mc = (state.settings || {}).mycore || {};
-  const rows = Array.isArray(mc.models) ? mc.models.slice() : [];
-  if (mc.model && !rows.includes(mc.model)) rows.unshift(mc.model);
-  if (!rows.length && state.status && state.status.config) rows.push(state.status.config.model_default);
-  return rows.filter(Boolean);
-}
-
-function toggleModelMenu() {
-  const menu = $("modelMenu");
-  const open = menu.hidden;
-  hideMenu("modeMenu");
-  hideMenu("modelMenu");
-  if (!open) return;
-  const list = models();
-  const current = $("chipModelText").textContent;
-  menu.innerHTML = '<div class="m-title">' + esc(t("hub.model.title", "Model for this window")) + "</div>" +
-    (list.length ? list.map((m) => (
-      '<button role="menuitemradio" aria-checked="' + (m === current ? "true" : "false") + '" data-model="' + esc(m) + '">' +
-        '<strong>' + esc(m) + "</strong>" +
-      "</button>"
-    )).join("") : '<button disabled><strong>' + esc(t("hub.model.none", "No model configured")) + "</strong></button>");
-  const r = $("chipModel").getBoundingClientRect();
-  menu.style.top = Math.round(r.bottom + 4) + "px";
-  menu.style.left = Math.round(r.left) + "px";
-  menu.hidden = false;
-  $("chipModel").setAttribute("aria-expanded", "true");
-  menu.querySelectorAll("[data-model]").forEach((b) => {
-    b.addEventListener("click", () => switchModel(b.dataset.model));
-  });
-}
-
 async function switchModel(model) {
-  hideMenu("modelMenu");
+  hidePalette();
   try {
     const res = await api("/api/settings", { method: "POST", json: { mycore: { model } } });
     const body = await readJson(res);
     if (!res.ok) throw new Error((body.details && body.details[0]) || body.error || "failed");
     state.settings.mycore = Object.assign({}, state.settings.mycore, { model });
-    paintBar();
-    renderDrawer();
+    paintTop();
+    paintModels();
     announce(t("hub.model.switched", "Model: ") + model);
     toast(t("hub.model.switched", "Model: ") + model);
   } catch (e) {
@@ -979,104 +1141,400 @@ async function switchModel(model) {
   }
 }
 
-/* ---------------------------------------------------------------- palette */
-function commands() {
+/* --------------------------------------------------------------- palette */
+function paletteRows() {
   const rows = [{
-    id: "console", grp: t("hub.pal.go", "Go to"), name: t("hub.cmd.console", "Open the console"),
-    icon: "i-console", keys: [],
+    id: "console", grp: t("hub.pal.go", "Go to"),
+    name: t("hub.cmd.console", "Open the console"),
+    icon: '<rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/><path d="M1.8 6.3h12.4"/>',
   }, {
-    id: "new", grp: t("hub.pal.chat", "Conversation"), name: t("hub.cmd.new", "Start a new conversation"),
-    icon: "i-drop", keys: [],
+    id: "new", grp: t("hub.pal.chat", "Conversation"),
+    name: t("hub.cmd.new", "Start a new conversation"),
+    icon: '<rect x="2.2" y="2.4" width="11.6" height="11.2" rx="2"/><path d="M8 5.4v5.2M5.4 8h5.2"/>',
   }];
-  for (const m of MODES) {
-    rows.push({ id: "mode:" + m, grp: t("hub.pal.layout", "Layout"),
-                name: t("hub.mode." + m, m), icon: "i-drop", keys: ["⌘", String(MODES.indexOf(m) + 1)] });
-  }
+  MODES.forEach((m, i) => {
+    rows.push({
+      id: "mode:" + m, grp: t("hub.pal.layout", "Layout"),
+      name: t("hub.mode." + m, m), keys: ["⌘", String(i + 1)],
+      icon: '<path d="M8 2.4l1.5 3.6 3.6 1.5-3.6 1.5L8 12.6l-1.5-3.6L2.9 7.5l3.6-1.5z"/>',
+    });
+  });
   rows.push({
     id: "pause", grp: t("hub.pal.leash", "Control"),
-    name: state.paused ? t("hub.act.resume", "Resume") : t("hub.act.pause", "Pause"),
-    icon: state.paused ? "i-play" : "i-pause", keys: [],
+    name: state.paused ? t("hub.act.resume", "Resume me") : t("hub.act.pause", "Pause me"),
+    keys: ["⌘", "."],
+    icon: state.paused ? '<path d="M5.2 3.4 12 8l-6.8 4.6z"/>' : '<path d="M6 4.2v7.6M10 4.2v7.6"/>',
+  });
+  rows.push({
+    id: "settings", grp: t("hub.pal.leash", "Control"),
+    name: t("hub.cmd.settings", "Settings…"), keys: ["⌘", ","],
+    icon: '<circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.4M8 12.7v1.4M2.7 8H1.3M14.7 8h-1.4M4.2 4.2l-1-1M12.8 12.8l-1-1M11.8 4.2l1-1M3.2 12.8l1-1"/>',
   });
   for (const m of models()) {
-    rows.push({ id: "model:" + m, grp: t("hub.pal.model", "Model"), name: m, icon: "i-tool", keys: [] });
+    rows.push({
+      id: "model:" + m, grp: t("hub.pal.model", "Model"), name: m,
+      icon: '<rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.4"/><path d="M6.6 1.9v2.3M9.4 1.9v2.3M6.6 11.8v2.3M9.4 11.8v2.3M1.9 6.6h2.3M1.9 9.4h2.3M11.8 6.6h2.3M11.8 9.4h2.3"/>',
+    });
+  }
+  for (const s of todaySessions().slice(0, 6)) {
+    rows.push({
+      id: "sess:" + s.id, grp: t("hub.pal.today", "Today"),
+      name: String(s.summary || s.id),
+      icon: '<path d="M3.4 4.6h9.2M3.4 8h9.2M3.4 11.4h5.6"/>',
+    });
   }
   return rows;
 }
 
-function openPalette() {
-  if (state.palette.open) return;
-  state.palette.open = true;
-  $("palette").hidden = false;
-  $("paletteInput").value = "";
+function openPalette(initial) {
+  state.pal.open = true;
+  state.pal.i = 0;
+  $("bVeil").classList.add("on");
+  $("bPalette").classList.add("on");
+  $("bPalInput").value = initial || "";
   renderPalette();
-  requestAnimationFrame(() => $("paletteInput").focus());
+  requestAnimationFrame(() => $("bPalInput").focus());
 }
 
-function closePalette() {
-  state.palette.open = false;
-  $("palette").hidden = true;
+function hidePalette() {
+  state.pal.open = false;
+  $("bVeil").classList.remove("on");
+  $("bPalette").classList.remove("on");
 }
 
 function renderPalette() {
-  const q = $("paletteInput").value.trim().toLowerCase();
-  const all = commands();
+  const q = $("bPalInput").value.trim().toLowerCase();
+  const all = paletteRows();
   const rows = q ? all.filter((r) => r.name.toLowerCase().includes(q) || r.grp.toLowerCase().includes(q)) : all;
-  state.palette.items = rows;
-  if (state.palette.index >= rows.length) state.palette.index = 0;
+  state.pal.items = rows;
+  if (state.pal.i >= rows.length) state.pal.i = 0;
   let html = "";
   let grp = "";
   rows.forEach((r, i) => {
     if (r.grp !== grp) {
       grp = r.grp;
-      html += '<div class="grp">' + esc(grp) + "</div>";
+      html += '<div class="b-grp">' + esc(grp) + "</div>";
     }
-    html += '<button role="option" data-cmd="' + esc(r.id) + '" aria-selected="' + (i === state.palette.index ? "true" : "false") + '">' +
-      '<svg class="ic" aria-hidden="true"><use href="#' + r.icon + '"></use></svg>' +
-      "<span>" + esc(r.name) + "</span>" +
-      (r.keys.length ? '<span class="key">' + r.keys.map((k) => "<kbd>" + esc(k) + "</kbd>").join("") + "</span>" : "") +
-    "</button>";
+    html += '<div class="b-row' + (i === state.pal.i ? " sel" : "") + '" role="option" aria-selected="' +
+      (i === state.pal.i ? "true" : "false") + '" data-act="' + esc(r.id) + '" tabindex="-1">' +
+      '<span class="b-ico"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' + r.icon + "</svg></span>" +
+      '<span class="b-txt">' + esc(r.name) + "</span>" +
+      '<span class="b-k">' + (r.keys || []).map((k) => '<span class="kbd">' + esc(k) + "</span>").join("") + "</span>" +
+    "</div>";
   });
-  $("paletteList").innerHTML = html || '<p class="d-empty">' + esc(t("hub.pal.none", "Nothing matches.")) + "</p>";
+  $("bPalList").innerHTML = html || '<p class="b-none">' + esc(t("hub.pal.none", "Nothing matches.")) + "</p>";
 }
 
-function paletteKeys(e) {
-  const rows = state.palette.items;
-  if (e.key === "ArrowDown") {
-    e.preventDefault();
-    state.palette.index = rows.length ? (state.palette.index + 1) % rows.length : 0;
-    renderPalette();
-  } else if (e.key === "ArrowUp") {
-    e.preventDefault();
-    state.palette.index = rows.length ? (state.palette.index - 1 + rows.length) % rows.length : 0;
-    renderPalette();
-  } else if (e.key === "Enter") {
-    e.preventDefault();
-    const row = rows[state.palette.index];
-    if (row) runCommand(row.id);
-  } else if (e.key === "Escape") {
-    closePalette();
+function runPaletteRow(id) {
+  hidePalette();
+  if (id === "console") openConsole();
+  else if (id === "new") newConversation();
+  else if (id === "pause") setPaused(!state.paused);
+  else if (id === "settings") openSettings();
+  else if (id.startsWith("mode:")) setMode(id.slice(5));
+  else if (id.startsWith("model:")) switchModel(id.slice(6));
+  else if (id.startsWith("sess:")) openConsole();
+}
+
+/* -------------------------------------------------------------- settings */
+function openSettings() {
+  paintModels();
+  $("bVeil").classList.add("on");
+  $("bSettings").classList.add("on");
+  requestAnimationFrame(() => $("bSetClose").focus());
+}
+
+function hideSettings() {
+  $("bVeil").classList.remove("on");
+  $("bSettings").classList.remove("on");
+}
+
+function paintModels() {
+  if (!$("bSetModels")) return;
+  const cur = modelName();
+  $("bSetModels").innerHTML = models().map((m) => (
+    '<button class="chip b-model' + (m === cur ? " on" : "") + '" type="button" aria-pressed="' +
+    (m === cur ? "true" : "false") + '" data-model="' + esc(m) + '">' + esc(m) + "</button>"
+  )).join("");
+  const langs = ["en", "zh"];   // the packs that ship; a new pack appears here
+  $("bLangs").innerHTML = langs.map((l) => (
+    '<button class="b-lang' + (l === state.lang ? " on" : "") + '" type="button" aria-pressed="' +
+    (l === state.lang ? "true" : "false") + '" data-lang="' + l + '">' +
+    esc(t("hub.lang." + l, l)) + "</button>"
+  )).join("");
+}
+
+async function setLang(lang) {
+  try {
+    const res = await api("/api/settings", { method: "POST", json: { language: lang } });
+    if (!res.ok) throw new Error("refused");
+    state.lang = lang;
+    await loadPack();
+    applyI18n();
+    paintAll();
+    paintModels();
+  } catch (e) {
+    toast(t("hub.failed", "That did not work."));
   }
 }
 
-function runCommand(id) {
-  closePalette();
-  if (id === "console") openConsole();
-  else if (id === "new") clearConversation();
-  else if (id === "pause") setPaused(!state.paused);
-  else if (id.startsWith("mode:")) setMode(id.slice(5));
-  else if (id.startsWith("model:")) switchModel(id.slice(6));
+/* --------------------------------------------------------------- console */
+function openConsole() {
+  if (window.aidogShell && window.aidogShell.openConsole) {
+    window.aidogShell.openConsole();
+    return;
+  }
+  window.location.href = "/";
 }
 
-function openConsole() {
-  window.location.href = "/";
+/* ------------------------------------------------------------ window bits */
+function bindWindow() {
+  const shell = window.aidogShell || null;
+  $("winHide").addEventListener("click", () => shell && shell.hideWindow ? shell.hideWindow() : window.close());
+  $("winMin").addEventListener("click", () => shell && shell.minimize ? shell.minimize() : null);
+  $("winMax").addEventListener("click", () => shell && shell.toggleMaximize ? shell.toggleMaximize() : null);
+  $("winHud").addEventListener("click", () => shell && shell.collapseToHud ? shell.collapseToHud() : null);
+  $("winConsole").addEventListener("click", openConsole);
+}
+
+/* ------------------------------------------------------------------ bind */
+function bind() {
+  bindWindow();
+
+  /* cockpit */
+  $("aModel").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = $("aMenu");
+    const open = menu.hidden;
+    menu.hidden = !open;
+    $("aModel").setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      $("aMenuList").innerHTML = models().map((m) => (
+        '<button class="a-mi" type="button" data-m="' + esc(m) + '" aria-selected="' + (m === modelName() ? "true" : "false") + '">' +
+          '<span class="a-mn">' + esc(m) + "</span>" +
+          '<svg class="a-tick" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 8.6l3.1 3 6.1-7"/></svg>' +
+        "</button>"
+      )).join("");
+    }
+  });
+  $("aMenuList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-m]");
+    if (!b) return;
+    $("aMenu").hidden = true;
+    $("aModel").setAttribute("aria-expanded", "false");
+    switchModel(b.dataset.m);
+  });
+  $("aDrawerBtn").addEventListener("click", () => {
+    state.drawerOff = !state.drawerOff;
+    $("aDrawer").hidden = state.drawerOff;
+    $("aDrawerBtn").setAttribute("aria-pressed", state.drawerOff ? "false" : "true");
+  });
+  $("aSearch").addEventListener("click", () => openPalette(""));
+  $("aConsole").addEventListener("click", openConsole);
+  $("aSend").addEventListener("click", sendFromActive);
+  $("aStop").addEventListener("click", stopTurn);
+  $("aMic").addEventListener("click", toggleMic);
+  $("aText").addEventListener("input", (e) => autoGrow(e.target));
+  $("aText").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFromActive(); }
+  });
+  $("aThread").addEventListener("click", (e) => {
+    const b = e.target.closest(".a-th");
+    if (b) {
+      const out = b.parentElement.querySelector(".a-out");
+      const open = b.getAttribute("aria-expanded") === "true";
+      b.setAttribute("aria-expanded", open ? "false" : "true");
+      if (out) out.classList.toggle("on", !open);
+    }
+  });
+  for (const tab of document.querySelectorAll(".a-tab")) {
+    tab.addEventListener("click", () => {
+      state.drawerTab = tab.dataset.tab;
+      for (const x of document.querySelectorAll(".a-tab")) {
+        const on = x.dataset.tab === state.drawerTab;
+        x.classList.toggle("on", on);
+        x.setAttribute("aria-selected", on ? "true" : "false");
+      }
+      for (const p of document.querySelectorAll(".a-pane")) {
+        p.classList.toggle("on", p.dataset.pane === state.drawerTab);
+      }
+    });
+  }
+
+  /* deck */
+  $("bGo").addEventListener("click", sendFromActive);
+  $("bInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); sendFromActive(); }
+  });
+  $("bMic").addEventListener("click", toggleMic);
+  $("bPaletteBtn").addEventListener("click", () => openPalette(""));
+  $("bSlashBtn").addEventListener("click", () => openPalette("/"));
+  $("bSetBtn").addEventListener("click", openSettings);
+  $("bCopyBtn").addEventListener("click", async () => {
+    const last = lastAssistant();
+    if (!last) return;
+    try {
+      await navigator.clipboard.writeText(String(last.content || ""));
+      toast(t("hub.copied", "Copied."));
+    } catch (e) {
+      toast(t("hub.copy.failed", "The clipboard refused."));
+    }
+  });
+  $("bSetClose").addEventListener("click", hideSettings);
+  $("bSetModels").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-model]");
+    if (b) switchModel(b.dataset.model);
+  });
+  $("bLangs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-lang]");
+    if (b) setLang(b.dataset.lang);
+  });
+  $("bVeil").addEventListener("click", () => { hidePalette(); hideSettings(); });
+  $("bPalInput").addEventListener("input", renderPalette);
+  $("bPalInput").addEventListener("keydown", (e) => {
+    const rows = state.pal.items;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      state.pal.i = rows.length ? (state.pal.i + 1) % rows.length : 0;
+      renderPalette();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      state.pal.i = rows.length ? (state.pal.i - 1 + rows.length) % rows.length : 0;
+      renderPalette();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const row = rows[state.pal.i];
+      if (row) runPaletteRow(row.id);
+    } else if (e.key === "Escape") {
+      hidePalette();
+    }
+  });
+  $("bPalList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-act]");
+    if (b) runPaletteRow(b.dataset.act);
+  });
+  $("bPalEsc").addEventListener("click", hidePalette);
+
+  /* studio */
+  $("cSend").addEventListener("click", sendFromActive);
+  $("cStop").addEventListener("click", stopTurn);
+  $("cMic").addEventListener("click", toggleMic);
+  $("cTa").addEventListener("input", (e) => autoGrow(e.target));
+  $("cTa").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFromActive(); }
+  });
+  $("cNew").addEventListener("click", newConversation);
+  $("cConsole").addEventListener("click", openConsole);
+  $("cArtOpen").addEventListener("click", openConsole);
+  $("cSplit").addEventListener("click", () => {
+    state.canvas = state.canvas === "split" ? "one" : "split";
+    $("cSplit").setAttribute("aria-pressed", state.canvas === "split" ? "true" : "false");
+    document.querySelector(".c-canvas").dataset.view = state.canvas;
+  });
+  for (const tab of document.querySelectorAll(".c-tab")) {
+    tab.addEventListener("click", () => {
+      for (const x of document.querySelectorAll(".c-tab")) {
+        const on = x.dataset.view === tab.dataset.view || (tab.dataset.view === "chat" && x.dataset.view === "artifact" && false);
+        x.classList.toggle("on", on);
+        x.setAttribute("aria-selected", on ? "true" : "false");
+      }
+      document.querySelector(".c-canvas").dataset.view = tab.dataset.view;
+    });
+  }
+  for (const x of document.querySelectorAll(".c-check-h")) {
+    x.addEventListener("click", () => {
+      const on = x.getAttribute("aria-expanded") === "true";
+      x.setAttribute("aria-expanded", on ? "false" : "true");
+      const d = x.parentElement.querySelector(".c-check-d");
+      if (d) d.classList.toggle("on", !on);
+    });
+  }
+
+  /* presence */
+  $("dInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); sendFromActive(); }
+  });
+  $("dForm").addEventListener("submit", (e) => { e.preventDefault(); sendFromActive(); });
+  $("dMic").addEventListener("click", toggleMic);
+  $("dShot").addEventListener("click", screenshot);
+  $("dTodo").addEventListener("click", () => openPalette(""));
+  $("dHist").addEventListener("click", () => {
+    const peek = $("dPeek");
+    const on = !peek.classList.contains("on");
+    peek.classList.toggle("on", on);
+    $("dHist").setAttribute("aria-expanded", on ? "true" : "false");
+  });
+  $("dFold").addEventListener("click", () => {
+    const shell = window.aidogShell || null;
+    if (shell && shell.collapseToHud) shell.collapseToHud();
+    else toast(t("hub.d.fold.only", "Folding into the HUD needs the desktop shell."));
+  });
+
+  /* delegation: rows that only the console can finish */
+  document.addEventListener("click", (e) => {
+    const hint = e.target.closest(".a-hint[data-fill]");
+    if (hint) {
+      const ta = $("aText");
+      ta.value = hint.dataset.fill;
+      autoGrow(ta);
+      ta.focus();
+      return;
+    }
+    if (e.target.closest("#aAllow") || e.target.closest("#aLater")) { openConsole(); return; }
+    const t1 = e.target.closest("[data-console]");
+    if (t1) { openConsole(); return; }
+    const t2 = e.target.closest("[data-mode]");
+    if (t2 && t2.dataset.mode) { setMode(t2.dataset.mode); return; }
+    const t3 = e.target.closest("[data-sess]");
+    if (t3) { resumeSession(t3.dataset.sess); return; }
+    if (!e.target.closest("#aMenu") && !e.target.closest("#aModel")) {
+      const menu = $("aMenu");
+      if (menu && !menu.hidden) { menu.hidden = true; $("aModel").setAttribute("aria-expanded", "false"); }
+    }
+  });
+
+  /* door */
+  $("doorGo").addEventListener("click", useToken);
+  $("doorMint").addEventListener("click", mintToken);
+  $("doorClose").addEventListener("click", closeDoor);
+  $("doorInput").addEventListener("keydown", (e) => { if (e.key === "Enter") useToken(); });
+
+  document.addEventListener("keydown", onKey);
+}
+
+async function screenshot() {
+  const shell = window.aidogShell || null;
+  if (!shell || !shell.captureWindow) {
+    toast(t("hub.shot.only", "Screenshots need the desktop shell."));
+    return;
+  }
+  const res = await shell.captureWindow();
+  if (res && res.ok) {
+    $("dAttach").textContent = t("hub.d.attach", "screenshot 1");
+    $("dAttach").classList.add("on");
+    toast(t("hub.shot.saved", "Saved: ") + res.path);
+  } else {
+    toast(t("hub.shot.failed", "The screenshot did not work."));
+  }
 }
 
 /* ------------------------------------------------------------------- key */
 function onKey(e) {
   const meta = e.metaKey || e.ctrlKey;
+  const inField = e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName);
   if (meta && e.key.toLowerCase() === "k") {
     e.preventDefault();
-    if (state.palette.open) closePalette(); else openPalette();
+    if (state.pal.open) hidePalette(); else openPalette("");
+    return;
+  }
+  if (meta && e.shiftKey && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    newConversation();
+    return;
+  }
+  if (meta && e.key === ",") {
+    e.preventDefault();
+    openSettings();
     return;
   }
   if (meta && ["1", "2", "3", "4"].includes(e.key)) {
@@ -1085,11 +1543,14 @@ function onKey(e) {
     return;
   }
   if (e.key === "Escape") {
-    if (state.palette.open) { closePalette(); return; }
-    if (!$("modeMenu").hidden) { hideMenu("modeMenu"); return; }
-    if (!$("modelMenu").hidden) { hideMenu("modelMenu"); return; }
+    if (state.pal.open) { hidePalette(); return; }
+    if ($("bSettings").classList.contains("on")) { hideSettings(); return; }
     if (!$("door").hidden) { closeDoor(); return; }
-    if (state.busy) stopTurn();
+    if (state.busy) { stopTurn(); return; }
+  }
+  if (!inField && e.key === "/" && state.mode === "deck") {
+    e.preventDefault();
+    openPalette("/");
   }
 }
 
@@ -1097,7 +1558,7 @@ function onKey(e) {
 function openDoor(reason) {
   state.doorReason = reason || "";
   $("doorNote").textContent = state.doorReason;
-  $("doorNote").classList.toggle("err", false);
+  $("doorNote").classList.remove("err");
   $("doorInput").value = localStorage.getItem(TOKEN_KEY) || "";
   $("door").hidden = false;
   requestAnimationFrame(() => $("doorInput").focus());
@@ -1117,7 +1578,8 @@ async function useToken() {
     closeDoor();
     toast(t("hub.door.ok", "This window is unlocked."));
     saveMode(state.mode);
-    await pollCore();
+    await refreshAll();
+    paintAll();
   } catch (e) {
     localStorage.removeItem(TOKEN_KEY);
     $("doorNote").textContent = t("hub.door.bad", "That token was refused. Paste the current one.");
@@ -1136,7 +1598,8 @@ async function mintToken() {
       closeDoor();
       toast(t("hub.door.made", "A key was created for this machine."));
       saveMode(state.mode);
-      await pollCore();
+      await refreshAll();
+      paintAll();
     } else {
       $("doorNote").textContent = (body.details && body.details[0]) || body.error ||
         t("hub.door.mintNo", "This install already has a key — paste it instead.");
@@ -1149,6 +1612,5 @@ async function mintToken() {
 }
 
 boot().catch((err) => {
-  const log = $("log");
-  if (log) log.innerHTML = '<div class="row err"><div class="txt">' + esc(String(err && err.message || err)) + "</div></div>";
+  announceAlert(String(err && err.message || err));
 });

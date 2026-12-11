@@ -2256,9 +2256,12 @@ def mutating_suite(*, report=True) -> int:
 
     s, ct, raw = get_raw("/app")
     html = raw.decode("utf-8", "replace")
+    # the window ships FOUR layouts and one token door; the served page must
+    # carry all of them, because the layout switch is CSS-only at runtime
     check("GET /app serves the desktop window (html, no network)",
           s == 200 and "text/html" in ct
-          and 'id="orb"' in html and 'id="composer"' in html, f"got {s} {ct}")
+          and all(f'data-scene="{m}"' in html for m in ("cockpit", "deck", "studio", "presence"))
+          and 'id="door"' in html and 'id="aText"' in html, f"got {s} {ct}")
     # the SVG namespace is an identifier, not a fetch: what must be absent is
     # any REMOTE reference the window would need a network for
     check("GET /app is self-contained (no external script/style/URL)",

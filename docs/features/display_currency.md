@@ -155,7 +155,7 @@ settings key, not a separate store.
 - **Standing gates**: `python3 -m mycore.tests.run` → **5092/5092** ·
   `python3 tests/web_console_p3.py` → **1045/1045** ·
   `python3 tests/frontend_touch4.py` → **783/783** (incl. `test_vitals_pills`,
-  `test_usage_scope`) · locale packs **2706** keys per pack.
+  `test_usage_scope`) · locale packs **2849** keys per pack.
 
 ## Honest limits
 

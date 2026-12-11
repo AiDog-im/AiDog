@@ -159,7 +159,7 @@ the rule, never the content.
   the memory view, restore filtering with a traveling set, and idempotent
   repeats.
 - **Standing gates**: `python3 -m mycore.tests.run` → **5092/5092** ·
-  `python3 tests/web_console_p3.py` → **1045/1045** · locale packs **2706** keys
+  `python3 tests/web_console_p3.py` → **1045/1045** · locale packs **2849** keys
   per pack.
 
 ## Stage 3 — the owner-facing control

@@ -1,7 +1,7 @@
 {
   "name": "aidog-desktop",
   "productName": "aidog-desktop",
-  "version": "0.5.162",
+  "version": "0.5.163",
   "private": true,
   "description": "AiDog Desktop -- the everyday window (four layouts) and the HUD, over the local loopback console",
   "main": "main.js",
@@ -17,7 +17,7 @@
   },
   "build": {
     "appId": "im.aidog.desktop",
-    "productName": "aidog-desktop",
+    "productName": "AiDog Desktop",
     "directories": {
       "output": "dist"
     },
@@ -43,15 +43,18 @@
       "target": [
         "zip"
       ],
-      "icon": "assets/icon.ico"
+      "icon": "assets/icon.ico",
+      "artifactName": "${name}-${version}-win-${arch}.${ext}"
     },
     "mac": {
       "target": [
-        "dmg",
         "zip"
       ],
-      "category": "public.app-category.utilities"
-    }
+      "icon": "assets/icon.png",
+      "category": "public.app-category.utilities",
+      "artifactName": "${name}-${version}-mac-${arch}.${ext}"
+    },
+    "artifactName": "${name}-${version}-${os}-${arch}.${ext}"
   },
   "devDependencies": {
     "electron": "^45.0.0",

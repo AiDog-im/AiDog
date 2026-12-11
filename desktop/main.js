@@ -17,6 +17,7 @@
 
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { resolveRepo, baseUrl } = require('./repo');
 const { ensureConsole, stopSpawned } = require('./supervisor');
 const { nextSteps } = require('./nextsteps');
@@ -141,6 +142,68 @@ function setupIpc() {
   ipcMain.handle('shell:open-console', () => {
     openConsole();
     return true;
+  });
+
+  // Window chrome -- every one of these acts on the window that owns the
+  // calling preload, never on a different one (the HUD cannot close the
+  // console and the console cannot fold itself into the HUD by accident).
+  ipcMain.handle('shell:hide-window', (event) => {
+    const win = windowOf(event);
+    if (!isAlive(win)) return false;
+    win.hide();
+    return true;
+  });
+  ipcMain.handle('shell:minimize', (event) => {
+    const win = windowOf(event);
+    if (!isAlive(win)) return false;
+    win.minimize();
+    return true;
+  });
+  ipcMain.handle('shell:toggle-maximize', (event) => {
+    const win = windowOf(event);
+    if (!isAlive(win)) return false;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+    return win.isMaximized();
+  });
+
+  // Fold: the console hides and the HUD becomes the whole window. Expand is
+  // the exact inverse -- the HUD keeps running (click-through state survives)
+  // so folding back and forth never loses the operator's setting.
+  ipcMain.handle('shell:collapse-to-hud', () => {
+    if (!isAlive(state.mainWin)) return false;
+    if (!isAlive(state.hudWin)) createHudWindow(`${state.base}/app/hud.html`);
+    else state.hudWin.show();
+    state.mainWin.hide();
+    return true;
+  });
+  ipcMain.handle('shell:expand-from-hud', () => {
+    openConsole();
+    return true;
+  });
+  ipcMain.handle('shell:hud-note', (_event, payload) => {
+    send(state.hudWin, 'shell:hud-note', payload || null);
+    return true;
+  });
+
+  // One screenshot of the desktop window, written beside the app's temp
+  // state. The path is returned so the operator can paste it into a turn;
+  // nothing is uploaded and no credential is touched.
+  ipcMain.handle('shell:capture-window', async (event) => {
+    const win = windowOf(event);
+    if (!isAlive(win)) return { ok: false, error: 'no window' };
+    try {
+      const image = await win.webContents.capturePage();
+      const dir = path.join(app.getPath('temp'), 'aidog-desktop');
+      await fs.promises.mkdir(dir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const file = path.join(dir, `shot-${stamp}.png`);
+      await fs.promises.writeFile(file, image.toPNG());
+      return { ok: true, path: file };
+    } catch (err) {
+      log(`capture failed: ${err.message}`);
+      return { ok: false, error: err.message };
+    }
   });
 }
 
@@ -425,7 +488,7 @@ async function boot() {
 
   let loadHud = Promise.resolve();
   if (!NO_HUD || SELFTEST) {
-    const hud = createHudWindow(`${state.base}/static/hud.html`);
+    const hud = createHudWindow(`${state.base}/app/hud.html`);
     loadHud = state.hudLoad;
     void hud;
   }
