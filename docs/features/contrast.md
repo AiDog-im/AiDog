@@ -69,7 +69,7 @@ reading, never the only one.
 
 ## Standing gates (v0.5.158)
 
-- console UI **731/731** (700 at this car) — `tests/frontend_touch4.py::test_contrast_aa`, 14
+- console UI **780/780** (700 at this car) — `tests/frontend_touch4.py::test_contrast_aa`, 14
   legs: AB1 measured >2 400 text elements · AB2 zero text below 4.5:1/3:1 ·
   AB3 unmeasurable counted · AB4 inactive counted as skipped · AB5 >200 field
   edges ≥3:1 both sides · AB6/AB7 switch edges · AB8 placeholders · AB9

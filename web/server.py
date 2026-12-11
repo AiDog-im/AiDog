@@ -8580,7 +8580,13 @@ def _probe_result_row(job: dict, now: float) -> dict | None:
     if not res:
         return None
     age = int(max(0, now - res["at"])) if res["at"] else None
-    return {"class": res["class"], "age_sec": age, "label": res["label"]}
+    row = {"class": res["class"], "age_sec": age, "label": res["label"]}
+    # car AG-1: the far side's receipt, present ONLY when there was one — a
+    # record without it keeps the historical shape (an absent key is not
+    # "no receipt", it is "this verdict predates receipts").
+    if res.get("receipt"):
+        row["receipt"] = res["receipt"]
+    return row
 
 
 def _probe_waited(job: dict, now: float) -> float | None:

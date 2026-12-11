@@ -737,6 +737,13 @@ PROBE_RESULT_KEY = "probe_result"
 # nowhere to go, so nothing was attempted · `failed` = the transport raised ·
 # `unknown` = the class word on disk was junk (never guess a verdict).
 PROBE_CLASSES = ("sent", "no_target", "failed", "unknown")
+# Car AG-1: `sent` means the chain handed the line to a transport. A route
+# whose API answers with a message id did more than accept it — the platform
+# assigned the message an identity, which is a RECEIPT from the far side and
+# is worth saying out loud. Only the Telegram leg can prove this today; a
+# channel adapter answers a bool, so claiming a receipt there would be a
+# fabrication. Closed set: "" (no receipt) or "ack".
+PROBE_RECEIPTS = ("", "ack")
 
 
 def request_probe(jobs: list[dict], job_id: str,
@@ -770,15 +777,21 @@ def take_probes(jobs: list[dict]) -> list[tuple[dict, dict]]:
     return out
 
 
-def note_probe(job: dict, cls: str, label: str, now: float) -> None:
+def note_probe(job: dict, cls: str, label: str, now: float,
+               receipt: str = "") -> None:
     """Record what one probe observed (mutates; caller persists). The class
     is coerced into `PROBE_CLASSES` — a caller that passes a provider string
-    by mistake stores `unknown`, never that string."""
+    by mistake stores `unknown`, never that string. `receipt` is the far
+    side's own evidence (car AG-1): only "ack" is stored, and only when the
+    transport really answered with a message id; a record without one keeps
+    its historical shape exactly."""
     cls = str(cls or "")
     if cls not in PROBE_CLASSES:
         cls = "unknown"
-    job[PROBE_RESULT_KEY] = {"at": int(now), "class": cls,
-                             "label": str(label or "")[:24]}
+    rec = {"at": int(now), "class": cls, "label": str(label or "")[:24]}
+    if str(receipt or "") == "ack":
+        rec["receipt"] = "ack"
+    job[PROBE_RESULT_KEY] = rec
 
 
 def probe_of(job: dict) -> dict | None:
@@ -795,7 +808,13 @@ def probe_of(job: dict) -> dict | None:
         at = int(raw.get("at") or 0)
     except (TypeError, ValueError):
         at = 0
-    return {"at": at, "class": cls, "label": str(raw.get("label") or "")[:24]}
+    out = {"at": at, "class": cls, "label": str(raw.get("label") or "")[:24]}
+    # car AG-1: a receipt is an EXTRA fact, never a null — a record without
+    # one keeps the exact shape it had before receipts existed.
+    receipt = str(raw.get("receipt") or "")
+    if receipt in PROBE_RECEIPTS and receipt:
+        out["receipt"] = receipt
+    return out
 
 
 # ---------------------------------------------------------- origin context --

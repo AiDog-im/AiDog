@@ -4538,7 +4538,8 @@ class ChatService:
 
     def _origin_deliver(self, origin, text: str, *,
                         hook_event: str | None = None,
-                        reply_markup: dict | None = None) -> str:
+                        reply_markup: dict | None = None,
+                        receipt: list | None = None) -> str:
         """The ONE outbound fallback chain (two callers, never a parallel
         copy): a str origin is a channel endpoint `route:target` (the message
         was created inside that channel turn — it answers on the same route,
@@ -4551,7 +4552,11 @@ class ChatService:
         Telegram (int) leg: a channel route has no markup concept, so the
         channel contract stays exactly as it was and the field is ignored
         there. None omits it, so every pre-P-B caller is byte-identical.
-        Returns the delivery label (observed fact)."""
+        Returns the delivery label (observed fact). `receipt`, when a caller
+        passes a list, collects the far side's own evidence — car AG-1: the
+        Telegram leg's send answer carries a `message_id`, which proves the
+        platform ACCEPTED and assigned the message an identity. Callers that
+        pass nothing (every pre-AG-1 caller) are byte-identical."""
         if hook_event:
             self._fire_hooks(hook_event,
                              origin if isinstance(origin, (int, str)) else None)
@@ -4586,15 +4591,23 @@ class ChatService:
             for _p, _n in orphaned:
                 self.log.write("SEND_FILE_SKIP", "target=none", f"name={_n}")
             return "none"
-        self._send(target, text, reply_markup=reply_markup)
+        res = self._send(target, text, reply_markup=reply_markup)
+        # car AG-1: a message id in the answer is the far side's receipt; a
+        # send that returned nothing (or an exception caught above) is only
+        # "handed to the transport".
+        if isinstance(receipt, list) and isinstance(res, dict) \
+                and res.get("message_id") not in (None, ""):
+            receipt.append("ack")
         self._drain_files(target, None)
         return "origin" if target == origin else "wd"
 
-    def _cron_deliver(self, job: dict, text: str) -> str:
+    def _cron_deliver(self, job: dict, text: str,
+                      receipt: list | None = None) -> str:
         """One fired job's output -> the shared fallback chain, with the
-        cron_fire hook event (observed contract of the scheduler leg)."""
+        cron_fire hook event (observed contract of the scheduler leg).
+        `receipt` (car AG-1) is only asked for by the probe leg."""
         return self._origin_deliver(job.get("origin"), text,
-                                    hook_event="cron_fire")
+                                    hook_event="cron_fire", receipt=receipt)
 
     def _cron_prompt_text(self, job: dict) -> str:
         """kind=prompt: run ONE fresh model turn (constitution stack + the
@@ -4742,10 +4755,12 @@ class ChatService:
         real output."""
         jid = str(job.get("id", "?"))
         cls, label = "failed", "none"
+        got: list = []          # car AG-1: the far side's own evidence
         try:
             if scheduler.destination_of(job, self._wd_chat_target() is not None) \
                     != "none":
-                label = self._cron_deliver(job, self._cron_probe_text(job))
+                label = self._cron_deliver(job, self._cron_probe_text(job),
+                                           receipt=got)
                 cls = "sent" if label != "none" else "no_target"
             else:
                 cls = "no_target"
@@ -4753,7 +4768,8 @@ class ChatService:
             cls = "failed"
             self.log.write("CRON_PROBE_ERR", f"id={jid}",
                            f"err={type(e).__name__}")
-        scheduler.note_probe(job, cls, label, nowt)
+        scheduler.note_probe(job, cls, label, nowt,
+                             receipt="ack" if got else "")
         try:
             scheduler.save_jobs(path, jobs)
         except OSError:
@@ -4764,7 +4780,8 @@ class ChatService:
         except (TypeError, ValueError):
             waited = 0
         self.log.write("CRON_PROBE", f"id={jid}", f"class={cls}",
-                       f"delivered={label}", f"waited={waited}s")
+                       f"delivered={label}", f"waited={waited}s",
+                       f"receipt={'ack' if got else 'none'}")
 
     def _cron_probe_text(self, job: dict) -> str:
         """The one line a probe sends. Names the job so the owner knows which

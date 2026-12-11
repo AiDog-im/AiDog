@@ -80,7 +80,7 @@ the bot menu stays byte-identical.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **5079/5079** (the `continuity` lane: the
+- `python3 -m mycore.tests.run` → **5089/5089** (the `continuity` lane: the
   terminal rule for every id shape; the list columns; the tail/per-row/total
   caps and the user-row start; `same` / `not_found` / `bad_id` / channel
   refusals; `apply()` writing rows plus the receipt while the source stays
@@ -97,7 +97,7 @@ the bot menu stays byte-identical.
   names each row's terminal and turns, OPEN only for console rows,
   CONTINUE HERE posts `{action:'continue', id}` and the transcript is
   reloaded from the server, the zh pack follows, zero page errors)
-- locale packs **2589** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2591** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
 - Standing numbers: core **4702** · smoke **969** · frontend **510** ·
   packs **2589** · modules **81** · capability docs **65** · LOC **52.1k**.

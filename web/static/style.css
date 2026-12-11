@@ -3637,3 +3637,32 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   border: 1px solid var(--line-solid); background: #ffffff; }
 .fed-qr.is-big svg { width: 320px; height: 320px; }
 @media (max-width: 720px) { .fed-qr.is-big svg { width: 240px; height: 240px; } }
+
+/* car AE-1: an announcement region has to exist in the accessibility tree to
+   be announced, and it must not take a single pixel of the layout to exist.
+   The clip-rect recipe (not display:none, not hidden) keeps it readable by a
+   screen reader while a sighted reader never sees a 1px speck. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* car AF-1: a field the server refused is marked IN THE FIELD ---------------
+   The sentence that says why lives on the card's status row (role=status,
+   `aria-describedby` points there); the mark is the address. Border plus a
+   1px inset ring, so the control does not move by a pixel when the mark
+   appears or lifts (measured at 390px). Red on the field edge clears 3:1
+   against both the card surface and the field fill (WCAG 1.4.11); the mark
+   never carries meaning alone — the sentence is always there too. */
+[aria-invalid="true"] {
+  border-color: var(--red) !important;
+  box-shadow: inset 0 0 0 1px var(--red);
+}

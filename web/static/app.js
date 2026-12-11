@@ -1766,6 +1766,38 @@ function renderStatus() {
   applyAlert(adv);
 }
 
+/* car AE-1: taking over the screen means taking over the reader too -------
+   A layer can be visible and still be invisible: no dialog role, no label,
+   and focus left outside it. These two helpers move focus IN when the layer
+   appears (the SAVE/CANCEL row for the unsaved prompt, the box itself for an
+   URGENT takeover, which carries no actions) and put it BACK where it was on
+   close, so a keyboard user never has to hunt for where they came from. */
+let alertFocusReturn = null;
+
+function alertTakeFocus() {
+  const layer = document.getElementById("alertLayer");
+  if (!layer || layer.hidden) return;
+  const active = document.activeElement;
+  if (!alertFocusReturn && active && active !== document.body) {
+    alertFocusReturn = active;
+  }
+  const actions = document.getElementById("alertActions");
+  const target = (actions && !actions.hidden)
+    ? document.getElementById("alertSaveBtn")
+    : document.getElementById("alertBox");
+  if (target && target !== document.activeElement) {
+    try { target.focus({ preventScroll: true }); } catch (e) { /* best effort */ }
+  }
+}
+
+function alertRestoreFocus() {
+  const el = alertFocusReturn;
+  alertFocusReturn = null;
+  if (el && el.isConnected && typeof el.focus === "function") {
+    try { el.focus({ preventScroll: true }); } catch (e) { /* best effort */ }
+  }
+}
+
 function applyAlert(adv) {
   const forced = (params.get("alert") || settings.alert_preview || "off").toLowerCase();
   const isPreview = forced === "urgent" || forced === "warn";
@@ -1791,6 +1823,7 @@ function applyAlert(adv) {
       speak(t("alert.speak", "Urgent. Intervention required."), { onDeviceOnly: true });
     }
   }
+  if (show && newlyShown) alertTakeFocus();
 }
 
 /* -------------------------------- unsaved-changes prompt (2026-11-13) --
@@ -1826,6 +1859,7 @@ function showUnsavedAlert(dirty) {
   document.getElementById("previewTag").hidden = true;
   document.getElementById("alertActions").hidden = false;
   document.getElementById("alertLayer").hidden = false;
+  alertTakeFocus();
 }
 
 function closeUnsavedAlert() {
@@ -1836,6 +1870,7 @@ function closeUnsavedAlert() {
   title.dataset.i18n = "alert.title";
   title.textContent = t("alert.title", "⚠ URGENT");
   document.getElementById("alertLayer").hidden = true;
+  alertRestoreFocus();
 }
 
 async function unsavedSaveThenLeave() {
@@ -1877,6 +1912,7 @@ document.addEventListener("keydown", e => {
     const forced = (params.get("alert") || settings.alert_preview || "off").toLowerCase();
     dismissedLevel = forced + "|" + (adv.reasons || []).join(";");
     document.getElementById("alertLayer").hidden = true;
+    alertRestoreFocus();
   }
 });
 document.addEventListener("click", e => {
@@ -1891,8 +1927,10 @@ document.addEventListener("click", e => {
   }
   if ((layer.contains(e.target)) && !e.target.closest(".alert-box") === false) {
     layer.hidden = true;
+    alertRestoreFocus();
   } else if (e.target === layer) {
     layer.hidden = true;
+    alertRestoreFocus();
   }
 });
 
@@ -4147,6 +4185,46 @@ function chatNote(kind, text) {
   el.textContent = text;
 }
 
+/* car AE-1: ONE announced sentence per finished thing -------------------
+   `role="status"` on a region that ALREADY exists announces when its text
+   changes; a region created — or unhidden — with text already inside does
+   not, which is why these three regions are permanent, sr-only and never
+   `hidden`. Clearing first is deliberate: saying the same sentence twice
+   must still be a change, and both writes land in separate tasks so a
+   screen reader can see them separately. */
+function srClear(id) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = "";
+}
+
+function srAnnounce(id, text) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const next = String(text == null ? "" : text);
+  el.textContent = "";
+  setTimeout(() => { el.textContent = next; }, 0);
+}
+
+/* The chat turn's ONE announcement. A streamed answer mutates its bubble once
+   per token, so nothing in the transcript is live (that would read the whole
+   answer out fragment by fragment); this says the turn is over and how much
+   arrived, and a cause the server named is ASSERTIVE because it is the one
+   thing the reader has to act on. `meta.text` — not the bubble — carries the
+   sentence, so the fix button's own label never leaks into the announcement. */
+function announceTurn(meta, bubble) {
+  const said = (meta && typeof meta.text === "string")
+    ? meta.text.trim()
+    : String((bubble && bubble.textContent) || "").trim();
+  if (meta && meta.error_kind) {
+    srAnnounce("chatAlert", said || t("chat.noOutput", "(no output)"));
+    return;
+  }
+  srAnnounce("chatAnnounce", said
+    ? t("chat.said", "reply ready \u00b7 {n} characters")
+        .replace("{n}", String(said.length))
+    : t("chat.noOutput", "(no output)"));
+}
+
 function chatBadge(live) {
   const el = document.getElementById("chatBadge");
   /* car A-6: the badge speaks the companion's word, not a protocol word — a
@@ -5043,6 +5121,10 @@ async function chatTurn(text) {
   const input = document.getElementById("chatInput");
   chatBusy = true;
   chatBadge(true);
+  // car AE-1: the announcement belongs to THIS turn only — clearing both
+  // regions here is what lets an identical sentence be announced twice.
+  srClear("chatAnnounce");
+  srClear("chatAlert");
   // X16: the picked image (if any) rides THIS turn only — consume it here so
   // no later queue item can ever resend it, and mark it honestly in the
   // transcript bubble.
@@ -5163,6 +5245,7 @@ async function chatTurn(text) {
       // rather than draw a pill with nothing in it
       bubble.parentElement.remove();
     }
+    announceTurn(meta, bubble);
   } catch (e) {
     chatNote("err", t("chat.err", "stream failed — retry"));
     if (!bubble.textContent.trim()) {
@@ -5621,6 +5704,104 @@ async function loadSettings() {
   if (tok) document.getElementById("tokenInput").value = "";
 }
 
+/* car AF-1: a refusal must land ON the field it refuses -------------------
+   The server's `details` name settings KEYS ("mycore.base_url: must start
+   with http"). Until this car the sentence appeared in one status line and
+   the offending input stayed unmarked, so a screen reader user tabbing to it
+   heard nothing about the error. This table is the ONLY place a key becomes
+   a control: a key with no control (a block its own card owns) marks
+   nothing, because a red box around the wrong input is worse than no box.
+   Pattern, not substring: `mycore.model` must not match `mycore.model_x`. */
+const FIELD_ERROR_KEYS = [
+  ["mycore.decision.url", "decUrl"],
+  ["mycore.decision.model", "decModel"],
+  ["mycore.decision.router", "decRouter"],
+  ["mycore.base_url", "mycUrl"],
+  ["mycore.max_tokens", "mycMaxTokens"],
+  ["mycore.context_dirs", "mycContextDirs"],
+  ["mycore.max_rpm", "mycMaxRpm"],
+  ["mycore.max_tpm", "mycMaxTpm"],
+  ["mycore.timeout", "mycTimeout"],
+  ["mycore.budget", "mycBudget"],
+  ["mycore.effort", "mycEffort"],
+  ["mycore.prune", "mycPrune"],
+  ["mycore.shell", "mycShell"],
+  ["mycore.rotation", "mycRotation"],
+  ["mycore.upstreams", "mycUpstreams"],
+  ["mycore.mcp", "mycMcp"],
+  ["mycore.model", "mycModel"],
+  ["media.stt_model", "sttModel"],
+  ["media.tts_engine", "ttsEngine"],
+  ["media.image_base_url", "imgBaseUrl"],
+  ["media.image_model", "imgModelName"],
+  ["media.tts_base_url", "ttsBaseUrl"],
+  ["media.tts_model", "ttsModelName"],
+  ["media.wake_phrases", "wakePhrases"],
+  ["usage.metrics_url", "usageMetricsUrl"],
+  ["usage.pricing_config", "usagePricingCfg"],
+  ["refresh_sec", "refreshSelect"],
+  ["voice_volume", "voiceVol"],
+  ["alert_preview", "alertSelect"],
+  ["currency", "curSelect"],
+  ["fx_rate", "fxInput"],
+  ["region", "regionSel"],
+].map(([key, id]) => [
+  new RegExp("(^|[^A-Za-z0-9_.-])"
+    + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![A-Za-z0-9_.-])"),
+  id,
+]);
+
+/* The mark is ours and reversible: whatever `aria-describedby` the control
+   already had is remembered and put back when the mark lifts. */
+function clearFieldMark(el) {
+  if (!el || !el.dataset || !el.dataset.afMark) return;
+  el.removeAttribute("aria-invalid");
+  const prev = el.dataset.afPrevDesc || "";
+  if (prev) el.setAttribute("aria-describedby", prev);
+  else el.removeAttribute("aria-describedby");
+  delete el.dataset.afMark;
+  delete el.dataset.afPrevDesc;
+}
+
+function clearFieldErrors() {
+  document.querySelectorAll("[data-af-mark]").forEach(clearFieldMark);
+}
+
+function markFieldError(el) {
+  if (!el || !el.dataset || el.dataset.afMark) return;
+  el.dataset.afMark = "1";
+  el.dataset.afPrevDesc = el.getAttribute("aria-describedby") || "";
+  el.setAttribute("aria-invalid", "true");
+  // the sentence that says WHY already lives on this card: the save status
+  // row (role=status) carries the server's own detail, verbatim.
+  el.setAttribute("aria-describedby", "saveState");
+}
+
+function markFieldErrors(details) {
+  clearFieldErrors();
+  const marked = [];
+  (details || []).forEach(detail => {
+    const text = String(detail == null ? "" : detail);
+    if (!text) return;
+    FIELD_ERROR_KEYS.forEach(([re, id]) => {
+      if (!re.test(text)) return;
+      const el = document.getElementById(id);
+      if (!el) return;
+      markFieldError(el);
+      if (marked.indexOf(id) < 0) marked.push(id);
+    });
+  });
+  return marked;
+}
+
+/* Typing into a marked field is the operator answering the refusal: the mark
+   lifts on the first edit instead of waiting for the next save (capture, so
+   the existing dirty-tracking listeners keep their own order). */
+document.addEventListener("input", e => {
+  const el = e && e.target;
+  if (el && el.dataset && el.dataset.afMark) clearFieldMark(el);
+}, true);
+
 async function saveSettings() {
   const state = document.getElementById("saveState");
   const input = document.getElementById("tokenInput");
@@ -5646,8 +5827,11 @@ async function saveSettings() {
     state.textContent = t("save.badUrl",
       "not a valid URL — expected http://… (check: {f})")
       .replace("{f}", lab ? lab.textContent.trim() : urlBad);
+    clearFieldErrors();
+    markFieldError(el);       // car AF-1: the box says which field it means
     return;
   }
+  clearFieldErrors();         // car AF-1: a new attempt is a clean slate
   if (input.value) {
     // E2 hint fix: `aidog secrets shell-env` prints an `export WEB_TOKEN=…`
     // line — users paste it whole and 401. Unwrap that known prefix (and a
@@ -5827,6 +6011,7 @@ async function saveSettings() {
     if (res.status === 401) {
       state.className = "save-state err";
       state.textContent = badTokenText();
+      clearFieldErrors();      // car AF-1: a refused token refuses no field
       return;
     }
     const body = await res.json();
@@ -5838,6 +6023,8 @@ async function saveSettings() {
       state.className = "save-state err";
       state.textContent = details.length ? details.join("; ")
         : (body.error || "error");
+      // car AF-1: the sentence is the reason; the mark is the address.
+      markFieldErrors(details);
       const hookErrs = details.filter(d => String(d).includes("hooks"));
       const chanErrs = details.filter(d => String(d).includes("channels"));
       const bridgeErrs = details.filter(d => String(d).includes("bridge"));
@@ -8816,6 +9003,10 @@ async function chanVerify(route) {
       if (row) row.credential_check = body.credential_check;
       chanStatusRows = rows.concat(row ? [row] : []);
       paintVerifyNotes();
+      // car AE-1: the visible line is the evidence you can read later; this
+      // region is the ONE announcement of the action, so nothing is read twice.
+      // An answer with nothing paintable says nothing rather than clearing.
+      if (note && note.textContent) srAnnounce("actAnnounce", note.textContent);
       return;
     }
     const details = Array.isArray(body.details) ? body.details : [];
@@ -8824,11 +9015,13 @@ async function chanVerify(route) {
     if (note) {
       note.className = "stat-note chan-verify in-bad";
       note.textContent = res.status + " · " + detail;   // verbatim
+      srAnnounce("actAnnounce", note.textContent);
     }
   } catch (e) {
     if (note) {
       note.className = "stat-note chan-verify in-bad";
       note.textContent = String(e).slice(0, 80);
+      srAnnounce("actAnnounce", note.textContent);
     }
   } finally {
     if (btn) {
@@ -10656,12 +10849,41 @@ function renderCapGrid() {
 let cronData = null;
 let cronSeen = false;        // false until the FIRST cron fetch settles
 
+/* car AE-1: a "test now" is a round trip in TWO halves — the click answers
+   `queued` (that sentence already announces through #cronMsg), and the
+   verdict arrives on a LATER poll, on a row a screen reader is not watching.
+   Remember each job's class and announce the transition, never the first
+   paint: a page that announces eight old verdicts on load is noise. */
+let cronProbeSeen = Object.create(null);
+
+function announceCronVerdicts() {
+  const jobs = (cronData && Array.isArray(cronData.jobs)) ? cronData.jobs : [];
+  jobs.forEach(job => {
+    const id = String((job && job.id) || "");
+    if (!id) return;
+    const cls = (job.probe_result && typeof job.probe_result === "object")
+      ? String(job.probe_result.class || "") : "";
+    const prev = cronProbeSeen[id];
+    const first = !(id in cronProbeSeen);
+    cronProbeSeen[id] = cls;
+    if (first || !cls || cls === prev) return;
+    const sentence = cronProbeText(job);
+    if (sentence) srAnnounce("actAnnounce", sentence);
+  });
+  // a job that vanished (deleted) must not resurrect its old class later
+  const live = new Set(jobs.map(j => String((j && j.id) || "")));
+  Object.keys(cronProbeSeen).forEach(id => {
+    if (!live.has(id)) delete cronProbeSeen[id];
+  });
+}
+
 async function refreshCron() {
   try {
     const d = await fetch("/api/cron").then(r => r.json());
     cronData = (d && typeof d === "object" && Array.isArray(d.jobs)) ? d : null;
   } catch (e) { cronData = null; }
   cronSeen = true;
+  announceCronVerdicts();
   renderCronList();
 }
 
@@ -10696,8 +10918,13 @@ function cronProbeText(job) {
     const via = label.indexOf("channel:") === 0
       ? t("cron.probe.via", " via {r}").replace("{r}", label.slice(8))
       : "";
-    return t("cron.probe.sent", "test message sent{v}{a}")
-      .replace("{v}", via).replace("{a}", ago);
+    // car AG-1: `sent` = the transport took it; `ack` = the platform answered
+    // with a message id, which is a receipt from the far side. Two different
+    // claims, so they are two different sentences.
+    const ack = String(res.receipt || "") === "ack"
+      ? t("cron.probe.ack", " · acknowledged by the platform") : "";
+    return t("cron.probe.sent", "test message sent{v}{x}{a}")
+      .replace("{v}", via).replace("{x}", ack).replace("{a}", ago);
   }
   if (cls === "no_target") {
     return t("cron.probe.noTarget",

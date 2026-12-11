@@ -37899,6 +37899,22 @@ def test_cron_probe() -> None:
           sch.probe_of(job)["class"] == "unknown"
           and "secret" not in str(job.get("probe_result").get("class")),
           str(job.get("probe_result")))
+    # --- car AG-1: a receipt is the far side's evidence, not a guess ----
+    check("ag1: a verdict without a receipt keeps the exact old shape",
+          "receipt" not in sch.probe_of(job), str(sch.probe_of(job)))
+    check("ag1: the receipts are a closed set",
+          set(sch.PROBE_RECEIPTS) == {"", "ack"})
+    sch.note_probe(job, "sent", "origin", now + 4, receipt="ack")
+    check("ag1: a message id from the platform is stored as an ack",
+          sch.probe_of(job).get("receipt") == "ack", str(sch.probe_of(job)))
+    check("ag1: ...and the class is still the class (one claim each)",
+          sch.probe_of(job)["class"] == "sent")
+    sch.note_probe(job, "sent", "origin", now + 5, receipt="2:77")
+    check("ag1: an invented receipt word is dropped, never echoed",
+          "receipt" not in sch.probe_of(job), str(sch.probe_of(job)))
+    check("ag1: a receipt on disk that is junk reads as no receipt",
+          "receipt" not in sch.probe_of(
+              {"probe_result": {"class": "sent", "at": 1, "receipt": "yes"}}))
     check("y1: junk on disk reads as unknown, not as a pass",
           sch.probe_of({"probe_result": {"class": "yes", "at": "x"}})
           == {"at": 0, "class": "unknown", "label": ""}
@@ -37956,6 +37972,31 @@ def test_cron_probe() -> None:
                   any(a and a[0] == "CRON_PROBE" for a in lines)
                   and not any("Standup" in str(x)
                               for a in lines for x in a), str(lines)[:300])
+
+            # car AG-1: a transport that answers with a message id proves
+            # the far side ACCEPTED the message and gave it an identity —
+            # that is a receipt, and it must reach the stored verdict.
+            check("y1: a send that answered a plain True leaves NO receipt",
+                  "receipt" not in sch.probe_of(back),
+                  str(back.get("probe_result")))
+            svc._send = lambda *a, **k: {"message_id": 4242}  # type: ignore
+            sch.request_probe(jobs, job["id"], now=now + 6)
+            claimed = sch.take_probes(jobs)
+            svc._run_cron_probe(claimed[0][0], jobs, reg, now + 7,
+                                claimed[0][1])
+            back = sch.load_jobs(reg)[0]
+            check("ag1: an id in the send answer is stored as a receipt",
+                  sch.probe_of(back).get("receipt") == "ack",
+                  str(back.get("probe_result")))
+            check("ag1: ...while the class stays `sent`",
+                  sch.probe_of(back)["class"] == "sent",
+                  str(back.get("probe_result")))
+            check("ag1: the log names the receipt, and never the id itself",
+                  any(a and a[0] == "CRON_PROBE" and "receipt=ack" in str(a)
+                      for a in lines)
+                  and not any("4242" in str(x)
+                              for a in lines for x in a), str(lines)[-200:])
+            svc._send = lambda *a, **k: True  # type: ignore
 
             # a job with nowhere to go: no target, no fallback slot -> the
             # chain is NOT called (it would drain the outbox for someone

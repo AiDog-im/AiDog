@@ -119,7 +119,7 @@ counters are process-local and are not a claim about a provider's bill.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **5079/5079** (the `tokenecon` lane: the
+- `python3 -m mycore.tests.run` → **5089/5089** (the `tokenecon` lane: the
   grammar with its nine refusals and the zero-value-echo rule, `safe_config`
   naming the field, the closed classifier (eleven positives in both
   languages, nine refusals including action verbs, a long brief, a command

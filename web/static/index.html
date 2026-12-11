@@ -32,9 +32,15 @@
 <!-- URGENT takeover: red scan (real advisory=urgent, or ?alert=urgent preview)
      Also hosts the unsaved-changes prompt (owner 2026-11-13): same layer,
      two SAVE/CANCEL actions, zero new locale keys. -->
-<div class="alert-layer" id="alertLayer" hidden>
+<!-- car AE-1: this takeover owns the screen, so it must also own the
+     reader's attention — role=alertdialog + aria-modal say what it is, the
+     title and the reasons list say why, and JS moves focus in (and back out
+     on close) because a layer nobody is standing in is a layer nobody is
+     told about. -->
+<div class="alert-layer" id="alertLayer" role="alertdialog" aria-modal="true"
+     aria-labelledby="alertTitle" aria-describedby="alertReasons" hidden>
   <div class="alert-scan"></div>
-  <div class="alert-box">
+  <div class="alert-box" id="alertBox" tabindex="-1">
     <div class="alert-title" id="alertTitle" data-i18n="alert.title">⚠ URGENT</div>
     <ul class="alert-reasons" id="alertReasons"></ul>
     <div class="alert-actions" id="alertActions" hidden>
@@ -729,6 +735,14 @@
         <div class="chat-log" id="chatLog">
           <div class="chat-empty" id="chatEmpty" data-i18n="chat.empty">no messages yet</div>
         </div>
+        <!-- car AE-1: the transcript is NOT a live region on purpose — a
+             streamed answer mutates its bubble once per token, and marking
+             that polite would read the whole answer out loud one fragment
+             at a time. These two sr-only regions are the announcement
+             channel instead: ONE sentence when the turn finishes, and an
+             assertive one when the server named a cause. -->
+        <div class="sr-only" id="chatAnnounce" role="status" aria-atomic="true"></div>
+        <div class="sr-only" id="chatAlert" role="alert" aria-atomic="true"></div>
         <div class="chat-form">
           <select id="chatModel" class="chat-model" aria-label="chat model"></select>
           <input id="chatInput" class="chat-input" maxlength="4000" autocomplete="off"
@@ -3519,6 +3533,11 @@
 
 <!-- transient update-check toast (activation car): fixed, auto-hiding,
      carries the three honest check outcomes verbatim -->
+<!-- car AE-1: one announced sentence per finished ACTION (a credential
+     check that came back, a cron test whose verdict arrived after a poll).
+     The visible line stays the evidence you can read later; this region is
+     the single announcement channel, so an action is never read twice. -->
+<div class="sr-only" id="actAnnounce" role="status" aria-atomic="true"></div>
 <div id="updToast" role="status" hidden
      style="position:fixed;top:calc(var(--topbar-h,56px) + 12px);left:50%;transform:translateX(-50%);z-index:70;max-width:min(560px,92vw);background:#fff;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:10px;box-shadow:0 8px 24px rgba(0,22,51,.18);padding:10px 14px;font-size:var(--fs-sub);color:var(--navy);overflow-wrap:anywhere;"></div>
 

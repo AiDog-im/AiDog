@@ -397,6 +397,7 @@ class Api:
         self.chat_429: dict | None = None
         self.settings_doc: dict | None = None   # GET /api/settings override
         self.settings_status = 200              # POST /api/settings verdict
+        self.settings_fail_doc: dict | None = None   # AF-1: the refusal body
         self.probe_posts: list[dict] = []       # recorded /api/voice/probe
         # Car F (F3): GET /api/federation read model + every POST body, so a
         # leg can prove WHAT was written (one block, never a partial patch).
@@ -626,8 +627,12 @@ class Api:
             # Novice car (C): the preset save leg — record the EXACT body the
             # single writer sent and answer like the real server does.
             if self.settings_status != 200:
-                return route.fulfill(status=self.settings_status,
-                                     json={"error": "unauthorized"})
+                # Car AF-1: a REFUSAL body with `details` (the key-level
+                # sentences) so a leg can prove the field mark lands on the
+                # field the sentence names.
+                return route.fulfill(
+                    status=self.settings_status,
+                    json=dict(self.settings_fail_doc or {"error": "unauthorized"}))
             try:
                 doc = json.loads(route.request.post_data or "{}")
             except ValueError:
@@ -2317,6 +2322,23 @@ def test_cron_probe_ui(browser, api: Api) -> list[str]:
                    "test message sent", "a sent test says so, names the road")
     check("Y1 a sent test names the road it took and its age",
           "telegram" in sent["text"] and "12s" in sent["text"], str(sent))
+    # car AG-1: `sent` and `ack` are two different claims. The first says a
+    # transport took the line; the second says the platform handed back a
+    # message id. The row must not blur them.
+    acked = verdict({"probe_result": {"class": "sent", "age_sec": 20,
+                                      "label": "origin", "receipt": "ack"}},
+                    "acknowledged by the platform",
+                    "a receipt from the far side is said out loud")
+    check("AG1 a receipt keeps the sent sentence (it is still a test that went)",
+          "test message sent" in acked["text"], str(acked))
+    check("AG1 ...and its class is unchanged (one claim, one colour)",
+          acked["cls"] == sent["cls"], str([sent, acked]))
+    check("AG1 a plain transport acceptance claims NO receipt",
+          "acknowledged" not in sent["text"], str(sent))
+    verdict({"probe_result": {"class": "sent", "age_sec": 8,
+                              "label": "origin", "receipt": "yes"}},
+            "",
+            "an invented receipt word says nothing instead of a claim")
     failed_col = verdict({"probe_result": {"class": "failed", "age_sec": 5,
                                            "label": "none"}},
                          "test failed", "a refused test says it failed")
@@ -2822,6 +2844,476 @@ def test_stream_render(browser, api: Api) -> list[str]:
 
     check("F8 zero page errors across the stream run",
           not errors, str(errors[:3]))
+    page.close()
+    return errors
+
+
+# ------------------------------------------------ 3a-2. live regions (AE-1) ---
+# Car AE-1 fixtures. Three shapes the default SSE has no reason to carry: a
+# turn that streams in several frames (so "nothing is announced mid-stream" is
+# measurable), a turn that finished with NOTHING, and a classified failure
+# whose done frame ALSO carries an upstream `reason` — which must never reach
+# the reader.
+LIVE_SSE = (
+    'event: meta\ndata: {"model":"fixture"}\n\n'
+    + "".join('event: delta\ndata: %s\n\n' % json.dumps({"text": piece})
+              for piece in ("The ", "answer ", "is ", "42."))
+    + 'event: done\ndata: {"text":"The answer is 42.","stop":"final",'
+      '"iterations":1,"tool_calls":0,"error_kind":null,"ids":{},"queued":0}\n\n'
+)
+EMPTY_SSE = (
+    'event: meta\ndata: {"model":"fixture"}\n\n'
+    'event: done\ndata: {"text":"","stop":"final","iterations":1,'
+    '"tool_calls":0,"error_kind":null,"ids":{},"queued":0}\n\n'
+)
+FAIL_SSE = (
+    'event: meta\ndata: {"model":"fixture"}\n\n'
+    "event: done\ndata: " + json.dumps({
+        "text": "(the endpoint refused this folder\u2019s key \u2014 HTTP 401. "
+                "Settings \u2192 Model: paste the key that belongs to this "
+                "endpoint.)",
+        "stop": "model_error", "iterations": 1, "tool_calls": 0,
+        "error_kind": "auth", "ids": {}, "queued": 0,
+        # an upstream phrase: the client must announce the SENTENCE, never this
+        "reason": "invalid_api_key: key revoked by provider"}) + "\n\n"
+)
+
+
+def test_live_regions(browser, api: Api) -> list[str]:
+    """Car AE-1: a screen reader hears a finished turn, and an action's verdict.
+
+    The transcript is deliberately NOT live — an answer arrives one token at a
+    time, and a polite region over it would read the whole answer out in
+    fragments. What is announced is the END of the turn (one sentence with the
+    count), an assertive sentence when the server named a cause, and a
+    credential/probe verdict when it comes back. Every leg here is a
+    measurable claim about what a reader is told, not about what is drawn."""
+    errors: list[str] = []
+    api.chat_sse = LIVE_SSE
+    page, errs = open_console(browser, api, view="chat")
+    errors += errs
+    page.wait_for_selector("#chatSend")
+    page.wait_for_timeout(500)
+
+    # --- 1. the three regions exist, are permanent, and carry nothing ------
+    regs = page.evaluate("""() => {
+      const ids = ['chatAnnounce', 'chatAlert', 'actAnnounce'];
+      return ids.map(id => {
+        const el = document.getElementById(id);
+        if (!el) return {id, missing: true};
+        const cs = getComputedStyle(el);
+        return {id, role: el.getAttribute('role'),
+                atomic: el.getAttribute('aria-atomic'),
+                hidden: el.hidden, display: cs.display,
+                w: el.getBoundingClientRect().width,
+                h: el.getBoundingClientRect().height,
+                text: el.textContent};
+      });
+    }""")
+    check("AE1 all three announcement regions exist",
+          all(not r.get("missing") for r in regs), str(regs))
+    by_id = {r.get("id"): r for r in regs}
+    check("AE1 the turn region is a POLITE status, atomic",
+          by_id.get("chatAnnounce", {}).get("role") == "status"
+          and by_id.get("chatAnnounce", {}).get("atomic") == "true",
+          str(by_id.get("chatAnnounce")))
+    check("AE1 the failure region is an ASSERTIVE alert",
+          by_id.get("chatAlert", {}).get("role") == "alert",
+          str(by_id.get("chatAlert")))
+    check("AE1 the action region is a polite status",
+          by_id.get("actAnnounce", {}).get("role") == "status",
+          str(by_id.get("actAnnounce")))
+    check("AE1 they are sr-only: present in the a11y tree, zero pixels wide",
+          all((not r.get("hidden")) and r.get("display") != "none"
+              and r.get("w", 99) <= 1 and r.get("h", 99) <= 1 for r in regs),
+          str(regs))
+    check("AE1 nothing is announced before anything happened",
+          all((r.get("text") or "") == "" for r in regs), str(regs))
+
+    # --- 2. the transcript itself is NOT a live region ---------------------
+    live = page.evaluate("""() => {
+      const log = document.getElementById('chatLog');
+      return {live: log.getAttribute('aria-live'),
+              role: log.getAttribute('role'),
+              atomic: log.getAttribute('aria-atomic'),
+              inside: document.querySelectorAll(
+                '#chatLog [aria-live], #chatLog [role="status"], '
+                + '#chatLog [role="log"]').length};
+    }""")
+    check("AE2 the transcript carries no live semantics of its own",
+          live["live"] is None and live["role"] is None
+          and live["atomic"] is None and live["inside"] == 0, str(live))
+
+    # --- 3. mid-stream: silence. finished: ONE sentence with the count -----
+    page.evaluate("""() => {
+      window.__ae1 = {turn: 0, alert: 0};
+      const obs = (id, key) => {
+        const el = document.getElementById(id);
+        new MutationObserver(() => { window.__ae1[key] += 1; })
+          .observe(el, {childList: true, characterData: true, subtree: true});
+      };
+      obs('chatAnnounce', 'turn');
+      obs('chatAlert', 'alert');
+    }""")
+    page.fill("#chatInput", "the answer please")
+    page.click("#chatSend")
+    page.wait_for_function(
+        "() => document.getElementById('chatBadge').textContent.trim() "
+        "=== 'idle'", timeout=8000)
+    page.wait_for_timeout(300)
+    mid = page.evaluate("""() => ({
+      turn: window.__ae1.turn, alert: window.__ae1.alert,
+      text: document.getElementById('chatAnnounce').textContent,
+      bubble: (() => { const r = [...document.querySelectorAll(
+        '.chat-row.assistant')].pop();
+        return r ? r.querySelector('.chat-bubble').textContent : ''; })()})""")
+    want = "reply ready \u00b7 %d characters" % len("The answer is 42.")
+    check("AE3 a finished turn announces ONE sentence with the answer's size",
+          mid["text"] == want, str(mid))
+    check("AE3 ...and the sentence matches the answer that landed",
+          mid["bubble"] == "The answer is 42.", str(mid))
+    check("AE3 a successful turn announces nothing assertively",
+          mid["alert"] == 0, str(mid))
+
+    # the SAME answer twice must be announced twice: a region whose text does
+    # not change is silence, which is exactly why the writer clears first.
+    page.fill("#chatInput", "the answer please")
+    page.click("#chatSend")
+    page.wait_for_function(
+        "() => document.getElementById('chatBadge').textContent.trim() "
+        "=== 'idle'", timeout=8000)
+    page.wait_for_timeout(300)
+    again = page.evaluate("""() => ({
+      turn: window.__ae1.turn,
+      text: document.getElementById('chatAnnounce').textContent})""")
+    check("AE3 the SAME answer twice is announced twice (clear, then set)",
+          again["turn"] > mid["turn"] and again["text"] == want, str(again))
+
+    # --- 4. an EMPTY answer says so in words, not "0 characters" ----------
+    api.chat_sse = EMPTY_SSE
+    page.fill("#chatInput", "say nothing")
+    page.click("#chatSend")
+    page.wait_for_function(
+        "() => document.getElementById('chatBadge').textContent.trim() "
+        "=== 'idle'", timeout=8000)
+    page.wait_for_timeout(300)
+    empty = page.evaluate(
+        "() => document.getElementById('chatAnnounce').textContent")
+    check("AE4 an empty answer is announced as no output, never as 0 chars",
+          empty == "(no output)", empty)
+
+    # --- 5. a named failure is assertive and quotes the SENTENCE ---------
+    api.chat_sse = FAIL_SSE
+    page.evaluate("() => { window.__ae1.alert = 0; window.__ae1.turn = 0; }")
+    page.fill("#chatInput", "break please")
+    page.click("#chatSend")
+    page.wait_for_function(
+        "() => document.getElementById('chatBadge').textContent.trim() "
+        "=== 'idle'", timeout=8000)
+    page.wait_for_timeout(300)
+    fail = page.evaluate("""() => ({
+      alert: document.getElementById('chatAlert').textContent,
+      turn: document.getElementById('chatAnnounce').textContent,
+      count: window.__ae1.alert})""")
+    check("AE5 a classified failure IS announced (assertively)",
+          "refused this folder" in fail["alert"]
+          and "HTTP 401" in fail["alert"], str(fail))
+    check("AE5 ...with the fix the server wrote, not a bare code",
+          "paste the key" in fail["alert"], str(fail))
+    check("AE5 an upstream reason phrase never reaches the reader",
+          "invalid_api_key" not in fail["alert"]
+          and "revoked by provider" not in fail["alert"], str(fail))
+    check("AE5 a failed turn does not also claim a reply is ready",
+          fail["turn"] == "", str(fail))
+
+    # --- 6. the SAME failure twice is announced twice --------------------
+    page.evaluate("() => { window.__ae1.alert = 0; }")
+    page.fill("#chatInput", "break again")
+    page.click("#chatSend")
+    page.wait_for_function(
+        "() => document.getElementById('chatBadge').textContent.trim() "
+        "=== 'idle'", timeout=8000)
+    page.wait_for_timeout(300)
+    twice = page.evaluate("() => window.__ae1.alert")
+    check("AE6 a repeated identical failure is still announced (clear+set)",
+          twice >= 2, str(twice))
+
+    # --- 7. an ACTION verdict announces once, from ONE place --------------
+    # the fixture is the shape a REAL install has after a check (the row
+    # carries its own record), so a channels refetch during the click cannot
+    # erase what the verdict is supposed to say.
+    api.chan_doc = dict(CHANNELS_VERIFY)
+    api.verify_doc = {"ok": True, "class": "ok",
+                      "credential_check": {"class": "ok", "checked": True,
+                                           "checked_age_sec": 3, "ok": True}}
+    page.evaluate("() => { document.getElementById('actAnnounce').textContent = ''; }")
+    # the row markup is static; the DATA behind it comes from /api/channels
+    page.evaluate("() => loadChanStatus()")
+    page.evaluate("() => setView('settings')")
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    if not _wait_attached(page, '#chanList [data-chan-verify-note="discord"]'):
+        check("AE7 the channel rows carry a credential line", False,
+              "#chanList verify notes missing")
+        page.close()
+        return errors
+    page.wait_for_timeout(400)
+    ok = page.evaluate("""() => {
+      const btn = document.querySelector('#chanList [data-chan-verify="discord"]');
+      return {found: !!btn,
+              noteLive: (() => { const n = document.querySelector(
+                '#chanList [data-chan-verify-note="discord"]');
+                return n ? (n.getAttribute('role') || n.getAttribute('aria-live')) : 'x'; })()};
+    }""")
+    check("AE7 the visible verdict line is evidence, not a live region",
+          ok["found"] and (ok["noteLive"] in (None, "", "x")), str(ok))
+    page.click('#chanList [data-chan-verify="discord"]')
+    page.wait_for_function(
+        "() => (document.getElementById('actAnnounce').textContent || '') "
+        ".trim().length > 0", timeout=5000)
+    verdict = page.evaluate("""() => {
+      const note = document.querySelector(
+        '#chanList [data-chan-verify-note="discord"]');
+      return {announced: document.getElementById('actAnnounce').textContent,
+              row: note ? note.textContent.trim() : ''};
+    }""")
+    check("AE7 a credential verdict is announced once, and matches the row",
+          verdict["announced"].strip() == verdict["row"]
+          and verdict["row"] != "", str(verdict))
+
+    # --- 8. a cron verdict that arrives on a LATER poll announces ---------
+    api.cron_doc = {"jobs": [dict(CRON_NONE_JOB, probe_awaited_sec=0.0,
+                                  probe_result=None)],
+                    "count": 1, "lost": 0, "fallback_chat": True}
+    page.evaluate("() => { document.getElementById('actAnnounce').textContent = ''; }")
+    page.evaluate("() => refreshCron()")
+    page.wait_for_timeout(400)
+    first = page.evaluate(
+        "() => document.getElementById('actAnnounce').textContent")
+    check("AE8 the first paint of old verdicts announces nothing",
+          first == "", first)
+    api.cron_doc = {"jobs": [dict(CRON_NONE_JOB, probe_result={
+        "class": "sent", "age_sec": 12, "label": "channel:telegram"})],
+        "count": 1, "lost": 0, "fallback_chat": True}
+    page.evaluate("() => refreshCron()")
+    page.wait_for_function(
+        "() => (document.getElementById('actAnnounce').textContent || '') "
+        ".trim().length > 0", timeout=5000)
+    later = page.evaluate("""() => {
+      const note = document.querySelector('[data-cron="jv1"] [data-cron-probe]');
+      return {announced: document.getElementById('actAnnounce').textContent,
+              row: note ? note.textContent.trim() : ''};
+    }""")
+    check("AE8 the verdict that arrives later IS announced, in the row's words",
+          later["announced"].strip() == later["row"]
+          and "test message sent" in later["announced"], str(later))
+
+    check("AE9 zero page errors across the announcement run",
+          not errors, str(errors[:3]))
+    page.close()
+
+    # --- 10. the takeover layer is a dialog that takes (and returns) focus -
+    page2, errs2 = open_console(browser, Api(), view="settings")
+    errors += errs2
+    page2.wait_for_selector("#view-settings .nav-item, #view-settings")
+    page2.wait_for_timeout(800)
+    sem = page2.evaluate("""() => {
+      const l = document.getElementById('alertLayer');
+      const box = document.getElementById('alertBox');
+      return {role: l.getAttribute('role'), modal: l.getAttribute('aria-modal'),
+              title: l.getAttribute('aria-labelledby'),
+              desc: l.getAttribute('aria-describedby'),
+              hasTitle: !!document.getElementById('alertTitle'),
+              hasReasons: !!document.getElementById('alertReasons'),
+              boxTab: box ? box.getAttribute('tabindex') : null};
+    }""")
+    check("AE10 the takeover layer IS a modal alert dialog, named and described",
+          sem["role"] == "alertdialog" and sem["modal"] == "true"
+          and sem["title"] == "alertTitle" and sem["desc"] == "alertReasons"
+          and sem["hasTitle"] and sem["hasReasons"], str(sem))
+    check("AE10 the box is focusable (an URGENT takeover has no buttons)",
+          sem["boxTab"] == "-1", str(sem))
+
+    # mark a card dirty by typing into a real field, then try to LEAVE
+    focus_before = page2.evaluate("""() => {
+      // a field the sticky SAVE bar owns (SAVE_BAR_SKIP has its own write
+      // paths, and clicking those must never raise this prompt)
+      const skip = SAVE_BAR_SKIP.split(',').map(x => x.trim()).join(',');
+      const el = [...document.querySelectorAll(
+        '.set-grid > .card input[type="text"], .set-grid > .card textarea')]
+        .filter(n => n.offsetParent !== null)
+        .find(n => !n.closest(skip));
+      if (!el) return null;
+      if (!el.id) el.id = 'ae1field';
+      el.focus();
+      el.value = (el.value || '') + 'x';
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+      return {id: el.id, dirty: document.querySelectorAll(
+        '.set-grid > .card[data-dirty="1"]').length};
+    }""")
+    if not focus_before or not focus_before["dirty"]:
+        check("AE10 a settings field can be dirtied", False, str(focus_before))
+    else:
+        page2.evaluate("() => setView('chat', true)")
+        page2.wait_for_timeout(400)
+        after = page2.evaluate("""() => {
+          const l = document.getElementById('alertLayer');
+          const act = document.getElementById('alertActions');
+          const btn = document.getElementById('alertSaveBtn');
+          return {shown: !l.hidden,
+                  actions: !!act && !act.hidden,
+                  focusIn: !!(document.activeElement
+                    && l.contains(document.activeElement)),
+                  focusId: (document.activeElement || {}).id || '',
+                  saveId: btn ? btn.id : ''};
+        }""")
+        check("AE10 leaving with edits raises the layer with its two actions",
+              after["shown"] and after["actions"], str(after))
+        check("AE10 ...and focus is moved INTO it, onto the primary action",
+              after["focusIn"] and after["focusId"] == after["saveId"],
+              str(after))
+        page2.keyboard.press("Escape")
+        page2.wait_for_timeout(400)
+        back = page2.evaluate("""() => ({
+          shown: !document.getElementById('alertLayer').hidden,
+          focusId: (document.activeElement || {}).id || ''})""")
+        check("AE10 Esc dismisses and puts focus back where it came from",
+              (not back["shown"]) and back["focusId"] == focus_before["id"],
+              str(back) + " expected " + str(focus_before["id"]))
+    check("AE11 zero page errors on the dialog page", not errors, str(errors[:3]))
+    page2.close()
+    return errors
+
+
+# ------------------------------------------- 3a-3. field-level errors (AF-1) ---
+def test_field_errors(browser, api: Api) -> list[str]:
+    """Car AF-1: a refusal lands ON the field it refuses.
+
+    The server's `details` name settings keys; the console marks the control
+    that owns that key with `aria-invalid` and points its `aria-describedby`
+    at the sentence (the save status row carries it verbatim). The legs prove
+    the mark is precise (one field, the right one), honest (an unknown key
+    marks nothing), reversible (typing lifts it, a success clears it), and
+    that it costs no layout."""
+    errors: list[str] = []
+    api.settings_status = 400
+    api.settings_fail_doc = {"error": "validation failed", "details": [
+        "mycore.base_url: must start with http:// or https://"]}
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    page.wait_for_selector("#mycUrl")
+    page.wait_for_timeout(600)
+
+    def marks() -> list[dict]:
+        return page.evaluate("""() => [...document.querySelectorAll(
+            '[aria-invalid="true"]')].map(el => ({
+            id: el.id, desc: el.getAttribute('aria-describedby'),
+            mark: el.dataset.afMark || ''}))""")
+
+    check("AF1 no field is marked before anything was refused",
+          marks() == [], str(marks()))
+
+    page.click("#saveBtn")
+    page.wait_for_function(
+        "() => (document.getElementById('saveState').textContent || '')"
+        ".indexOf('mycore.base_url') >= 0", timeout=6000)
+    page.wait_for_timeout(200)
+    got = marks()
+    state = page.evaluate(
+        "() => document.getElementById('saveState').textContent")
+    check("AF1 the refused key marks EXACTLY the control that owns it",
+          [m["id"] for m in got] == ["mycUrl"], str(got))
+    check("AF1 the mark points at the sentence that says why",
+          got and got[0]["desc"] == "saveState"
+          and "must start with http" in state, str(got) + " | " + state)
+    check("AF1 the mark is announced as invalid, not as a colour",
+          page.evaluate("""() => document.getElementById('mycUrl')
+            .getAttribute('aria-invalid')""") == "true", "")
+
+    # the sentence is the server's, verbatim (no rewrite, no translation)
+    check("AF1 the reason shown is the server's own sentence",
+          "must start with http:// or https://" in state, state)
+
+    # --- an unknown key marks nothing (no red box on the wrong field) -----
+    api.settings_fail_doc = {"error": "validation failed", "details": [
+        "mycore.this_key_has_no_control: must be an integer"]}
+    page.click("#saveBtn")
+    page.wait_for_timeout(700)
+    check("AF1 a refusal naming no visible field marks NO field",
+          marks() == [], str(marks()))
+
+    # --- typing into the marked field answers the refusal ---------------
+    api.settings_fail_doc = {"error": "validation failed", "details": [
+        "mycore.base_url: must start with http:// or https://"]}
+    page.click("#saveBtn")
+    page.wait_for_timeout(700)
+    check("AF1 the field is marked again on the next refusal",
+          [m["id"] for m in marks()] == ["mycUrl"], str(marks()))
+    page.fill("#mycUrl", "http://127.0.0.1:3460/v1")   # a shape the page accepts
+    page.wait_for_timeout(200)
+    check("AF1 the first keystroke lifts the mark",
+          marks() == [], str(marks()))
+
+    # --- a clean save clears every mark --------------------------------
+    api.settings_fail_doc = {"error": "validation failed", "details": [
+        "mycore.base_url: must start with http:// or https://",
+        "mycore.timeout: must be an integer between 5 and 600"]}
+    page.click("#saveBtn")
+    page.wait_for_timeout(700)
+    two = marks()
+    check("AF1 two refused keys mark two fields (and only those)",
+          sorted(m["id"] for m in two) == ["mycTimeout", "mycUrl"], str(two))
+    api.settings_status = 200
+    api.settings_fail_doc = None
+    page.click("#saveBtn")
+    page.wait_for_timeout(900)
+    check("AF1 a successful save leaves no field marked",
+          marks() == [], str(marks()))
+
+    # --- the client-side URL check marks the box it names --------------
+    api.settings_posts.clear()
+    page.fill("#mycUrl", "not a url")
+    page.click("#saveBtn")
+    page.wait_for_timeout(400)
+    local = marks()
+    check("AF1 a URL the page can see is wrong marks that box",
+          [m["id"] for m in local] == ["mycUrl"], str(local))
+    check("AF1 ...and no request was sent for a shape the page rejected",
+          api.settings_posts == [], str(api.settings_posts))
+
+    # --- the mark costs no pixels (a 390px phone must not jump) --------
+    box = page.evaluate("""() => {
+      const el = document.getElementById('mycUrl');
+      const before = el.getBoundingClientRect();
+      clearFieldErrors();
+      const plain = el.getBoundingClientRect();
+      return {w0: plain.width, w1: before.width,
+              h0: plain.height, h1: before.height}; }""")
+    check("AF1 the mark changes neither the width nor the height",
+          box["w0"] == box["w1"] and box["h0"] == box["h1"], str(box))
+
+    # --- the edge clears 3:1 (1.4.11: a state must be perceivable) -----
+    page.fill("#mycUrl", "not a url")
+    page.click("#saveBtn")
+    page.wait_for_timeout(300)
+    c = contrast(page, '[aria-invalid="true"]')
+    check("AF1 the marked edge clears 3:1 against the field",
+          (not c.get("missing")) and c["ratio"] >= 3.0, str(c))
+
+    # --- zh: the same mark, the same server sentence, zero new keys -----
+    marked_zh = page.evaluate("""() => {
+      document.documentElement.lang = 'zh';
+      clearFieldErrors();
+      markFieldErrors(['mycore.base_url: must start with http:// or https://']);
+      const el = document.getElementById('mycUrl');
+      return {invalid: el.getAttribute('aria-invalid'),
+              desc: el.getAttribute('aria-describedby')};
+    }""")
+    check("AF1 the mark is language-independent (a key, not a sentence)",
+          marked_zh["invalid"] == "true" and marked_zh["desc"] == "saveState",
+          str(marked_zh))
+
+    check("AF1 zero page errors across the refusal run", not errors,
+          str(errors[:3]))
     page.close()
     return errors
 
@@ -7044,6 +7536,8 @@ def main() -> int:
             errors += test_palette(browser, Api())
             errors += test_cmdk_settings(browser, Api())
             errors += test_stream_render(browser, Api())
+            errors += test_live_regions(browser, Api())
+            errors += test_field_errors(browser, Api())
             errors += test_focus_ring_and_names(browser, Api())
             errors += test_contrast_aa(browser, Api())
             errors += test_failure_copy(browser, Api())

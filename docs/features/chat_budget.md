@@ -108,7 +108,7 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **5079/5079** (the `chatbudget` lane: key
+- `python3 -m mycore.tests.run` → **5089/5089** (the `chatbudget` lane: key
   hashing is 16 hex and the file never carries the id, the record/used
   roundtrip, absent counts never fabricated, bad keys and bad numbers refused
   without a write, day rollover, the 64-chat LRU with its one drop line and
@@ -132,7 +132,7 @@ never block** ("unknown never blocks" is the repo doctrine) and the row renders
   for an unreadable read, a save that writes the whole `chat_caps` block, the
   zh repaint keeping the numbers exact, and the over-cap banner on the chat
   surface in both packs with zero page errors)
-- locale packs **2589** keys each (`python3 lib/i18n.py --validate`);
+- locale packs **2591** keys each (`python3 lib/i18n.py --validate`);
   `python3 tests/source_lang_check.py` → 0 CJK in source
 - Standing numbers: core **4702** · smoke **969** · frontend **510** ·
   packs **2589** · modules **81** · capability docs **65** · LOC **52.1k**.

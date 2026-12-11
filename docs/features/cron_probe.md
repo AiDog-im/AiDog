@@ -93,7 +93,7 @@ loses nothing. The button is a 24px thumb target on a phone.
 
 ## Standing gates
 
-- core **5079** (`test_cron_probe`, 28 legs: the three queue answers,
+- core **5089** (`test_cron_probe`, 38 legs: the three queue answers,
   mark-first, the closed set, junk-to-unknown, the REAL chain with the send
   point stubbed, the test line's own words, schedule/lost/`last_delivery`
   untouched, `no_target` without touching the chain, a raising transport,
@@ -101,12 +101,37 @@ loses nothing. The button is a 24px thumb target on a phone.
 - console smoke **1028** (7 legs: queued + flag on the job, the row's waiting
   age, 409 for a second request, 401 without the bearer, 404 for an unknown
   id, the display shape of a verdict, junk surfaced as `unknown`)
-- console UI **619** (16 legs: the button asks for its own job, the queued
+- console UI **780/780** (21 probe legs: the button asks for its own job, the queued
   sentence + disabled button, five verdicts in en and zh, a finished test not
   reading as queued, an unknown class printed verbatim, nothing for a
   never-tested job, the service-absent question, a 24px phone target)
 - locale packs en + zh, one key per sentence (`cron.probe.*`), plus the
   service-side line (`cron.probe.text`)
+
+## A receipt is not a send (car AG-1)
+
+`sent` says the chain handed the line to a transport. That is not the same
+claim as *the platform took it*: Telegram's send answer carries a
+`message_id`, which means the API accepted the message and gave it an
+identity. The probe records that as `receipt: "ack"` and the row adds
+`· acknowledged by the platform`.
+
+Three rules keep the claim honest:
+
+1. **Only evidence produces it.** The receipt is appended where the send
+   answer is inspected, so a transport that returns nothing (or raises)
+   produces no receipt — never a hopeful one.
+2. **Only one route can prove it today.** A channel adapter (`Channel.send`)
+   answers a bool, so no `ack` is ever recorded for `channel:<route>`; a leg
+   asserts the plain-acceptance row does not use the receipt sentence.
+3. **The closed set is enforced twice.** `note_probe` stores `"ack"` and
+   nothing else (an invented word is dropped), and `probe_of` refuses a junk
+   `receipt` found on disk — a record without a receipt keeps the exact shape
+   it had before this car (`"receipt" not in probe_of(...)`, not
+   `"receipt": ""`).
+
+The log line names the receipt class and never the id:
+`CRON_PROBE … receipt=ack`.
 
 ## A number in a page's own footnote
 

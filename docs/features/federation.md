@@ -210,7 +210,7 @@ model turn: it lands as data, exactly like a wire delivery.
 
 ## Standing gates
 
-- `python3 -m mycore.tests.run` → **5079/5079** (the `federation` lane: the
+- `python3 -m mycore.tests.run` → **5089/5089** (the `federation` lane: the
   RFC 7748 public-key/shared-secret/single-scalar vectors and the zero-point
   refusal; the RFC 8439 block vector, the AEAD ciphertext+tag vector, and the
   tamper/tampered-AAD/truncation refusals; the RFC 5869 HKDF vector; the
@@ -255,6 +255,6 @@ model turn: it lands as data, exactly like a wire delivery.
   instances over a real loopback socket, and each refusal (wrong static,
   downgraded prologue, replayed frame, oversized text, rate limit, unpaired
   address, `enabled:false` binding nothing)
-- locale packs **2589** keys each; `python3 tests/source_lang_check.py` → 0 CJK
+- locale packs **2591** keys each; `python3 tests/source_lang_check.py` → 0 CJK
 - Standing numbers: core **4814** · smoke **980** · frontend **523** ·
   packs **2589** · modules **81** · capability docs **65** · LOC **52.1k**.
