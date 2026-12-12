@@ -7685,6 +7685,7 @@ def main() -> int:
             errors += test_first_run_lang(browser)
             errors += test_window_body(browser)
             errors += test_lang_follow(browser)
+            errors += test_window_chrome(browser)
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
@@ -10378,6 +10379,123 @@ def test_lang_follow(browser) -> list[str]:
     finally:
         page.close()
     return errors
+
+
+# ------------- car HUB-11 (2026-12-12) · one window, one frame ----------
+# Owner report on the real Mac: the window showed the system title bar AND the
+# page's own title row (two bars), and inside Windows' frame the page drew
+# macOS-coloured dots. The row IS the frame now: on darwin the native traffic
+# lights float inside it and the page reserves their space; everywhere else the
+# window is frameless and the page draws THAT platform's controls.
+def test_window_chrome(browser) -> list[str]:
+    """One frame per window, drawn by the platform that owns it."""
+    errors: list[str] = []
+    en = _pack("en")
+
+    api = Api()
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        # 1. A plain browser: no bridge, so the page must draw the controls
+        #    itself (a browser tab has no OS buttons of its own either).
+        bare = page.evaluate("""() => ({
+          platform: document.documentElement.dataset.platform,
+          ctl: getComputedStyle(document.getElementById('winCtl')).display,
+          lights: getComputedStyle(document.getElementById('winLights')).display,
+          ids: [...document.querySelectorAll('#winCtl .wc')].map((b) => b.id),
+        })""")
+        check("WC-1 with no shell the window draws its own controls",
+              bare["platform"] == "browser" and bare["ctl"] != "none"
+              and bare["lights"] == "none"
+              and bare["ids"] == ["winMin", "winMax", "winHide"], str(bare))
+
+        # 2. The three controls are the window's real verbs, and they are
+        #    labelled from the packs (never a hardcoded English word).
+        labels = page.evaluate("""() => ({
+          min: document.getElementById('winMin').getAttribute('aria-label'),
+          max: document.getElementById('winMax').getAttribute('aria-label'),
+          close: document.getElementById('winHide').getAttribute('aria-label'),
+        })""")
+        check("WC-2 the controls are labelled from the locale pack",
+              labels == {"min": en["hub.win.min"], "max": en["hub.win.max"],
+                         "close": en["hub.win.close"]}, str(labels))
+
+        # 3. Each one asks the shell to do its job (and the close goes to the
+        #    tray, which is what the X means in this product).
+        page.add_init_script("""
+            window.__calls = [];
+            window.aidogShell = {
+              isElectron: true, platform: 'win32',
+              minimize: () => { window.__calls.push('min'); return Promise.resolve(); },
+              toggleMaximize: () => { window.__calls.push('max'); return Promise.resolve(); },
+              hideWindow: () => { window.__calls.push('hide'); return Promise.resolve(); },
+            };
+        """)
+        page.reload()
+        page.wait_for_selector('html[data-mode="presence"]', state="attached")
+        page.wait_for_timeout(200)
+        win = page.evaluate("""() => ({
+          platform: document.documentElement.dataset.platform,
+          ctl: getComputedStyle(document.getElementById('winCtl')).display,
+          lights: getComputedStyle(document.getElementById('winLights')).display,
+        })""")
+        check("WC-3 a Windows shell gets Windows controls, not mac dots",
+              win["platform"] == "win32" and win["ctl"] != "none"
+              and win["lights"] == "none", str(win))
+        for element in ("#winMin", "#winMax", "#winHide"):
+            page.click(element)
+        page.wait_for_timeout(150)
+        calls = page.evaluate("() => window.__calls")
+        check("WC-4 the controls reach the shell: minimize, maximize, close-to-tray",
+              calls == ["min", "max", "hide"], str(calls))
+
+        # 5. A frameless window has no OS title bar, so the double-click a
+        #    Windows user reaches for has to live in the row.
+        page.evaluate("() => { window.__calls = []; }")
+        page.dblclick(".wintitle")
+        page.wait_for_timeout(150)
+        check("WC-5 double-clicking the title row maximizes (frameless platforms)",
+              page.evaluate("() => window.__calls") == ["max"],
+              str(page.evaluate("() => window.__calls")))
+
+        # 6. macOS: the system owns both the lights and the double-click, so
+        #    the page draws no controls and reserves the lights' space.
+        page.add_init_script("""
+            window.__calls = [];
+            window.aidogShell = {
+              isElectron: true, platform: 'darwin',
+              minimize: () => { window.__calls.push('min'); return Promise.resolve(); },
+              toggleMaximize: () => { window.__calls.push('max'); return Promise.resolve(); },
+              hideWindow: () => { window.__calls.push('hide'); return Promise.resolve(); },
+            };
+        """)
+        page.reload()
+        page.wait_for_selector('html[data-mode="presence"]', state="attached")
+        page.wait_for_timeout(200)
+        mac = page.evaluate("""() => {
+          const l = document.getElementById('winLights');
+          return {platform: document.documentElement.dataset.platform,
+                  ctl: getComputedStyle(document.getElementById('winCtl')).display,
+                  lights: getComputedStyle(l).display,
+                  width: Math.round(l.getBoundingClientRect().width),
+                  buttons: l.querySelectorAll('button').length};
+        }""")
+        check("WC-6 macOS draws no controls of its own: the system's lights are "
+              "there, and the row reserves their space",
+              mac["platform"] == "darwin" and mac["ctl"] == "none"
+              and mac["lights"] != "none" and mac["width"] >= 60
+              and mac["buttons"] == 0, str(mac))
+        page.evaluate("() => { window.__calls = []; }")
+        page.dblclick(".wintitle")
+        page.wait_for_timeout(150)
+        check("WC-7 on macOS a double-click is the system's, so the page does not "
+              "claim it", page.evaluate("() => window.__calls") == [],
+              str(page.evaluate("() => window.__calls")))
+        check("WC-8 the chrome legs raise zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return []
 
 
 if __name__ == "__main__":

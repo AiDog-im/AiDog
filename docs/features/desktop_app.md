@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-10, 0.5.162->0.5.171)
+# AiDog Desktop (car HUB-2->HUB-11, 0.5.162->0.5.172)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -165,7 +165,7 @@ a zero dressed up as a measurement), and the parity audit lists them by name.
   folder's **own** console for `/app` (html), `/app/app.js` (javascript),
   proves `/app/../web/server.py` is a 404, and proves the Electron shell
   around the window is absent.
-- **desktop `37/37`** — the Electron shell's own legs (repo/supervisor/install), with
+- **desktop `41/41`** — the Electron shell's own legs (repo/supervisor/install), with
   the main window repointed at `/app`.
 - **core `+7`** — the tool frame's key set is closed (`name`, `ok`, `ms`,
   `chars`, `lines`), the duration is the dispatch's own and non-negative, the
@@ -475,3 +475,64 @@ follows too. Smoke **+5** (`hub10`): both routes carry the same string as the
 settings document, an unset language is the empty string and never a guess, a
 real switch shows up on the next poll of the same route, and neither answer
 names a file.
+
+## One window, one frame (car HUB-11, 0.5.172)
+
+The owner opened the shipped build on Windows and on macOS and saw the same
+class of mistake from both sides: the app was **inside a frame it had drawn
+itself, inside the frame the OS had drawn** — on Windows a native window frame
+wrapping three painted macOS traffic lights, on macOS two title bars stacked.
+
+The cause was structural, not cosmetic: `createMainWindow()` asked for an
+ordinary OS window, and `desktop/app/index.html` **also** drew a 38 px title row
+(`.winbar`) containing three coloured dots with macOS' exact
+`#ff5f57 / #febc2e / #28c840`. Two claims of ownership, one window. Which frame
+a user sees is now decided once, per platform, and neither side guesses:
+
+| Platform | Native frame | The row | Controls |
+|---|---|---|---|
+| macOS | `titleBarStyle: "hiddenInset"` + `trafficLightPosition {x:16,y:13}` | is the title bar | **none** — `.lights` reserves 74 px for the system's own lights |
+| Windows / Linux | `frame: false` | is the title bar | minimize / maximize / close-to-tray, flat 38×38, drawn by the page |
+| plain browser | none | is the title bar | the same three, wired to `window.close()` as the fallback |
+
+**Why the platform, not a guess.** `desktop/preload.js` already knew
+(`aidogShell.platform`); a tiny inline script in `<head>` copies it to
+`document.documentElement.dataset.platform` **before first paint**, so the
+correct control set is there from the first frame and never flashes the wrong
+one. CSS does the rest: `html[data-platform="darwin"] .lights{display:block}`
+and `.winctl` hidden there, the reverse everywhere else.
+
+**Two things a frameless window owes the user**, both restored:
+- the **double-click on the title bar** to maximize — Windows users reach for
+  it reflexively, and it is the system's on macOS, so the handler is installed
+  for every platform *except* darwin (`bindWindow()`); clicks on the buttons
+  themselves are ignored.
+- the close button means **hide to tray**, not quit — the same verb the tray
+  menu already had, labelled from the pack (`hub.win.min|max|close`), never a
+  hardcoded English word, and it keeps the product's one rule that quitting is
+  an explicit act.
+
+**Measured on the real Mac** (`outerHeight - innerHeight` on the shipped build):
+
+```
+before HUB-11   1280×860 window  →  innerHeight 778   native chrome 82 px
+after  HUB-11   1280×860 window  →  innerHeight 811   native chrome  0 px
+documentElement.dataset.platform = "darwin", #winCtl display none,
+#winLights display block, width 74 px
+```
+
+Zero native chrome is the whole claim: one bar, the page's, with the system's
+lights floating inside it.
+
+**Gates**: `test_window_chrome` — 8 legs (WC-1..WC-8): no shell → the page
+draws its controls; the labels come from the pack; a **win32** shell gets
+Windows controls and not one mac dot; each control reaches its shell verb in
+order (`min`,`max`,`hide`); a double-click on the row maximizes; a **darwin**
+shell draws no controls at all, shows the 74 px lights reservation (and no
+buttons in it), and does not claim the double-click; zero page errors.
+Portable **+5**: `deploy/mac_zip.py` gets its own gate — a fake `.app` shaped
+like an Electron framework proves the walker records the **directory** symlink
+`os.walk` drops, a complete bundle verifies clean, the release command exits 0
+on it, dropping `Versions/Current` is caught twice over (dropped link *and* the
+dangling framework link), and a dangling bundle exits 1. A writer of release
+binaries whose gate cannot fail is not gated.

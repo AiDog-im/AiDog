@@ -270,6 +270,65 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 console.kill()
 
+    # --- car HUB-11: the mac archive writer can FAIL ---------------------
+    # `deploy/mac_zip.py` re-packed every macOS release artifact after the
+    # shipped one turned out to be dead (a walker that dropped DIRECTORY
+    # symlinks left `Versions/Current -> A` out, and with it the app's own
+    # framework target). A tool that writes release binaries needs a gate that
+    # can fail, so this one is proven on a fake bundle that has exactly the
+    # shape of an Electron framework.
+    import importlib.util  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location(
+        "mac_zip", ROOT / "deploy" / "mac_zip.py")
+    mac_zip = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mac_zip)
+    with tempfile.TemporaryDirectory(prefix="aidog-maczip-") as tmpdir:
+        tmp = Path(tmpdir)
+        app = tmp / "Fake.app"
+        vers = app / "Contents" / "Frameworks" / "F.framework" / "Versions"
+        (vers / "A").mkdir(parents=True)
+        (vers / "A" / "F").write_text("binary", encoding="utf-8")
+        (app / "Contents" / "Info.plist").write_text("<plist/>",
+                                                     encoding="utf-8")
+        os.symlink("A", vers / "Current")          # the link that was dropped
+        os.symlink("Versions/Current/F",
+                   app / "Contents" / "Frameworks" / "F.framework" / "F")
+        out = tmp / "Fake.zip"
+        links, files, total = mac_zip.build(app, out)
+        check("mac zip: the walker records the DIRECTORY symlink os.walk drops",
+              links == 2 and files == 2 and total == 4,
+              f"links={links} files={files} total={total}")
+        check("mac zip: a complete bundle verifies clean",
+              mac_zip.verify(app, out) == [], mac_zip.verify(app, out)[:2])
+        rc = mac_zip.main(["--verify", str(app), str(tmp / "again.zip")])
+        check("mac zip: the release command exits 0 on a good bundle", rc == 0, rc)
+
+        # The exact defect: same bundle, minus `Versions/Current`.
+        import zipfile  # noqa: PLC0415
+        broken = tmp / "Broken.zip"
+        with zipfile.ZipFile(out) as src, zipfile.ZipFile(broken, "w") as dst:
+            for info in src.infolist():
+                if info.filename.endswith("/Versions/Current"):
+                    continue
+                dst.writestr(info, src.read(info))
+        problems = mac_zip.verify(app, broken)
+        check("mac zip: dropping Versions/Current is caught twice over "
+              "(dropped link + the dangling framework link)",
+              any("symlink dropped" in p for p in problems)
+              and any("dangling symlink" in p for p in problems),
+              problems[:3])
+        # `main` builds then verifies, so the CLI can only fail on a bundle
+        # that is itself broken — a dangling framework link, which is what a
+        # half-copied .app looks like.
+        bad_app = tmp / "Bad.app"
+        (bad_app / "Contents" / "Frameworks").mkdir(parents=True)
+        os.symlink("Versions/Current/Missing",
+                   bad_app / "Contents" / "Frameworks" / "F")
+        rc = mac_zip.main(["--verify", str(bad_app), str(tmp / "bad.zip")])
+        check("mac zip: the release command exits 1 on a dangling bundle",
+              rc == 1, rc)
+
     if fails:
         print(f"\n{checks - len(fails)}/{checks} checks passed; FAILED: "
               f"{', '.join(fails)}")

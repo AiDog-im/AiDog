@@ -1684,6 +1684,17 @@ function bindWindow() {
   $("winMax").addEventListener("click", () => shell && shell.toggleMaximize ? shell.toggleMaximize() : null);
   $("winHud").addEventListener("click", () => shell && shell.collapseToHud ? shell.collapseToHud() : null);
   $("winConsole").addEventListener("click", openConsole);
+  // Car HUB-11: a frameless window on Windows/Linux has no OS title bar, so
+  // the double-click-to-maximize every Windows user expects has to live in
+  // the title row. On macOS the system owns that gesture (`hiddenInset`).
+  const bar = document.querySelector(".winbar");
+  if (bar && shell && shell.toggleMaximize
+      && document.documentElement.dataset.platform !== "darwin") {
+    bar.addEventListener("dblclick", (event) => {
+      if (event.target.closest("button")) return;
+      shell.toggleMaximize();
+    });
+  }
 }
 
 /* A tool card expands on request only (rule 2: producing something never

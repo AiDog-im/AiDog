@@ -39,6 +39,7 @@ const {
   folderVersion,
 } = require('./install');
 const { nextSteps } = require('./nextsteps');
+const { chromeOptions } = require('./chrome.js');
 
 const argv = process.argv.slice(1);
 const SELFTEST = argv.includes('--selftest');
@@ -335,6 +336,19 @@ function createMainWindow(url) {
     height: 860,
     show: false,
     backgroundColor: '#fcfcfa',
+    // Car HUB-11: ONE frame per window, and it is the platform's own.
+    //
+    // The main window used to keep the OS frame (so macOS drew its title bar)
+    // and the page also drew a 38px title row with three painted dots — two
+    // bars on macOS, and a set of macOS-coloured dots inside a Windows frame.
+    // Now the page's title row IS the frame: on darwin the native traffic
+    // lights float inside it (`hiddenInset` + an explicit position that
+    // centres them in the 38px row) and the page reserves their space; on
+    // every other platform the window is frameless and the page draws that
+    // platform's own controls. The page reads the platform from the preload
+    // bridge, so CSS decides the look — no per-layout branching.
+    // (Which platforms this chooses between is explained in chrome.js.)
+    ...chromeOptions(process.platform),
     webPreferences: commonWebPrefs(),
   });
   win._aidogOpacity = 1.0;

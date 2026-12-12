@@ -73,7 +73,7 @@ tier of any kind is touched — no auto-update service, no telemetry).
 | Command | Result |
 |---|---|
 | `cd desktop && npx electron . --no-sandbox` | run the shell (root/WSL needs `--no-sandbox`) |
-| `cd desktop && npm test` | `node --test` → **37/37** (repo + supervisor + install discovery: the car-J win32 leg, the wrap-up #14 hardening legs, and the car-HUB-7 client legs — discovery order, spawn-from-install, no-install/no-console, client-only packaging; fakes, no ports) |
+| `cd desktop && npm test` | `node --test` → **41/41** (repo + supervisor + install discovery, plus car HUB-11's four chrome legs: the car-J win32 leg, the wrap-up #14 hardening legs, and the car-HUB-7 client legs — discovery order, spawn-from-install, no-install/no-console, client-only packaging; fakes, no ports) |
 | `cd desktop && npx electron . --selftest --no-sandbox` | end-to-end selftest → one line `SELFTEST {"ok":true,...}` + rc 0 |
 | `cd desktop && npx electron-builder --linux dir tar.gz` | package → `desktop/dist/linux-unpacked/aidog-desktop` + `desktop/dist/aidog-desktop-<version>.tar.gz` (≈114 MB) |
 | Windows side: `npm run pack:win` (in an isolated copy, see §4.1) | package → `desktop/dist/win/aidog-desktop-<version>-win.zip` (≈146 MB) + `win-unpacked/aidog-desktop.exe` |
@@ -250,7 +250,7 @@ the stack itself) and is **unsigned** (§6, §8).
 
 **Manual checklist (aligned with Windows) — EXECUTED 2026-12-12** on a real
 Apple-silicon Mac (macOS 26.5.2, 2560x1600, over SSH + a CDP tunnel; the
-console underneath was the 0.5.171 portable build on `127.0.0.1:19167`):
+console underneath was the 0.5.171 portable build (the window itself later updated to the 0.5.172 build) on `127.0.0.1:19167`):
 
 - [x] `electron-builder --mac dir --arm64` produces a runnable app, and
       `deploy/mac_zip.py --verify` produces the archive: **125.7 MB, 271
@@ -293,6 +293,21 @@ console underneath was the 0.5.171 portable build on `127.0.0.1:19167`):
       an answer quoting `aidog --version` draws one `<pre class="md-code">`
       with its indentation and line breaks intact, and `document.body.innerText`
       contains no ` ``` ` anywhere.
+- [x] ⌘K opens the command palette on the real Mac: the overlay takes focus in
+      its own input (`bPalInput`), and its rows are the window's real verbs
+      (open the console, new conversation, the four layouts with their ⌘1..⌘4,
+      pause, settings, the current model).
+- [x] The key door states the right sentence for this install: `/api/setup`
+      reports `token_set: true`, so the door says
+      *"This console already has a key — paste it above"* rather than offering
+      to mint a second one.
+- [x] **One window, one frame** (car HUB-11): on the shipped build
+      `window.outerHeight - window.innerHeight` is **0 px** — the native title
+      bar is gone (`titleBarStyle: "hiddenInset"`), the page's own row is the
+      title bar, `#winCtl` is `display:none` on darwin, and `#winLights` holds
+      a 74 px empty reservation for the system's traffic lights. Before the
+      car the same 1280×860 window measured **82 px** of native chrome (the
+      second bar the owner saw) with three page-painted dots under it.
 - [x] A full ordinary-use session: no crashes (**0 page errors** across every
       probe), and no orphaned processes after Quit.
 - [ ] (Optional) Behave sanely at high DPI and across multiple monitors

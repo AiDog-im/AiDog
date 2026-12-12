@@ -14,17 +14,26 @@
 <title>AiDog Desktop</title>
 <!-- absolute: /app has no trailing slash, so a relative href would jump out of the folder -->
 <link rel="stylesheet" href="/app/app.css">
+<!-- Which frame controls this window draws, decided before the first paint:
+     the preload bridge is already there (it runs before the document), so the
+     title row never flashes the wrong set. No bridge (a browser looking at
+     /app) means "we draw our own" — the honest default. -->
+<script>
+  (function () {
+    var p = (window.aidogShell && window.aidogShell.platform) || "browser";
+    document.documentElement.dataset.platform = p;
+  })();
+</script>
 </head>
 <body>
 
 <div class="win">
-  <!-- the real title bar: the three dots are hiding / minimizing / maximizing -->
+  <!-- The title row IS the frame (car HUB-11): on macOS the system traffic
+       lights float inside it, so this span reserves their space and draws
+       nothing; everywhere else it collapses and the platform controls at the
+       right end do the work. -->
   <header class="winbar">
-    <span class="lights">
-      <button class="lt red" id="winHide" type="button" title="Hide to tray" aria-label="Hide to tray"></button>
-      <button class="lt amber" id="winMin" type="button" title="Minimize" aria-label="Minimize"></button>
-      <button class="lt green" id="winMax" type="button" title="Maximize" aria-label="Maximize"></button>
-    </span>
+    <span class="lights" id="winLights" aria-hidden="true"></span>
     <span class="wintitle">
       <span class="drop" aria-hidden="true"></span><b>I'm AiDog</b>
       <span id="winSub" data-i18n="hub.win.sub">· everyday window</span>
@@ -38,6 +47,22 @@
             title="Open the console" aria-label="Open the console">
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/><path d="M1.8 6.3h12.4"/></svg>
     </button>
+    <!-- Windows/Linux controls: the frameless window has no OS buttons, so
+         these are the real ones — minimize, maximize/restore, close-to-tray. -->
+    <span class="winctl" id="winCtl">
+      <button class="wc" id="winMin" type="button" data-i18n-t="hub.win.min"
+              title="Minimize" aria-label="Minimize">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6" stroke="currentColor" stroke-width="1"/></svg>
+      </button>
+      <button class="wc" id="winMax" type="button" data-i18n-t="hub.win.max"
+              title="Maximize" aria-label="Maximize">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7"/></svg>
+      </button>
+      <button class="wc close" id="winHide" type="button" data-i18n-t="hub.win.close"
+              title="Close to the tray" aria-label="Close to the tray">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.2 2.2l5.6 5.6M7.8 2.2L2.2 7.8" stroke="currentColor" stroke-width="1"/></svg>
+      </button>
+    </span>
   </header>
 
   <!-- ==================================================================== A · cockpit -->

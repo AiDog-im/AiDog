@@ -2901,5 +2901,8 @@
   "hub.door.has": "This console already has a key — paste it above. Where it lives is below.",
   "hub.door.none": "This console has no key yet. Creating one here writes it on this machine only.",
   "win.back": "← WINDOW",
-  "win.back.tip": "go back to the AiDog window"
+  "win.back.tip": "go back to the AiDog window",
+  "hub.win.min": "Minimize",
+  "hub.win.max": "Maximize",
+  "hub.win.close": "Close to the tray"
 }

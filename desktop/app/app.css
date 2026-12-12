@@ -31,16 +31,20 @@ button{font:inherit}
   background:linear-gradient(#fbfdfe,#f4f8fb);border-bottom:1px solid var(--line-solid);
   -webkit-app-region:drag;user-select:none}
 .winbar button,.winbar a{-webkit-app-region:no-drag}
-.lights{display:flex;gap:7px}
-.lights i,.lights .lt{width:11px;height:11px;border-radius:50%;border:0;padding:0;
-  background:#d6dfe8;cursor:default}
-.lights .lt{-webkit-app-region:no-drag}
-.lights .red{background:#ff5f57;cursor:pointer}
-.lights .amber{background:#febc2e;cursor:pointer}
-.lights .green{background:#28c840;cursor:pointer}
-.lights .red:hover{background:#e9473f}
-.lights .amber:hover{background:#e8a71e}
-.lights .green:hover{background:#1fae37}
+/* Car HUB-11: the title row carries the platform's OWN frame controls.
+   On macOS `titleBarStyle:'hiddenInset'` floats the system traffic lights in
+   this row, so the spacer reserves exactly their footprint (16px inset +
+   3 dots + 2 gaps + breathing room) and draws nothing of its own. Everywhere
+   else the window is frameless and `.winctl` draws that platform's buttons. */
+.lights{display:none;flex:none;width:74px}
+html[data-platform="darwin"] .lights{display:block}
+.winctl{display:flex;align-items:center;margin-left:2px;-webkit-app-region:no-drag}
+html[data-platform="darwin"] .winctl{display:none}
+.winctl .wc{width:38px;height:38px;border:0;background:transparent;color:var(--muted);
+  display:grid;place-items:center;cursor:pointer;border-radius:0}
+.winctl .wc:hover{background:#e9eef4;color:var(--text)}
+.winctl .wc.close:hover{background:#e81123;color:#fff}
+.winctl .wc:focus-visible{outline:2px solid var(--blue);outline-offset:-3px}
 .wintitle{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:7px;min-width:0}
 .wintitle b{font-weight:600;color:var(--text)}
 .winbar .sp{margin-left:auto}
@@ -48,6 +52,9 @@ button{font:inherit}
   display:grid;place-items:center;cursor:pointer}
 .winicon:hover{background:var(--blue-wash);color:var(--blue-ink)}
 .winicon:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+/* the platform controls hug the top-right corner, the way Windows users
+   expect them to (a 12px inset there reads as a floating strip, not a frame) */
+html:not([data-platform="darwin"]) .winbar{padding-right:0}
 .drop{width:11px;height:11px;flex:none;border-radius:0 50% 50% 50%;transform:rotate(45deg);
   background:linear-gradient(135deg,var(--cyan),var(--blue))}
 /* ---- four scenes, one visible ---- */
