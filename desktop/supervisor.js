@@ -27,25 +27,11 @@ const PROBE_TIMEOUT_MS = 1500;
 const READY_TIMEOUT_MS = 10000;
 const READY_INTERVAL_MS = 250;
 
-// Car HUB-5: a packaged Windows shell CARRIES its console at
-// <resources>/console (a portable folder: runtime/python.exe, web/server.py,
-// VERSION). The program is installed once into <userData>/console and run
-// THERE, because a portable exe unpacks to a temp directory that dies with
-// the process -- running it in place would lose the model key, the sessions
-// and every setting between two launches.
-//
-// What an upgrade must never overwrite: the person's data. The copy filter
-// below keeps these paths out of every refresh (the program files around them
-// are replaced wholesale, so a new VERSION ships new code plus the old
-// profiles).
-const CONSOLE_DIR = 'console';
-const DATA_KEEP = [
-  'state',
-  'profiles',
-  'secrets.env',
-  'web/settings.json',
-  'web/port.local',
-];
+// Car HUB-7 (owner ruling, 2026-12-11): the desktop is a CLIENT. It carries
+// no console, it never copies one, and it never owns a second settings file.
+// It attaches to the install that is already running, or starts the console
+// OF AN INSTALL IT FOUND, and when there is no install it says so instead of
+// pretending to be the product. One brain per machine, updated in one place.
 
 function defaultLogger() {
   /* silent by default */
@@ -155,66 +141,17 @@ function isFile(p, fsLike) {
   }
 }
 
-// VERSION of a portable folder, '' when absent/unreadable. Two different
-// strings mean "this build ships a different console" -- the copy predicate.
-function folderVersion(dir, fsLike) {
-  try {
-    return String(fsLike.readFileSync(path.join(dir, 'VERSION'), 'utf8')).trim();
-  } catch {
-    return '';
-  }
-}
-
 /**
- * bundledConsolePlan({ resourcesPath, userData, fsLike }) -> null | {src, dst, copy}
- * - null when this build carries no usable console (dev tree, mac app today);
- *   the caller then falls back to attach-only, which stays the honest answer
- *   for a build that really does not have one.
- * - copy: true when <userData>/console is missing/partial or carries another
- *   VERSION (first run, or an upgraded window).
- */
-function bundledConsolePlan({ resourcesPath, userData, fsLike } = {}) {
-  const f = fsLike || fs;
-  const rs = String(resourcesPath || '').trim();
-  const ud = String(userData || '').trim();
-  if (!rs || !ud) return null;
-  const src = path.join(rs, CONSOLE_DIR);
-  const runtime = path.join(src, 'runtime', 'python.exe');
-  if (!isDir(src, f) || !isFile(path.join(src, 'web', 'server.py'), f) || !isFile(runtime, f)) {
-    return null;
-  }
-  const dst = path.join(ud, CONSOLE_DIR);
-  const complete =
-    isFile(path.join(dst, 'web', 'server.py'), f) &&
-    isFile(path.join(dst, 'runtime', 'python.exe'), f);
-  const copy = !complete || folderVersion(dst, f) !== folderVersion(src, f);
-  return { src, dst, copy };
-}
-
-// Copy filter for one bundled folder: keep the program, never the person.
-// Paths are compared repo-relative and POSIX-normalised so the same filter
-// holds on every platform.
-function bundledKeepFilter(src) {
-  const root = path.resolve(src);
-  return (source) => {
-    const rel = path.relative(root, path.resolve(source)).split(path.sep).join('/');
-    if (!rel) return true;
-    return !DATA_KEEP.some((keep) => rel === keep || rel.startsWith(`${keep}/`));
-  };
-}
-
-function defaultCopier(src, dst, filter) {
-  fs.mkdirSync(dst, { recursive: true });
-  fs.cpSync(src, dst, { recursive: true, force: true, filter });
-}
-
-/**
- * ensureConsole({ repo, base, fetchImpl, spawnImpl, logger, readyTimeoutMs, readyIntervalMs,
- *                 platform, bundled, resourcesPath, userData, fs, copier })
+ * ensureConsole({ repo, base, spawnSpecs, fetchImpl, spawnImpl, logger,
+ *                 readyTimeoutMs, readyIntervalMs, platform })
  * - base: optional override; default derived from AIDOG_WEB_PORT of process.env.
- * - bundled: pass a plan (or null) to skip resolution; omitted = resolve from
- *   resourcesPath/userData (car HUB-5).
+ * - spawnSpecs: ordered [{cmd, args, cwd, name?}] -- how to START a console
+ *   that is already installed (desktop/install.js builds them). Attaching to
+ *   a healthy listener always wins; a spec is only tried when nothing answers.
  * Returns { mode, base, child? } -- child only when mode === 'spawned'.
+ * Throws Error with `code`:
+ *   'no-install'  -- nothing is installed here; the window must say so
+ *   'no-console'  -- installs were found, none of them became healthy
  */
 async function ensureConsole(opts = {}) {
   const env = opts.env || process.env;
@@ -227,7 +164,6 @@ async function ensureConsole(opts = {}) {
   const pinned = opts.repo ? readPinnedPort(opts.repo) : null;
   const base = opts.base || baseUrl(env, pinned);
   const repo = opts.repo;
-  const platform = opts.platform || process.platform;
   const readyTimeoutMs = opts.readyTimeoutMs ?? READY_TIMEOUT_MS;
   const readyIntervalMs = opts.readyIntervalMs ?? READY_INTERVAL_MS;
 
@@ -236,77 +172,70 @@ async function ensureConsole(opts = {}) {
     return { mode: 'attached', base };
   }
 
-  // A console this build carries beats the build's own limitation: install it
-  // (first run / new VERSION) and run it from <userData>/console, where its
-  // settings, secrets and sessions survive the next launch. An already-healthy
-  // listener above always wins -- the window never starts a second console.
+  const { consoleCommand } = require('./install');
+  const specs = Array.isArray(opts.spawnSpecs) ? opts.spawnSpecs.filter(Boolean) : [];
+  // A repo IS an install: when the caller names one and no spec, start it.
+  if (!specs.length && repo) {
+    const cmd = consoleCommand(repo, { platform: opts.platform || process.platform });
+    specs.push({ ...cmd, name: `repo (${cmd.runtime})` });
+  }
+  if (!specs.length) {
+    const err = new Error(
+      `No local I'm AiDog install found, and nothing is listening at ${base}. ` +
+        `AiDog Desktop is a client: install the product first (or set AIDOG_REPO to its folder).`
+    );
+    err.code = 'no-install';
+    throw err;
+  }
+
+  // A portable install carries an embeddable runtime: it must not inherit
+  // PYTHONHOME, and the console's own logs are UTF-8 regardless of the code
+  // page. Both are harmless for a system interpreter.
   const childEnv = { ...env, AIDOG_WEB_PORT: portFromEnv(env, pinned) };
-  let spec = null;
-  if (platform === 'win32') {
-    const plan = 'bundled' in opts
-      ? opts.bundled
-      : bundledConsolePlan({ resourcesPath: opts.resourcesPath, userData: opts.userData, fs: opts.fs });
-    if (plan) {
-      if (plan.copy) {
-        logger(`installing the console this build carries into ${plan.dst}`);
-        (opts.copier || defaultCopier)(plan.src, plan.dst, bundledKeepFilter(plan.src));
+  childEnv.PYTHONUTF8 = '1';
+  childEnv.PYTHONIOENCODING = 'utf-8';
+  delete childEnv.PYTHONHOME;
+
+  const failures = [];
+  for (const spec of specs) {
+    logger(`console unhealthy at ${base} -- starting ${spec.name || spec.cmd}`);
+    let child;
+    try {
+      child = spawnImpl(spec.cmd, spec.args, {
+        cwd: spec.cwd,
+        env: childEnv,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+    } catch (err) {
+      failures.push(`${spec.name || spec.cmd}: ${err.message}`);
+      continue;
+    }
+    child.on?.('error', (err) => logger(`spawn error: ${err.message}`));
+
+    const deadline = Date.now() + readyTimeoutMs;
+    for (;;) {
+      if (await healthy(base, { repo, env, fetchImpl, readToken: opts.readToken, logger })) {
+        return { mode: 'spawned', base, child, spec };
       }
-      // An embeddable Windows runtime must not inherit PYTHONHOME, and the
-      // console's own logs are UTF-8 regardless of the system code page.
-      childEnv.PYTHONUTF8 = '1';
-      childEnv.PYTHONIOENCODING = 'utf-8';
-      delete childEnv.PYTHONHOME;
-      spec = {
-        cmd: path.join(plan.dst, 'runtime', 'python.exe'),
-        args: ['server.py'],
-        cwd: path.join(plan.dst, 'web'),
-      };
-    }
-  }
-
-  if (!spec) {
-    if (!repo) {
-      throw new Error(
-        `Local console at ${base} is not reachable and no install directory is known to start one.`
-      );
-    }
-    // Car J (owner #5) stays the honest answer for a Windows build that
-    // carries no console: there is no python3 stack on the box to call.
-    if (platform === 'win32') {
-      throw new Error(
-        `Local console at ${base} is not running. This Windows build carries no console, so the ` +
-        `window only attaches: start the console where it runs (WSL2: bash deploy/boot_services.sh) ` +
-        `or point AIDOG_WEB_PORT at a running one, then reopen.`
-      );
-    }
-    logger(`console unhealthy at ${base} -- spawning python3 server.py in ${repo}/web`);
-    spec = { cmd: 'python3', args: ['server.py'], cwd: path.join(repo, 'web') };
-  }
-
-  const child = spawnImpl(spec.cmd, spec.args, {
-    cwd: spec.cwd,
-    env: childEnv,
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  child.on?.('error', (err) => logger(`spawn error: ${err.message}`));
-
-  const deadline = Date.now() + readyTimeoutMs;
-  for (;;) {
-    if (await healthy(base, { repo, env, fetchImpl, readToken: opts.readToken, logger })) {
-      return { mode: 'spawned', base, child };
-    }
-    if (Date.now() >= deadline) {
-      try {
-        child.kill();
-      } catch {
-        /* best effort */
+      if (Date.now() >= deadline) {
+        try {
+          child.kill();
+        } catch {
+          /* best effort */
+        }
+        failures.push(`${spec.name || spec.cmd}: not healthy within ${readyTimeoutMs}ms`);
+        break;
       }
-      throw new Error(
-        `Spawned console in ${repo}/web did not become healthy at ${base} within ${readyTimeoutMs}ms.`
-      );
+      await sleep(readyIntervalMs);
     }
-    await sleep(readyIntervalMs);
   }
+
+  const err = new Error(
+    `A local install was found but its console did not answer at ${base}. ` +
+      `Tried: ${failures.join(' | ')}`
+  );
+  err.code = 'no-console';
+  throw err;
 }
 
 /**
@@ -330,10 +259,6 @@ module.exports = {
   probeHealth,
   verifyConsole,
   readWebToken,
-  bundledConsolePlan,
-  bundledKeepFilter,
-  DATA_KEEP,
-  CONSOLE_DIR,
   PROBE_TIMEOUT_MS,
   READY_TIMEOUT_MS,
 };

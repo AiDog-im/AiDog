@@ -1,6 +1,7 @@
 # Desktop Client (Electron shell)
 
-Status: shipped in car E (`desktop/`, v0.5.30). This page documents the
+Status: shipped in car E (`desktop/`, v0.5.30); **the client model and the
+voice-mode window landed in car HUB-7 (v0.5.167)**. This page documents the
 desktop shell only — the console it windows into is unchanged
 ([console_chat.md](console_chat.md)). All facts below were verified on this
 machine (Linux/WSLg) on 2026-10-23; platforms we did not exercise are marked
@@ -41,20 +42,26 @@ tier of any kind is touched — no auto-update service, no telemetry).
 
   repo lookup (desktop/repo.js):
   AIDOG_REPO env -> dev-relative (dirname/..) -> cwd and cwd parent ->
-  last-known cache in Electron userData -> miss: desktop/error.html
+  last-known cache in Electron userData
+
+  install lookup (desktop/install.js, car HUB-7 — the window is a CLIENT):
+  AIDOG_REPO/AIDOG_HOME -> remembered <userData>/install.json ->
+  beside the executable -> %LOCALAPPDATA%\AiDog / ~/AiDog / ~/Downloads/aidog-*
+  -> miss: desktop/setup.html (choose the folder / download the product / retry)
 ```
 
 ## 3. File map
 
 | Path | Role |
 |---|---|
-| `desktop/main.js` | main process: repo resolution, supervisor wiring, main + HUD windows, tray, IPC, `--selftest` |
+| `desktop/main.js` | main process: repo/install resolution, supervisor wiring, main + HUD windows, tray, IPC (incl. notifications), `--selftest` |
 | `desktop/supervisor.js` | attach / spawn / stop-only-own; injectable fetch/spawn/port so tests never touch real ports |
 | `desktop/repo.js` | candidate-order repo resolution with injectable fs/env |
 | `desktop/preload.js` | `contextIsolation` bridge — `window.aidogShell` (opacity / pin / click-through / openConsole + change callbacks) |
-| `desktop/error.html` | honest English guidance page shown when no repo is found |
+| `desktop/install.js` | install discovery + how to start that install's console (bundled runtime or system Python) |
+| `desktop/setup.html` | the install screen: a local install is required, pick the folder or download the product (car HUB-7) |
 | `desktop/assets/tray.png` | tray icon (128×128 png) |
-| `desktop/test/*.test.mjs` | `node --test` — 15 checks (repo 7 + supervisor 8), all fakes, zero real ports |
+| `desktop/test/*.test.mjs` | `node --test` — 37 checks (repo + supervisor + install.js + packaging contract), all fakes, zero real ports |
 | `desktop/package.json` | scripts + electron-builder `build` section |
 | `desktop/README.md` | dev / selftest / pack quick reference |
 | `web/static/hud.html` + `hud.js` | HUD control strip (console side, same-origin i18n) |
@@ -65,7 +72,7 @@ tier of any kind is touched — no auto-update service, no telemetry).
 | Command | Result |
 |---|---|
 | `cd desktop && npx electron . --no-sandbox` | run the shell (root/WSL needs `--no-sandbox`) |
-| `cd desktop && npm test` | `node --test` → **37/37** (repo + supervisor incl. the car-J win32 leg, the wrap-up #14 hardening legs and the car-HUB-5 bundled-console legs; fakes, no ports) |
+| `cd desktop && npm test` | `node --test` → **37/37** (repo + supervisor + install discovery: the car-J win32 leg, the wrap-up #14 hardening legs, and the car-HUB-7 client legs — discovery order, spawn-from-install, no-install/no-console, client-only packaging; fakes, no ports) |
 | `cd desktop && npx electron . --selftest --no-sandbox` | end-to-end selftest → one line `SELFTEST {"ok":true,...}` + rc 0 |
 | `cd desktop && npx electron-builder --linux dir tar.gz` | package → `desktop/dist/linux-unpacked/aidog-desktop` + `desktop/dist/aidog-desktop-<version>.tar.gz` (≈114 MB) |
 | Windows side: `npm run pack:win` (in an isolated copy, see §4.1) | package → `desktop/dist/win/aidog-desktop-<version>-win.zip` (≈146 MB) + `win-unpacked/aidog-desktop.exe` |

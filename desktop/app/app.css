@@ -101,6 +101,9 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .door-acts{display:flex;gap:8px;margin-top:12px}
 .door-note{margin-top:10px;font-size:11.5px;color:var(--muted)}
 .door-note.err{color:var(--red)}
+/* HUB-8: the file name, selectable in one go — a person copies this path. */
+.door-where{margin-top:6px;font-size:11.5px;line-height:1.55;color:var(--blue-ink);
+  font-family:var(--mono);overflow-wrap:anywhere;user-select:all}
 /* ---- toast: one line, lower middle, never covers the input ---- */
 .toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:70;
   max-width:520px;padding:8px 14px;border-radius:10px;background:rgba(0,22,51,.92);color:#fff;
@@ -708,7 +711,12 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 
 /* 展开态 · 中央 orb */
 .d-center{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.d-orbwrap{position:relative;width:276px;height:276px;display:grid;place-items:center}
+.d-orbwrap{position:relative;width:276px;height:276px;display:grid;place-items:center;
+  padding:0;border:0;border-radius:50%;background:none;font:inherit;color:inherit;cursor:pointer;
+  -webkit-appearance:none;appearance:none}
+.d-orbwrap:focus-visible{outline:2px solid var(--blue-deep);outline-offset:10px}
+.d-orbwrap:hover .d-orb{animation-duration:2.6s}
+.d-orbwrap[aria-pressed="true"] .d-orb{animation-duration:2.2s}
 .d-halo{position:absolute;inset:-16px;border-radius:50%;
   background:radial-gradient(circle,rgba(112,228,253,.34),rgba(40,146,255,.13) 48%,rgba(40,146,255,0) 72%)}
 .d-orb{position:relative;z-index:2;width:184px;height:184px;border-radius:50%;
@@ -730,7 +738,20 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .d-app.is-listening .d-ripple.r2{animation:d-ripple 2.4s ease-out .8s infinite}
 @keyframes d-ripple{0%{opacity:.55;transform:scale(1)}100%{opacity:0;transform:scale(1.52)}}
 .d-status{margin:26px 0 0;font-size:16px;letter-spacing:.02em;color:var(--navy);font-weight:500}
-.d-last{margin:9px 0 0;font-size:12px;color:#8b9db1}
+.d-last{margin:9px 0 0;font-size:12px;color:#8b9db1;max-width:520px;text-align:center}
+/* 只听声音：文字仍在页面上、仍在会话里，只是不占眼睛——屏幕阅读器照样读得到 */
+.d-last.mute{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;
+  overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
+.d-voicetoggle{margin:14px 0 0;height:26px;padding:0 12px;border:1px solid var(--line);border-radius:999px;
+  background:#fff;color:var(--muted);font:400 11.5px/24px var(--sans);cursor:pointer}
+.d-voicetoggle:hover{border-color:var(--blue);color:var(--blue-deep)}
+.d-voicetoggle[aria-pressed="false"]{border-color:var(--blue);color:var(--blue-deep);background:var(--blue-wash)}
+.d-voicetoggle:focus-visible{outline:2px solid var(--blue-deep);outline-offset:3px}
+/* 语音模式：球是主按钮，状态换一句话，底部 pill 让位 */
+html[data-voice="on"] .d-status{font-size:17px}
+html[data-voice="on"] .d-orbwrap:hover .d-orb{animation-duration:2.2s}
+html[data-voice="on"] .d-app.is-listening .d-ripple.r1{animation-duration:1.9s}
+html[data-voice="on"] .d-app.is-listening .d-ripple.r2{animation-duration:1.9s;animation-delay:.6s}
 
 /* 展开态 · 底部 pill */
 .d-bottom{position:relative;flex:none;display:flex;flex-direction:column;align-items:center}

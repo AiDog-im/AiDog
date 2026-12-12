@@ -328,6 +328,10 @@ class Api:
         # Car T-1: POST /api/setup/token — the verdict, the document, and the
         # number of calls. The fixture mirrors the real server: after one
         # successful mint the /api/setup read stops offering the button.
+        # Car HUB-8: GET /api/console (loopback facts, no token). The recipe
+        # for a lost key needs ONE thing from here: the install folder.
+        self.console_doc: dict | None = {
+            "repo": "/opt/aidog/console", "port": 19167, "source": "default"}
         self.token_status = 201
         self.token_doc: dict | None = None
         self.token_posts: list[str | None] = []   # Content-Type per call
@@ -399,6 +403,12 @@ class Api:
         self.settings_status = 200              # POST /api/settings verdict
         self.settings_fail_doc: dict | None = None   # AF-1: the refusal body
         self.probe_posts: list[dict] = []       # recorded /api/voice/probe
+        # Car HUB-6: what the window asked the transcriber for. A build with
+        # no engine must never reach this list — no upload, no false apology.
+        self.stt_posts: list[dict] = []
+        self.stt_status = 503
+        self.stt_doc: dict = {"error": "speech-to-text unavailable",
+                              "class": "unavailable"}
         # Car F (F3): GET /api/federation read model + every POST body, so a
         # leg can prove WHAT was written (one block, never a partial patch).
         self.fed_doc: dict | None = None
@@ -562,6 +572,8 @@ class Api:
             return route.fulfill(json=dict(self.settings_doc
                                            if self.settings_doc is not None
                                            else SETTINGS))
+        if method == "GET" and path == "/api/console":
+            return route.fulfill(status=200, json=dict(self.console_doc or {}))
         if method == "POST" and path == "/api/setup/token":
             self.token_posts.append(route.request.headers.get("content-type"))
             if self.token_status != 201:
@@ -691,6 +703,9 @@ class Api:
         if method == "POST" and path == "/api/voice/probe":
             self.probe_posts.append({})
             return route.fulfill(json={"ok": True, "voices": 7})
+        if method == "POST" and path == "/api/stt":
+            self.stt_posts.append({"bytes": len(route.request.post_data or "")})
+            return route.fulfill(status=self.stt_status, json=dict(self.stt_doc))
         if path == "/api/proactive":
             if method == "POST":
                 try:
@@ -5321,7 +5336,11 @@ def test_token_bootstrap(browser) -> list[str]:
     finally:
         page3.close()
 
-    # --- TK13: a refusal keeps the row and repeats the server's word -----
+    # --- TK13: a refusal says why, and never leaves a dead button ---------
+    # Car HUB-8 changed this on purpose: a 409 means the key EXISTS, so
+    # re-offering CREATE MY KEY is a button we know cannot work. The row goes
+    # away, the server's own sentence stays, and the recipe for getting the
+    # key appears (KR7..KR9 prove the same thing from the owner's report).
     api4 = Api()
     api4.setup_doc = dict(SETUP_NO_KEY)
     api4.token_status = 503
@@ -5337,10 +5356,13 @@ def test_token_bootstrap(browser) -> list[str]:
           state: (document.getElementById('saveState') || {})
                  .textContent.trim(),
           token: window.localStorage.getItem('aidog_token') || '',
+          recipe: !document.getElementById('accessGet').hidden,
         })""")
-        check("TK13 a refused mint keeps the row and says why",
-              refused["row"] and not refused["token"]
+        check("TK13 a refused mint says why and stops offering the button",
+              refused["row"] is False and not refused["token"]
               and "already set" in refused["state"], str(refused)[:160])
+        check("TK13b and the recipe for finding the existing key takes its place",
+              refused["recipe"] is True, str(refused)[:160])
     finally:
         page4.close()
 
@@ -5980,7 +6002,7 @@ def test_cred_placeholder(browser) -> list[str]:
 # every control writes on `change` through the one Bearer settings POST, and
 # every read-only figure is repainted from the module that owns it.
 VOICE_DOC = {
-    "engine": "edge-tts", "available": True, "voices": 7,
+    "engine": "edge-tts", "available": True, "stt": True, "voices": 7,
     "cast": "warm-female", "tone": "warm",
     "tones": ["warm", "calm"], "cast_style": True,
     "max_chars": 2000, "rate_limit": 10,
@@ -7628,7 +7650,10 @@ def main() -> int:
             errors += test_fed_letters_offline(browser)
             errors += test_migrate_card(browser)
             errors += test_backup_scope(browser)
+            errors += test_key_recipe(browser)
             errors += test_tool_frames(browser)
+            errors += test_voice_mode(browser)
+            errors += test_mic_honesty(browser)
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
@@ -9073,12 +9098,42 @@ TOOL_SSE = (
 
 
 def open_app(browser, api: Api, mode: str, *, lang: str = "en",
-             width: int = 1280):
-    """The window as its own page: /app, the same stub, the same packs."""
+             width: int = 1280, mic=False):
+    """The window as its own page: /app, the same stub, the same packs.
+
+    `mic=True` gives the page a `navigator.mediaDevices` the test runner's
+    headless Chromium does not have (isSecureContext is false on the stub
+    origin), so the HUB-6 legs can ask about a microphone the window *could*
+    open and prove the install's own answer is what disables it. `mic="record"`
+    adds a recorder that opens and closes without a device, so the HUB-7 voice
+    legs can enter the mode instead of being refused by a machine with no
+    microphone at all."""
     if lang != "en":
         api.settings_doc = dict(SETTINGS, language=lang)
     page = browser.new_page(viewport={"width": width, "height": 900},
                             service_workers="block")
+    if mic == "record":
+        page.add_init_script("""
+            (() => {
+              const stream = {getTracks: () => [{stop() {}}]};
+              Object.defineProperty(navigator, 'mediaDevices', {
+                configurable: true,
+                value: {getUserMedia: () => Promise.resolve(stream)},
+              });
+              window.MediaRecorder = class {
+                constructor(s) { this.stream = s; this.state = 'inactive';
+                                 this.mimeType = 'audio/webm'; }
+                start() { this.state = 'recording'; }
+                stop() { this.state = 'inactive';
+                         if (this.onstop) setTimeout(() => this.onstop(), 0); }
+              };
+            })();
+        """)
+    elif mic:
+        page.add_init_script(
+            "Object.defineProperty(navigator, 'mediaDevices',"
+            " {configurable: true, value: {getUserMedia: () =>"
+            " Promise.reject(new Error('stub'))}});")
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.add_init_script(
@@ -9106,6 +9161,108 @@ def _run_turn(page) -> None:
     # would otherwise be read as "the window drew nothing".
     page.wait_for_function("() => state.busy === false", timeout=10_000)
     page.wait_for_timeout(200)
+
+
+# ------------- car HUB-8 (2026-12-11) · a lost key is not a dead end -----
+# Owner report: the desktop asked for its key, the Access card said "already
+# configured — paste it in the Access card", and nothing on the page said how
+# a person is supposed to GET that value. The card now carries the recipe
+# (file + one line per OS) whenever the server says a key exists, and a 409
+# from CREATE MY KEY paints the same recipe instead of repeating itself.
+SETUP_KEY_SET = dict(SETUP_NOT_READY, can_create_token=False, token_set=True,
+                     items=[dict(it, ok=True, state="set") if it["id"]
+                            == "web_token" else it
+                            for it in SETUP_NOT_READY["items"]])
+
+
+def test_key_recipe(browser) -> list[str]:
+    """Where the key lives, proven on the stub of the real route."""
+    errors: list[str] = []
+
+    # --- KR1-KR5: a key exists -> the recipe is on the card --------------
+    api = Api()
+    api.setup_doc = dict(SETUP_KEY_SET)
+    page, errs = open_console(browser, api, view="settings", token=None)
+    errors += errs
+    try:
+        page.wait_for_selector("#accessGet", state="attached")
+        page.wait_for_timeout(600)
+        snap = page.evaluate("""() => ({
+          shown: !document.getElementById('accessGet').hidden,
+          head: (document.querySelector('#accessGet .access-get-head') || {})
+                .textContent.trim(),
+          file: (document.getElementById('accessFilePath') || {})
+                .textContent.trim(),
+          win: (document.getElementById('accessCmdWin') || {})
+               .textContent.trim(),
+          posix: (document.getElementById('accessCmdPosix') || {})
+                 .textContent.trim(),
+          tip: (document.querySelector('#accessGet .access-get-tip') || {})
+               .textContent.trim(),
+          createRow: !document.getElementById('tokenCreateRow').hidden,
+          leaks: document.body.innerHTML.includes('fixture-token'),
+        })""")
+        check("KR1 a key that exists puts the recipe on the Access card",
+              snap["shown"], str(snap)[:200])
+        check("KR2 the recipe names the exact file, not just the folder",
+              snap["file"].endswith("/secrets.env")
+              and "aidog" in snap["file"], snap["file"])
+        check("KR3 Windows gets one copyable line",
+              snap["win"].startswith("findstr /B WEB_TOKEN")
+              and "secrets.env" in snap["win"], snap["win"])
+        check("KR4 POSIX gets the line that reads the store even when encrypted",
+              snap["posix"].startswith("grep '^WEB_TOKEN='")
+              and "secrets.env" in snap["posix"], snap["posix"])
+        check("KR5 the recipe says the value is what follows WEB_TOKEN=",
+              "WEB_TOKEN=" in snap["tip"] and "abc123" in snap["tip"],
+              snap["tip"][:80])
+        check("KR6 nothing on the page echoes a token value",
+              not snap["leaks"], "a token value reached the DOM")
+
+        # --- KR7-KR10: CREATE MY KEY answers 409 -> the same recipe ------
+        api2 = Api()
+        api2.setup_doc = dict(SETUP_NO_KEY)     # stale: the button looks legal
+        api2.token_status = 409
+        page2, errs2 = open_console(browser, api2, view="settings", token=None)
+        errors += errs2
+        try:
+            page2.wait_for_selector("#tokenCreateBtn", state="visible")
+            page2.click("#tokenCreateBtn")
+            page2.wait_for_timeout(700)
+            snap2 = page2.evaluate("""() => ({
+              shown: !document.getElementById('accessGet').hidden,
+              file: (document.getElementById('accessFilePath') || {})
+                    .textContent.trim(),
+              state: (document.getElementById('saveState') || {}).textContent.trim(),
+              row: !document.getElementById('tokenCreateRow').hidden,
+            })""")
+            check("KR7 a 409 paints the recipe instead of repeating 'it exists'",
+                  snap2["shown"] and snap2["file"].endswith("/secrets.env"),
+                  str(snap2)[:200])
+            check("KR8 the refusal still shows the server's own sentence",
+                  snap2["state"] != "", snap2["state"])
+            check("KR9 the create row is not left offering a button that cannot work",
+                  snap2["row"] is False, f"row={snap2['row']}")
+        finally:
+            page2.close()
+
+        # --- KR10: the 401 line in Settings names the file ----------------
+        page3, errs3 = open_console(browser, api, view="settings", token="wrong")
+        errors += errs3
+        try:
+            page3.wait_for_timeout(400)
+            text = page3.evaluate(
+                "() => (typeof badTokenText === 'function') ? badTokenText() : ''")
+            check("KR10 a refused token points at secrets.env, not at a shrug",
+                  "secrets.env" in text and "WEB_TOKEN" in text, text[:160])
+        finally:
+            page3.close()
+
+        check("KR11 zero page errors across the recipe run", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return errors
 
 
 def test_tool_frames(browser) -> list[str]:
@@ -9298,6 +9455,233 @@ def test_tool_frames(browser) -> list[str]:
 
     check("HU4-23 the tool-frame legs raise zero page errors", not errors,
           str(errors[:3]))
+    return []
+
+
+# ------------- car HUB-7 (2026-12-11) · the sphere is the door ----------
+# Owner ruling: the middle of the window is a sphere, and clicking it starts
+# a voice conversation. The words may be hidden while the voice is on — they
+# stay in the transcript, in the session and in the console either way — and
+# a reply that lands while nobody is looking raises one desktop notification.
+def test_voice_mode(browser) -> list[str]:
+    """Voice mode, the words toggle, and the one notification per reply."""
+    errors: list[str] = []
+
+    api = Api()
+    api.voice_doc = {"available": True, "stt": True}
+    page, errs = open_app(browser, api, "presence", mic="record")
+    errors += errs
+    try:
+        page.add_init_script(
+            "window.__notified = window.__notified || [];"
+            "window.aidogShell = Object.assign(window.aidogShell || {},"
+            " {notify: (p) => { window.__notified.push(p);"
+            " return Promise.resolve({ok: true}); }});")
+        page.reload()
+        page.wait_for_selector('html[data-mode="presence"]', state="attached")
+        page.wait_for_timeout(200)
+
+        shape = page.evaluate("""() => {
+          const el = document.getElementById('dOrbBtn');
+          return {tag: el.tagName, pressed: el.getAttribute('aria-pressed'),
+                  voice: document.documentElement.dataset.voice,
+                  toggle: document.getElementById('dVoiceText').hidden};
+        }""")
+        check("HM1 the sphere is a real button, and the window starts in text mode",
+              shape["tag"] == "BUTTON" and shape["pressed"] == "false"
+              and shape["voice"] == "" and shape["toggle"] is True, str(shape))
+
+        page.click("#dOrbBtn")
+        page.wait_for_timeout(300)
+        on = page.evaluate("""() => ({
+          voice: document.documentElement.dataset.voice,
+          pressed: document.getElementById('dOrbBtn').getAttribute('aria-pressed'),
+          toggle: document.getElementById('dVoiceText').hidden,
+          label: document.getElementById('dVoiceText').textContent.trim(),
+          status: document.getElementById('dStatus').textContent.trim(),
+        })""")
+        check("HM2 clicking the sphere enters voice mode and shows the words toggle",
+              on["voice"] == "on" and on["pressed"] == "true"
+              and on["toggle"] is False and on["label"] != "", str(on))
+        check("HM3 voice mode says it is listening, not just 'here'",
+              on["status"] != "", on["status"])
+
+        page.click("#dVoiceText")
+        page.wait_for_timeout(250)
+        off = page.evaluate("""() => ({
+          pressed: document.getElementById('dVoiceText')
+                   .getAttribute('aria-pressed'),
+          mute: document.getElementById('dLast').classList.contains('mute'),
+          text: (document.getElementById('dLast').textContent || '').trim(),
+          clip: getComputedStyle(document.getElementById('dLast')).clipPath,
+          stored: localStorage.getItem('aidog_voice_text'),
+        })""")
+        check("HM4 'listen only' hides the words visually, not from the DOM",
+              off["pressed"] == "false" and off["mute"]
+              and off["text"] != "" and off["stored"] == "0", str(off))
+
+        page.reload()
+        page.wait_for_selector('html[data-mode="presence"]', state="attached")
+        page.wait_for_timeout(300)
+        page.click("#dOrbBtn")          # same window, next voice conversation
+        page.wait_for_timeout(300)
+        kept = page.evaluate("""() => ({
+          mute: document.getElementById('dLast').classList.contains('mute'),
+          stored: localStorage.getItem('aidog_voice_text'),
+        })""")
+        check("HM5 the choice is remembered by this window, not by the console",
+              kept["mute"] is True and kept["stored"] == "0", str(kept))
+
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(250)
+        after = page.evaluate("""() => ({
+          voice: document.documentElement.dataset.voice,
+          pressed: document.getElementById('dOrbBtn').getAttribute('aria-pressed'),
+        })""")
+        check("HM6 Esc leaves voice mode", after["voice"] == ""
+              and after["pressed"] == "false", str(after))
+
+        # --- the notification: one per reply, first line only -------------
+        page.evaluate("() => { window.__notified = []; }")
+        _run_turn(page)
+        page.wait_for_timeout(400)
+        notes = page.evaluate("() => window.__notified || []")
+        check("HM7 a finished reply raises exactly one notification",
+              len(notes) == 1, str(notes))
+        check("HM8 the notification carries the answer, not the wire",
+              notes and notes[0].get("body", "").strip() == "The answer is 42."
+              and "tool" not in json.dumps(notes[0]), str(notes))
+
+        check("HM9 zero page errors across the voice run", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return errors
+
+
+def test_mic_honesty(browser) -> list[str]:
+    """Car HUB-6: a build that cannot hear must not offer a microphone.
+
+    `/api/voice` answers two independent booleans — `available` (this console
+    can SPEAK, edge-tts on PATH) and `stt` (it can HEAR, local engine plus
+    weights). A green build ships the whole console without either, so the
+    presence layout is the one surface where the product could promise a voice
+    it does not have. Legs: no engine => the four microphones are visible,
+    disabled, named with the console's own reason, and clicking one uploads
+    nothing and apologises for nothing; a working engine => enabled, no title;
+    an older console that omits the key => enabled (absent is not false); and
+    a console that loses its engine mid-session disables the button after the
+    first refusal instead of blaming the operator's voice.
+    """
+    reason = "No speech engine here"          # en pack: hub.mic.absent
+
+    api = Api()
+    api.voice_doc = {"available": True, "stt": False}
+    page, errors = open_app(browser, api, "presence")
+    try:
+        mics = page.evaluate("""() => ["aMic","bMic","cMic","dMic"].map(id => {
+            const el = document.getElementById(id);
+            return el ? {id, hidden: !!el.hidden, dis: !!el.disabled,
+                         title: el.getAttribute("title") || ""} : {id, missing: true};
+        })""")
+        check("HB6-1 no engine: all four microphones are present, not hidden",
+              all(not m.get("missing") and not m["hidden"] for m in mics),
+              str(mics))
+        check("HB6-2 no engine: every one is disabled, none looks usable",
+              all(m.get("dis") for m in mics), str([m.get("dis") for m in mics]))
+        check("HB6-3 no engine: the tooltip is the console's reason, not a shrug",
+              all(m["title"] == reason for m in mics),
+              str([m["title"] for m in mics]))
+        # A disabled control cannot be clicked, but the guard must hold even if
+        # it is called directly (a later repaint, a keyboard shortcut, a bug).
+        page.evaluate("() => toggleMic()")
+        page.wait_for_timeout(120)
+        toast = page.evaluate(
+            "() => (document.getElementById('bToast')?.textContent || '')")
+        check("HB6-4 no engine: the guard refuses and says the same sentence",
+              toast == reason, toast)
+        check("HB6-5 no engine: nothing was uploaded to /api/stt",
+              api.stt_posts == [], str(api.stt_posts))
+        _run_turn(page)
+        said = page.evaluate(
+            "() => (document.getElementById('dLast')?.textContent || '')")
+        check("HB6-6 no engine: typing still works, it is only the voice that is gone",
+              "Hello" in said or said.strip() != "", repr(said))
+    finally:
+        page.close()
+
+    api = Api()
+    api.voice_doc = {"available": True, "stt": True}
+    page, errors2 = open_app(browser, api, "presence", mic=True)
+    try:
+        mics = page.evaluate("""() => ["aMic","bMic","cMic","dMic"].map(id => {
+            const el = document.getElementById(id);
+            return {dis: !!el.disabled, title: el.getAttribute("title") || ""};
+        })""")
+        check("HB6-7 engine present: the microphones are live again",
+              all(not m["dis"] for m in mics), str(mics))
+        check("HB6-8 engine present: the shipped affordance text is back",
+              all(m["title"] not in (reason, "This window cannot record.")
+                  for m in mics),
+              str([m["title"] for m in mics]))
+    finally:
+        page.close()
+
+    api = Api()
+    api.voice_doc = {}          # an older console: the key does not exist
+    page, errors3 = open_app(browser, api, "presence", mic=True)
+    try:
+        dis = page.evaluate(
+            "() => ['aMic','bMic','cMic','dMic'].map(id => "
+            "!!document.getElementById(id).disabled)")
+        check("HB6-9 absent key is not false: an older console keeps its microphones",
+              not any(dis), str(dis))
+    finally:
+        page.close()
+
+    # The engine dies after boot (weights removed, runtime swapped): the first
+    # refusal must teach the window, and the button must stop offering itself.
+    api = Api()
+    api.voice_doc = {"available": True, "stt": True}
+    api.stt_doc = {"error": "speech-to-text unavailable", "class": "unavailable"}
+    page, errors4 = open_app(browser, api, "presence", mic=True)
+    try:
+        page.evaluate("""() => transcribe(new Blob(['x'], {type: 'audio/webm'}))""")
+        page.wait_for_timeout(250)
+        after = page.evaluate("""() => ({
+            dis: ['aMic','bMic','cMic','dMic'].map(
+                id => !!document.getElementById(id).disabled),
+            toast: document.getElementById('bToast')?.textContent || '',
+        })""")
+        check("HB6-10 a 503 'unavailable' blames the build, not your voice",
+              "'t catch that" not in after["toast"]
+              and after["toast"] == reason, after["toast"])
+        check("HB6-11 and the window stops offering the microphone it lost",
+              all(after["dis"]), str(after["dis"]))
+
+        api2 = Api()
+        api2.voice_doc = {"available": True, "stt": True}
+        api2.stt_doc = {"error": "audio could not be transcribed",
+                        "class": "bad-audio"}
+        page2, _e = open_app(browser, api2, "presence", mic=True)
+        try:
+            page2.evaluate(
+                "() => transcribe(new Blob(['x'], {type: 'audio/webm'}))")
+            page2.wait_for_timeout(250)
+            said = page2.evaluate(
+                "() => document.getElementById('bToast')?.textContent || ''")
+            still = page2.evaluate(
+                "() => !!document.getElementById('aMic').disabled")
+            check("HB6-12 bad audio keeps the microphone and says it plainly",
+                  said == "I did not catch that." and not still, repr(said))
+        finally:
+            page2.close()
+    finally:
+        page.close()
+
+    check("HB6-13 the mic legs raise zero page errors",
+          not (errors or errors2 or errors3 or errors4),
+          str((errors + errors2 + errors3 + errors4)[:3]))
     return []
 
 

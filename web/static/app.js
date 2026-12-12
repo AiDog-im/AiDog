@@ -4383,13 +4383,73 @@ async function refreshCompanion() {
    answered 503 and the green build's "press SAVE" hand-off was a dead end.
    The server allows the mint ONLY while the slot is empty (first-run
    bootstrap, never a reset); this paints that one button when it says so. */
+/* Car HUB-8 (owner report, 2026-12-11): "already configured — paste it in
+   the Access card" was a dead end. A key that exists is not a key the person
+   has; the card now always carries the three lines that produce it (the file,
+   the Windows command, the POSIX command), painted from the ONE folder fact
+   the loopback /api/console already gives us. The console still never reads
+   the secret: these are instructions, not a value. */
+function secretFilePath() {
+  const repo = String(consoleRepo || "").replace(/[\\/]+$/, "");
+  if (!repo) return "";
+  const win = /^[A-Za-z]:[\\/]/.test(repo) || (repo.indexOf("\\") >= 0 && repo.indexOf("/") < 0);
+  return repo + (win ? "\\" : "/") + "secrets.env";
+}
+
+function paintAccessGet(force) {
+  const box = document.getElementById("accessGet");
+  if (!box) return;
+  if (force) accessGetForced = true;
+  else if (setupData && setupData.token_set === false) accessGetForced = false;
+  const has = (setupData && setupData.token_set === true) || accessGetForced;
+  const file = secretFilePath();
+  if (!has || !file) { box.hidden = true; return; }
+  const winPath = file;
+  const posixPath = file.split("\\").join("/");
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  set("accessFilePath", winPath);
+  set("accessCmdWin", 'findstr /B WEB_TOKEN "' + winPath + '"');
+  set("accessCmdPosix", "grep '^WEB_TOKEN=' '" + posixPath + "'");
+  box.hidden = false;
+}
+
+/* One click copies one line. Clipboard is best-effort: on a browser that
+   refuses it the text stays selectable, which is the same answer. */
+function wireAccessGet() {
+  const pairs = [["accessCopyPath", "accessFilePath"],
+                 ["accessCopyWin", "accessCmdWin"],
+                 ["accessCopyPosix", "accessCmdPosix"]];
+  for (const [btnId, srcId] of pairs) {
+    const btn = document.getElementById(btnId);
+    if (!btn) continue;
+    btn.addEventListener("click", async () => {
+      const src = document.getElementById(srcId);
+      const text = src ? src.textContent : "";
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.dataset.done = "1";
+        const was = btn.textContent;
+        btn.textContent = t("onb.get.copied", "copied");
+        setTimeout(() => { btn.dataset.done = ""; btn.textContent = was; }, 1400);
+      } catch (e) {
+        if (src) { const r = document.createRange(); r.selectNodeContents(src);
+          const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+      }
+    });
+  }
+}
+
 function paintTokenCreate() {
   const row = document.getElementById("tokenCreateRow");
   if (!row) return;
   const note = document.getElementById("tokenCreateNote");
-  const can = !!(setupData && setupData.can_create_token === true);
+  // A 409 already proved a key exists; until a read says the slot is empty
+  // again, offering CREATE MY KEY would be a button we know cannot work.
+  const can = !!(setupData && setupData.can_create_token === true) && !accessGetForced;
   row.hidden = !can;
   if (note) note.hidden = !can;
+  paintAccessGet();
 }
 
 /* The first-run strip leads with the REAL first step: with no console key,
@@ -4440,6 +4500,15 @@ async function createConsoleToken() {
     let body = {};
     try { body = await res.json(); } catch (e) { body = {}; }
     if (!res.ok || !body || typeof body.token !== "string" || !body.token) {
+      /* A 409 means the folder already HAS a key -- the person is not looking
+         for a button, they are looking for a value. Show the recipe instead of
+         repeating "it exists" (owner report, 2026-12-11). */
+      paintAccessGet(true);
+      const createRow = document.getElementById("tokenCreateRow");
+      if (createRow) createRow.hidden = true;   // the server just proved it wrong
+      const createNote = document.getElementById("tokenCreateNote");
+      if (createNote) createNote.hidden = true;
+      refreshSetup();
       say((body && body.error) || ("HTTP " + res.status));
       return;
     }
@@ -11495,6 +11564,10 @@ async function profileRm(name) {
      - cron delete: per-row #cronDelBtn[data-job] -> confirm -> POST /api/cron
        {action:"del", id} -> list refresh; creation stays natural-language. */
 let setupData = null, setupUnavailable = false, setupBusy = false;
+/* Car HUB-8: a 409 from CREATE MY KEY is proof the key exists even when the
+   last /api/setup read predates it. The recipe stays painted until a read
+   says the slot is empty again — the refusal must not blink away. */
+let accessGetForced = false;
 let setupRequest = null;
 
 /* item id -> the Settings control that fixes it (deep-link target) */
@@ -11727,6 +11800,7 @@ async function readSetup() {
     }
   }
   renderSetup();
+  paintAccessGet();            // car HUB-8: recipe follows the server truth
   renderOvState();             // round C (P4): ready / endpoint state follows
   renderOvTech();
   nbsOnSetup();                // novice car: checklist model/bot steps follow this read
@@ -17758,8 +17832,10 @@ if (voiceVolEl) voiceVolEl.addEventListener("input", e => {
 let consoleRepo = "";
 
 function badTokenText() {
+  const file = secretFilePath();
   return t("save.badToken", "401 · unauthorized")
-    + (consoleRepo ? "  ·  " + consoleRepo : "");
+    + (file ? "  ·  " + file : (consoleRepo ? "  ·  " + consoleRepo : ""))
+    + (file ? "  ·  " + t("save.badTokenHow", "read the WEB_TOKEN= line in that file") : "");
 }
 
 function paintInstallFolder() {
@@ -17778,6 +17854,7 @@ async function loadPortStatus() {
     const doc = await fetch("/api/console").then(r => r.json());
     consoleRepo = String(doc.repo || "");
     paintInstallFolder();
+    paintAccessGet();          // car HUB-8: the recipe needs the folder
     input.value = String(doc.port || "");
     const src = { env: t("port.srcEnv", "env override"),
                   file: t("port.srcFile", "pinned"),
@@ -17828,6 +17905,7 @@ async function savePort() {
   finally { if (btn) btn.disabled = false; }
 }
 loadPortStatus();
+wireAccessGet();          // car HUB-8: the copy buttons on the lost-key recipe
 const portSaveBtnEl = document.getElementById("portSaveBtn");
 if (portSaveBtnEl) portSaveBtnEl.addEventListener("click", savePort);
 const voiceOrbEl = document.getElementById("voiceOrb");

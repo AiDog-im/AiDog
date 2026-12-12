@@ -1,9 +1,9 @@
 {
   "name": "aidog-desktop",
   "productName": "aidog-desktop",
-  "version": "0.5.165",
+  "version": "0.5.167",
   "private": true,
-  "description": "AiDog Desktop -- the everyday window (four layouts) and the HUD, over the local loopback console",
+  "description": "AiDog Desktop -- the everyday window (four layouts) and the docked companion, a client of the local AiDog install",
   "main": "main.js",
   "license": "UNLICENSED",
   "scripts": {
@@ -13,7 +13,7 @@
     "pack:dir": "electron-builder --linux --dir",
     "pack:tar": "electron-builder --linux tar.gz",
     "pack:win": "electron-builder --win zip",
-    "pack:win:portable": "electron-builder --win portable --x64",
+    "pack:win:portable": "node scripts/require-client-only.mjs && electron-builder --win portable --x64",
     "pack:mac": "electron-builder --mac"
   },
   "build": {
@@ -26,9 +26,10 @@
       "main.js",
       "preload.js",
       "repo.js",
+      "install.js",
       "supervisor.js",
       "nextsteps.js",
-      "error.html",
+      "setup.html",
       "app/**",
       "assets/**",
       "package.json"
@@ -45,13 +46,7 @@
         "zip"
       ],
       "icon": "assets/icon.ico",
-      "artifactName": "${name}-${version}-win-${arch}.${ext}",
-      "extraResources": [
-        {
-          "from": "console-win",
-          "to": "console"
-        }
-      ]
+      "artifactName": "${name}-${version}-win-${arch}.${ext}"
     },
     "mac": {
       "target": [

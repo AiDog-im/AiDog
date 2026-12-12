@@ -83,8 +83,8 @@ test('probe healthy hits GET {base}/api/health', async () => {
 
 // ---- win32 attach-only (car J) ----------------------------------------
 
-test('win32: healthy console still attaches; down console fails fast, never spawns', async () => {
-  // healthy -> the platform gate must not shadow the attach path
+test('win32: a healthy console attaches; a down one starts the install, never two', async () => {
+  // healthy -> the client attaches and starts nothing
   const up = makeFetch({ healthyAfter: 1 });
   const upSpawn = makeSpawn();
   const attached = await ensureConsole({
@@ -98,8 +98,9 @@ test('win32: healthy console still attaches; down console fails fast, never spaw
   assert.equal(attached.mode, 'attached');
   assert.equal(upSpawn.state.calls.length, 0);
 
-  // down -> honest attach-only error before any spawn or 10s poll
-  const down = makeFetch({ healthyAfter: Infinity });
+  // down -> the client starts the console OF THAT INSTALL (car HUB-7: the
+  // install is the brain, and the window is allowed to wake it up)
+  const down = makeFetch({ healthyAfter: Number.MAX_SAFE_INTEGER });
   const downSpawn = makeSpawn();
   await assert.rejects(
     () => ensureConsole({
@@ -109,11 +110,14 @@ test('win32: healthy console still attaches; down console fails fast, never spaw
       fetchImpl: down.fn,
       spawnImpl: downSpawn.fn,
       logger: silent,
+      readyTimeoutMs: 10,
+      readyIntervalMs: 2,
     }),
-    /only attaches/
+    (err) => err.code === 'no-console'
   );
-  assert.equal(downSpawn.state.calls.length, 0);
-  assert.equal(down.state.calls, 1); // one probe, then the honest throw
+  assert.equal(downSpawn.state.calls.length, 1);
+  assert.equal(downSpawn.state.calls[0].args[0], 'server.py');
+  assert.equal(downSpawn.state.calls[0].opts.cwd, path.join('/some/repo', 'web'));
 });
 
 // ---- spawn -------------------------------------------------------------
@@ -178,7 +182,7 @@ test('spawn never becomes healthy -> throws, child killed', async () => {
         readyTimeoutMs: 30,
         readyIntervalMs: 5,
       }),
-    /did not become healthy/
+    /did not answer/
   );
   assert.equal(spawnFake.state.calls.length, 1);
   assert.equal(spawnFake.state.calls[0].child.killed, true);
@@ -195,7 +199,7 @@ test('unhealthy + no repo -> throws clear message, nothing spawned', async () =>
         spawnImpl: spawnFake.fn,
         logger: silent,
       }),
-    /no install directory/
+    /install the product first/
   );
   assert.equal(spawnFake.state.calls.length, 0);
 });
@@ -315,16 +319,18 @@ test('W4-02: readWebToken parses the own-line slot (profile-aware)', () => {
   assert.equal(readWebToken('/r', {}, none), null);
 });
 
-// ---- car HUB-5: the window can carry its own console (Windows) ----------
+// ---- car HUB-7: the desktop is a CLIENT of the local install ----------
 
 const {
-  bundledConsolePlan,
-  bundledKeepFilter,
-  DATA_KEEP,
-  CONSOLE_DIR: CONSOLE_DIR_NAME,
-} = require('../supervisor.js');
+  isInstall,
+  discoverInstall,
+  consoleCommand,
+  candidateRoots,
+  readRemembered,
+  rememberInstall,
+} = require('../install.js');
 
-// Minimal in-memory filesystem: enough for statSync/readFileSync.
+// Minimal in-memory filesystem: enough for statSync/readFileSync/readdirSync.
 function makeFs({ dirs = [], files = {} } = {}) {
   const dirSet = new Set(dirs);
   return {
@@ -343,233 +349,234 @@ function makeFs({ dirs = [], files = {} } = {}) {
       if (Object.prototype.hasOwnProperty.call(files, s)) return files[s];
       throw new Error(`enoent: ${s}`);
     },
-  };
-}
-
-const RS = '/opt/AiDog/resources';
-const UD = '/home/u/.config/aidog-desktop';
-const SRC = path.join(RS, 'console');
-const DST = path.join(UD, 'console');
-
-function srcTree(version) {
-  return {
-    dirs: [SRC, path.join(SRC, 'web'), path.join(SRC, 'runtime')],
-    files: {
-      [path.join(SRC, 'web', 'server.py')]: '# server\n',
-      [path.join(SRC, 'runtime', 'python.exe')]: 'MZ',
-      [path.join(SRC, 'VERSION')]: `${version}\n`,
+    readdirSync(p) {
+      const s = String(p);
+      const out = [];
+      for (const d of dirSet) {
+        const parent = path.dirname(d);
+        if (parent === s) out.push(path.basename(d));
+      }
+      for (const f of Object.keys(files)) {
+        const parent = path.dirname(f);
+        if (parent === s) out.push(path.basename(f));
+      }
+      return out;
+    },
+    mkdirSync() {},
+    writeFileSync(p, body) {
+      files[String(p)] = body;
+      return true;
     },
   };
 }
 
-test('HUB-5: no resourcesPath/userData -> no bundled plan', () => {
-  assert.equal(bundledConsolePlan({}), null);
-  assert.equal(bundledConsolePlan({ resourcesPath: RS }), null);
-  assert.equal(bundledConsolePlan({ userData: UD }), null);
-});
+const INSTALL_DIR = '/home/u/Downloads/aidog-portable-windows-x64';
+const INSTALL_FILES = {
+  [path.join(INSTALL_DIR, 'web', 'server.py')]: '# server\n',
+  [path.join(INSTALL_DIR, 'VERSION')]: '0.5.167\n',
+};
+const INSTALL_DIRS = [INSTALL_DIR, path.join(INSTALL_DIR, 'web'), path.join(INSTALL_DIR, 'runtime')];
+const PORTABLE_RUNTIME = { [path.join(INSTALL_DIR, 'runtime', 'python.exe')]: 'MZ' };
 
-test('HUB-5: dev tree (no console/ folder) -> null, attach-only stays honest', () => {
-  const f = makeFs({ dirs: [RS], files: {} });
-  assert.equal(bundledConsolePlan({ resourcesPath: RS, userData: UD, fsLike: f }), null);
-});
-
-test('HUB-5: console/ without a runtime or server -> null (never half a console)', () => {
-  const noRuntime = makeFs({
-    dirs: [SRC, path.join(SRC, 'web')],
-    files: { [path.join(SRC, 'web', 'server.py')]: '# server\n' },
+function installedFs(extra = {}) {
+  return makeFs({
+    dirs: [...INSTALL_DIRS, ...(extra.dirs || [])],
+    files: { ...INSTALL_FILES, ...(extra.files || {}) },
   });
-  assert.equal(bundledConsolePlan({ resourcesPath: RS, userData: UD, fsLike: noRuntime }), null);
-  const noServer = makeFs({
-    dirs: [SRC, path.join(SRC, 'runtime')],
-    files: { [path.join(SRC, 'runtime', 'python.exe')]: 'MZ' },
-  });
-  assert.equal(bundledConsolePlan({ resourcesPath: RS, userData: UD, fsLike: noServer }), null);
+}
+
+test('HUB-7: a folder with web/server.py is an install; anything else is not', () => {
+  const f = installedFs();
+  assert.equal(isInstall(INSTALL_DIR, f), true);
+  assert.equal(isInstall(path.join(INSTALL_DIR, 'web'), f), false);
+  assert.equal(isInstall('', f), false);
+  assert.equal(isInstall('/nope', f), false);
 });
 
-test('HUB-5: first run -> copy into <userData>/console', () => {
-  const f = makeFs(srcTree('0.5.165'));
-  const plan = bundledConsolePlan({ resourcesPath: RS, userData: UD, fsLike: f });
-  assert.deepEqual(plan, { src: SRC, dst: DST, copy: true });
-});
-
-test('HUB-5: same VERSION installed -> no copy (program files are already there)', () => {
-  const t = srcTree('0.5.165');
-  const f = makeFs({
-    dirs: [...t.dirs, DST, path.join(DST, 'web'), path.join(DST, 'runtime')],
-    files: {
-      ...t.files,
-      [path.join(DST, 'web', 'server.py')]: '# old server\n',
-      [path.join(DST, 'runtime', 'python.exe')]: 'MZ',
-      [path.join(DST, 'VERSION')]: '0.5.165\n',
-    },
-  });
-  const plan = bundledConsolePlan({ resourcesPath: RS, userData: UD, fsLike: f });
-  assert.equal(plan.copy, false);
-});
-
-test('HUB-5: new VERSION -> copy again (code refreshed, data kept)', () => {
-  const t = srcTree('0.5.166');
-  const f = makeFs({
-    dirs: [...t.dirs, DST, path.join(DST, 'web'), path.join(DST, 'runtime')],
-    files: {
-      ...t.files,
-      [path.join(DST, 'web', 'server.py')]: '# old server\n',
-      [path.join(DST, 'runtime', 'python.exe')]: 'MZ',
-      [path.join(DST, 'VERSION')]: '0.5.165\n',
-    },
-  });
-  assert.equal(bundledConsolePlan({ resourcesPath: RS, userData: UD, fsLike: f }).copy, true);
-});
-
-test('HUB-5: an installed console whose runtime went missing is reinstalled', () => {
-  const t = srcTree('0.5.165');
-  const f = makeFs({
-    dirs: [...t.dirs, DST, path.join(DST, 'web')],
-    files: {
-      ...t.files,
-      [path.join(DST, 'web', 'server.py')]: '# old server\n',
-      [path.join(DST, 'VERSION')]: '0.5.165\n',
-    },
-  });
-  assert.equal(bundledConsolePlan({ resourcesPath: RS, userData: UD, fsLike: f }).copy, true);
-});
-
-test('HUB-5: the copy filter never overwrites the person', () => {
-  const keep = bundledKeepFilter(SRC);
-  for (const kept of DATA_KEEP) {
-    assert.equal(keep(path.join(SRC, kept)), false, kept);
-    assert.equal(keep(path.join(SRC, kept, 'deeper', 'x.json')), false, `${kept}/deeper`);
-  }
-  for (const program of ['VERSION', 'web/server.py', 'runtime/python.exe', 'launch.py', 'desktop/app/app.js']) {
-    assert.equal(keep(path.join(SRC, program)), true, program);
-  }
-  assert.equal(keep(SRC), true); // the root itself is always walked
-});
-
-test('HUB-5: win32 + bundled console -> installs it, then spawns its runtime', async () => {
-  const fetchFake = makeFetch({ healthyAfter: 3 });
-  const spawnFake = makeSpawn();
-  const copied = [];
-  const res = await ensureConsole({
-    repo: null,                       // a bare Windows box has no install dir
-    base: BASE,
+test('HUB-7: AIDOG_REPO beats every guess (the operator said so)', () => {
+  const f = installedFs();
+  const roots = candidateRoots({
+    env: { AIDOG_REPO: INSTALL_DIR },
+    exeDir: '/opt/app',
+    userData: '/home/u/.config/aidog-desktop',
+    home: '/home/u',
     platform: 'win32',
-    env: { AIDOG_WEB_PORT: '18790', PYTHONHOME: '/somewhere/else' },
-    bundled: { src: SRC, dst: DST, copy: true },
-    copier: (src, dst, filter) => copied.push({ src, dst, filter }),
+    fsLike: f,
+  });
+  assert.equal(roots[0], INSTALL_DIR);
+  assert.equal(discoverInstall({ env: { AIDOG_REPO: INSTALL_DIR }, fsLike: f }).dir, INSTALL_DIR);
+});
+
+test('HUB-7: the folder remembered from last time is second in line', () => {
+  const f = installedFs();
+  rememberInstall('/home/u/.config/aidog-desktop', INSTALL_DIR, f);
+  assert.equal(readRemembered('/home/u/.config/aidog-desktop', f), INSTALL_DIR);
+  const roots = candidateRoots({
+    env: {},
+    exeDir: '/opt/app',
+    userData: '/home/u/.config/aidog-desktop',
+    home: '/home/u',
+    platform: 'win32',
+    fsLike: f,
+  });
+  assert.equal(roots[0], INSTALL_DIR);
+});
+
+test('HUB-7: a portable folder beside the exe or under Downloads is found', () => {
+  const beside = installedFs();
+  const roots1 = candidateRoots({
+    env: {},
+    exeDir: path.dirname(INSTALL_DIR), // the exe sits inside Downloads
+    userData: '',
+    home: '/home/u',
+    platform: 'win32',
+    fsLike: beside,
+  });
+  assert.ok(roots1.includes(INSTALL_DIR), roots1.join(' , '));
+
+  const downloads = installedFs();
+  const found = discoverInstall({
+    env: {},
+    home: '/home/u',
+    platform: 'win32',
+    fsLike: downloads,
+  });
+  assert.equal(found.dir, INSTALL_DIR);
+  assert.equal(found.version, '0.5.167');
+});
+
+test('HUB-7: nothing installed -> null (the window must say install first)', () => {
+  const f = makeFs({ dirs: ['/home/u'], files: {} });
+  assert.equal(discoverInstall({ env: {}, home: '/home/u', platform: 'win32', fsLike: f }), null);
+});
+
+test('HUB-7: a portable install runs on its own interpreter (no PATH needed)', () => {
+  const f = installedFs({ files: PORTABLE_RUNTIME });
+  const cmd = consoleCommand(INSTALL_DIR, { platform: 'win32', fsLike: f });
+  assert.equal(cmd.runtime, 'bundled');
+  assert.equal(cmd.cmd, path.join(INSTALL_DIR, 'runtime', 'python.exe'));
+  assert.deepEqual(cmd.args, ['server.py']);
+  assert.equal(cmd.cwd, path.join(INSTALL_DIR, 'web'));
+});
+
+test('HUB-7: a source install uses the system interpreter', () => {
+  const f = installedFs();
+  const win = consoleCommand(INSTALL_DIR, { platform: 'win32', fsLike: f });
+  assert.equal(win.runtime, 'system');
+  assert.equal(win.cmd, 'python');
+  const unix = consoleCommand(INSTALL_DIR, { platform: 'linux', fsLike: f });
+  assert.equal(unix.cmd, 'python3');
+});
+
+test('HUB-7: no install and nothing listening -> no-install, never a silent window', async () => {
+  const fetchFake = makeFetch({ healthyAfter: 99 });
+  await assert.rejects(
+    () => ensureConsole({ repo: null, base: BASE, spawnSpecs: [], fetchImpl: fetchFake.fn }),
+    (err) => err.code === 'no-install' && /client/i.test(err.message)
+  );
+});
+
+test('HUB-7: a healthy console still wins -- the client never starts a second one', async () => {
+  const fetchFake = makeFetch({ healthyAfter: 1 });
+  const spawnFake = makeSpawn();
+  const res = await ensureConsole({
+    repo: null,
+    base: BASE,
+    spawnSpecs: [{ cmd: 'python', args: ['server.py'], cwd: '/x/web', name: 'x' }],
     fetchImpl: fetchFake.fn,
     spawnImpl: spawnFake.fn,
-    logger: silent,
-    readyIntervalMs: 5,
-  });
-  assert.equal(res.mode, 'spawned');
-  // copy happened once, with the keep-the-person filter
-  assert.equal(copied.length, 1);
-  assert.equal(copied[0].src, SRC);
-  assert.equal(copied[0].dst, DST);
-  assert.equal(copied[0].filter(path.join(SRC, 'secrets.env')), false);
-  // and the console it runs is the installed one, from its own runtime
-  const call = spawnFake.state.calls[0];
-  assert.equal(call.cmd, path.join(DST, 'runtime', 'python.exe'));
-  assert.deepEqual(call.args, ['server.py']);
-  assert.equal(call.opts.cwd, path.join(DST, 'web'));
-  assert.equal(call.opts.env.AIDOG_WEB_PORT, '18790');
-  assert.equal(call.opts.env.PYTHONUTF8, '1');
-  assert.equal(call.opts.env.PYTHONHOME, undefined);
-  assert.equal(res.child, call.child);
-});
-
-test('HUB-5: installed and current -> no copy, still the bundled runtime', async () => {
-  const spawnFake = makeSpawn();
-  let copies = 0;
-  const res = await ensureConsole({
-    repo: null,
-    base: BASE,
-    platform: 'win32',
-    bundled: { src: SRC, dst: DST, copy: false },
-    copier: () => { copies += 1; },
-    fetchImpl: makeFetch({ healthyAfter: 2 }).fn,
-    spawnImpl: spawnFake.fn,
-    logger: silent,
-    readyIntervalMs: 5,
-  });
-  assert.equal(res.mode, 'spawned');
-  assert.equal(copies, 0);
-  assert.equal(spawnFake.state.calls[0].cmd, path.join(DST, 'runtime', 'python.exe'));
-});
-
-test('HUB-5: a healthy console still wins over the bundled copy (never two)', async () => {
-  const spawnFake = makeSpawn();
-  let copies = 0;
-  const res = await ensureConsole({
-    repo: null,
-    base: BASE,
-    platform: 'win32',
-    bundled: { src: SRC, dst: DST, copy: true },
-    copier: () => { copies += 1; },
-    fetchImpl: makeFetch({ healthyAfter: 1 }).fn,
-    spawnImpl: spawnFake.fn,
-    logger: silent,
   });
   assert.equal(res.mode, 'attached');
-  assert.equal(copies, 0);
   assert.equal(spawnFake.state.calls.length, 0);
 });
 
-test('HUB-5: win32 without a bundled console keeps the honest attach-only error', async () => {
+test('HUB-7: an install found but never healthy -> no-console, child killed', async () => {
+  const fetchFake = makeFetch({ healthyAfter: 99 });
   const spawnFake = makeSpawn();
   await assert.rejects(
-    () => ensureConsole({
-      repo: '/some/repo',
-      base: BASE,
-      platform: 'win32',
-      bundled: null,
-      fetchImpl: makeFetch({ healthyAfter: Number.MAX_SAFE_INTEGER }).fn,
-      spawnImpl: spawnFake.fn,
-      logger: silent,
-    }),
-    /only attaches/
+    () =>
+      ensureConsole({
+        repo: null,
+        base: BASE,
+        spawnSpecs: [{ cmd: 'python', args: ['server.py'], cwd: '/x/web', name: 'AiDog 0.5.167' }],
+        fetchImpl: fetchFake.fn,
+        spawnImpl: spawnFake.fn,
+        readyTimeoutMs: 1,
+        readyIntervalMs: 1,
+      }),
+    (err) => err.code === 'no-console'
   );
-  assert.equal(spawnFake.state.calls.length, 0);
-});
-
-test('HUB-5: a bundled console that never gets healthy is killed', async () => {
-  const spawnFake = makeSpawn();
-  await assert.rejects(
-    () => ensureConsole({
-      repo: null,
-      base: BASE,
-      platform: 'win32',
-      bundled: { src: SRC, dst: DST, copy: false },
-      copier: () => {},
-      fetchImpl: makeFetch({ healthyAfter: Number.MAX_SAFE_INTEGER }).fn,
-      spawnImpl: spawnFake.fn,
-      logger: silent,
-      readyTimeoutMs: 30,
-      readyIntervalMs: 5,
-    }),
-    /did not become healthy/
-  );
+  assert.equal(spawnFake.state.calls.length, 1);
   assert.equal(spawnFake.state.calls[0].child.killed, true);
 });
 
-// ---- car HUB-5: the packaging contract --------------------------------
+test('HUB-7: the second install is tried when the first one cannot start', async () => {
+  const first = makeChild();
+  const calls = [];
+  // Healthy only once the SECOND spec has been spawned: the first install is
+  // genuinely dead, so the loop must move on instead of waiting forever.
+  const fetchFake = async () => ({ ok: calls.length >= 2, status: 200 });
+  const spawnFake = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    return makeChild();
+  };
+  const res = await ensureConsole({
+    repo: null,
+    base: BASE,
+    spawnSpecs: [
+      { cmd: 'broken', args: [], cwd: '/a', name: 'first' },
+      { cmd: 'python', args: ['server.py'], cwd: '/b/web', name: 'second' },
+    ],
+    fetchImpl: fetchFake,
+    spawnImpl: spawnFake,
+    readyTimeoutMs: 40,
+    readyIntervalMs: 1,
+    env: {},
+  });
+  assert.equal(res.mode, 'spawned');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].cmd, 'python');
+  void first;
+});
 
-// The supervisor looks for <resources>/console/{web/server.py,runtime/python.exe}.
-// If the packer's extraResources ever stop matching that shape, the Windows
-// shell ships attach-only again and nobody notices until a user on a bare box
-// cannot start a console -- hence this leg reads the real package.json.
-test('HUB-5: package.json ships a console folder at <resources>/console', () => {
-  const fs = require('node:fs');
-  const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8'));
-  const win = pkg.build && pkg.build.win;
-  assert.ok(win && Array.isArray(win.extraResources), 'win.extraResources must exist');
-  const entry = win.extraResources.find((e) => e && e.to === 'console');
-  assert.ok(entry, 'an extraResources entry must land at to="console"');
-  assert.equal(typeof entry.from, 'string');
-  // The staged folder is a build input, never a tracked one.
-  const gi = fs.readFileSync(path.join(import.meta.dirname, '..', '..', '.gitignore'), 'utf8');
-  assert.ok(gi.includes('desktop/console-win/'), 'the staged console folder must be gitignored');
-  // And the supervisor must agree on the folder name.
-  assert.equal(CONSOLE_DIR_NAME, 'console');
+test('HUB-7: the spawned child gets the console port, utf-8 and no PYTHONHOME', async () => {
+  const fetchFake = makeFetch({ healthyAfter: 2 });
+  const spawnFake = makeSpawn();
+  await ensureConsole({
+    repo: null,
+    base: BASE,
+    spawnSpecs: [{ cmd: 'python', args: ['server.py'], cwd: '/x/web', name: 'x' }],
+    fetchImpl: fetchFake.fn,
+    spawnImpl: spawnFake.fn,
+    env: { AIDOG_WEB_PORT: '19167', PYTHONHOME: '/embed' },
+  });
+  const env = spawnFake.state.calls[0].opts.env;
+  assert.equal(env.AIDOG_WEB_PORT, '19167');
+  assert.equal(env.PYTHONUTF8, '1');
+  assert.equal(env.PYTHONIOENCODING, 'utf-8');
+  assert.equal('PYTHONHOME' in env, false);
+});
+
+// ---- car HUB-7: the packaging contract --------------------------------
+
+const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+
+test('HUB-7: the package ships no console and no extraResources', () => {
+  const pkg = JSON.parse(
+    require('node:fs').readFileSync(path.join(repoRoot, 'desktop', 'package.json'), 'utf8')
+  );
+  assert.equal(pkg.build.win.extraResources, undefined);
+  for (const f of ['install.js', 'setup.html']) {
+    assert.ok(pkg.build.files.includes(f), `${f} must ship with the client`);
+  }
+  assert.equal(require('node:fs').existsSync(path.join(repoRoot, 'desktop', 'console-win')), false);
+});
+
+test('HUB-7: the portable pack runs the client-only guard before packing', () => {
+  const pkg = JSON.parse(
+    require('node:fs').readFileSync(path.join(repoRoot, 'desktop', 'package.json'), 'utf8')
+  );
+  const script = pkg.scripts['pack:win:portable'];
+  assert.ok(script.includes('require-client-only.mjs'), script);
+  assert.ok(script.indexOf('require-client-only.mjs') < script.indexOf('electron-builder'), script);
 });

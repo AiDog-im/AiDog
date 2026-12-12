@@ -15,11 +15,29 @@
 //     the requested value per window (authoritative for getOpacity) and
 //     applies it via setOpacity inside try/catch.
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  ipcMain,
+  screen,
+  dialog,
+  Notification,
+  shell,
+} = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { resolveRepo, baseUrl } = require('./repo');
-const { ensureConsole, stopSpawned, bundledConsolePlan } = require('./supervisor');
+const { ensureConsole, stopSpawned } = require('./supervisor');
+const {
+  discoverInstall,
+  consoleCommand,
+  rememberInstall,
+  readRemembered,
+  isInstall,
+  folderVersion,
+} = require('./install');
 const { nextSteps } = require('./nextsteps');
 
 const argv = process.argv.slice(1);
@@ -36,6 +54,7 @@ const state = {
   hudWin: null,
   tray: null,
   clickThrough: false,
+  setupOpen: false,
   quitting: false,
   mainLoad: null, // settle-timing promises for selftest
   hudLoad: null,
@@ -186,6 +205,57 @@ function setupIpc() {
     return true;
   });
 
+  // Car HUB-7: the desktop is a client, so "no install" is a state the window
+  // must be able to talk its way out of -- pick the folder, remember it, retry
+  // the whole boot. Nothing here installs anything.
+  ipcMain.handle('shell:choose-install', async () => {
+    const picked = await pickInstallFolder();
+    if (!picked) return { ok: false, reason: 'cancelled' };
+    rememberInstall(app.getPath('userData'), picked);
+    await boot();
+    return { ok: true, dir: picked };
+  });
+  ipcMain.handle('shell:open-download', async () => {
+    const url = 'https://aidog.im/download';
+    try {
+      await shell.openExternal(url);
+      return { ok: true, url };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+  ipcMain.handle('shell:retry-boot', async () => {
+    await boot();
+    return { ok: isAlive(state.mainWin) && !state.setupOpen };
+  });
+
+  // Car HUB-7: a reply that lands while the window is docked or unfocused is
+  // exactly the thing a companion exists to say. One notification per reply,
+  // the answer's first line only (never a tool argument), and clicking it
+  // brings the window back. Nothing is sent when the window already has focus
+  // -- a notification for something the person is reading is noise.
+  ipcMain.handle('shell:notify', (_event, payload) => {
+    const body = String((payload && payload.body) || '').trim();
+    if (!body) return { ok: false, reason: 'empty' };
+    const focused = isAlive(state.mainWin) && state.mainWin.isFocused();
+    if (focused) return { ok: false, reason: 'focused' };
+    if (state.notificationsOff) return { ok: false, reason: 'off' };
+    try {
+      if (!Notification.isSupported()) return { ok: false, reason: 'unsupported' };
+      const note = new Notification({
+        title: String((payload && payload.title) || "I'm AiDog"),
+        body: body.slice(0, 240),
+        silent: false,
+      });
+      note.on('click', () => openConsole());
+      note.show();
+      return { ok: true };
+    } catch (err) {
+      log(`notification failed: ${err.message}`);
+      return { ok: false, error: err.message };
+    }
+  });
+
   // One screenshot of the desktop window, written beside the app's temp
   // state. The path is returned so the operator can paste it into a turn;
   // nothing is uploaded and no credential is touched.
@@ -300,11 +370,13 @@ function createHudWindow(url) {
   });
   win._aidogOpacity = 1.0;
   win.setAlwaysOnTop(true);
-  // Default position: top-right of the primary display work area.
+  // Default position: bottom-right of the primary display work area. Car
+  // HUB-7 (owner ruling): the companion lives in that corner, where Windows
+  // users keep trays and docks, and stays above other windows.
   const area = screen.getPrimaryDisplay().workArea;
   win.setBounds({
     x: Math.max(area.x, area.x + area.width - 460 - 16),
-    y: area.y + 16,
+    y: Math.max(area.y, area.y + area.height - 64 - 16),
     width: 460,
     height: 64,
   });
@@ -320,15 +392,44 @@ function createHudWindow(url) {
   return win;
 }
 
-function showErrorPage(detail) {
+// Ask the operator where the product is. Accepts the folder itself or the
+// folder that holds it (a person who unzipped "aidog-portable-windows-x64"
+// into Downloads will pick Downloads). Nothing is written except the
+// remembered path; no file inside the install is touched.
+async function pickInstallFolder() {
+  const res = await dialog.showOpenDialog({
+    title: "Where is I'm AiDog installed?",
+    properties: ['openDirectory'],
+  });
+  if (!res || res.canceled || !res.filePaths || !res.filePaths.length) return null;
+  const picked = res.filePaths[0];
+  if (isInstall(picked, fs)) return picked;
+  try {
+    for (const name of fs.readdirSync(picked)) {
+      const child = path.join(picked, name);
+      if (isInstall(child, fs)) return child;
+    }
+  } catch {
+    /* unreadable folder: the honest answer below */
+  }
+  return null;
+}
+
+// The install screen: a real page, not an error dialog. It states the one
+// rule of this build (a local install is required), shows the supervisor's
+// own sentence, and offers the two moves that can actually succeed.
+function showSetupPage(detail, hint) {
+  state.setupOpen = true;
   const win = createMainWindow();
-  win.loadFile(path.join(__dirname, 'error.html')).then(() => {
-    if (!detail) return;
-    const text = JSON.stringify(String(detail)); // safe JS string literal
+  win.loadFile(path.join(__dirname, 'setup.html')).then(() => {
+    const payload = JSON.stringify({
+      detail: String(detail || ''),
+      hint: String(hint || ''),
+      remembered: String(readRemembered(app.getPath('userData')) || ''),
+      platform: process.platform,
+    });
     win.webContents
-      .executeJavaScript(
-        `(() => { const el = document.getElementById('detail'); if (el) el.textContent = ${text}; })()`
-      )
+      .executeJavaScript(`window.aidogSetup && window.aidogSetup(${payload})`)
       .catch(() => {});
   });
   win.show();
@@ -435,39 +536,68 @@ async function boot() {
     }, SELFTEST_HARD_MS);
   }
 
+  const userData = app.getPath('userData');
   const resolved = resolveRepo({
     env: process.env,
     devDir: path.join(__dirname, '..'),
     cwd: process.cwd(),
-    cacheDir: app.getPath('userData'),
+    cacheDir: userData,
   });
   state.repo = resolved.repo;
   state.base = resolved.base;
 
-  // Car HUB-5: the packaged Windows shell carries its own console, so "no
-  // local install found" is no longer the same thing as "nothing to run".
-  // The plan is resolved once here and handed to the supervisor (which also
-  // makes the decision testable without Electron).
-  const bundled = bundledConsolePlan({
-    resourcesPath: process.resourcesPath,
-    userData: app.getPath('userData'),
-  });
+  // Car HUB-7 (owner ruling, 2026-12-11): the desktop is a CLIENT. It does
+  // not carry a console, it does not copy one, and it does not decide a
+  // second settings file into existence. It finds the install that is
+  // already on this machine, starts THAT install's console if nothing is
+  // listening, and when there is no install it says so and offers the two
+  // honest next moves: point at the folder, or download the product.
+  const found =
+    discoverInstall({
+      env: process.env,
+      exeDir: path.dirname(app.getPath('exe')),
+      userData,
+      platform: process.platform,
+    }) || (state.repo ? { dir: state.repo, version: folderVersion(state.repo, fs) } : null);
 
-  if (!state.repo && !bundled) {
-    // No local install known: honest error page; no HUD, tray offers Quit.
-    showErrorPage('Local console not found: no web/server.py found near the app, cwd, or AIDOG_REPO.');
+  const spawnSpecs = [];
+  if (found) {
+    const cmd = consoleCommand(found.dir, { platform: process.platform });
+    spawnSpecs.push({ ...cmd, name: `AiDog ${found.version || ''} (${cmd.runtime})`.trim() });
+  }
+  // A development tree next to this window stays a legitimate brain too -- as
+  // a fallback, never as a preference (an installed product outranks a repo).
+  if (state.repo && (!found || found.dir !== state.repo)) {
+    const cmd = consoleCommand(state.repo, { platform: process.platform });
+    spawnSpecs.push({ ...cmd, name: 'local repo' });
+  }
+
+  if (!state.repo && !found) {
+    showSetupPage(
+      'No local I\'m AiDog install found.',
+      'The folder is wherever you unzipped the product (it contains web/server.py).'
+    );
     createTray();
     if (SELFTEST) {
-      finishSelftest(false, { ok: false, stage: 'repo', repo: null });
+      finishSelftest(false, { ok: false, stage: 'install', repo: null });
     }
     return;
   }
 
   let consoleState;
   try {
-    consoleState = await ensureConsole({ repo: state.repo, base: state.base, bundled });
+    consoleState = await ensureConsole({
+      repo: state.repo || (found && found.dir),
+      base: state.base,
+      spawnSpecs,
+    });
   } catch (err) {
-    showErrorPage(err.message);
+    showSetupPage(
+      err.message,
+      err.code === 'no-install'
+        ? 'Install the product first, then point this window at its folder.'
+        : 'The install was found but its console did not answer. Its log is in state/console.log.'
+    );
     createTray();
     if (SELFTEST) {
       finishSelftest(false, { ok: false, stage: 'console', repo: state.repo, error: err.message });
@@ -477,13 +607,18 @@ async function boot() {
   state.console = consoleState;
   state.base = consoleState.base;
 
-  // The HUB's finish surface: the SAME four lines deploy/install.sh and
-  // `aidog setup` print at the end of every install path (console URL as
-  // resolved above, the ONE first thing, where a bot is configured, how to
-  // check status). The shell has no installer of its own, so this is the
-  // one place it speaks after a successful launch — stderr only, no
-  // credential, and log() is a no-op under --selftest (one-line contract).
-  // The two failure paths above keep their honest error page instead.
+  // A retry from the install screen replaces that screen with the app.
+  if (state.setupOpen && isAlive(state.mainWin)) {
+    const stale = state.mainWin;
+    state.mainWin = null;
+    try {
+      stale.destroy();
+    } catch {
+      /* already gone */
+    }
+  }
+  state.setupOpen = false;
+
   nextSteps(log, state.base);
 
   const main = createMainWindow();
@@ -541,7 +676,7 @@ app.whenReady().then(() => {
       finishSelftest(false, { ok: false, stage: 'boot', error: err.message });
     } else {
       log(`boot failed: ${err.message}`);
-      showErrorPage(err.message);
+      showSetupPage(err.message, 'AiDog Desktop could not start. The install folder was not modified.');
       createTray();
     }
   });

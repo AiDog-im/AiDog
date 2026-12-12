@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-5, 0.5.162->0.5.165)
+# AiDog Desktop (car HUB-2->HUB-7, 0.5.162->0.5.167)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -165,7 +165,7 @@ a zero dressed up as a measurement), and the parity audit lists them by name.
   folder's **own** console for `/app` (html), `/app/app.js` (javascript),
   proves `/app/../web/server.py` is a 404, and proves the Electron shell
   around the window is absent.
-- **desktop `37/37`** — the Electron shell's own legs (repo/supervisor), with
+- **desktop `37/37`** — the Electron shell's own legs (repo/supervisor/install), with
   the main window repointed at `/app`.
 - **core `+7`** — the tool frame's key set is closed (`name`, `ok`, `ms`,
   `chars`, `lines`), the duration is the dispatch's own and non-negative, the
@@ -201,54 +201,92 @@ a zero dressed up as a measurement), and the parity audit lists them by name.
   `extraResources` entry landing at `to: "console"`, the staged folder is
   gitignored, and the supervisor agrees on the folder name.
 
-## Packaged builds
+## Voice mode: the sphere is the door (car HUB-7, 0.5.167)
 
-| artifact | how it is made | what it is |
+The middle of the presence layout is a sphere, and it is a **button**. Clicking
+it starts a voice conversation — the one gesture the owner asked for in the
+design car, now wired instead of drawn:
+
+| state | what the window says | what it does |
 |---|---|---|
-| `aidog-desktop-<ver>-win-x64.exe` | `npx electron-builder --win portable --x64` | the window as one portable file (no install, no admin) |
-| `aidog-desktop-<ver>-mac-x64.zip` · `-mac-arm64.zip` | `npx electron-builder --mac dir --x64 --arm64`, then `tmp/zip_app.py` | the window as `AiDog Desktop.app`, both architectures |
-| `aidog-portable-<os>.zip` | `deploy/portable/build.py --runtime <dir>` | the **console** with its own interpreter |
+| idle | 「在。没在忙。」 | text only |
+| listening | 「在听…」 + ripples | records, then posts the audio to `/api/stt` |
+| thinking | 「在按你说的做。」 | the same `/api/chat` turn as typing |
+| speaking | the answer is played | microphone stays shut until the voice ends |
+| back to listening | — | reopened only while voice mode is still on |
 
-The Windows `.exe` is packed **after** the Windows portable folder is staged at
-`desktop/console-win/` (gitignored): `electron-builder` copies it verbatim to
-`<resources>/console`, so the window and the console it carries are always the
-same build. `npm run pack:win:portable` fails loudly when that folder is absent —
-a window that claims to carry a console and does not is worse than one that
-never claimed it.
+**The words can be hidden without leaving the conversation.** 「只听声音」 puts
+`#dLast` behind the same clip-rect trick the console's `.sr-only` uses: out of
+sight, still in the DOM, still read by a screen reader, still in the transcript
+and in the console's Conversations view. The choice is a *display* fact, so it
+lives in `localStorage` (`aidog_voice_text`) — never in `settings.json`, never
+in a settings write. Esc, a second click, or a refused microphone ends the mode;
+a bare click never starts recording on a build that cannot transcribe (HUB-6).
 
-The first two are the window, not the console, and they say so:
+A finished reply that nobody is looking at raises **one** desktop notification:
+the shell drops it when the window has focus, and the body is the answer itself
+(never a tool argument). Clicking the notification brings the window back.
 
-- **The Windows build carries its own console** (car HUB-5, 0.5.165). The `.exe`
-  contains a full portable folder at `<resources>/console`
-  (`runtime/python.exe`, `web/server.py`, `VERSION`); on first launch the shell
-  installs it into `<userData>/console` and runs `server.py` from there, then
-  polls `/api/health` exactly like the Linux path. It runs from userData, not
-  from the app bundle, because a portable exe unpacks to a temp directory that
-  dies with the process — a console run in place would lose the model key, the
-  sessions and every setting between two launches. A new `VERSION` re-copies the
-  program and keeps the person: `state/`, `profiles/`, `secrets.env`,
-  `web/settings.json`, `web/port.local` are filtered out of every refresh
-  (`DATA_KEEP` in `supervisor.js`, asserted by a gate).
-  An **already-healthy listener always wins** — the window never starts a second
-  console, and a hostile one still fails the `WEB_TOKEN` challenge (W4-02) before
-  the shell loads the origin.
-  A Windows build that carries no console (a dev `--dir` pack, or a build from
-  before 0.5.165) keeps the car-J answer: attach-only, one honest sentence naming
-  the real options — start the console (portable `Start AiDog.cmd`, or `bash
-  deploy/boot_services.sh` under WSL2) and reopen, or point `AIDOG_WEB_PORT` at a
-  console already running.
-- **macOS** attaches the same way, or spawns `python3 server.py` from the AiDog
-  folder it can identify (`AIDOG_REPO`, a dev-relative dir, or a checkout it sits
-  inside). The `.app` carries no interpreter yet: the arm64 binary cannot run on
-  an x64 Mac, so a single bundle would have to pick one — shipping a
-  Windows-only bundle this car and leaving macOS honest beats shipping an app
-  that starts the wrong Python.
-- The console that needs no Python at all is `aidog-portable-<os>.zip`.
+## The docked companion (car HUB-7)
 
-Both `.exe` and `.app` are **unsigned**. A build machine cannot sign what it has
-no certificate for, so the expectations are written down instead of discovered:
-SmartScreen warns once, and Gatekeeper refuses an unnotarised app until it is
-opened with a right-click (or the quarantine bit is cleared).
+The HUD (`/app/hud.html`, 460×64, always-on-top, skip-taskbar) now docks to the
+**bottom-right** of the working area instead of the top-right — the corner where
+Windows users keep trays, notifications and docks. "Fold into HUD" moves the
+conversation there; the window keeps running, and a reply while it is docked is
+exactly the case the notification exists for.
+
+## Packaged builds — the window is a client
+
+Owner ruling, 2026-12-11: **AiDog Desktop is a client.** One brain per machine,
+installed once, updated in one place. The window carries a face, not a copy of
+the product — the HUB-5 experiment (a Windows installer carrying a whole
+console) was withdrawn in the same week, because two consoles drift and the one
+inside an installer is the one nobody ever updates.
+
+| artifact | what it is | what it needs |
+|---|---|---|
+| `aidog-desktop-<ver>-win-x64.exe` | the window, one portable file (no install, no admin) | a local AiDog install |
+| `aidog-desktop-<ver>-mac-{x64,arm64}.zip` | the same window as `AiDog Desktop.app` | a local AiDog install |
+| `aidog-portable-<os>.zip` | **the product**: console + its own interpreter | nothing |
+
+`npm run pack:win:portable` refuses to pack when the client rule is broken
+(`scripts/require-client-only.mjs`): a `build.win.extraResources` entry, a stray
+`desktop/console-win/` folder, or `build.files` missing `install.js` /
+`setup.html` all exit 1. `electron-builder` happily ships whatever a leftover
+`extraResources` entry names — a 113 MB installer is not obviously wrong until
+you look inside it.
+
+### Finding the brain
+
+`desktop/install.js` answers one question in a fixed order, so an explicit word
+always beats a guess:
+
+1. `AIDOG_REPO` / `AIDOG_HOME`
+2. the folder this window used last time (`<userData>/install.json`)
+3. a folder beside the executable (`AiDog/`, `console/`, `aidog-*` children)
+4. `%LOCALAPPDATA%\AiDog`, `~/AiDog`, `~/aidog`, and `aidog-*` folders under
+   `~/Downloads` (where an unzipped portable build actually lands)
+
+A folder is an install when it has `web/server.py`. A portable install also has
+`runtime/python.exe` and is started with it (no PATH, no system Python); a
+source install is started with `python3`/`python`. A healthy listener is always
+preferred over starting anything — **the window never runs a second console**.
+
+### When there is no brain
+
+The install screen (`desktop/setup.html`) is a real page, not an error dialog:
+
+- **choose the folder** — a directory picker, validated (the folder itself or a
+  parent of one), remembered, then the boot is retried;
+- **download the product** — opens `https://aidog.im/download` in the real
+  browser (never inside the window);
+- **retry** — for an install finished in another terminal.
+
+It states the rule in one line: this window is a face, not a brain. No console
+was started, nothing was modified.
+
+Both `.exe` and `.app` are **unsigned**. SmartScreen warns once; Gatekeeper
+refuses an unnotarised app until it is opened with a right-click.
 `CSC_IDENTITY_AUTO_DISCOVERY=false` stops electron-builder hunting for a keychain
 that does not exist, and `--mac` on Linux produces `.app` + zip but never a
 `.dmg` (that target needs macOS).
@@ -260,3 +298,27 @@ one 223 MB binary stored three times, 367 MB where the app is 130 MB.
 The shell is only a window: it loads `http://127.0.0.1:<port>/app` from the
 console it attaches to, so the packaged binary and a browser tab render the same
 files from the same origin.
+
+## A lost key is not a dead end (car HUB-8, 0.5.167)
+
+The first thing a new Windows user meets is the token door, and the owner hit
+exactly the wall a beginner hits: the console said *"already configured — the
+console token exists; paste it in the Access card"* without ever saying how to
+**get** it, and the card's own paragraph was the only place the command lived.
+
+Now:
+
+- `GET /api/setup` reports `token_set` — **presence only**, the same fact
+  `/api/secrets` already gives for that slot, never the value;
+- the Access card always carries a recipe when a key exists: the exact
+  `secrets.env` path, one copyable Windows line (`findstr /B WEB_TOKEN "<file>"`)
+  and one POSIX line (`grep '^WEB_TOKEN=' "<file>"`), plus the sentence that
+  says the value is what follows `WEB_TOKEN=`;
+- a **409** from `CREATE MY KEY` paints the same recipe instead of repeating
+  "it exists", and stops offering a button the server just proved wrong;
+- the 401 line in Settings names the file, not just the folder;
+- the desktop's own door names the file too (`/api/console` → `repo`), so the
+  two surfaces tell one story.
+
+The console never reads or echoes the secret: these are instructions, and the
+gate (`KR1..KR11`) asserts that no token value reaches the DOM.

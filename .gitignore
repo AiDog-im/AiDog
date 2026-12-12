@@ -14,7 +14,8 @@ __pycache__/
 *.log
 node_modules/
 desktop/dist/
-desktop/console-win/
+# car HUB-7: a client build must carry no console; the guard refuses one
+# desktop/console-win/  (kept un-ignored on purpose -- a stray folder must fail the pack)
 # portable build output (deploy/portable/build.py writes here)
 dist/
 

@@ -114,7 +114,7 @@ The board says what it can see:
 - **Standing gates**: `python3 -m mycore.tests.run` → **5099/5099** (the
   fleet ledger's cross-process daily cap is covered by the core
   `test_fleet_daily_cap` leg) · `python3 tests/web_console_p3.py` →
-  **1055/1055** · locale packs **2858** keys per pack.
+  **1061/1061** · locale packs **2879** keys per pack.
 
 ## Honest limits
 

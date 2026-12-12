@@ -15,6 +15,9 @@
 
 const TOKEN_KEY = "aidog_token";
 const MODE_KEY = "aidog_desktop_mode";
+// Car HUB-7: a display choice, not a product setting -- it belongs to this
+// window (localStorage), never to settings.json and never to the console.
+const VOICE_TEXT_KEY = "aidog_voice_text";
 const MODES = ["presence", "cockpit", "deck", "studio"];
 const $ = (id) => document.getElementById(id);
 
@@ -41,6 +44,8 @@ const state = {
   abort: null,
   recorder: null,
   chunks: [],
+  audio: null,
+  voiceMode: false,
   paused: false,
   pending: "",
   drawerTab: "tools",
@@ -50,6 +55,7 @@ const state = {
   fileSel: "",
   pal: { open: false, items: [], i: 0 },
   doorReason: "",
+  consoleRepo: "",
 };
 
 /* ------------------------------------------------------------------ i18n */
@@ -216,8 +222,10 @@ async function boot() {
   applyI18n();
   bind();
   paintStatic();
+  paintVoiceMode(); // HUB-7: restore "listen only" before the first paint
 
   await refreshAll();
+  loadConsoleFacts();     // HUB-8: only used to name the key file on the door
   paintAll();
 
   const every = Math.max(5, Number(state.settings.refresh_sec) || 10) * 1000;
@@ -277,16 +285,45 @@ async function loadHistory() {
   paintThreads();
 }
 
+/* Why the microphone cannot work in THIS build, as a copy key, or "" when it
+   can. Two different facts: no recorder in the window (Chromium) and no
+   speech engine on the console (a green build ships no faster-whisper). The
+   second one is the console's own answer — /api/voice -> stt — never a guess
+   made by the window. */
+function micBlocked() {
+  // The install decides first: a console without an engine can never turn
+  // speech into text, whatever this window is capable of. The window's own
+  // recorder is the second question (a bare Chromium always has one).
+  if (state.voice && state.voice.stt === false) return "hub.mic.absent";
+  if (!(navigator.mediaDevices && window.MediaRecorder)) return "hub.mic.recorder";
+  return "";
+}
+
 async function loadVoice() {
   try {
     state.voice = await readJson(await api("/api/voice"));
   } catch (e) {
     state.voice = null;
   }
-  const canRecord = !!(navigator.mediaDevices && window.MediaRecorder);
+  paintMics();
+}
+
+/* The microphone's two states, drawn from facts already in hand. Split from
+   `loadVoice` on purpose: when a recording comes back "unavailable" the
+   evidence is THIS turn, and the console's cached capability answer may still
+   say otherwise for up to a minute. */
+function paintMics() {
+  const blocked = micBlocked();
+  const gone = blocked === "hub.mic.recorder";
   for (const id of ["aMic", "bMic", "cMic", "dMic"]) {
     const el = $(id);
-    if (el) el.hidden = !canRecord;
+    if (!el) continue;
+    el.hidden = gone;
+    el.disabled = !gone && !!blocked;
+    if (blocked) el.setAttribute("title", t(blocked, "No speech engine here"));
+    else if (el.dataset.micTitle) el.removeAttribute("title");
+    if (blocked) el.dataset.micTitle = "1";
+    else delete el.dataset.micTitle;
   }
 }
 
@@ -1094,7 +1131,12 @@ function stream(res) {
       announce(chars
         ? t("hub.ann.answer", "Answer ready.") + " " + fmtInt(chars) + " " + t("hub.chars", "chars")
         : t("hub.ann.empty", "No output."));
-      if (done && done.speak) speak(out, done.speak_lang);
+      /* Speak first, then (voice mode only) reopen the microphone, so the
+         window never records its own voice. The notification is for the
+         case where nobody is watching: the shell drops it when focused. */
+      const spoken = done && done.speak ? speak(out, done.speak_lang) : Promise.resolve();
+      notifyReply(out);
+      spoken.then(() => { autoListen(); });
       resolve();
     }
 
@@ -1143,8 +1185,14 @@ async function resumeSession(id) {
 /* ---------------------------------------------------------------- voice */
 async function toggleMic() {
   if (isListening()) { stopMic(); return; }
+  const blocked = micBlocked();
+  if (blocked === "hub.mic.recorder") {
+    toast(t(blocked, "No recorder in this window."));
+    return;
+  }
+  if (blocked) { toast(t(blocked, "No speech engine here")); return; }
   if (!navigator.mediaDevices || !window.MediaRecorder) {
-    toast(t("hub.mic.absent", "No recorder in this window."));
+    toast(t("hub.mic.recorder", "No recorder in this window."));
     return;
   }
   try {
@@ -1166,6 +1214,7 @@ async function toggleMic() {
     announce(t("hub.mic.start", "Listening."));
   } catch (e) {
     toast(t("hub.mic.denied", "I could not reach the microphone."));
+    if (state.voiceMode) setVoiceMode(false, { quiet: true });
   }
 }
 
@@ -1188,7 +1237,21 @@ async function transcribe(blob) {
     });
     const body = await readJson(res);
     const text = String((body && body.text) || "").trim();
-    if (!res.ok || !text) { toast(t("hub.mic.empty", "I did not catch that.")); return; }
+    if (res.status === 429) { toast(t("hub.mic.busy", "One at a time \u2014 try again in a moment.")); return; }
+    if (!res.ok) {
+      // The console names the class of failure; repeating "I did not catch
+      // that" for a missing dependency would blame the operator's voice.
+      const cls = String((body && body.class) || "");
+      if (cls === "unavailable") {
+        state.voice = Object.assign({}, state.voice || {}, { stt: false });
+        paintMics();
+        toast(t("hub.mic.absent", "No speech engine here"));
+      } else {
+        toast(t("hub.mic.empty", "I did not catch that."));
+      }
+      return;
+    }
+    if (!text) { toast(t("hub.mic.empty", "I did not catch that.")); return; }
     sendTurn(text, "voice");
   } catch (e) {
     toast(t("hub.mic.failed", "Transcription failed."));
@@ -1209,11 +1272,96 @@ async function speak(text, lang) {
     const buf = await res.arrayBuffer();
     const url = URL.createObjectURL(new Blob([buf], { type: "audio/mpeg" }));
     const audio = new Audio(url);
+    state.audio = audio;
     audio.volume = Math.min(1, Math.max(0, Number((state.settings || {}).voice_volume ?? 80) / 100));
-    audio.onended = () => URL.revokeObjectURL(url);
-    audio.onerror = () => URL.revokeObjectURL(url);
-    await audio.play();
+    /* The voice loop needs to know WHEN the answer stopped sounding, not
+       when playback started: the microphone may only reopen after that. */
+    await new Promise((done) => {
+      const finish = () => { URL.revokeObjectURL(url); done(); };
+      audio.onended = finish;
+      audio.onerror = finish;
+      audio.play().catch(finish);
+    });
   } catch (e) { /* silence is the honest fallback */ }
+  finally { state.audio = null; }
+}
+
+/* ------------------------------------------------------- voice mode (HUB-7)
+   The owner's ask: the middle of the window is a sphere, and clicking it is
+   how a conversation starts. Voice mode is a MODE, not a one-off press: the
+   orb becomes the button, the answer is spoken, the microphone reopens when
+   the voice ends, and Esc (or a second click) puts the window back.
+   Text keeps flowing underneath -- the reply is in the session and in the
+   console either way. "Watch the words / listen only" only decides whether
+   this window spends pixels on them. */
+function voiceTextShown() {
+  return localStorage.getItem(VOICE_TEXT_KEY) !== "0";
+}
+
+function paintVoiceMode() {
+  const on = !!state.voiceMode;
+  document.documentElement.dataset.voice = on ? "on" : "";
+  if ($("dOrbBtn")) $("dOrbBtn").setAttribute("aria-pressed", on ? "true" : "false");
+  const toggle = $("dVoiceText");
+  if (toggle) {
+    toggle.hidden = !on;
+    toggle.setAttribute("aria-pressed", voiceTextShown() ? "true" : "false");
+    toggle.textContent = voiceTextShown()
+      ? t("hub.d.voice.text.on", "Words on")
+      : t("hub.d.voice.text.off", "Listen only");
+    toggle.title = t("hub.d.voice.text.tip", "The words stay in the conversation and in the console");
+  }
+  if ($("dLast")) $("dLast").classList.toggle("mute", on && !voiceTextShown());
+}
+
+function setVoiceMode(on, opts) {
+  const next = !!on;
+  if (state.voiceMode === next) { paintVoiceMode(); return; }
+  state.voiceMode = next;
+  paintVoiceMode();
+  paintPresence();
+  if (next) {
+    announce(t("hub.d.voice.on", "Voice conversation. Speak, and I will answer out loud. Esc leaves."));
+    if (!(opts && opts.quiet)) autoListen();
+  } else {
+    stopMic();
+    if (state.audio) { try { state.audio.pause(); } catch (e) { /* gone */ } state.audio = null; }
+    announce(t("hub.d.voice.off", "Voice conversation off."));
+  }
+}
+
+function toggleVoiceText() {
+  localStorage.setItem(VOICE_TEXT_KEY, voiceTextShown() ? "0" : "1");
+  paintVoiceMode();
+  announce(voiceTextShown()
+    ? t("hub.d.voice.text.shown", "Words shown.")
+    : t("hub.d.voice.text.hidden", "Words hidden; they are still in the conversation."));
+}
+
+/* Reopen the microphone only when the build can actually hear, and only
+   while the person is still in voice mode (a click on Esc must win). */
+function autoListen() {
+  if (!state.voiceMode || isListening()) return;
+  if (micBlocked()) {
+    setVoiceMode(false, { quiet: true });
+    toast(t(micBlocked(), "No speech engine here"));
+    return;
+  }
+  toggleMic();
+}
+
+/* A reply the person cannot see is the one thing a companion exists to say.
+   The main process drops it when the window already has focus; the body is
+   the first line of the answer -- never a tool argument, never the wire. */
+function notifyReply(text) {
+  const shell = window.aidogShell || null;
+  if (!shell || !shell.notify) return;
+  const flat = String(text || "").replace(/\s+/g, " ").trim();
+  if (!flat) return;
+  shell.notify({
+    title: t("hub.notify.title", "I'm AiDog"),
+    body: flat.slice(0, 180) + (flat.length > 180 ? "…" : ""),
+  }).catch(() => {});
 }
 
 /* ---------------------------------------------------------------- pause */
@@ -1623,6 +1771,9 @@ function bind() {
   });
   $("dForm").addEventListener("submit", (e) => { e.preventDefault(); sendFromActive(); });
   $("dMic").addEventListener("click", toggleMic);
+  /* Car HUB-7: the sphere IS the door to a voice conversation. */
+  $("dOrbBtn").addEventListener("click", () => setVoiceMode(!state.voiceMode));
+  $("dVoiceText").addEventListener("click", toggleVoiceText);
   $("dShot").addEventListener("click", screenshot);
   $("dTodo").addEventListener("click", () => openPalette(""));
   $("dHist").addEventListener("click", () => {
@@ -1714,6 +1865,7 @@ function onKey(e) {
     if ($("bSettings").classList.contains("on")) { hideSettings(); return; }
     if (!$("door").hidden) { closeDoor(); return; }
     if (state.busy) { stopTurn(); return; }
+    if (state.voiceMode) { setVoiceMode(false); return; }
   }
   if (!inField && e.key === "/" && state.mode === "deck") {
     e.preventDefault();
@@ -1722,12 +1874,40 @@ function onKey(e) {
 }
 
 /* ------------------------------------------------------------------ door */
+/* Car HUB-8: the person who lands on this door has a 401 in hand and no idea
+   where a 43-character string lives. The install folder is a loopback fact
+   (/api/console -> repo), so the door can name the exact file. It names the
+   FILE, never the value: this window reads no secret. */
+function secretPath() {
+  const repo = String(state.consoleRepo || "").replace(/[\\/]+$/, "");
+  if (!repo) return "";
+  const win = /^[A-Za-z]:[\\/]/.test(repo) || (repo.indexOf("\\") >= 0 && repo.indexOf("/") < 0);
+  return repo + (win ? "\\" : "/") + "secrets.env";
+}
+
+function paintDoorWhere() {
+  const el = $("doorWhere");
+  if (!el) return;
+  const file = secretPath();
+  el.textContent = file ? t("hub.door.where", "The key is the WEB_TOKEN= line in: ") + file : "";
+  el.hidden = !file;
+}
+
+async function loadConsoleFacts() {
+  try {
+    const d = await readJson(await api("/api/console"));
+    const repo = String((d && d.repo) || "");
+    if (repo) state.consoleRepo = repo;
+  } catch (e) { /* keep the last fact; the door stays honest without it */ }
+  paintDoorWhere();
+}
 function openDoor(reason) {
   state.doorReason = reason || "";
   $("doorNote").textContent = state.doorReason;
   $("doorNote").classList.remove("err");
   $("doorInput").value = localStorage.getItem(TOKEN_KEY) || "";
   $("door").hidden = false;
+  paintDoorWhere();
   requestAnimationFrame(() => $("doorInput").focus());
 }
 

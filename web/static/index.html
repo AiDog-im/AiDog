@@ -3475,6 +3475,29 @@
                  PAINTED here from the loopback /api/console facts — a lost-token
                  user sees exactly where to run the grep above. -->
             <div class="stat-note" id="accessInstall" hidden></div>
+            <!-- Car HUB-8 (owner report, 2026-12-11): a small user who loses
+                 the key used to be told to "paste it in the Access card" with
+                 no way to get it. This block always answers the ONE question
+                 that matters — where the value is, and the exact line that
+                 prints it on this machine — without the console ever reading
+                 or echoing the secret. Painted only when a token exists (or
+                 after a 409 from CREATE MY KEY). -->
+            <div class="access-get" id="accessGet" hidden>
+              <div class="access-get-head" data-i18n="onb.get.head">The key exists — here is how to get it</div>
+              <div class="access-get-file"><code id="accessFilePath"></code>
+                <button class="access-copy" type="button" id="accessCopyPath" data-i18n="onb.get.copy">copy path</button></div>
+              <div class="access-get-row">
+                <span class="access-get-os" data-i18n="onb.get.win">Windows</span>
+                <code id="accessCmdWin"></code>
+                <button class="access-copy" type="button" id="accessCopyWin" data-i18n="onb.get.copy">copy path</button>
+              </div>
+              <div class="access-get-row">
+                <span class="access-get-os" data-i18n="onb.get.mac">macOS / Linux</span>
+                <code id="accessCmdPosix"></code>
+                <button class="access-copy" type="button" id="accessCopyPosix" data-i18n="onb.get.copy">copy path</button>
+              </div>
+              <div class="access-get-tip" data-i18n="onb.get.tip">What it prints looks like WEB_TOKEN=abc123… — paste the part after the = (a whole `export WEB_TOKEN=…` line also works). The file is plain text: opening it in a text editor and copying that line is the same thing.</div>
+            </div>
             <!-- car G (#5): honest phone/LAN note — the PWA install chip only
                  appears over HTTPS; no cloud endpoint exists by design. -->
             <div class="stat-note" data-i18n="onb.accessLan">Using this console on a phone or another machine: the server binds 127.0.0.1 only, so reach it through an SSH tunnel you control (for example ssh -L 19167:127.0.0.1:19167) — there is no cloud endpoint. Once the page answers over HTTPS it installs to your home screen as an app; over a plain http:// tunnel the browser will not offer the install.</div>

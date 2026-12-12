@@ -7184,6 +7184,23 @@ def mutating_suite(*, report=True) -> int:
               isinstance(setup, dict)
               and setup.get("can_create_token") is False,
               f"can_create_token={setup.get('can_create_token') if isinstance(setup, dict) else setup}")
+        # car HUB-8 (owner report 2026-12-11): the Access card needs to know a
+        # key EXISTS without ever being able to read it — presence only, and
+        # the two flags must never contradict each other.
+        check("GET /api/setup reports token_set = presence, never a value",
+              isinstance(setup, dict)
+              and setup.get("token_set") is True
+              and setup.get("can_create_token") is False
+              and (token or "\x00") not in json.dumps(setup),
+              f"token_set={setup.get('token_set') if isinstance(setup, dict) else setup}")
+        _s_pres, _pres = get("/api/secrets")
+        _pres_row = next((r for r in (_pres.get("slots") or [])
+                          if r.get("name") == "WEB_TOKEN"), {})
+        check("token_set agrees with the presence row /api/secrets paints",
+              _s_pres == 200 and _pres_row.get("set") is True
+              and _pres_row.get("length") is None
+              and (token or "\x00") not in json.dumps(_pres),
+              f"s={_s_pres} row={_pres_row}")
         _s_tok, _ct_tok, _body_tok = post_raw("/api/setup/token", {})
         check("POST /api/setup/token is refused once a key exists (409)",
               _s_tok == 409 and (token or "\x00") not in _body_tok.decode(
@@ -8656,6 +8673,30 @@ def mutating_suite(*, report=True) -> int:
           _tool_path_hint({"path": "tests/test_gateway.py"})
           == "tests/test_gateway.py",
           _tool_path_hint({"path": "tests/test_gateway.py"}))
+
+    # --- HUB-6: a window may not offer a microphone this build cannot use --
+    # `/api/voice` names both halves of the voice chain: `available` is the
+    # SPEAKING half (edge-tts on PATH), `stt` is the HEARING half (local
+    # faster-whisper + weights). They are separate legs because a green build
+    # speaks or hears only when the host carries the engine — and a window
+    # that confuses them either hides a working microphone or offers a dead
+    # one.
+    from web.server import collect_voice, _stt_capable  # noqa: PLC0415
+
+    voice = collect_voice()
+    check("hub6: /api/voice reports the hearing half as a bare boolean",
+          type(voice.get("stt")) is bool,
+          repr(voice.get("stt")))
+    check("hub6: that boolean is this install's real answer, not a constant",
+          _stt_capable() == voice["stt"],
+          f"probe={_stt_capable()!r} payload={voice['stt']!r}")
+    check("hub6: the speaking half keeps its own key (they can disagree)",
+          type(voice.get("available")) is bool
+          and "stt" in voice and "available" in voice,
+          f"available={voice.get('available')!r} stt={voice.get('stt')!r}")
+    check("hub6: the probe never raises for a broken environment",
+          _stt_capable() in (True, False),
+          "probe raised")
 
     return summary()
 

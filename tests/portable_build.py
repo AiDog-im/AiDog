@@ -227,6 +227,7 @@ def main() -> int:
             check("portable: an empty key slot offers CREATE MY KEY",
                   status == 200 and isinstance(setup, dict)
                   and setup.get("can_create_token") is True
+                  and setup.get("token_set") is False
                   and setup.get("ready") is False, raw[:160])
             status, _, _ = http(url, "POST", "/api/setup/token",
                                 body=b"{}", ctype="text/plain")
@@ -245,6 +246,7 @@ def main() -> int:
             check("portable: the console then calls the key set, never echoes it",
                   status == 200 and isinstance(after, dict)
                   and after.get("can_create_token") is False
+                  and after.get("token_set") is True   # HUB-8: recipe appears
                   and token not in raw, raw[:160])
             status, _, _ = http(url, "POST", "/api/setup/token",
                                 body=b"{}", ctype="application/json")

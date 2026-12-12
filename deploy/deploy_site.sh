@@ -18,6 +18,12 @@
 #   AIDOG_CF_DNS_TOKEN   zone DNS read/write (record ensure)
 #   AIDOG_CF_ACCOUNT_ID / AIDOG_CF_ZONE_ID
 set -euo pipefail
+
+# wrangler's update-check calls registry.npmjs.org directly (bypassing this
+# machine's proxy) and hangs before the banner on a slow egress path: two
+# site deploys died at 30 minutes with nothing printed after the D1 binding.
+# Only 'true'/'false' are accepted by wrangler -- a bare 1 is an error.
+export WRANGLER_HIDE_BANNER=true
 cd "$(dirname "$0")/.."
 
 PROJECT=aidog-site

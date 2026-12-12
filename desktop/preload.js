@@ -7,7 +7,7 @@
 //   isElectron, platform, getOpacity, setOpacity, getAlwaysOnTop,
 //   setAlwaysOnTop, getClickThrough, setClickThrough, openConsole,
 //   hideWindow, minimize, toggleMaximize, collapseToHud, expandFromHud,
-//   hudNote, captureWindow,
+//   hudNote, captureWindow, chooseInstall, openDownload, retryBoot, notify,
 //   onOpacityChange, onAlwaysOnTopChange, onClickThroughChange
 //
 // Window chrome (car HUB-2): the window draws its own title bar, so the three
@@ -56,6 +56,17 @@ contextBridge.exposeInMainWorld('aidogShell', {
   expandFromHud: () => ipcRenderer.invoke('shell:expand-from-hud'),
   hudNote: (payload) => ipcRenderer.invoke('shell:hud-note', payload),
   captureWindow: () => ipcRenderer.invoke('shell:capture-window'),
+
+  // Car HUB-7: install screen + reply notifications.
+  //   chooseInstall: folder picker -> remembered -> boot retried (no install)
+  //   openDownload:  opens the product download page in the real browser
+  //   retryBoot:     re-runs discovery, for an install completed elsewhere
+  //   notify:        one desktop notification for a reply the person cannot
+  //                  see (window unfocused/docked); never sent when focused
+  chooseInstall: () => ipcRenderer.invoke('shell:choose-install'),
+  openDownload: () => ipcRenderer.invoke('shell:open-download'),
+  retryBoot: () => ipcRenderer.invoke('shell:retry-boot'),
+  notify: (payload) => ipcRenderer.invoke('shell:notify', payload || {}),
 
   onOpacityChange: subscribe('shell:opacity-changed'),
   onAlwaysOnTopChange: subscribe('shell:always-on-top-changed'),

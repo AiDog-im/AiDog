@@ -431,14 +431,18 @@
         </div>
 
         <div class="d-center">
-          <div class="d-orbwrap">
+          <button class="d-orbwrap" id="dOrbBtn" type="button" aria-pressed="false"
+                  data-i18n-t="hub.d.orb.tip" title="Click to talk by voice"
+                  data-i18n-aria="hub.d.orb.aria" aria-label="Talk by voice">
             <span class="d-halo" aria-hidden="true"></span>
             <span class="d-ripple r1" aria-hidden="true"></span>
             <span class="d-ripple r2" aria-hidden="true"></span>
-            <div class="d-orb" id="dOrb" aria-hidden="true"></div>
-          </div>
+            <span class="d-orb" id="dOrb" aria-hidden="true"></span>
+          </button>
           <p class="d-status" id="dStatus" role="status">—</p>
           <p class="d-last" id="dLast"></p>
+          <button class="d-voicetoggle" id="dVoiceText" type="button" aria-pressed="true" hidden
+                  data-i18n="hub.d.voice.text">Text on</button>
         </div>
 
         <div class="d-bottom">
@@ -480,6 +484,7 @@
       <button class="btn ghost" id="doorClose" type="button" data-i18n="hub.close">Close</button>
     </div>
     <p class="door-note" id="doorNote"></p>
+    <p class="door-where" id="doorWhere" hidden></p>
   </div>
 </div>
 

@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I'm AiDog Desktop - install the product first</title>
+<style>
+  :root {
+    --bg: #fcfcfa;
+    --navy: #001633;
+    --text: #133659;
+    --muted: #4c6684;
+    --line: #a5b7ca;
+    --blue: #2892ff;
+    --blue-deep: #1668d8;
+    --wash: #eef4fb;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    -webkit-app-region: no-drag;
+  }
+  main { width: 100%; max-width: 620px; padding: 40px 36px; }
+  .mark {
+    width: 44px; height: 44px; border-radius: 50%;
+    background: radial-gradient(circle at 34% 30%, #70e4fd, var(--blue) 58%, var(--blue-deep));
+    box-shadow: 0 0 0 6px rgba(40, 146, 255, 0.12);
+    margin-bottom: 22px;
+  }
+  h1 { font-size: 25px; line-height: 1.35; margin: 0 0 10px; color: var(--navy); font-weight: 640; }
+  h1 .en { display: block; font-size: 15px; font-weight: 500; color: var(--muted); margin-top: 6px; }
+  p { margin: 0 0 14px; }
+  p.lead { font-size: 16px; }
+  p.lead .en { color: var(--muted); font-size: 14px; display: block; margin-top: 4px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 22px 0 8px; }
+  button {
+    font: inherit; font-size: 15px; line-height: 1;
+    padding: 12px 18px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--line); background: #fff; color: var(--navy);
+    transition: border-color .16s ease, background .16s ease, color .16s ease;
+  }
+  button:hover { border-color: var(--blue); color: var(--blue-deep); }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  button.primary:hover { background: var(--blue-deep); border-color: var(--blue-deep); color: #fff; }
+  button:focus-visible { outline: 2px solid var(--blue-deep); outline-offset: 3px; }
+  button[disabled] { opacity: .55; cursor: default; }
+  .note { margin-top: 18px; font-size: 14px; color: var(--muted); }
+  .note code, .detail code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px;
+    background: var(--wash); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px;
+  }
+  #detail {
+    margin-top: 18px; padding: 11px 13px;
+    background: #f4f6f8; border: 1px solid var(--line); border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px; line-height: 1.5; color: #44566c;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  #detail:empty { display: none; }
+  #hint { margin-top: 10px; font-size: 14px; color: var(--text); }
+  #hint:empty { display: none; }
+  #remembered { margin-top: 6px; font-size: 13px; color: var(--muted); }
+  #remembered:empty { display: none; }
+  .status { margin-top: 14px; font-size: 14px; min-height: 20px; color: var(--blue-deep); }
+  [data-lang] { display: none; }
+  html[lang="zh"] [data-lang="zh"], html[lang="en"] [data-lang="en"] { display: inline; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true"></div>
+
+  <h1>
+    <span data-lang="zh">先装 AiDog，再用这个窗口</span>
+    <span data-lang="en">Install I'm AiDog first</span>
+    <span class="en" data-lang="zh">这个桌面窗口自带一个界面，不带大脑。</span>
+    <span class="en" data-lang="en">This window is a face, not a brain.</span>
+  </h1>
+
+  <p class="lead">
+    <span data-lang="zh">它连的是本机已经装好的那个 AiDog：同一份设置、同一把模型钥匙、同一段对话。所以只要装一次产品，桌面窗口永远跟着那份安装走。</span>
+    <span data-lang="en">It talks to the I'm AiDog install that is already on this machine: the same settings, the same model key, the same conversation. Install the product once; this window always follows that install.</span>
+  </p>
+
+  <div class="actions">
+    <button id="choose" class="primary" type="button">
+      <span data-lang="zh">选择 AiDog 文件夹…</span>
+      <span data-lang="en">Choose the AiDog folder…</span>
+    </button>
+    <button id="download" type="button">
+      <span data-lang="zh">下载完整 AiDog</span>
+      <span data-lang="en">Download I'm AiDog</span>
+    </button>
+    <button id="retry" type="button">
+      <span data-lang="zh">重试</span>
+      <span data-lang="en">Retry</span>
+    </button>
+  </div>
+
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+
+  <div id="detail"></div>
+  <div id="hint"></div>
+  <div id="remembered"></div>
+
+  <p class="note">
+    <span data-lang="zh">文件夹里应该有 <code>web/server.py</code>（解压出来的 <code>aidog-portable-…</code> 就是它）。也可以设 <code>AIDOG_REPO</code> 指向那里，然后重开窗口。</span>
+    <span data-lang="en">The folder contains <code>web/server.py</code> (that is the unzipped <code>aidog-portable-…</code> folder). You can also set <code>AIDOG_REPO</code> to it and reopen this window.</span>
+  </p>
+</main>
+<script>
+  (function () {
+    var zh = String(navigator.language || '').toLowerCase().indexOf('zh') === 0;
+    document.documentElement.lang = zh ? 'zh' : 'en';
+    var t = function (cn, en) { return zh ? cn : en; };
+    var statusEl = document.getElementById('status');
+    var bridge = window.aidogShell || null;
+
+    function say(text) { statusEl.textContent = text || ''; }
+
+    window.aidogSetup = function (payload) {
+      var d = payload || {};
+      document.getElementById('detail').textContent = d.detail || '';
+      document.getElementById('hint').textContent = d.hint || '';
+      document.getElementById('remembered').textContent = d.remembered
+        ? t('上次记住的路径：', 'Remembered folder: ') + d.remembered
+        : '';
+    };
+
+    document.getElementById('choose').addEventListener('click', function () {
+      if (!bridge) return say(t('这个窗口没有桌面桥。', 'No desktop bridge in this window.'));
+      say(t('正在打开文件夹…', 'Opening the folder picker…'));
+      bridge.chooseInstall().then(function (res) {
+        if (res && res.ok) say(t('找到了，正在启动…', 'Found it - starting…'));
+        else if (res && res.reason === 'cancelled') say('');
+        else say(t('那个文件夹里没有 web/server.py。', 'That folder has no web/server.py.'));
+      }).catch(function (err) { say(String(err && err.message || err)); });
+    });
+
+    document.getElementById('download').addEventListener('click', function () {
+      if (!bridge) return say(t('这个窗口没有桌面桥。', 'No desktop bridge in this window.'));
+      bridge.openDownload().catch(function (err) { say(String(err && err.message || err)); });
+    });
+
+    document.getElementById('retry').addEventListener('click', function () {
+      if (!bridge) return say(t('这个窗口没有桌面桥。', 'No desktop bridge in this window.'));
+      say(t('正在重试…', 'Trying again…'));
+      bridge.retryBoot().catch(function (err) { say(String(err && err.message || err)); });
+    });
+  })();
+</script>
+</body>
+</html>

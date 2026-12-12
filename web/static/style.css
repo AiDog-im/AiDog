@@ -409,6 +409,23 @@ body {
   text-transform: uppercase; }
 .stat-grid .v { color: var(--text); }
 .stat-note { margin-top: 12px; font-size: var(--fs-sub); color: var(--muted); }
+/* Car HUB-8: the lost-key recipe. Reads as a short list of commands, not as
+   another paragraph — the person arrives here stuck, holding a 401. */
+.access-get { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--wash); font-size: var(--fs-sub); color: var(--text); }
+.access-get-head { font-weight: 600; color: var(--navy); margin-bottom: 8px; }
+.access-get-file, .access-get-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 6px; }
+.access-get-os { min-width: 96px; color: var(--muted); }
+.access-get code { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12.5px; background: #fff; border: 1px solid var(--line); border-radius: 6px;
+  padding: 3px 8px; overflow-wrap: anywhere; flex: 1 1 260px; user-select: all; }
+.access-copy { flex: none; font: inherit; font-size: 12px; line-height: 1; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--muted);
+  cursor: pointer; }
+.access-copy:hover { border-color: var(--blue); color: var(--blue-ink); }
+.access-copy[data-done="1"] { border-color: var(--blue); color: var(--blue-ink); }
+.access-get-tip { margin-top: 9px; color: var(--muted); line-height: 1.6; }
 /* Lane N (E3): channel inbound poll-health note states */
 #chanList .chan-inbound { margin-top: 4px; }
 #chanList .chan-inbound.in-ok { color: var(--ok); }

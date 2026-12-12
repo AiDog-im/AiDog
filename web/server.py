@@ -6666,6 +6666,32 @@ SAY_VOICES = dict(tts.SAY_VOICES)
 SAY_DIR = WEB_DIR / ".voice"     # gitignored audio cache (runtime state)
 
 
+# HUB-6: does THIS install have a local speech engine? The window must not
+# offer a microphone it cannot use — a green build whose runtime carries no
+# `faster-whisper` answers 503 on the first recording, and "I did not catch
+# that" would blame the operator's voice for a missing dependency. Probed
+# behind a short cache: `available()` is an import attempt plus a few stat
+# calls, not a model load, but /api/voice is polled.
+_STT_CAP: tuple[bool, float] = (False, 0.0)
+_STT_CAP_TTL = 60.0
+
+
+def _stt_capable() -> bool:
+    """True only when a local transcription engine can actually run here."""
+    global _STT_CAP
+    now = time.time()
+    ok, stamp = _STT_CAP
+    if stamp and now - stamp < _STT_CAP_TTL:
+        return ok
+    try:
+        from mycore import stt as _stt
+        ok = bool(_stt.available())
+    except Exception:  # noqa: BLE001 — absent engine = unavailable, honestly
+        ok = False
+    _STT_CAP = (ok, now)
+    return ok
+
+
 def collect_voice() -> dict:
     """Voice capability — presence only, no engine internals."""
     engine = shutil.which("edge-tts")
@@ -6702,6 +6728,11 @@ def collect_voice() -> dict:
         "custom_tones": list(voicecast.tones_for("custom")),
         "probe": {"voices": len(probe["voices"]),
                   "cached": bool(probe["voices"])},
+        # HUB-6: the hearing half. `available` above is the SPEAKING half
+        # (edge-tts on PATH); this is speech-to-text. Two booleans, because a
+        # build can speak and not hear — and a window that confuses them
+        # either hides a working microphone or offers a dead one.
+        "stt": _stt_capable(),
     }
 
 
@@ -10938,7 +10969,12 @@ def collect_setup() -> dict:
     # POST /api/setup/token. The flag is honest about the ONE condition the
     # route enforces: the slot is empty AND the store is readable. Presence
     # only, never a value.
-    can_create_token = (not read_env_slot("WEB_TOKEN")
+    # Car HUB-8 (owner report, 2026-12-11): the Access card must be able to
+    # say "the key exists, here is where to read it" WITHOUT letting the
+    # browser read it. `token_set` is presence only -- the same fact
+    # /api/secrets already exposes for this slot, never its value.
+    token_set = bool(read_env_slot("WEB_TOKEN"))
+    can_create_token = (not token_set
                         and secrets_store.state(SECRETS) != "locked")
     ready = all(i["ok"] for i in items if i["required"])
     # P1-①: `/api/setup` is a loopback read with NO token — the endpoint it
@@ -10947,7 +10983,8 @@ def collect_setup() -> dict:
     endpoint, _redacted = _redact_url_query(base)
     return {"ready": ready, "items": items, "service": svc_state,
             "model": {"endpoint": endpoint, "reachable": reachable},
-            "can_create_token": can_create_token}
+            "can_create_token": can_create_token,
+            "token_set": token_set}
 
 
 def _tmux_session_exists(name: str) -> bool:
