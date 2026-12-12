@@ -56,6 +56,7 @@ const state = {
   pal: { open: false, items: [], i: 0 },
   doorReason: "",
   consoleRepo: "",
+  tokenRecipe: null,
 };
 
 /* ------------------------------------------------------------------ i18n */
@@ -1885,12 +1886,28 @@ function secretPath() {
   return repo + (win ? "\\" : "/") + "secrets.env";
 }
 
+/* Car HUB-8b: the same lesson as the console's Access card — an encrypted
+   store cannot be searched, and the folder has two honest spellings. The
+   window asks the server for its recipe instead of guessing from a path. */
 function paintDoorWhere() {
   const el = $("doorWhere");
   if (!el) return;
+  const rec = state.tokenRecipe;
   const file = secretPath();
-  el.textContent = file ? t("hub.door.where", "The key is the WEB_TOKEN= line in: ") + file : "";
-  el.hidden = !file;
+  let text = "";
+  if (rec && rec.lines && rec.lines.length) {
+    const plain = String(rec.store || "") === "plain";
+    const posix = (rec.lines.find(l => l.os === "posix") || {}).cmd || "";
+    const folder = String(rec.folder_win || rec.folder || "");
+    text = plain
+      ? t("hub.door.where", "The key is the WEB_TOKEN= line in: ") + (rec.file_win || file)
+      : t("hub.door.cmd", "The key is what this prints (run it in the install folder): ")
+        + posix + (folder ? "\n" + t("hub.door.folder", "folder: ") + folder : "");
+  } else if (file) {
+    text = t("hub.door.where", "The key is the WEB_TOKEN= line in: ") + file;
+  }
+  el.textContent = text;
+  el.hidden = !text;
 }
 
 async function loadConsoleFacts() {
@@ -1899,6 +1916,11 @@ async function loadConsoleFacts() {
     const repo = String((d && d.repo) || "");
     if (repo) state.consoleRepo = repo;
   } catch (e) { /* keep the last fact; the door stays honest without it */ }
+  try {
+    // Loopback read, no token: the recipe the console's own Access card uses.
+    const s = await readJson(await api("/api/setup"));
+    state.tokenRecipe = (s && s.token_recipe) || null;
+  } catch (e) { state.tokenRecipe = null; }
   paintDoorWhere();
 }
 function openDoor(reason) {

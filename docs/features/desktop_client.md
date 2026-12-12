@@ -1,7 +1,8 @@
 # Desktop Client (Electron shell)
 
 Status: shipped in car E (`desktop/`, v0.5.30); **the client model and the
-voice-mode window landed in car HUB-7 (v0.5.167)**. This page documents the
+voice-mode window landed in car HUB-7 (v0.5.167), and the token door
+learned to name a reader instead of a line (car HUB-8b, v0.5.168)**. This page documents the
 desktop shell only — the console it windows into is unchanged
 ([console_chat.md](console_chat.md)). All facts below were verified on this
 machine (Linux/WSLg) on 2026-10-23; platforms we did not exercise are marked

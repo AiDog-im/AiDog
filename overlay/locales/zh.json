@@ -2875,7 +2875,15 @@
   "onb.get.copied": "已复制",
   "onb.get.win": "Windows",
   "onb.get.mac": "macOS / Linux",
-  "onb.get.tip": "会打印出像 WEB_TOKEN=abc123… 的一行 —— 复制等号后面那串（整行 `export WEB_TOKEN=…` 也行）。这个文件就是纯文本：用记事本打开、抄下那一行，效果完全一样。",
+  "onb.get.tip": "值就是 WEB_TOKEN= 后面那一串，粘它。",
   "save.badTokenHow": "取那个文件里 WEB_TOKEN= 这一行",
-  "hub.door.where": "钥匙是这一行里 `WEB_TOKEN=` 后面的值："
+  "hub.door.where": "钥匙是这一行里 `WEB_TOKEN=` 后面的值：",
+  "onb.get.folder": "目录",
+  "onb.get.why.plain": "钥匙就是这个文件里的一行明文——直接搜：",
+  "onb.get.why.encrypted": "这个库是加密的，搜文件搜不到任何东西。用控制台自己的工具读，先进入下面的目录：",
+  "onb.get.why.locked": "这个库是加密的，而这台机器上找不到口令文件，连控制台自己也读不出来——先把口令文件放回去。",
+  "onb.get.tip.bare": "它会把值单独打印一行，原样粘过来即可。",
+  "save.badTokenHow2": "用控制台自己的工具读——Access 卡里有那条确切的命令",
+  "hub.door.cmd": "钥匙就是这条命令打印出来的值（在安装目录里运行）：",
+  "hub.door.folder": "目录："
 }

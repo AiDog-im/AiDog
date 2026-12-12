@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-7, 0.5.162->0.5.167)
+# AiDog Desktop (car HUB-2->HUB-8b, 0.5.162->0.5.168)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -310,10 +310,17 @@ Now:
 
 - `GET /api/setup` reports `token_set` — **presence only**, the same fact
   `/api/secrets` already gives for that slot, never the value;
-- the Access card always carries a recipe when a key exists: the exact
-  `secrets.env` path, one copyable Windows line (`findstr /B WEB_TOKEN "<file>"`)
-  and one POSIX line (`grep '^WEB_TOKEN=' "<file>"`), plus the sentence that
-  says the value is what follows `WEB_TOKEN=`;
+- the Access card always carries a recipe when a key exists, and the recipe
+  follows the **store's own shape** (car HUB-8b, 0.5.168): a plaintext store is
+  searched (`grep '^WEB_TOKEN=' "<file>"` / `findstr /B WEB_TOKEN "<file>"`),
+  while an **encrypted** store — which is what this install has, and why the
+  first recipe could never work — is read by the store's own reader
+  (`python3 deploy/aidog_secrets.py shell-env --bare WEB_TOKEN`, or the
+  install's `runtime\python.exe` on Windows);
+- `GET /api/setup` names `secrets_state` (`plain` / `unlocked` / `locked` /
+  `absent`) and hands over `token_recipe` — commands, never a value — and the
+  folder arrives in both spellings (`.folder`, `.folder_win`), because a WSL
+  console and a PowerShell window name the same directory differently;
 - a **409** from `CREATE MY KEY` paints the same recipe instead of repeating
   "it exists", and stops offering a button the server just proved wrong;
 - the 401 line in Settings names the file, not just the folder;
@@ -321,4 +328,7 @@ Now:
   two surfaces tell one story.
 
 The console never reads or echoes the secret: these are instructions, and the
-gate (`KR1..KR11`) asserts that no token value reaches the DOM.
+gates (`KR1..KR13`) assert that no token value reaches the DOM — including the
+legs that require an encrypted store to be handed the READER and never the
+`grep`/`findstr` line (KR6b..KR6f), and the window's own door to name the reader
+too (KR12).

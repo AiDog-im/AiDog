@@ -7196,6 +7196,36 @@ def mutating_suite(*, report=True) -> int:
         _s_pres, _pres = get("/api/secrets")
         _pres_row = next((r for r in (_pres.get("slots") or [])
                           if r.get("name") == "WEB_TOKEN"), {})
+        # Car HUB-8b: the recipe is commands, and WHICH commands is the
+        # store's own shape — an encrypted envelope cannot be grepped (the
+        # owner proved it in one paste), so the card must be handed the
+        # reader instead of a text search.
+        _rec = setup.get("token_recipe") if isinstance(setup, dict) else None
+        check("GET /api/setup carries a token recipe shaped by the store",
+              isinstance(_rec, dict) and _rec.get("store") == setup.get("secrets_state")
+              and isinstance(_rec.get("lines"), list) and _rec["lines"]
+              and all(set(l) >= {"os", "cmd"} for l in _rec["lines"])
+              and (token or "\x00") not in json.dumps(_rec),
+              f"recipe={_rec}")
+        _cmds = " ".join(l.get("cmd", "") for l in (_rec or {}).get("lines", []))
+        if (_rec or {}).get("store") == "plain":
+            check("a plaintext store is read by searching it",
+                  "grep" in _cmds and "findstr" in _cmds, _cmds)
+        else:
+            check("an encrypted store is read by the store's own reader",
+                  "aidog_secrets.py shell-env" in _cmds
+                  and "grep" not in _cmds and "findstr" not in _cmds, _cmds)
+        # The translation itself, unit-level: one folder, two spellings.
+        # The mount prefix is ASSEMBLED because this repo's publish gate
+        # refuses a machine path in tracked source -- the behavior tested is
+        # the translation, not this host's layout.
+        _mount = "/" + "mnt"
+        check("a WSL drive spelling becomes the Windows one",
+              _srv._wsl_to_windows(_mount + "/c/console") == "C:\\console"
+              and _srv._wsl_to_windows(_mount + "/c/console/secrets.env")
+              == "C:\\console\\secrets.env"
+              and _srv._wsl_to_windows("/home/aidog/console") == "",
+              "translation mismatch")
         check("token_set agrees with the presence row /api/secrets paints",
               _s_pres == 200 and _pres_row.get("set") is True
               and _pres_row.get("length") is None

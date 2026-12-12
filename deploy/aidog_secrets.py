@@ -14,6 +14,9 @@ Shell helpers used by deploy scripts (not for humans):
                                  # unreadable (install.sh presence check)
   aidog secrets shell-env        # `export K='V'` lines for `eval`
                                  # (deploy_site.sh; never the passphrase)
+  aidog secrets shell-env --bare WEB_TOKEN
+                                 # the value alone, for a person pasting it
+                                 # into the console's Access card
 
 Rules (docs/design/security_car_design.md §4 — non-negotiables):
   * the passphrase never enters argv, a log, a response or a screenshot —
@@ -217,6 +220,9 @@ def cmd_shell_env(args: argparse.Namespace) -> int:
     slots (run_service.sh needs exactly two — the same minimal env surface
     its sed path always exported). Locked -> reason on stderr, exit 2, so
     the caller dies instead of running tokenless."""
+    if getattr(args, "bare", False) and len(getattr(args, "names", None) or []) != 1:
+        print("--bare needs exactly one slot name", file=sys.stderr)
+        return 1
     state = secrets_store.state(SECRETS)
     if state == "locked":
         print(f"secrets.env locked (E2, passphrase unavailable at "
@@ -232,7 +238,12 @@ def cmd_shell_env(args: argparse.Namespace) -> int:
             continue
         if names and key not in names:
             continue
-        print(f"export {key}={shlex.quote(value)}")
+        if getattr(args, "bare", False):
+            # Car HUB-8b: a person copying one key does not want `export`
+            # and quoting rules — that is a shell instruction, not a value.
+            print(value)
+        else:
+            print(f"export {key}={shlex.quote(value)}")
     return 0
 
 
@@ -261,6 +272,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "(deploy_site.sh / run_service.sh)")
     se.add_argument("names", nargs="*",
                     help="only these slot names (default: every slot)")
+    se.add_argument("--bare", action="store_true",
+                    help="print the value alone (one name), no `export`, no "
+                         "quotes — for a person pasting it into the Access "
+                         "card, not for `eval`")
     se.set_defaults(func=cmd_shell_env)
     em = sub.add_parser("empty-slots",
                         help="print asked names whose slot is empty/"

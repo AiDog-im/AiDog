@@ -153,9 +153,9 @@ settings key, not a separate store.
   `currency` and `fx_rate` round-trip, and `/api/usage` answers with the
   `display` block and the CNY native path intact.
 - **Standing gates**: `python3 -m mycore.tests.run` → **5099/5099** ·
-  `python3 tests/web_console_p3.py` → **1061/1061** ·
-  `python3 tests/frontend_touch4.py` → **840/840** (incl. `test_vitals_pills`,
-  `test_usage_scope`) · locale packs **2879** keys per pack.
+  `python3 tests/web_console_p3.py` → **1064/1064** ·
+  `python3 tests/frontend_touch4.py` → **847/847** (incl. `test_vitals_pills`,
+  `test_usage_scope`) · locale packs **2887** keys per pack.
 
 ## Honest limits
 

@@ -15,7 +15,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="最新版本"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-5099%2F5099-brightgreen?style=flat-square" alt="核心测试 5099/5099">
-  <img src="https://img.shields.io/badge/console_smoke-1061%2F1061-brightgreen?style=flat-square" alt="控制台冒烟 1061/1061">
+  <img src="https://img.shields.io/badge/console_smoke-1064%2F1064-brightgreen?style=flat-square" alt="控制台冒烟 1064/1064">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="永久免费">
 </p>
 
@@ -223,7 +223,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 | 套件 | 结果 |
 |---|---|
 | `mycore` 核心套件 | **5099/5099** |
-| 控制台冒烟（真实 HTTP） | **1061/1061**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
+| 控制台冒烟（真实 HTTP） | **1064/1064**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
 | 技能路由 | **37/37** |
 | 记忆持久化 | **58/58** |
 | 安装向导 | **130/130** |
@@ -236,7 +236,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 目录规模：**32 个注册工具** · **9 家交易所场所** · **28 套真机
 E2E**——全部全绿。
 
-语言包：`en`（默认）+ `zh` 各 **2879 键**，parity lint 把关；官网另有
+语言包：`en`（默认）+ `zh` 各 **2887 键**，parity lint 把关；官网另有
 **424 键**双语站包。
 
 ## 文档

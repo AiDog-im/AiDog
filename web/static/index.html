@@ -3482,21 +3482,31 @@
                  prints it on this machine — without the console ever reading
                  or echoing the secret. Painted only when a token exists (or
                  after a 409 from CREATE MY KEY). -->
+            <!-- Car HUB-8b (owner report 2026-12-11): the recipe is painted
+                 from the server's own `token_recipe`, because WHICH command
+                 works depends on the store's shape. This install's
+                 secrets.env is an encrypted envelope, so the grep/findstr
+                 lines the first version showed could never have produced a
+                 token — the owner proved it in one paste. -->
             <div class="access-get" id="accessGet" hidden>
               <div class="access-get-head" data-i18n="onb.get.head">The key exists — here is how to get it</div>
-              <div class="access-get-file"><code id="accessFilePath"></code>
-                <button class="access-copy" type="button" id="accessCopyPath" data-i18n="onb.get.copy">copy path</button></div>
-              <div class="access-get-row">
-                <span class="access-get-os" data-i18n="onb.get.win">Windows</span>
-                <code id="accessCmdWin"></code>
-                <button class="access-copy" type="button" id="accessCopyWin" data-i18n="onb.get.copy">copy path</button>
+              <div class="access-get-why" id="accessGetWhy"></div>
+              <div class="access-get-row" id="accessFolderRow" hidden>
+                <span class="access-get-os" data-i18n="onb.get.folder">folder</span>
+                <code id="accessFolder"></code>
+                <button class="access-copy" type="button" id="accessCopyFolder" data-i18n="onb.get.copy">copy</button>
               </div>
-              <div class="access-get-row">
+              <div class="access-get-row" id="accessPosixRow">
                 <span class="access-get-os" data-i18n="onb.get.mac">macOS / Linux</span>
                 <code id="accessCmdPosix"></code>
-                <button class="access-copy" type="button" id="accessCopyPosix" data-i18n="onb.get.copy">copy path</button>
+                <button class="access-copy" type="button" id="accessCopyPosix" data-i18n="onb.get.copy">copy</button>
               </div>
-              <div class="access-get-tip" data-i18n="onb.get.tip">What it prints looks like WEB_TOKEN=abc123… — paste the part after the = (a whole `export WEB_TOKEN=…` line also works). The file is plain text: opening it in a text editor and copying that line is the same thing.</div>
+              <div class="access-get-row" id="accessWinRow">
+                <span class="access-get-os" data-i18n="onb.get.win">Windows</span>
+                <code id="accessCmdWin"></code>
+                <button class="access-copy" type="button" id="accessCopyWin" data-i18n="onb.get.copy">copy</button>
+              </div>
+              <div class="access-get-tip" id="accessGetTip"></div>
             </div>
             <!-- car G (#5): honest phone/LAN note — the PWA install chip only
                  appears over HTTPS; no cloud endpoint exists by design. -->

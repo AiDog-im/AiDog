@@ -4385,15 +4385,25 @@ async function refreshCompanion() {
    bootstrap, never a reset); this paints that one button when it says so. */
 /* Car HUB-8 (owner report, 2026-12-11): "already configured — paste it in
    the Access card" was a dead end. A key that exists is not a key the person
-   has; the card now always carries the three lines that produce it (the file,
-   the Windows command, the POSIX command), painted from the ONE folder fact
-   the loopback /api/console already gives us. The console still never reads
-   the secret: these are instructions, not a value. */
+   has, so the card carries the instructions that produce it.
+   Car HUB-8b: those instructions come from the SERVER (`token_recipe`), not
+   from this file's guess. The owner's paste proved why: this install's
+   secrets.env is an encrypted envelope, so `grep '^WEB_TOKEN='` printed
+   nothing and `findstr` was pointed at a WSL path from PowerShell. Which
+   command works depends on the store's shape and the platform's spelling of
+   the same folder — two facts only the server has. The console still never
+   reads the secret: these are commands, not a value. */
 function secretFilePath() {
   const repo = String(consoleRepo || "").replace(/[\\/]+$/, "");
   if (!repo) return "";
   const win = /^[A-Za-z]:[\\/]/.test(repo) || (repo.indexOf("\\") >= 0 && repo.indexOf("/") < 0);
   return repo + (win ? "\\" : "/") + "secrets.env";
+}
+
+function tokenRecipe() {
+  const rec = setupData && setupData.token_recipe;
+  if (!rec || !Array.isArray(rec.lines) || !rec.lines.length) return null;
+  return rec;
 }
 
 function paintAccessGet(force) {
@@ -4402,21 +4412,48 @@ function paintAccessGet(force) {
   if (force) accessGetForced = true;
   else if (setupData && setupData.token_set === false) accessGetForced = false;
   const has = (setupData && setupData.token_set === true) || accessGetForced;
-  const file = secretFilePath();
-  if (!has || !file) { box.hidden = true; return; }
-  const winPath = file;
-  const posixPath = file.split("\\").join("/");
+  const rec = tokenRecipe();
+  if (!has || !rec) { box.hidden = true; return; }
+  const store = String(rec.store || "");
   const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
-  set("accessFilePath", winPath);
-  set("accessCmdWin", 'findstr /B WEB_TOKEN "' + winPath + '"');
-  set("accessCmdPosix", "grep '^WEB_TOKEN=' '" + posixPath + "'");
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.hidden = !on; };
+
+  // The sentence is the store's own truth, not a template: an encrypted
+  // file cannot be searched, and a locked one cannot even be read.
+  const why = store === "plain"
+    ? t("onb.get.why.plain", "The key is a plain line in this file — search it:")
+    : store === "locked"
+      ? t("onb.get.why.locked", "This store is encrypted and the passphrase file is missing on this machine, so even the console cannot read it. Restore the passphrase file first.")
+      : t("onb.get.why.encrypted", "This store is encrypted, so searching the file finds nothing. Read it with the console's own tool, from the folder below:");
+  set("accessGetWhy", why);
+
+  // The folder, in whichever spellings the server can honestly offer: a
+  // WSL console and a PowerShell window name the same directory differently.
+  const folderWin = String(rec.folder_win || "");
+  const folder = String(rec.folder || "");
+  const folderLine = folder && folderWin && folderWin !== folder
+    ? folder + "   ·   " + folderWin
+    : (folder || folderWin);
+  set("accessFolder", folderLine);
+  show("accessFolderRow", !!folderLine);
+
+  const byOs = {};
+  for (const line of rec.lines) byOs[String(line.os || "")] = String(line.cmd || "");
+  set("accessCmdPosix", byOs.posix || "");
+  set("accessCmdWin", byOs.win || "");
+  show("accessPosixRow", !!byOs.posix);
+  show("accessWinRow", !!byOs.win);
+
+  set("accessGetTip", store === "plain"
+    ? t("onb.get.tip", "The value is what follows WEB_TOKEN= — paste that part.")
+    : t("onb.get.tip.bare", "It prints the value on its own line — paste exactly that."));
   box.hidden = false;
 }
 
 /* One click copies one line. Clipboard is best-effort: on a browser that
    refuses it the text stays selectable, which is the same answer. */
 function wireAccessGet() {
-  const pairs = [["accessCopyPath", "accessFilePath"],
+  const pairs = [["accessCopyFolder", "accessFolder"],
                  ["accessCopyWin", "accessCmdWin"],
                  ["accessCopyPosix", "accessCmdPosix"]];
   for (const [btnId, srcId] of pairs) {
@@ -17832,10 +17869,17 @@ if (voiceVolEl) voiceVolEl.addEventListener("input", e => {
 let consoleRepo = "";
 
 function badTokenText() {
+  const rec = tokenRecipe();
   const file = secretFilePath();
+  const where = rec && rec.folder ? String(rec.folder)
+    : (consoleRepo || "");
+  const how = rec && String(rec.store || "") !== "plain"
+    ? t("save.badTokenHow2", "read it with the console's own tool — the Access card has the exact command")
+    : t("save.badTokenHow", "read the WEB_TOKEN= line in that file");
   return t("save.badToken", "401 · unauthorized")
-    + (file ? "  ·  " + file : (consoleRepo ? "  ·  " + consoleRepo : ""))
-    + (file ? "  ·  " + t("save.badTokenHow", "read the WEB_TOKEN= line in that file") : "");
+    + (where ? "  ·  " + where : "")
+    + (file ? "  ·  " + file : "")
+    + (where || file ? "  ·  " + how : "");
 }
 
 function paintInstallFolder() {

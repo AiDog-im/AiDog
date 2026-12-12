@@ -2875,7 +2875,15 @@
   "onb.get.copied": "copied",
   "onb.get.win": "Windows",
   "onb.get.mac": "macOS / Linux",
-  "onb.get.tip": "What it prints looks like WEB_TOKEN=abc123… — paste the part after the = (a whole `export WEB_TOKEN=…` line works too). The file is plain text: opening it in a text editor and copying that line is the same thing.",
+  "onb.get.tip": "The value is what follows WEB_TOKEN= — paste that part.",
   "save.badTokenHow": "read the WEB_TOKEN= line in that file",
-  "hub.door.where": "The key is the WEB_TOKEN= line in: "
+  "hub.door.where": "The key is the WEB_TOKEN= line in: ",
+  "onb.get.folder": "folder",
+  "onb.get.why.plain": "The key is a plain line in this file — search it:",
+  "onb.get.why.encrypted": "This store is encrypted, so searching the file finds nothing. Read it with the console's own tool, from the folder below:",
+  "onb.get.why.locked": "This store is encrypted and the passphrase file is missing on this machine, so even the console cannot read it. Restore the passphrase file first.",
+  "onb.get.tip.bare": "It prints the value on its own line — paste exactly that.",
+  "save.badTokenHow2": "read it with the console's own tool — the Access card has the exact command",
+  "hub.door.cmd": "The key is what this prints (run it in the install folder): ",
+  "hub.door.folder": "folder: "
 }

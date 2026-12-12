@@ -103,7 +103,7 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .door-note.err{color:var(--red)}
 /* HUB-8: the file name, selectable in one go — a person copies this path. */
 .door-where{margin-top:6px;font-size:11.5px;line-height:1.55;color:var(--blue-ink);
-  font-family:var(--mono);overflow-wrap:anywhere;user-select:all}
+  font-family:var(--mono);overflow-wrap:anywhere;user-select:all;white-space:pre-line}
 /* ---- toast: one line, lower middle, never covers the input ---- */
 .toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:70;
   max-width:520px;padding:8px 14px;border-radius:10px;background:rgba(0,22,51,.92);color:#fff;

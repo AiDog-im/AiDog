@@ -414,7 +414,8 @@ body {
 .access-get { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line);
   border-radius: 10px; background: var(--wash); font-size: var(--fs-sub); color: var(--text); }
 .access-get-head { font-weight: 600; color: var(--navy); margin-bottom: 8px; }
-.access-get-file, .access-get-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+.access-get-why { color: var(--text); line-height: 1.6; margin-bottom: 4px; }
+.access-get-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-top: 6px; }
 .access-get-os { min-width: 96px; color: var(--muted); }
 .access-get code { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);

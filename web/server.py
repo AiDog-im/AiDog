@@ -524,6 +524,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -10916,6 +10917,61 @@ def collect_journey() -> dict:
     }
 
 
+def _wsl_to_windows(path: str) -> str:
+    """Translate a WSL drive spelling into the Windows one, else return "".
+
+    Car HUB-8b (owner report, 2026-12-11): the Access card handed a person on
+    Windows a Linux mount path to open with `findstr`, which cannot see it.
+    One folder, two honest spellings, decided here instead of by the reader.
+    """
+    m = re.fullmatch(r"/mnt/([a-zA-Z])(/.*)?", path)
+    if not m:
+        return ""
+    drive, rest = m.group(1).upper(), (m.group(2) or "").replace("/", "\\")
+    return drive + ":" + (rest or "\\")
+
+
+def _token_recipe(store_state: str, token_set: bool) -> dict:
+    """How a person reads a console key that already exists (car HUB-8b).
+
+    Commands only, never a value and never a credential -- the browser gets
+    instructions it could have written itself. WHICH instructions is decided
+    by the store's own shape, because a claim that cannot work is worse than
+    no claim: this machine's `secrets.env` is an encrypted envelope, so the
+    `grep`/`findstr` line the first version of this card showed could never
+    have produced a token (the owner proved it in one paste).
+    """
+    if not token_set:
+        return {"store": store_state, "folder": "", "folder_win": "",
+                "file": "", "file_win": "", "lines": []}
+    repo = str(REPO)
+    file = str(SECRETS)
+    folder_win = _wsl_to_windows(repo) or (repo if ":" in repo[:3] else "")
+    file_win = (folder_win + "\\secrets.env") if folder_win else ""
+    if store_state == "plain":
+        # A plaintext store is exactly what a text search can read.
+        lines = [{"os": "posix",
+                  "cmd": "grep '^WEB_TOKEN=' " + shlex.quote(file)},
+                 {"os": "win",
+                  "cmd": 'findstr /B WEB_TOKEN "' + (file_win or file) + '"'}]
+    else:
+        # Encrypted (or locked): only the store's own reader can answer, and
+        # that reader is a command run INSIDE the install folder.
+        runtime = REPO / "runtime"
+        win_py = ("runtime\\python.exe"
+                  if (runtime / "python.exe").is_file() else "python")
+        posix_py = ("runtime/bin/python3"
+                    if (runtime / "bin" / "python3").is_file() else "python3")
+        lines = [{"os": "posix",
+                  "cmd": posix_py + " deploy/aidog_secrets.py shell-env"
+                                    " --bare WEB_TOKEN"},
+                 {"os": "win",
+                  "cmd": win_py + " deploy\\aidog_secrets.py shell-env"
+                                  " --bare WEB_TOKEN"}]
+    return {"store": store_state, "folder": repo, "folder_win": folder_win,
+            "file": file, "file_win": file_win, "lines": lines}
+
+
 def collect_setup() -> dict:
     """GET /api/setup — the activation checklist (loopback READ, no auth).
 
@@ -10974,8 +11030,8 @@ def collect_setup() -> dict:
     # browser read it. `token_set` is presence only -- the same fact
     # /api/secrets already exposes for this slot, never its value.
     token_set = bool(read_env_slot("WEB_TOKEN"))
-    can_create_token = (not token_set
-                        and secrets_store.state(SECRETS) != "locked")
+    store_state = secrets_store.state(SECRETS)   # absent|plain|locked|unlocked
+    can_create_token = (not token_set and store_state != "locked")
     ready = all(i["ok"] for i in items if i["required"])
     # P1-①: `/api/setup` is a loopback read with NO token — the endpoint it
     # reports must carry the same query projection every other settings
@@ -10984,7 +11040,9 @@ def collect_setup() -> dict:
     return {"ready": ready, "items": items, "service": svc_state,
             "model": {"endpoint": endpoint, "reachable": reachable},
             "can_create_token": can_create_token,
-            "token_set": token_set}
+            "token_set": token_set,
+            "secrets_state": store_state,
+            "token_recipe": _token_recipe(store_state, token_set)}
 
 
 def _tmux_session_exists(name: str) -> bool:

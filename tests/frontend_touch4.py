@@ -577,6 +577,12 @@ class Api:
         if method == "POST" and path == "/api/setup/token":
             self.token_posts.append(route.request.headers.get("content-type"))
             if self.token_status != 201:
+                # A refusal is EVIDENCE: the slot is not empty, so the next
+                # read answers the truth (key set + the recipe), exactly like
+                # the real route whose 409 comes from `read_env_slot`.
+                if self.token_status == 409:
+                    self.setup_doc = dict(globals().get("SETUP_KEY_SET")
+                                          or self.setup_doc or {})
                 return route.fulfill(status=self.token_status,
                                      json={"error": "already set"})
             self.setup_doc = dict(self.setup_doc or {}, can_create_token=False)
@@ -5361,8 +5367,11 @@ def test_token_bootstrap(browser) -> list[str]:
         check("TK13 a refused mint says why and stops offering the button",
               refused["row"] is False and not refused["token"]
               and "already set" in refused["state"], str(refused)[:160])
-        check("TK13b and the recipe for finding the existing key takes its place",
-              refused["recipe"] is True, str(refused)[:160])
+        # Car HUB-8b: a 503 proves nothing about the slot, so the card must
+        # NOT invent a recipe for it — only a 409 ("it is already set") is
+        # evidence that a key exists. HOT13/KR7 prove the 409 side.
+        check("TK13b a 503 does not pretend to know where the key came from",
+              refused["recipe"] is False, str(refused)[:160])
     finally:
         page4.close()
 
@@ -9169,10 +9178,36 @@ def _run_turn(page) -> None:
 # a person is supposed to GET that value. The card now carries the recipe
 # (file + one line per OS) whenever the server says a key exists, and a 409
 # from CREATE MY KEY paints the same recipe instead of repeating itself.
+# Car HUB-8b: the recipe is the SERVER's answer, because which command works
+# depends on the store's shape (an encrypted envelope cannot be grepped) and
+# on how the platform spells one folder.
+PLAIN_RECIPE = {
+    "store": "plain", "folder": "/opt/aidog/console",
+    "folder_win": "", "file": "/opt/aidog/console/secrets.env",
+    "file_win": "",
+    "lines": [{"os": "posix",
+               "cmd": "grep '^WEB_TOKEN=' /opt/aidog/console/secrets.env"},
+              {"os": "win",
+               "cmd": 'findstr /B WEB_TOKEN "/opt/aidog/console/secrets.env"'}]}
+
+ENC_RECIPE = {
+    "store": "unlocked", "folder": "/home/aidog/console",
+    "folder_win": "C:\\aidog\\console",
+    "file": "/home/aidog/console/secrets.env",
+    "file_win": "C:\\aidog\\console\\secrets.env",
+    "lines": [{"os": "posix",
+               "cmd": "python3 deploy/aidog_secrets.py shell-env --bare WEB_TOKEN"},
+              {"os": "win",
+               "cmd": "python deploy\\aidog_secrets.py shell-env --bare WEB_TOKEN"}]}
+
 SETUP_KEY_SET = dict(SETUP_NOT_READY, can_create_token=False, token_set=True,
+                     secrets_state="plain", token_recipe=PLAIN_RECIPE,
                      items=[dict(it, ok=True, state="set") if it["id"]
                             == "web_token" else it
                             for it in SETUP_NOT_READY["items"]])
+
+SETUP_KEY_ENC = dict(SETUP_KEY_SET, secrets_state="unlocked",
+                     token_recipe=ENC_RECIPE)
 
 
 def test_key_recipe(browser) -> list[str]:
@@ -9187,37 +9222,79 @@ def test_key_recipe(browser) -> list[str]:
     try:
         page.wait_for_selector("#accessGet", state="attached")
         page.wait_for_timeout(600)
-        snap = page.evaluate("""() => ({
-          shown: !document.getElementById('accessGet').hidden,
-          head: (document.querySelector('#accessGet .access-get-head') || {})
-                .textContent.trim(),
-          file: (document.getElementById('accessFilePath') || {})
-                .textContent.trim(),
-          win: (document.getElementById('accessCmdWin') || {})
-               .textContent.trim(),
-          posix: (document.getElementById('accessCmdPosix') || {})
-                 .textContent.trim(),
-          tip: (document.querySelector('#accessGet .access-get-tip') || {})
-               .textContent.trim(),
-          createRow: !document.getElementById('tokenCreateRow').hidden,
-          leaks: document.body.innerHTML.includes('fixture-token'),
-        })""")
+        snap = page.evaluate("""() => {
+          const txt = (id) => {
+            const el = document.getElementById(id);
+            return el ? (el.textContent || '').trim() : '<<missing ' + id + '>>';
+          };
+          return {
+            shown: !document.getElementById('accessGet').hidden,
+            why: txt('accessGetWhy'), folder: txt('accessFolder'),
+            win: txt('accessCmdWin'), posix: txt('accessCmdPosix'),
+            tip: txt('accessGetTip'),
+            createRow: !document.getElementById('tokenCreateRow').hidden,
+            leaks: document.body.innerHTML.includes('fixture-token'),
+          };
+        }""")
         check("KR1 a key that exists puts the recipe on the Access card",
               snap["shown"], str(snap)[:200])
-        check("KR2 the recipe names the exact file, not just the folder",
-              snap["file"].endswith("/secrets.env")
-              and "aidog" in snap["file"], snap["file"])
-        check("KR3 Windows gets one copyable line",
+        check("KR2 a plain store is read by searching the file it names",
+              "grep '^WEB_TOKEN='" in snap["posix"]
+              and "secrets.env" in snap["posix"]
+              and "plain" in snap["why"].lower(), str(snap)[:220])
+        check("KR3 Windows gets one copyable line against a Windows path",
               snap["win"].startswith("findstr /B WEB_TOKEN")
               and "secrets.env" in snap["win"], snap["win"])
-        check("KR4 POSIX gets the line that reads the store even when encrypted",
-              snap["posix"].startswith("grep '^WEB_TOKEN='")
-              and "secrets.env" in snap["posix"], snap["posix"])
-        check("KR5 the recipe says the value is what follows WEB_TOKEN=",
-              "WEB_TOKEN=" in snap["tip"] and "abc123" in snap["tip"],
-              snap["tip"][:80])
+        check("KR4 the folder the command must run in is named once",
+              "/opt/aidog/console" in snap["folder"], snap["folder"])
+        check("KR5 the tip says the value is what follows WEB_TOKEN=",
+              "WEB_TOKEN=" in snap["tip"], snap["tip"][:80])
         check("KR6 nothing on the page echoes a token value",
               not snap["leaks"], "a token value reached the DOM")
+
+        # --- KR6b-KR6f: an ENCRYPTED store must never be grepped ----------
+        # The owner's paste: `grep '^WEB_TOKEN=' secrets.env` printed nothing
+        # and `findstr` was aimed at a WSL path from PowerShell. Both were
+        # instructions the card had invented for a file it could not read.
+        api_enc = Api()
+        api_enc.setup_doc = dict(SETUP_KEY_ENC)
+        page_enc, errs_enc = open_console(browser, api_enc, view="settings",
+                                          token=None)
+        errors += errs_enc
+        try:
+            page_enc.wait_for_selector("#accessGet", state="attached")
+            page_enc.wait_for_timeout(600)
+            enc = page_enc.evaluate("""() => {
+              const txt = (id) => {
+                const el = document.getElementById(id);
+                return el ? (el.textContent || '').trim() : '<<missing ' + id + '>>';
+              };
+              return {
+                shown: !document.getElementById('accessGet').hidden,
+                why: txt('accessGetWhy'), posix: txt('accessCmdPosix'),
+                win: txt('accessCmdWin'), folder: txt('accessFolder'),
+                tip: txt('accessGetTip'),
+              };
+            }""")
+            check("KR6b an encrypted store gets the reader command, not grep",
+                  enc["shown"] and "aidog_secrets.py shell-env --bare WEB_TOKEN"
+                  in enc["posix"] and "grep" not in enc["posix"], enc["posix"])
+            check("KR6c the Windows line is the same reader, not findstr",
+                  "aidog_secrets.py" in enc["win"] and "findstr" not in enc["win"],
+                  enc["win"])
+            check("KR6d the card says WHY a search cannot work",
+                  "encrypted" in enc["why"].lower() and "search" in enc["why"].lower(),
+                  enc["why"][:120])
+            check("KR6e one folder, two honest spellings",
+                  "/home/aidog/console" in enc["folder"] and "C:\\aidog\\console" in enc["folder"],
+                  enc["folder"])
+            check("KR6f the tip names the value, not the file",
+                  "value" in enc["tip"].lower() and "WEB_TOKEN=" not in enc["tip"],
+                  enc["tip"])
+            check("KR6g zero page errors on the encrypted recipe",
+                  not errs_enc, str(errs_enc[:2]))
+        finally:
+            page_enc.close()
 
         # --- KR7-KR10: CREATE MY KEY answers 409 -> the same recipe ------
         api2 = Api()
@@ -9229,15 +9306,20 @@ def test_key_recipe(browser) -> list[str]:
             page2.wait_for_selector("#tokenCreateBtn", state="visible")
             page2.click("#tokenCreateBtn")
             page2.wait_for_timeout(700)
-            snap2 = page2.evaluate("""() => ({
-              shown: !document.getElementById('accessGet').hidden,
-              file: (document.getElementById('accessFilePath') || {})
-                    .textContent.trim(),
-              state: (document.getElementById('saveState') || {}).textContent.trim(),
-              row: !document.getElementById('tokenCreateRow').hidden,
-            })""")
+            snap2 = page2.evaluate("""() => {
+              const txt = (id) => {
+                const el = document.getElementById(id);
+                return el ? (el.textContent || '').trim() : '';
+              };
+              return {
+                shown: !document.getElementById('accessGet').hidden,
+                posix: txt('accessCmdPosix'), folder: txt('accessFolder'),
+                state: txt('saveState'),
+                row: !document.getElementById('tokenCreateRow').hidden,
+              };
+            }""")
             check("KR7 a 409 paints the recipe instead of repeating 'it exists'",
-                  snap2["shown"] and snap2["file"].endswith("/secrets.env"),
+                  snap2["shown"] and snap2["posix"] != "",
                   str(snap2)[:200])
             check("KR8 the refusal still shows the server's own sentence",
                   snap2["state"] != "", snap2["state"])
@@ -9253,12 +9335,36 @@ def test_key_recipe(browser) -> list[str]:
             page3.wait_for_timeout(400)
             text = page3.evaluate(
                 "() => (typeof badTokenText === 'function') ? badTokenText() : ''")
-            check("KR10 a refused token points at secrets.env, not at a shrug",
+            check("KR10 a refused token points at the folder and the file",
                   "secrets.env" in text and "WEB_TOKEN" in text, text[:160])
         finally:
             page3.close()
 
-        check("KR11 zero page errors across the recipe run", not errors,
+        # --- KR12: the window's own door tells the same story ------------
+        # The desktop door read the folder from /api/console and guessed the
+        # file; on an encrypted store that sentence sent a person to a line
+        # that does not exist. It now asks the server for the recipe too.
+        api_d = Api()
+        api_d.setup_doc = dict(SETUP_KEY_ENC)
+        page_d, errs_d = open_app(browser, api_d, "presence")
+        errors += errs_d
+        try:
+            page_d.wait_for_function(
+                "() => (state.tokenRecipe || null) !== null", timeout=8_000)
+            page_d.evaluate("() => openDoor('')")
+            page_d.wait_for_timeout(300)
+            door = page_d.evaluate("""() => ({
+              text: (document.getElementById('doorWhere') || {}).textContent || '',
+              hidden: !!(document.getElementById('doorWhere') || {}).hidden,
+            })""")
+            check("KR12 the window's door names the reader, not a dead line",
+                  not door["hidden"]
+                  and "aidog_secrets.py shell-env" in door["text"]
+                  and "C:\\aidog\\console" in door["text"], str(door)[:200])
+        finally:
+            page_d.close()
+
+        check("KR13 zero page errors across the recipe run", not errors,
               str(errors[:3]))
     finally:
         page.close()
