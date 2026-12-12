@@ -10931,6 +10931,24 @@ def _wsl_to_windows(path: str) -> str:
     return drive + ":" + (rest or "\\")
 
 
+def _lock_hint(store_state: str) -> dict:
+    """Where the missing passphrase file belongs, when the store is locked.
+
+    Car HUB-8c: an encrypted store whose passphrase file is absent fails
+    closed, so no command can produce a key until that file is back. The card
+    used to say "restore the passphrase file" without naming it -- a sentence
+    a person cannot act on. The PATH is not a secret (it is where a secret
+    would be read from); its VALUE never leaves the disk.
+    """
+    if store_state != "locked":
+        return {}
+    try:
+        pw = str(secrets_store.passphrase_path())
+    except Exception:                      # a broken env override is not a 500
+        pw = ""
+    return {"passphrase": pw, "passphrase_env": "AIDOG_SECRETS_PASSPHRASE_FILE"}
+
+
 def _token_recipe(store_state: str, token_set: bool) -> dict:
     """How a person reads a console key that already exists (car HUB-8b).
 
@@ -10941,9 +10959,10 @@ def _token_recipe(store_state: str, token_set: bool) -> dict:
     `grep`/`findstr` line the first version of this card showed could never
     have produced a token (the owner proved it in one paste).
     """
+    lock = _lock_hint(store_state)
     if not token_set:
         return {"store": store_state, "folder": "", "folder_win": "",
-                "file": "", "file_win": "", "lines": []}
+                "file": "", "file_win": "", "lines": [], **lock}
     repo = str(REPO)
     file = str(SECRETS)
     folder_win = _wsl_to_windows(repo) or (repo if ":" in repo[:3] else "")
@@ -10969,7 +10988,7 @@ def _token_recipe(store_state: str, token_set: bool) -> dict:
                   "cmd": win_py + " deploy\\aidog_secrets.py shell-env"
                                   " --bare WEB_TOKEN"}]
     return {"store": store_state, "folder": repo, "folder_win": folder_win,
-            "file": file, "file_win": file_win, "lines": lines}
+            "file": file, "file_win": file_win, "lines": lines, **lock}
 
 
 def collect_setup() -> dict:

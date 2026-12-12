@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-8b, 0.5.162->0.5.168)
+# AiDog Desktop (car HUB-2->HUB-8c, 0.5.162->0.5.169)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -321,6 +321,11 @@ Now:
   `absent`) and hands over `token_recipe` — commands, never a value — and the
   folder arrives in both spellings (`.folder`, `.folder_win`), because a WSL
   console and a PowerShell window name the same directory differently;
+- and when the store is **locked** (car HUB-8c, 0.5.169) the recipe also
+  carries `passphrase` + `passphrase_env`: a locked store fails closed, so no
+  command can produce a key until that one file is back on disk. "Restore the
+  passphrase file" was a sentence nobody could act on; the card now shows the
+  path and the variable that overrides it (still never its contents);
 - a **409** from `CREATE MY KEY` paints the same recipe instead of repeating
   "it exists", and stops offering a button the server just proved wrong;
 - the 401 line in Settings names the file, not just the folder;
@@ -328,7 +333,7 @@ Now:
   two surfaces tell one story.
 
 The console never reads or echoes the secret: these are instructions, and the
-gates (`KR1..KR13`) assert that no token value reaches the DOM — including the
+gates (`KR1..KR15`) assert that no token value reaches the DOM — including the
 legs that require an encrypted store to be handed the READER and never the
 `grep`/`findstr` line (KR6b..KR6f), and the window's own door to name the reader
 too (KR12).

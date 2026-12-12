@@ -4444,16 +4444,27 @@ function paintAccessGet(force) {
   show("accessPosixRow", !!byOs.posix);
   show("accessWinRow", !!byOs.win);
 
-  set("accessGetTip", store === "plain"
-    ? t("onb.get.tip", "The value is what follows WEB_TOKEN= — paste that part.")
-    : t("onb.get.tip.bare", "It prints the value on its own line — paste exactly that."));
+  // Car HUB-8c: a locked store cannot answer until its passphrase file is
+  // back, so the card names WHERE that file belongs -- "restore the
+  // passphrase file" is a sentence nobody can act on.
+  const pass = String(rec.passphrase || "");
+  set("accessPassPath", pass ? pass + "   ·   " + String(rec.passphrase_env || "") : "");
+  show("accessPassRow", store === "locked" && !!pass);
+
+  set("accessGetTip",
+    store === "locked"
+      ? t("onb.get.tip.locked", "Put that file back (or restore it from your backup), then read the key with the command above.")
+      : store === "plain"
+        ? t("onb.get.tip", "The value is what follows WEB_TOKEN= — paste that part.")
+        : t("onb.get.tip.bare", "It prints the value on its own line — paste exactly that."));
   box.hidden = false;
 }
 
 /* One click copies one line. Clipboard is best-effort: on a browser that
    refuses it the text stays selectable, which is the same answer. */
 function wireAccessGet() {
-  const pairs = [["accessCopyFolder", "accessFolder"],
+  const pairs = [["accessCopyPass", "accessPassPath"],
+                 ["accessCopyFolder", "accessFolder"],
                  ["accessCopyWin", "accessCmdWin"],
                  ["accessCopyPosix", "accessCmdPosix"]];
   for (const [btnId, srcId] of pairs) {

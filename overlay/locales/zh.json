@@ -2885,5 +2885,8 @@
   "onb.get.tip.bare": "它会把值单独打印一行，原样粘过来即可。",
   "save.badTokenHow2": "用控制台自己的工具读——Access 卡里有那条确切的命令",
   "hub.door.cmd": "钥匙就是这条命令打印出来的值（在安装目录里运行）：",
-  "hub.door.folder": "目录："
+  "hub.door.folder": "目录：",
+  "onb.get.pass": "口令文件",
+  "onb.get.tip.locked": "把这个文件放回上面的位置（或从备份恢复），再用上面的命令读钥匙。",
+  "hub.door.pass": "在下面这个口令文件放回来之前，库读不出任何值："
 }

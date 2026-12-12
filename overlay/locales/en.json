@@ -2885,5 +2885,8 @@
   "onb.get.tip.bare": "It prints the value on its own line — paste exactly that.",
   "save.badTokenHow2": "read it with the console's own tool — the Access card has the exact command",
   "hub.door.cmd": "The key is what this prints (run it in the install folder): ",
-  "hub.door.folder": "folder: "
+  "hub.door.folder": "folder: ",
+  "onb.get.pass": "passphrase file",
+  "onb.get.tip.locked": "Put that file back (or restore it from your backup), then read the key with the command above.",
+  "hub.door.pass": "the store cannot answer until this passphrase file is back: "
 }

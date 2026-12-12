@@ -146,7 +146,7 @@ itself is free and stays free.
 
 - The console key is created **once**, from the UI, and then lives in
   `secrets.env` inside the folder. There is no in-product reset: a lost key is
-  recovered with `python3 deploy/aidog_secrets.py shell-env WEB_TOKEN` in that
+  recovered with `python3 deploy/aidog_secrets.py shell-env --bare WEB_TOKEN` in that
   folder (works on the plain file and on an E2-encrypted store), and rotation
   is editing that file. That is deliberate — a loopback "reset" button would
   let any local process lock the owner out.

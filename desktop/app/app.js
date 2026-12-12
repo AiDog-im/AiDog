@@ -1903,6 +1903,10 @@ function paintDoorWhere() {
       ? t("hub.door.where", "The key is the WEB_TOKEN= line in: ") + (rec.file_win || file)
       : t("hub.door.cmd", "The key is what this prints (run it in the install folder): ")
         + posix + (folder ? "\n" + t("hub.door.folder", "folder: ") + folder : "");
+    if (String(rec.store || "") === "locked" && rec.passphrase) {
+      text += "\n" + t("hub.door.pass", "the store cannot answer until this passphrase file is back: ")
+        + String(rec.passphrase);
+    }
   } else if (file) {
     text = t("hub.door.where", "The key is the WEB_TOKEN= line in: ") + file;
   }

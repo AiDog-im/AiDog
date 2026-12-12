@@ -9209,6 +9209,12 @@ SETUP_KEY_SET = dict(SETUP_NOT_READY, can_create_token=False, token_set=True,
 SETUP_KEY_ENC = dict(SETUP_KEY_SET, secrets_state="unlocked",
                      token_recipe=ENC_RECIPE)
 
+LOCKED_RECIPE = dict(ENC_RECIPE, store="locked",
+                     passphrase="/home/aidog/.config/aidog/secrets.passphrase",
+                     passphrase_env="AIDOG_SECRETS_PASSPHRASE_FILE")
+SETUP_KEY_LOCKED = dict(SETUP_KEY_SET, secrets_state="locked",
+                        token_recipe=LOCKED_RECIPE)
+
 
 def test_key_recipe(browser) -> list[str]:
     """Where the key lives, proven on the stub of the real route."""
@@ -9364,7 +9370,34 @@ def test_key_recipe(browser) -> list[str]:
         finally:
             page_d.close()
 
-        check("KR13 zero page errors across the recipe run", not errors,
+        # --- KR14: a LOCKED store names the file a person must put back ---
+        api_l = Api()
+        api_l.setup_doc = dict(SETUP_KEY_LOCKED)
+        page_l, errs_l = open_console(browser, api_l, view="settings", token=None)
+        errors += errs_l
+        try:
+            page_l.wait_for_selector("#accessGet", state="attached")
+            page_l.wait_for_timeout(600)
+            lk = page_l.evaluate("""() => {
+              const txt = (id) => {
+                const el = document.getElementById(id);
+                return el ? (el.textContent || '').trim() : '<<missing ' + id + '>>';
+              };
+              const row = document.getElementById('accessPassRow');
+              return {passRow: row ? !row.hidden : false,
+                      pass: txt('accessPassPath'), tip: txt('accessGetTip'),
+                      why: txt('accessGetWhy')};
+            }""")
+            check("KR14 a locked store shows where the passphrase file belongs",
+                  lk["passRow"] and "secrets.passphrase" in lk["pass"]
+                  and "AIDOG_SECRETS_PASSPHRASE_FILE" in lk["pass"], str(lk)[:200])
+            check("KR14b the tip tells the person what to do with it",
+                  "back" in lk["tip"].lower() or "restore" in lk["tip"].lower(),
+                  lk["tip"][:120])
+        finally:
+            page_l.close()
+
+        check("KR15 zero page errors across the recipe run", not errors,
               str(errors[:3]))
     finally:
         page.close()

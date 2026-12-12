@@ -7226,6 +7226,14 @@ def mutating_suite(*, report=True) -> int:
               == "C:\\console\\secrets.env"
               and _srv._wsl_to_windows("/home/aidog/console") == "",
               "translation mismatch")
+        # Car HUB-8c: a LOCKED store cannot answer at all, so the recipe has
+        # to name the file a person must put back -- and only then.
+        _locked = _srv._token_recipe("locked", True)
+        _open_ = _srv._token_recipe("unlocked", True)
+        check("a locked store names the passphrase file it needs back",
+              str(_locked.get("passphrase", "")).endswith("secrets.passphrase")
+              and _locked.get("passphrase_env") == "AIDOG_SECRETS_PASSPHRASE_FILE"
+              and "passphrase" not in _open_, str(_locked.get("passphrase")))
         check("token_set agrees with the presence row /api/secrets paints",
               _s_pres == 200 and _pres_row.get("set") is True
               and _pres_row.get("length") is None
