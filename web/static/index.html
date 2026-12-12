@@ -77,6 +77,12 @@
       <span class="chip adv-info" id="advChip">INFO</span>
     </div>
     <div class="head-right">
+      <!-- car HUB-9: the console can be the SAME window's other page (the
+           desktop shell loads / on its "open console" path). Shown only
+           when the shell bridge exists, so a plain browser never sees it. -->
+      <button class="btn" id="backToWindow" type="button" hidden
+              data-i18n="win.back" data-i18n-t="win.back.tip"
+              title="go back to the AiDog window">← WINDOW</button>
       <button class="btn cmdk-btn" id="cmdkBtn" type="button"
               data-i18n-t="cmdk.open" title="open the command palette">⌘K</button>
       <button class="btn" id="updateCheckBtn" type="button"

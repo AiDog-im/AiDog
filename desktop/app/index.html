@@ -441,6 +441,34 @@
           </button>
           <p class="d-status" id="dStatus" role="status">—</p>
           <p class="d-last" id="dLast"></p>
+          <!-- car HUB-9: a first open has nothing to report yet, so the
+               window shows the three things that make it work instead of an
+               empty scene. Painted from /api/setup (the console's own read,
+               never a fake tick), shown only while nothing has been said,
+               dismissed per browser (aidog_first_steps). Not a live region:
+               the status sentence above is the one announcement surface. -->
+          <div class="d-first" id="dFirst" hidden>
+            <p class="d-first-t" data-i18n="hub.first.title">Three things make this work</p>
+            <ol class="d-first-list">
+              <li class="d-first-row">
+                <span class="d-first-k" aria-hidden="true">1</span>
+                <span class="d-first-s" data-i18n="hub.first.s1">A model answers me</span>
+                <span class="d-first-st" id="dFirstModel"></span>
+                <button class="d-first-go" id="dFirstModelGo" type="button"
+                        data-i18n="hub.first.go">open console</button>
+              </li>
+              <li class="d-first-row">
+                <span class="d-first-k" aria-hidden="true">2</span>
+                <span class="d-first-s" data-i18n="hub.first.s2">Say hello below, or connect Telegram in the console</span>
+              </li>
+              <li class="d-first-row">
+                <span class="d-first-k" aria-hidden="true">3</span>
+                <span class="d-first-s" data-i18n="hub.first.s3">⌘1 to ⌘4 switch layouts; ⌘, opens settings</span>
+              </li>
+            </ol>
+            <button class="d-first-x" id="dFirstHide" type="button"
+                    data-i18n="hub.first.hide">hide these steps</button>
+          </div>
           <button class="d-voicetoggle" id="dVoiceText" type="button" aria-pressed="true" hidden
                   data-i18n="hub.d.voice.text">Text on</button>
         </div>

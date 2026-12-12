@@ -20,6 +20,21 @@ const MODE_KEY = "aidog_desktop_mode";
 const VOICE_TEXT_KEY = "aidog_voice_text";
 const MODES = ["presence", "cockpit", "deck", "studio"];
 const $ = (id) => document.getElementById(id);
+// Car HUB-9: a display choice about the first-run steps, not a product
+// setting -- localStorage, like the voice-text toggle (HUB-7).
+const FIRST_KEY = "aidog_first_steps";
+
+/* Car HUB-9: the window speaks the person's language BEFORE they touch
+   anything. Precedence: settings.language (the shared server fact, set from
+   either window or the phone) > this browser's own language > en. The packs
+   that ship are en + zh, so a zh tag means zh and everything else means en.
+   Nothing is written here: only an explicit click in Settings posts it. */
+function browserLang() {
+  const tags = (Array.isArray(navigator.languages) && navigator.languages.length)
+    ? navigator.languages : [navigator.language || ""];
+  for (const tag of tags) { if (/^zh\b/i.test(String(tag || ""))) return "zh"; }
+  return "en";
+}
 
 const state = {
   dict: {},
@@ -57,6 +72,10 @@ const state = {
   doorReason: "",
   consoleRepo: "",
   tokenRecipe: null,
+  // /api/setup token_set: presence only, never a value (HUB-9 door note).
+  tokenSet: null,
+  // /api/setup model_endpoint.state, the first step's own word (HUB-9).
+  setupReady: null,
 };
 
 /* ------------------------------------------------------------------ i18n */
@@ -215,7 +234,7 @@ async function boot() {
   } catch (e) {
     state.settings = {};
   }
-  state.lang = state.settings.language || "en";
+  state.lang = state.settings.language || browserLang();
   const mode = state.settings.desktop && state.settings.desktop.mode;
   if (MODES.includes(mode)) applyMode(mode);
 
@@ -228,6 +247,13 @@ async function boot() {
   await refreshAll();
   loadConsoleFacts();     // HUB-8: only used to name the key file on the door
   paintAll();
+
+  /* Car HUB-9: a first open has no key, and the old window painted an empty
+     connected scene -- the door only appeared after the person typed
+     something and the turn came back 401. Ask the question on the first
+     screen instead: a stored key that gets refused still opens the door from
+     the 401 paths below (same door, different sentence). */
+  if (!localStorage.getItem(TOKEN_KEY)) openDoor("");
 
   const every = Math.max(5, Number(state.settings.refresh_sec) || 10) * 1000;
   setInterval(refreshCore, every);
@@ -246,17 +272,40 @@ async function refreshAll() {
 }
 
 async function refreshCore() {
+  let lang = null;
   await Promise.allSettled([
-    api("/api/status").then(readJson).then((d) => { state.status = d || {}; }),
+    api("/api/status").then(readJson).then((d) => {
+      state.status = d || {};
+      // Car HUB-10: the console states its UI language in this same poll, so
+      // a person who switches en/zh there sees THIS window change too -- no
+      // reload, no second source of truth (the browser's own pick stays the
+      // fallback when the console has no setting).
+      if (typeof state.status.language === "string") lang = state.status.language;
+    }),
     api("/api/control").then(readJson).then((d) => {
       state.control = d || {};
       state.paused = !!state.control.paused;
     }),
     api("/api/usage").then(readJson).then((d) => { state.usage = d || {}; }),
   ]);
+  if (lang !== null) followLang(lang);
   paintTop();
   paintPresence();
   paintPending();
+}
+
+/* The window's language is a VIEW of the console's setting, never a private
+   copy: when the setting moves, the window re-reads the pack and repaints.
+   Only a real change does work, so the poll stays quiet. */
+function followLang(setting) {
+  const next = setting || browserLang();
+  if (!next || next === state.lang) return;
+  state.lang = next;
+  if (state.settings) state.settings.language = setting;
+  loadPack().then(() => {
+    applyI18n();
+    paintAll();
+  });
 }
 
 async function refreshLists() {
@@ -487,6 +536,33 @@ function paintPresence() {
   }
   if ($("dLast")) $("dLast").textContent = sub;
   if ($("dHist")) $("dHist").title = t("hub.d.hist.tip", "⌘K — the same place as the console's conversation list");
+  paintFirst();
+}
+
+/* Car HUB-9: three one-line first steps, in this window's own words, from
+   real state (/api/setup `model_endpoint`). Shown only while nothing has
+   been said yet, dismissed per browser (localStorage, like the voice-text
+   toggle) -- never a product setting and never telemetry. */
+function firstDismissed() {
+  try { return localStorage.getItem(FIRST_KEY) === "1"; }
+  catch (e) { return false; }        // private mode: the steps simply show
+}
+
+function paintFirst() {
+  const el = $("dFirst");
+  if (!el) return;
+  const said = state.history.length > 0 || Boolean(state.live);
+  el.hidden = firstDismissed() || said;
+  if (el.hidden) return;
+  const st = state.setupReady;
+  const ready = st === true;
+  const mark = $("dFirstModel");
+  if (mark) {
+    mark.textContent = st === null || st === undefined ? ""
+      : (ready ? t("hub.first.ok", "ready") : t("hub.first.need", "not set yet"));
+    mark.className = "d-first-st " + (ready ? "ok" : "need");
+  }
+  if ($("dFirstModelGo")) $("dFirstModelGo").hidden = ready;
 }
 
 function paintPending() {
@@ -698,7 +774,7 @@ function shapeA(m) {
     return '<div class="a-me"><div class="a-bub">' + esc(m.content) + "</div></div>";
   }
   const body = m.content
-    ? "<p>" + fmtInline(m.content) + "</p>"
+    ? fmtBody(m.content)
     : '<p class="a-think">' + esc(t("hub.orb.thinking", "working…")) + "</p>";
   return '<div class="a-ai' + (m.live ? " live" : "") + '">' +
     '<span class="a-ava" aria-hidden="true"></span>' +
@@ -706,18 +782,44 @@ function shapeA(m) {
     "<span>" + esc(clock(turnStamp(m))) + "</span></div>" + body + "</div></div>";
 }
 
-/* Two inline marks only: **strong** and `code`. The console renders the full
-   markdown; this window shows the same answer with its two most common marks
-   honoured and everything else literal (nothing invented, nothing dropped). */
+/* Two inline marks only: **strong** and `code`, plus one block mark: a fenced
+   block. The console renders the full markdown; this window shows the same
+   answer with its most common marks honoured and everything else literal
+   (nothing invented, nothing dropped).
+
+   Car HUB-10: a real Mac made the missing block mark visible -- an answer
+   whose only code was in a fence rendered as the raw ``` characters with the
+   line breaks collapsed into spaces, which reads as damage. A fence is now a
+   real <pre>, its body escaped verbatim (a fence is a place where whitespace
+   IS the content, so it must survive; nothing inside is re-marked up). */
 function fmtInline(text) {
   return esc(text)
     .replace(/`([^`\n]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
 }
 
+function fmtBody(text) {
+  const src = String(text == null ? "" : text);
+  const out = [];
+  const re = /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const before = src.slice(last, m.index);
+    if (before.trim()) out.push("<p>" + fmtInline(before.trim()) + "</p>");
+    out.push('<pre class="md-code"><code>' +
+      esc(m[2].replace(/\n$/, "")) + "</code></pre>");
+    last = re.lastIndex;
+    if (!m[0].endsWith("```")) break;   // an open fence mid-stream
+  }
+  const tail = src.slice(last);
+  if (tail.trim()) out.push("<p>" + fmtInline(tail.trim()) + "</p>");
+  return out.join("") || "<p></p>";
+}
+
 function shapeB(m) {
   if (m.role === "user") return '<p class="b-msg b-you">' + fmtInline(m.content) + "</p>";
-  return '<p class="b-msg b-me">' + (m.content ? fmtInline(m.content) : esc(t("hub.orb.thinking", "working…"))) + "</p>";
+  return '<div class="b-msg b-me">' + (m.content ? fmtBody(m.content) : esc(t("hub.orb.thinking", "working…"))) + "</div>";
 }
 
 function shapeC(m) {
@@ -725,7 +827,7 @@ function shapeC(m) {
     return '<div class="c-you"><div class="c-bub">' + esc(m.content) + "</div></div>";
   }
   return '<div class="c-me"><span class="c-av" aria-hidden="true"><span class="drop"></span></span>' +
-    '<p class="c-said">' + (m.content ? fmtInline(m.content) : esc(t("hub.orb.thinking", "working…"))) + "</p></div>";
+    '<div class="c-said">' + (m.content ? fmtBody(m.content) : esc(t("hub.orb.thinking", "working…"))) + "</div></div>";
 }
 
 function askCardA() {
@@ -885,13 +987,7 @@ function paintStudioArtifact() {
   const flat = String(last.content || "");
   $("cArtTitle").textContent = t("hub.c.art.answer", "last answer");
   $("cArtMeta").textContent = t("hub.c.art.meta", "this conversation · {n} chars").replace("{n}", fmtInt(flat.length));
-  $("cMd").innerHTML = flat.split("\n").map((line) => {
-    const s = line.trim();
-    if (!s) return "";
-    if (/^#{1,6}\s/.test(s)) return "<h3>" + esc(s.replace(/^#{1,6}\s+/, "")) + "</h3>";
-    if (/^[-*]\s/.test(s)) return "<p>• " + esc(s.replace(/^[-*]\s+/, "")) + "</p>";
-    return "<p>" + esc(s) + "</p>";
-  }).join("");
+  $("cMd").innerHTML = fmtBody(flat);
 }
 
 function paintStudioInspector() {
@@ -1571,12 +1667,13 @@ async function setLang(lang) {
 }
 
 /* --------------------------------------------------------------- console */
+/* Car HUB-9: "Open the console" asked the shell to show THIS window -- a
+   no-op on a page that is already visible, which left a beginner holding a
+   button that did nothing. The shell serves the console on the same origin
+   (same token, same packs, same settings), so the honest action is to go
+   there; the console carries the way back (#backToWindow). */
 function openConsole() {
-  if (window.aidogShell && window.aidogShell.openConsole) {
-    window.aidogShell.openConsole();
-    return;
-  }
-  window.location.href = "/";
+  window.location.assign("/");
 }
 
 /* ------------------------------------------------------------ window bits */
@@ -1788,6 +1885,21 @@ function bind() {
     if (shell && shell.collapseToHud) shell.collapseToHud();
     else toast(t("hub.d.fold.only", "Folding into the HUD needs the desktop shell."));
   });
+  /* Car HUB-9: the first steps' two actions -- the model row goes to the one
+     place a model is configured (the console, landed on Settings with its
+     first-run strip), and the block can be put away for good. */
+  if ($("dFirstHide")) {
+    $("dFirstHide").addEventListener("click", () => {
+      try { localStorage.setItem(FIRST_KEY, "1"); }
+      catch (e) { /* private mode: this visit only */ }
+      paintFirst();
+    });
+  }
+  if ($("dFirstModelGo")) {
+    $("dFirstModelGo").addEventListener("click", () => {
+      window.location.assign("/?firstrun=1");
+    });
+  }
 
   /* delegation: rows that only the console can finish */
   document.addEventListener("click", (e) => {
@@ -1924,9 +2036,51 @@ async function loadConsoleFacts() {
     // Loopback read, no token: the recipe the console's own Access card uses.
     const s = await readJson(await api("/api/setup"));
     state.tokenRecipe = (s && s.token_recipe) || null;
-  } catch (e) { state.tokenRecipe = null; }
+    // Car HUB-9: presence only -- does this console already HAVE a key? It
+    // decides whether the door says "paste it" or "create one".
+    state.tokenSet = (s && typeof s.token_set === "boolean") ? s.token_set : null;
+    // The server's OWN verdict, not one item re-read on the client. A real Mac
+    // proved why on 2026-12-12: nothing listened on the shipped gateway port
+    // except an unrelated service answering 404, so `model_endpoint` read
+    // `reachable` while `/api/setup` said `ready: false` and no model key
+    // existed. "An endpoint answered" and "a model answers me" are two facts.
+    state.setupReady = (s && typeof s.ready === "boolean") ? s.ready : null;
+  } catch (e) {
+    state.tokenRecipe = null;
+    state.tokenSet = null;
+    state.setupReady = null;
+  }
   paintDoorWhere();
+  paintDoorNote();
+  paintFirst();
 }
+
+/* Car HUB-9: the note belongs to the person, not to a status code. A first
+   open has no key stored at all (not a refusal), and the console may have
+   nothing to paste yet -- so the sentence comes from /api/setup's own
+   `token_set`, never from a guess. Unknown stays generic; a refused key
+   (the 401 paths) keeps its own sentence. */
+function paintDoorNote() {
+  const el = $("doorNote");
+  if (!el) return;
+  if (state.doorReason) {
+    el.textContent = state.doorReason;
+    el.classList.add("err");
+    return;
+  }
+  el.classList.remove("err");
+  if (state.tokenSet === true) {
+    el.textContent = t("hub.door.has",
+      "This console already has a key — paste it here. Where it lives is below.");
+  } else if (state.tokenSet === false) {
+    el.textContent = t("hub.door.none",
+      "This console has no key yet — CREATE ONE HERE makes one on this machine.");
+  } else {
+    el.textContent = t("hub.door.first",
+      "No key is saved in this window yet. Paste the console's key, or create one here.");
+  }
+}
+
 function openDoor(reason) {
   state.doorReason = reason || "";
   $("doorNote").textContent = state.doorReason;
@@ -1934,6 +2088,7 @@ function openDoor(reason) {
   $("doorInput").value = localStorage.getItem(TOKEN_KEY) || "";
   $("door").hidden = false;
   paintDoorWhere();
+  paintDoorNote();
   requestAnimationFrame(() => $("doorInput").focus());
 }
 

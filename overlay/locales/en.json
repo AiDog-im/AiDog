@@ -2888,5 +2888,18 @@
   "hub.door.folder": "folder: ",
   "onb.get.pass": "passphrase file",
   "onb.get.tip.locked": "Put that file back (or restore it from your backup), then read the key with the command above.",
-  "hub.door.pass": "the store cannot answer until this passphrase file is back: "
+  "hub.door.pass": "the store cannot answer until this passphrase file is back: ",
+  "hub.first.title": "Three things make this work",
+  "hub.first.s1": "A model answers me",
+  "hub.first.s2": "Say hello below, or connect Telegram in the console",
+  "hub.first.s3": "⌘1 to ⌘4 switch layouts; ⌘, opens settings",
+  "hub.first.ok": "ready",
+  "hub.first.need": "not set yet",
+  "hub.first.go": "open console",
+  "hub.first.hide": "hide these steps",
+  "hub.door.first": "No key is saved in this window yet. Paste the console's key, or create one here.",
+  "hub.door.has": "This console already has a key — paste it above. Where it lives is below.",
+  "hub.door.none": "This console has no key yet. Creating one here writes it on this machine only.",
+  "win.back": "← WINDOW",
+  "win.back.tip": "go back to the AiDog window"
 }

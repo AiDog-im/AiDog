@@ -8,6 +8,19 @@ const LANG_KEY = "aidog_lang";
 const TOKEN_KEY = "aidog_token";
 const params = new URLSearchParams(location.search);
 const QS_LANG = params.get("lang");  // one-off ?lang= override (beats saved settings.language for this view)
+
+/* Car HUB-9: a browser that asks for Chinese gets Chinese on the FIRST open.
+   Precedence, highest first: `?lang=` (this view only), the choice this
+   browser saved with the language button, `settings.language` (the shared
+   server fact — see loadSettings), the browser's own language, then en.
+   Nothing here writes: the packs that ship are en + zh, so a zh tag means
+   zh and everything else means en. */
+function browserLang() {
+  const tags = (Array.isArray(navigator.languages) && navigator.languages.length)
+    ? navigator.languages : [navigator.language || ""];
+  for (const tag of tags) { if (/^zh\b/i.test(String(tag || ""))) return "zh"; }
+  return "en";
+}
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 let dict = {};
@@ -17822,6 +17835,15 @@ document.getElementById("langBtn").addEventListener("click", () => {
   localStorage.setItem(LANG_KEY, next);
   loadLang(next);
 });
+/* Car HUB-9: the desktop shell opens this page in ITS OWN window (same
+   origin, same token), so the console owes the person a way back. The
+   bridge is the only proof the page is inside the shell — a plain browser
+   keeps the button hidden and the tab order unchanged. */
+const backWinEl = document.getElementById("backToWindow");
+if (backWinEl && window.aidogShell && window.aidogShell.isElectron) {
+  backWinEl.hidden = false;
+  backWinEl.addEventListener("click", () => { location.assign("/app"); });
+}
 document.querySelectorAll(".nav-item").forEach(btn => {
   btn.addEventListener("click", () => setView(btn.dataset.view, true));
 });
@@ -20758,7 +20780,7 @@ wireIntentRoute();
 wireBackup();
 wireRoundC();                // round C: P4 disclosure + P6 sticky save bar
 
-const startLang = QS_LANG || localStorage.getItem(LANG_KEY) || "en";
+const startLang = QS_LANG || localStorage.getItem(LANG_KEY) || browserLang();
 runBoot();
 setView(currentView, false);      // deep link applied before the first paint
 loadLang(startLang);

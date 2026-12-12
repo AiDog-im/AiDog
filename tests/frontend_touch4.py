@@ -343,6 +343,9 @@ class Api:
         # `target` write on the same route. None keeps the historical {}
         # face; the POST recording proves what the row actually sent.
         self.cron_doc: dict | None = None
+        # Car HUB-10: GET /api/health — the HUD bar's own poll, and the only
+        # place it can learn the console's UI language without a second read.
+        self.health_doc: dict | None = None
         self.cron_posts: list[dict] = []
         self.cron_post_status: int = 200
         self.cron_post_doc: dict | None = None
@@ -527,6 +530,13 @@ class Api:
                      ".css": "text/css"}.get(target.suffix, "text/plain")
             return route.fulfill(body=target.read_text(encoding="utf-8"),
                                  content_type=ctype)
+        if method == "GET" and path == "/api/health":
+            # Car HUB-10: the language rides on the health answer, so a bar
+            # already in the menu bar follows a switch without a restart.
+            return route.fulfill(
+                json=dict(self.health_doc)
+                if self.health_doc is not None
+                else {"status": "ok", "version": "0.0.0-test"})
         if method == "GET" and path == "/api/status":
             return route.fulfill(json=dict(self.status))
         if method == "GET" and path == "/api/companion":
@@ -833,16 +843,19 @@ class Api:
         return route.abort()
 
 
-def open_console(browser, api: Api, *, lang: str = "en", width: int = 1280,
+def open_console(browser, api: Api, *, lang: str | None = "en", width: int = 1280,
                  view: str = "chat", status: dict | None = None,
                  standalone: bool = False, extra: str = "",
-                 token: str | None = TOKEN):
+                 token: str | None = TOKEN, locale: str | None = None,
+                 init: str | None = None):
     if status is not None:
         api.status = dict(status)
     page = browser.new_page(viewport={"width": width, "height": 900},
-                             service_workers="block")
+                             service_workers="block", locale=locale)
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    if init:
+        page.add_init_script(init)
     # car A-6: `token=None` opens the console the way a FIRST-TIME visitor
     # does — nothing in localStorage — so the token door can be proven.
     page.add_init_script(
@@ -863,7 +876,13 @@ def open_console(browser, api: Api, *, lang: str = "en", width: int = 1280,
             })();
         """)
     page.route("**/*", api.route)
-    page.goto(f"{ORIGIN}/?view={view}&lang={lang}&skipboot=1{extra}")
+    # car HUB-9: `lang=None` opens the console the way a real first visit
+    # does -- no ?lang= in the address bar, so the pack is resolved by the
+    # browser's own language.
+    q = f"?view={view}&skipboot=1{extra}"
+    if lang:
+        q = f"?view={view}&lang={lang}&skipboot=1{extra}"
+    page.goto(f"{ORIGIN}/{q}")
     return page, errors
 
 
@@ -7663,6 +7682,9 @@ def main() -> int:
             errors += test_tool_frames(browser)
             errors += test_voice_mode(browser)
             errors += test_mic_honesty(browser)
+            errors += test_first_run_lang(browser)
+            errors += test_window_body(browser)
+            errors += test_lang_follow(browser)
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
@@ -9107,7 +9129,8 @@ TOOL_SSE = (
 
 
 def open_app(browser, api: Api, mode: str, *, lang: str = "en",
-             width: int = 1280, mic=False):
+             width: int = 1280, mic=False, locale: str | None = None,
+             token: str | None = TOKEN):
     """The window as its own page: /app, the same stub, the same packs.
 
     `mic=True` gives the page a `navigator.mediaDevices` the test runner's
@@ -9120,7 +9143,7 @@ def open_app(browser, api: Api, mode: str, *, lang: str = "en",
     if lang != "en":
         api.settings_doc = dict(SETTINGS, language=lang)
     page = browser.new_page(viewport={"width": width, "height": 900},
-                            service_workers="block")
+                            service_workers="block", locale=locale)
     if mic == "record":
         page.add_init_script("""
             (() => {
@@ -9147,7 +9170,7 @@ def open_app(browser, api: Api, mode: str, *, lang: str = "en",
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.add_init_script(
         "window.localStorage.setItem('aidog_token', %s);"
-        % json.dumps(TOKEN))
+        % json.dumps(token if token is not None else ""))
     page.add_init_script(
         "window.localStorage.setItem('aidog_desktop_mode', %s);"
         % json.dumps(mode))
@@ -9822,6 +9845,539 @@ def test_mic_honesty(browser) -> list[str]:
           not (errors or errors2 or errors3 or errors4),
           str((errors + errors2 + errors3 + errors4)[:3]))
     return []
+
+
+# ------------- car HUB-9 (2026-12-12) · the first open speaks your language --
+# Owner directive: a person who has read no README must know the next step on
+# the FIRST screen, and must see it in their own language. Three facts, three
+# proofs:
+#   1. `settings.language` (the shared server fact) is authoritative; with it
+#      unset the console, the window and the HUD follow the BROWSER's own
+#      language -- and NOTHING is written (a first read must never create a
+#      setting; the receipt is the empty POST log);
+#   2. a first open of the window has no key at all, which is a question, not
+#      an empty chat: the door is on the first screen and its sentence comes
+#      from /api/setup's own `token_set` (paste it / create one);
+#   3. the window states the three things that make it work, one sentence
+#      each, from real state (/api/setup model_endpoint) -- and steps aside
+#      the moment something has been said or the person hides them.
+LANG_SNAP = """() => {
+  const nodes = [];
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    if (nodes.length >= 600) break;
+    nodes.push([el.dataset.i18n, (el.textContent || '').trim()]);
+  }
+  return {
+    lang: document.documentElement.lang,
+    btn: (document.getElementById('langBtn') || {}).textContent || '',
+    nodes: nodes,
+  };
+}"""
+
+
+def _pack(lang: str) -> dict:
+    return json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                      .read_text(encoding="utf-8"))
+
+
+def _pack_hits(snap: dict, pack: dict) -> int:
+    """How many translated nodes carry their pack's own sentence."""
+    return sum(1 for key, text in snap["nodes"]
+               if isinstance(pack.get(key), str) and text == pack[key])
+
+
+def test_first_run_lang(browser) -> list[str]:
+    """Car HUB-9: the language and the first screen, on real pages."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    no_lang = {k: v for k, v in SETTINGS.items() if k != "language"}
+
+    # --- 1. a Chinese browser gets a Chinese console on the first open ---
+    api = Api()
+    api.settings_doc = dict(no_lang)
+    page, errs = open_console(browser, api, view="overview", lang=None,
+                              locale="zh-CN")
+    errors += errs
+    try:
+        page.wait_for_timeout(600)
+        snap = page.evaluate(LANG_SNAP)
+        hits = _pack_hits(snap, zh)
+        check("FR-L1 a zh-CN browser gets a Chinese console on the first open",
+              snap["lang"] == "zh", snap["lang"])
+        check("FR-L2 the whole page reads Chinese, not one node",
+              hits >= 30, f"{hits} nodes match the zh pack")
+        check("FR-L3 the language button offers the OTHER pack",
+              snap["btn"] == "EN", snap["btn"])
+        check("FR-L4 a first read writes NOTHING (no shadow setting)",
+              api.settings_posts == [], str(api.settings_posts))
+    finally:
+        page.close()
+
+    # --- 2. settings.language, once set, is the authority -------------
+    api = Api()                      # SETTINGS carries language: "en"
+    page, errs = open_console(browser, api, view="overview", lang=None,
+                              locale="zh-CN")
+    errors += errs
+    try:
+        page.wait_for_timeout(700)
+        snap = page.evaluate(LANG_SNAP)
+        env_title = next((t for k, t in snap["nodes"]
+                          if k == "view.overview.title"), "")
+        check("FR-L5 a saved settings.language beats the browser's own",
+              snap["lang"] == "en"
+              and env_title == en["view.overview.title"]
+              and en["view.overview.title"] != zh["view.overview.title"],
+              f"{snap['lang']} title={env_title!r}")
+        check("FR-L6 the saved language is still not re-posted on a read",
+              api.settings_posts == [], str(api.settings_posts))
+    finally:
+        page.close()
+
+    # --- 3. this browser's own pick beats the browser language --------
+    api = Api()
+    api.settings_doc = dict(no_lang)
+    page, errs = open_console(browser, api, view="overview", lang=None,
+                              locale="en-US",
+                              init="window.localStorage.setItem('aidog_lang','zh');")
+    errors += errs
+    try:
+        page.wait_for_timeout(600)
+        snap = page.evaluate(LANG_SNAP)
+        check("FR-L7 a pick made with the language button beats the browser",
+              snap["lang"] == "zh" and _pack_hits(snap, zh) >= 30,
+              f"{snap['lang']} hits={_pack_hits(snap, zh)}")
+    finally:
+        page.close()
+
+    # --- 4. an English browser is unchanged ---------------------------
+    api = Api()
+    api.settings_doc = dict(no_lang)
+    page, errs = open_console(browser, api, view="overview", lang=None,
+                              locale="en-US")
+    errors += errs
+    try:
+        page.wait_for_timeout(600)
+        snap = page.evaluate(LANG_SNAP)
+        check("FR-L8 an en-US browser still opens in English",
+              snap["lang"] == "en" and _pack_hits(snap, en) >= 30,
+              f"{snap['lang']} hits={_pack_hits(snap, en)}")
+    finally:
+        page.close()
+
+    # --- 5. the window and the HUD follow the same rule ---------------
+    api = Api()
+    api.settings_doc = dict(no_lang)
+    api.setup_doc = dict(SETUP_READY)
+    page, errs = open_app(browser, api, "presence", locale="zh-CN")
+    errors += errs
+    try:
+        snap = page.evaluate(LANG_SNAP)
+        hits = _pack_hits(snap, zh)
+        check("FR-L9 a zh-CN browser gets a Chinese WINDOW on the first open",
+              snap["lang"] == "zh" and hits >= 20,
+              f"{snap['lang']} hits={hits}")
+        check("FR-L10 the window's first read writes no language either",
+              api.settings_posts == [], str(api.settings_posts))
+    finally:
+        page.close()
+
+    api = Api()
+    api.setup_doc = dict(SETUP_READY)          # SETTINGS says language en
+    page, errs = open_app(browser, api, "presence", locale="zh-CN")
+    errors += errs
+    try:
+        check("FR-L11 the window obeys a saved settings.language too",
+              page.evaluate("() => document.documentElement.lang") == "en",
+              page.evaluate("() => document.documentElement.lang"))
+    finally:
+        page.close()
+
+    page = browser.new_page(viewport={"width": 1280, "height": 900},
+                            locale="zh-CN")
+    try:
+        api = Api()
+        api.settings_doc = dict(no_lang)
+        api.setup_doc = dict(SETUP_READY)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.add_init_script(
+            "window.localStorage.setItem('aidog_token', %s);"
+            % json.dumps(TOKEN))
+        page.route("**/*", api.route)
+        page.goto(f"{ORIGIN}/app/hud.html")
+        page.wait_for_timeout(600)
+        lang = page.evaluate("() => document.documentElement.lang")
+        body = page.evaluate(
+            "() => (document.getElementById('dGo') || {}).textContent || ''")
+        check("FR-L12 the HUD bar speaks the browser's language too",
+              lang == "zh" and body == zh["hub.d.note.go"],
+              f"{lang} {body!r}")
+    finally:
+        page.close()
+
+    # --- 6. first open of the window: the door IS the first screen -----
+    api = Api()
+    api.setup_doc = dict(SETUP_NOT_READY, token_set=False,
+                         can_create_token=True, secrets_state="plain",
+                         token_recipe=dict(PLAIN_RECIPE, lines=[]))
+    page, errs = open_app(browser, api, "presence", token=None)
+    errors += errs
+    try:
+        page.wait_for_timeout(700)
+        d = page.evaluate("""() => ({
+          open: !document.getElementById('door').hidden,
+          note: (document.getElementById('doorNote') || {}).textContent || '',
+        })""")
+        check("FR-L13 a window with no key asks on the FIRST screen",
+              d["open"] is True, str(d)[:160])
+        check("FR-L14 the note points at the action that can work",
+              d["note"] == en["hub.door.none"], d["note"][:160])
+    finally:
+        page.close()
+
+    api = Api()
+    api.setup_doc = dict(SETUP_KEY_SET)        # the console already has a key
+    page, errs = open_app(browser, api, "presence", token=None)
+    errors += errs
+    try:
+        page.wait_for_timeout(700)
+        note = page.evaluate(
+            "() => (document.getElementById('doorNote') || {}).textContent || ''")
+        check("FR-L15 a console that HAS a key says 'paste it', not 'make one'",
+              note == en["hub.door.has"], note[:160])
+    finally:
+        page.close()
+
+    # --- 7. the three steps: real state, and they step aside ----------
+    api = Api()
+    api.setup_doc = dict(SETUP_NOT_READY)      # model endpoint: "empty"
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        page.wait_for_timeout(700)
+        s = page.evaluate("""() => ({
+          shown: !document.getElementById('dFirst').hidden,
+          rows: document.querySelectorAll('#dFirst .d-first-row').length,
+          mark: (document.getElementById('dFirstModel') || {}).textContent || '',
+          go: !document.getElementById('dFirstModelGo').hidden,
+          key: document.getElementById('dFirst').textContent || '',
+        })""")
+        check("FR-L16 a first open states the three steps, one per row",
+              s["shown"] is True and s["rows"] == 3, str(s)[:200])
+        check("FR-L17 the model row says the server's own word, and offers GO",
+              s["mark"] == en["hub.first.need"] and s["go"] is True,
+              f"{s['mark']!r} go={s['go']}")
+        check("FR-L18 the block speaks the packs, never a key",
+              "hub." not in s["key"], s["key"][:160])
+        page.click("#dFirstHide")
+        page.wait_for_timeout(200)
+        after = page.evaluate("""() => ({
+          hidden: document.getElementById('dFirst').hidden,
+          stored: window.localStorage.getItem('aidog_first_steps'),
+        })""")
+        check("FR-L19 hiding the steps is this browser's own memory",
+              after["hidden"] is True and after["stored"] == "1", str(after))
+        page.reload()
+        page.wait_for_selector('html[data-mode="presence"]', state="attached")
+        page.wait_for_timeout(700)
+        again = page.evaluate(
+            "() => document.getElementById('dFirst').hidden")
+        check("FR-L20 ...and a reload keeps them folded away", again is True,
+              str(again))
+        check("FR-L21 the steps: zero page errors", not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # A real Mac found this on 2026-12-12: an unrelated service answered 404 on
+    # the shipped gateway port, so the endpoint item read `reachable` while the
+    # server's own verdict was `ready: false` (no model key at all). "An
+    # endpoint answered" and "a model answers me" are two facts, and the window
+    # must quote the server, not re-read one item.
+    api = Api()
+    api.setup_doc = dict(
+        SETUP_READY, ready=False,
+        items=[dict(it, ok=True, state="reachable")
+               if it["id"] == "model_endpoint" else it
+               for it in SETUP_READY["items"]])
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        page.wait_for_timeout(600)
+        s = page.evaluate("""() => ({
+          mark: (document.getElementById('dFirstModel') || {}).textContent || '',
+          go: !document.getElementById('dFirstModelGo').hidden,
+        })""")
+        check("FR-L17b a reachable endpoint is NOT 'ready' when the server "
+              "says the install is not", 
+              s["mark"] == en["hub.first.need"] and s["go"] is True, str(s))
+    finally:
+        page.close()
+
+    api = Api()
+    api.setup_doc = dict(SETUP_READY)
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        page.wait_for_timeout(600)
+        s = page.evaluate("""() => ({
+          shown: !document.getElementById('dFirst').hidden,
+          mark: (document.getElementById('dFirstModel') || {}).textContent || '',
+          go: !document.getElementById('dFirstModelGo').hidden,
+        })""")
+        check("FR-L22 a reachable model reads 'ready' and stops offering GO",
+              s["mark"] == en["hub.first.ok"] and s["go"] is False, str(s))
+        page.wait_for_selector("#dInput", state="attached")
+        page.fill("#dInput", "hello")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(900)
+        gone = page.evaluate(
+            "() => document.getElementById('dFirst').hidden")
+        check("FR-L23 once something has been said the steps step aside",
+              gone is True, str(gone))
+        check("FR-L24 the steps retire: zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+
+    # --- 8. 'open console' really goes there, and there is a way back --
+    api = Api()
+    api.setup_doc = dict(SETUP_NOT_READY)
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        page.wait_for_timeout(600)
+        page.click("#dFirstModelGo")
+        page.wait_for_function("() => location.pathname === '/'", timeout=6000)
+        check("FR-L25 the model row's GO lands on the console itself",
+              page.evaluate("() => location.pathname === '/'"), page.url)
+    finally:
+        page.close()
+
+    api = Api()
+    page, errs = open_console(
+        browser, api, view="overview",
+        init="window.aidogShell = {isElectron: true};")
+    errors += errs
+    try:
+        page.wait_for_timeout(500)
+        st = page.evaluate("""() => {
+          const el = document.getElementById('backToWindow');
+          return {shown: el ? !el.hidden : false,
+                  text: el ? el.textContent : ''};
+        }""")
+        check("FR-L26 inside the window the console offers the way back",
+              st["shown"] is True and st["text"] == en["win.back"], str(st))
+        page.click("#backToWindow")
+        page.wait_for_function("() => location.pathname === '/app'",
+                               timeout=6000)
+        check("FR-L27 ...and it goes back to the window",
+              page.evaluate("() => location.pathname === '/app'"), page.url)
+    finally:
+        page.close()
+
+    api = Api()
+    page, errs = open_console(browser, api, view="overview")
+    errors += errs
+    try:
+        page.wait_for_timeout(400)
+        gone = page.evaluate(
+            "() => document.getElementById('backToWindow').hidden")
+        check("FR-L28 a plain browser never sees that button", gone is True,
+              str(gone))
+        check("FR-L29 the language car: zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return []
+
+
+# ------------- car HUB-10 (2026-12-12) · the window reads the console ----
+# Two things a real Mac showed the window getting wrong, both about the same
+# habit: the window treating its own first read as the whole truth.
+#   1. an answer whose code lives in a fence rendered the raw ``` and lost
+#      its line breaks (three layouts, one answer);
+#   2. switching en/zh in the console left the open window in the old
+#      language until a reload, because nothing ever re-read the setting.
+BODY_ANSWER = ("VERSION on this machine:\n"
+               "```\n0.5.170\n```\n"
+               "So it says **current** and `release.json` agrees.")
+
+
+def test_window_body(browser) -> list[str]:
+    errors: list[str] = []
+    api = Api()
+    page, errs = open_app(browser, api, "cockpit")
+    errors += errs
+    try:
+        page.evaluate(
+            """(text) => {
+              state.history = [{role: 'user', content: 'what version?'},
+                               {role: 'assistant', content: text}];
+              state.live = '';
+              paintAll();
+            }""", BODY_ANSWER)
+        page.wait_for_timeout(200)
+        snap = page.evaluate(
+            """() => {
+              const q = (sel) => document.querySelector(sel);
+              const code = q('#aTurns pre.md-code');
+              return {
+                pre: !!code,
+                body: code ? code.textContent : '',
+                strong: !!q('#aTurns .a-ai-b strong'),
+                inline: !!q('#aTurns .a-ai-b p code'),
+                raw: document.body.innerText.includes('```'),
+              };
+            }""")
+        check("WB-1 a fenced block in an answer is a real block, not raw "
+              "backticks", snap["pre"] is True and snap["body"] == "0.5.170",
+              str(snap))
+        check("WB-2 the fence body keeps its own text exactly (whitespace is "
+              "the content)", snap["body"].strip() == "0.5.170",
+              repr(snap["body"]))
+        check("WB-3 the inline marks still work beside it",
+              snap["strong"] is True and snap["inline"] is True, str(snap))
+        check("WB-4 no fence characters reach the reader anywhere on the "
+              "page", snap["raw"] is False, str(snap["raw"]))
+    finally:
+        page.close()
+
+    # The same answer in the other two layouts + the studio's artifact pane:
+    # one renderer, so a fix in one place is a fix in four.
+    for mode, sel in (("deck", "#bLog pre.md-code"),
+                      ("studio", "#cStream pre.md-code")):
+        api = Api()
+        page, errs = open_app(browser, api, mode)
+        errors += errs
+        try:
+            page.evaluate(
+                """(text) => {
+                  state.history = [{role: 'user', content: 'what version?'},
+                                   {role: 'assistant', content: text}];
+                  state.live = '';
+                  paintAll();
+                }""", BODY_ANSWER)
+            page.wait_for_timeout(200)
+            ok = page.evaluate(
+                """(sel) => {
+                  const el = document.querySelector(sel);
+                  return {pre: !!el, body: el ? el.textContent : ''};
+                }""", sel)
+            check(f"WB-5 the {mode} layout draws the same block",
+                  ok["pre"] is True and ok["body"].strip() == "0.5.170",
+                  str(ok))
+            if mode == "studio":
+                art = page.evaluate(
+                    """() => {
+                      const el = document.querySelector('#cMd pre.md-code');
+                      return {pre: !!el, body: el ? el.textContent : ''};
+                    }""")
+                check("WB-6 the artifact pane quotes the block too (it used "
+                      "to show every mark as a character)",
+                      art["pre"] is True and art["body"].strip() == "0.5.170",
+                      str(art))
+        finally:
+            page.close()
+
+    # An open fence (a stream that has not closed it yet) must not eat the
+    # text that preceded it, and must not print a stray ``` either.
+    api = Api()
+    page, errs = open_app(browser, api, "cockpit")
+    errors += errs
+    try:
+        page.evaluate(
+            """(text) => {
+              state.history = [{role: 'assistant', content: text}];
+              state.live = '';
+              paintAll();
+            }""", "reading it now\n```\n0.5.17")
+        page.wait_for_timeout(150)
+        mid = page.evaluate(
+            """() => {
+              const t = document.getElementById('aTurns');
+              return {text: t.innerText, pre: !!t.querySelector('pre.md-code'),
+                      raw: t.innerText.includes('```')};
+            }""")
+        check("WB-7 an unclosed fence mid-stream still shows the text before "
+              "it and no backticks",
+              "reading it now" in mid["text"] and mid["raw"] is False,
+              str(mid))
+        check("WB-8 the body car: zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return []
+
+
+def test_lang_follow(browser) -> list[str]:
+    errors: list[str] = []
+    zh = _pack("zh")
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="en", refresh_sec=5)
+    api.status = dict(STATUS_STUDIO, language="en")
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        page.wait_for_timeout(500)
+        start = page.evaluate(
+            "() => [document.documentElement.lang, "
+            "document.getElementById('dStatus').textContent]")
+        check("LF-1 the window starts in the console's language",
+              start[0] == "en", str(start))
+        # The person switches to Chinese in the console. Nothing reloads here:
+        # the window's own poll is the only thing that can notice.
+        api.status = dict(STATUS_STUDIO, language="zh")
+        page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                               timeout=15_000)
+        after = page.evaluate(
+            "() => [document.documentElement.lang, "
+            "document.getElementById('dStatus').textContent, "
+            "document.getElementById('dInput').placeholder]")
+        check("LF-2 switching the console's language reaches an OPEN window "
+              "(no reload)", after[0] == "zh"
+              and after[1] == zh["hub.orb.idle"], str(after))
+        check("LF-3 the whole surface follows, not just html[lang]",
+              after[2] == zh["hub.input.ph"], str(after[2]))
+        # Back to the browser's own language: an empty setting is not "en",
+        # it means "ask this machine" (the same rule as the first open).
+        api.status = dict(STATUS_STUDIO, language="")
+        page.wait_for_function("() => document.documentElement.lang === 'en'",
+                               timeout=15_000)
+        check("LF-4 clearing the setting goes back to the browser's language",
+              page.evaluate("() => document.documentElement.lang") == "en",
+              page.evaluate("() => document.documentElement.lang"))
+        check("LF-5 the follow car writes no language of its own",
+              api.settings_posts == [], str(api.settings_posts))
+        check("LF-6 the follow car: zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+
+    # The bar follows the same fact through its own poll (health carries it).
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="en")
+    api.health_doc = {"status": "ok", "version": "0.0.0-test",
+                      "language": "en"}
+    page = browser.new_page(viewport={"width": 460, "height": 64})
+    try:
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.add_init_script(
+            "window.localStorage.setItem('aidog_token', %s);" % json.dumps(TOKEN))
+        page.route("**/*", api.route)
+        page.goto(f"{ORIGIN}/app/hud.html")
+        page.wait_for_timeout(600)
+        first = page.evaluate("() => document.documentElement.lang")
+        api.health_doc = {"status": "ok", "version": "0.0.0-test",
+                          "language": "zh"}
+        page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                               timeout=15_000)
+        check("LF-7 the HUD bar follows the console's language too",
+              first == "en"
+              and page.evaluate("() => document.getElementById('dHudState')"
+                                ".textContent") == zh["hub.hud.idle"],
+              f"{first} -> {page.evaluate('document.documentElement.lang')}")
+    finally:
+        page.close()
+    return errors
 
 
 if __name__ == "__main__":

@@ -4963,6 +4963,9 @@ def collect_status() -> dict:
         # Car F: active profile name ("" = default profile = pre-car-F paths);
         # a bare noun, rendered verbatim by the console — no locale key.
         "profile": profile_paths.profile_name(),
+        # Car HUB-10: same language fact as /api/health, for the full window
+        # (which polls this doc rather than health).
+        "language": str(load_settings().get("language") or ""),
         "panels": panels,
         "advisory": {"level": level, "reasons": reasons},
         "system": sysfacts,
@@ -11390,7 +11393,12 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/api/health":
-            payload = {"status": "ok", "version": VERSION, "ts": time.time()}
+            # Car HUB-10: the UI language rides along, so a window already open
+            # follows a switch in the console within one poll instead of
+            # waiting for a reload (a real Mac showed the stale case: the
+            # console said zh, the window stayed English until ⌘R).
+            payload = {"status": "ok", "version": VERSION, "ts": time.time(),
+                       "language": str(load_settings().get("language") or "")}
             # Wrap-up audit W4-02: an OPTIONAL challenge (`?nonce=<hex>`) makes
             # the health answer prove knowledge of WEB_TOKEN — the desktop
             # shell verifies it before loading the console origin (a hostile

@@ -8736,6 +8736,40 @@ def mutating_suite(*, report=True) -> int:
           _stt_capable() in (True, False),
           "probe raised")
 
+    # --- HUB-10: the UI language is a fact the console HANDS OUT -----------
+    # A window already open can only follow a switch in the console if some
+    # cheap route it already polls carries the setting. Both of them do now
+    # (`/api/status` for the full window, `/api/health` for the bar), and both
+    # must say the SAME thing as the settings document — one source, two
+    # readers, never a third copy to drift.
+    from web.server import load_settings  # noqa: PLC0415
+
+    token = re.search(r"(?m)^WEB_TOKEN=(\S+)$", store_text()).group(1)
+    status_code, status_doc = get_auth("/api/status", token)
+    health_code, health_doc = get("/api/health")
+    setting = str(load_settings().get("language") or "")
+    check("hub10: /api/status carries the UI language beside the panels",
+          status_code == 200 and isinstance(status_doc, dict)
+          and isinstance(status_doc.get("language"), str)
+          and status_doc["language"] == setting,
+          f"{status_code} {status_doc.get('language')!r} vs {setting!r}")
+    check("hub10: /api/health carries the same language (the bar's poll)",
+          health_code == 200 and isinstance(health_doc, dict)
+          and isinstance(health_doc.get("language"), str)
+          and health_doc["language"] == setting,
+          f"{health_code} {health_doc.get('language')!r} vs {setting!r}")
+    check("hub10: an unset language is the empty string, never a guess",
+          setting != "" or (status_doc.get("language") == ""
+                            and health_doc.get("language") == ""),
+          f"setting={setting!r} status={status_doc.get('language')!r}")
+    post_raw("/api/settings", {"language": "zh"}, bearer=token)
+    after = get("/api/health")[1].get("language")
+    check("hub10: a real switch shows up on the next poll of the same route",
+          after == "zh", repr(after))
+    check("hub10: the switch never echoes a key or a path",
+          "secrets" not in json.dumps(health_doc), "answer names a file")
+    post_raw("/api/settings", {"language": setting}, bearer=token)
+
     return summary()
 
 

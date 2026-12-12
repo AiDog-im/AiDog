@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-8c, 0.5.162->0.5.169)
+# AiDog Desktop (car HUB-2->HUB-10, 0.5.162->0.5.171)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -337,3 +337,141 @@ gates (`KR1..KR15`) assert that no token value reaches the DOM — including the
 legs that require an encrypted store to be handed the READER and never the
 `grep`/`findstr` line (KR6b..KR6f), and the window's own door to name the reader
 too (KR12).
+
+## The first open speaks your language (car HUB-9, 0.5.170)
+
+Every car before this one improved the product for a person who already knew
+where things were. This one is for the person who has read nothing, and it
+turned out to need three fixes, all of them about **the first screen stating
+the truth in the reader's own language**.
+
+**1. The language follows the browser.** The window, the console and the HUD
+bar all resolved their language from `settings.language`, whose default was
+`en` — so a Chinese machine opened in English, and the very first step a person
+had to take (find the language button) was labelled in a language they may not
+read. The precedence is now, in order:
+
+1. an explicit `?lang=` (a shared link can pin one),
+2. the choice this browser made with the language button (`localStorage`),
+3. `settings.language`, **when it has ever been written**,
+4. `navigator.language` — `zh*` opens in Chinese, everything else in English.
+
+Rule 4 is resolved in the page, never in the settings file: a first read writes
+NOTHING, so an untouched install stays byte-identical on disk. The gate asserts
+this by counting the settings POSTs a first open makes (zero) rather than by
+inspecting the file afterwards — a default that creates a setting is a shadow
+write however harmless the value looks. The HUD additionally states the language
+it is written in (`documentElement.lang`), so a screen reader pronounces the bar
+the way the person set it.
+
+**2. The window asks before it waits.** A first open with no console key showed
+an empty presence scene with a key door that was one chip away. It now opens the
+door on the first screen — a person with no key cannot use the window, so the
+question is the honest first thing to say — and the sentence inside comes from
+`/api/setup`'s own `token_set`, not from the page guessing:
+
+| `token_set` | the door says |
+|---|---|
+| `false` (this folder has no key) | create one — the button mints it |
+| `true` (the console already has one) | paste the existing key |
+| unknown (the read failed) | the generic first-open line |
+
+A real 401 still outranks all three: "the key you gave is wrong" and "you never
+gave one" are different sentences, and only the server knows which is true.
+
+**3. Three steps, one sentence each.** The same first screen states the three
+things that make the window work — plug in a model, let me speak, pick your
+layout and mode — one row each, and every row reads real state:
+
+- the model row says **ready** only when `/api/setup` reports that endpoint
+  `reachable`; otherwise it says it is not set yet and offers **GO**, which
+  lands on the console's Settings view (`/?firstrun=1`) instead of telling a
+  newcomer to go find it;
+- the block steps aside the moment something has been said in the window (a
+  first-run card that outlives its first run is clutter), and **HIDE IT** folds
+  it away in this browser's own `localStorage` — the same rule as the voice-text
+  toggle, never a settings write;
+- it is not a live region: it is a block of text that never changes while you
+  read it, so a screen reader announces nothing unprompted.
+
+**A way back.** Entering the console from the window was a one-way trip: the
+shell's "open console" only focused a window that may be behind the browser. The
+console now renders a `← WINDOW` control when (and only when) it is running
+inside the Electron shell, and a plain browser never sees it — the gate proves
+both halves, including that the button really navigates to `/app`.
+
+**Gates**: `test_first_run_lang` — 29 legs (FR-L1..FR-L29): zh console from a
+zh-CN browser, a saved `settings.language` beating the browser, a button pick
+beating both, an en-US browser unchanged, zero settings POSTs on a first read,
+the Chinese window and HUD bar, the three door sentences, the three-step block
+from real state, the localStorage fold surviving a reload, the block retiring
+after a first message, GO landing on the console, the way back appearing only
+inside the shell, and zero page errors throughout.
+
+## The window reads the console (car HUB-10, 0.5.171)
+
+Four fixes, all of them found by installing the build on a **real
+Apple-silicon Mac** (macOS 26.5.2) instead of a browser fixture — and three of
+the four are the same mistake in different clothes: *the window trusted its
+first read forever.*
+
+**1. A code block is a block again.** An answer that quoted code inside a fence
+rendered as the raw characters — the header read ```` ``` ```` and the line
+breaks were squeezed into spaces (a lone `0.5.171` in the middle of the
+sentence). The four layouts now draw a fence as a real block, through **one
+renderer** used by all of them (`fmtBody()` → `shapeA`/`shapeB`/`shapeC` and
+the Studio's artifact pane):
+
+- the body is **escaped verbatim** — whitespace is the content, so indentation
+  and blank lines survive;
+- an **unclosed fence mid-stream** shows the text before it and no backticks
+  (the answer is still being written; the block is not a reason to swallow the
+  sentence that introduced it);
+- the two inline marks keep working beside it;
+- the block is styled once (`.md-code`), so the four layouts cannot drift.
+
+**2. Switching the language reaches the window you already have.** HUB-9 taught
+the window to *start* in the console's language, and the window read the
+setting **once, at boot** — so changing en/zh in the console left the open
+window in the old language until a reload, and the HUD bar never followed at
+all. The console now states its UI language on the two routes a window already
+polls: `/api/status` (`language`, for the window) and `/api/health`
+(`language`, for the bar). `followLang()` reloads the pack and repaints **only
+on a real change**, so the poll stays quiet; an unset language falls back to the
+browser's own (`navigator.language`), never to a settings write. Measured on
+the Mac: 4 s after the POST the window was Chinese (title bar, orb sentence,
+input placeholder, bar), and back in 1 s.
+
+**3. The first screen quotes the server, not one item.** A stray service
+answered 404 on the shipped gateway port, so `/api/setup`'s `model_endpoint`
+said `reachable` while the install had no model key at all — and the first-run
+steps said "ready". "Something answers" is not "a model answers me". The steps
+now read `state.setupReady` = the server's own `ready` verdict (`null` when
+the read failed, and `null` never counts as ready), which is the only fact that
+means it.
+
+**4. The macOS app actually opens.** The zip this project shipped for macOS was
+**dead**: it was written by a walker that skipped directory symlinks, and the
+Electron framework *is* a tree of them
+(`Versions/Current → A`). `deploy/mac_zip.py` replaces that walker — `scandir`
+explicitly, every symlink recorded, and `--verify` round-trips the whole
+archive and resolves each component's own symlinks before it is called done.
+Found by installing the build over SSH; the receipt is in
+`docs/features/desktop_client.md` §9.2, which also records the two things this
+session could **not** claim (opacity is visual-only, multi-monitor unexercised)
+and one Electron 39 nuance (a script-initiated `window.close()` destroys that
+window's webContents; the ⌘W / red-button path hides to tray correctly).
+
+**Gates**: `test_window_body` — 9 legs (WB-1..WB-8, WB-5 per layout): a fenced
+block is a block in all four layouts, the body keeps its own whitespace, the
+inline marks still work, no fence character reaches the reader anywhere on the
+page, the artifact pane quotes the same block, an unclosed fence mid-stream
+still shows the text before it, and zero page errors. `test_lang_follow` — 7
+legs (LF-1..LF-7): the window starts in the console's language, a switch
+reaches an **open** window with no reload, the whole surface follows (not just
+`html[lang]`), clearing the setting goes back to the browser's language, the
+follow car writes no language of its own, zero page errors, and the HUD bar
+follows too. Smoke **+5** (`hub10`): both routes carry the same string as the
+settings document, an unset language is the empty string and never a guess, a
+real switch shows up on the next poll of the same route, and neither answer
+names a file.

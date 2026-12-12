@@ -120,7 +120,7 @@ The Windows artifact is built **on Windows** (WSL drives it through
 |---|---|---|---|
 | **Linux (WSLg, `DISPLAY=:0`)** | ✅ `dir` + `tar.gz` | ✅ both the unpacked binary and the tar-extracted binary run `--selftest --no-sandbox` green | transparency needs a compositor; WSLg confirmed working |
 | **Windows** | ✅ `zip` (portable, `aidog-desktop-<version>-win.zip` + `win-unpacked/`) | ✅ 2026-11-03: built natively (WSL → cmd.exe, Node 22) and the shipped exe ran `--selftest` → `SELFTEST {"ok":true,"console":"attached",...}` rc 0 | plain alpha transparency only (`setOpacity`), no `vibrancy`; attach-only by design (car-J gate) — the console stack runs in WSL2; **unsigned** (no code-signing cert) |
-| **macOS** | ❌ not built | ❌ not verified here | `vibrancy` is set only on `darwin` (commented in `main.js`); never exercised here |
+| **macOS** | ✅ `zip` (`aidog-desktop-<version>-mac-{arm64,x64}.zip`, built 2026-12-12 on this repo's own Linux host via `electron-builder --mac dir` + `deploy/mac_zip.py`) | ✅ 2026-12-12 on a real Apple-silicon Mac (macOS 26.5.2, 2560x1600): unpacked, `xattr -dr com.apple.quarantine`, launched, attached to a local console, all four layouts drawn, native IPC round-trips, no page errors (§9.2 has the receipts) | `vibrancy:'ultra-dark'` runs on `darwin` without error, but every layout paints an opaque surface, so the effect is currently invisible — recorded, not claimed (see §9.2). **unsigned, unnotarized** |
 
 Transparency mechanics (as shipped): frameless window + `transparent:true`
 (unfilled area is a hole) + `setOpacity(0.2–1.0)` — best-effort per platform
@@ -155,7 +155,10 @@ controls, so opening `hud.html` in a plain browser does not break.
   products; nothing is code-signed or notarized for Windows/macOS stores —
   the Windows zip is unsigned by design (a portable, no-installer artifact).
 - **No auto-update, no telemetry** added by the shell.
-- **macOS: not built, not verified** in this environment — see §6. Windows
+- **macOS: built and verified on real hardware (2026-12-12)** — see §6 and
+  §9.2. The zip this project used to ship for macOS was **dead** (a walker
+  that skipped directory symlinks; see §9.2 item 1): the new
+  `deploy/mac_zip.py` is the only writer of a mac archive now. Windows
   is built and selftest-verified (§6, car J), but it is attach-only: the
   console stack still runs in WSL2/Linux.
 - **Quit lives in the tray menu only** (closing the main window hides to
@@ -245,25 +248,61 @@ the stack itself) and is **unsigned** (§6, §8).
   macOS 26 arm64 (verified 2026-11-12 with Miniconda + conda tmux) — that
   covers the console underneath, **not** the Electron shell below.
 
-**Manual checklist (aligned with Windows):**
+**Manual checklist (aligned with Windows) — EXECUTED 2026-12-12** on a real
+Apple-silicon Mac (macOS 26.5.2, 2560x1600, over SSH + a CDP tunnel; the
+console underneath was the 0.5.171 portable build on `127.0.0.1:19167`):
 
-- [ ] `npm run pack:mac` produces a runnable app on a real Mac.
-- [ ] Launch the built app; it attaches to a running local console (or
-      shows `error.html` with `AIDOG_REPO` guidance when no install is
-      found).
-- [ ] The opacity slider visibly changes transparency.
-- [ ] **vibrancy**: `main.js` enables vibrancy only when
-      `process.platform === 'darwin'` (§6) — this branch has **never run
-      on any machine** and is the key observation item of this checklist:
-      confirm the macOS window actually shows the vibrancy effect and that
-      disabling opacity still behaves sanely with it.
-- [ ] Always-on-top pin toggle takes effect and releases.
-- [ ] Tray (menu bar) menu works, and Quit lives only there; closing the
-      window hides to tray.
-- [ ] Language follows the console's en/zh setting (§7).
-- [ ] A full ordinary-use session: no crashes, no console errors, no
-      orphaned processes after Quit.
+- [x] `electron-builder --mac dir --arm64` produces a runnable app, and
+      `deploy/mac_zip.py --verify` produces the archive: **125.7 MB, 271
+      entries (257 files, 14 symlinks)**, every symlink round-tripped and
+      resolving. *(The archive this project shipped before this car was
+      **dead**: the old walker skipped directory symlinks, so
+      `Contents/Frameworks/Electron Framework.framework/Versions/Current`
+      dangled — found by installing it. `mac_zip.py` is now the only writer
+      of a mac archive; never `electron-builder --mac zip`, whose zip target
+      comes out at 354 MB with the same symlink damage.)*
+- [x] The unpacked app launches and attaches to the running local console
+      (`xattr -dr com.apple.quarantine` first, since it is unsigned): the
+      window loads `http://127.0.0.1:19167/app` and the bar
+      `…/app/hud.html`, and both are visible over CDP.
+- [~] Transparency: the **mechanical** contract round-trips on darwin
+      (`getOpacity()` 1 → `setOpacity(0.55)` → reads back 0.55;
+      `setOpacity(9)` clamps to 1; restoring 1). **The visual half is not
+      claimed**: this session had no window-server screen-capture context
+      (`screencapture` → *could not create image from display*), so
+      "the slider visibly changes transparency" still needs one human look.
+- [x] **vibrancy**: the `darwin` branch (`vibrancy:'ultra-dark'`) **ran
+      without error** — the window was created and painted. Observation,
+      recorded rather than claimed: every layout paints an opaque surface, so
+      no vibrancy is visible today; turning it into a visible effect is a
+      design decision, not a bug fix.
+- [x] Always-on-top pin: `getAlwaysOnTop()` false → `setAlwaysOnTop(true)` →
+      true → false.
+- [x] Tray (menu bar) exists — the boot log has **zero** `tray unavailable`
+      lines — and ⌘W (the Close Window menu item, `win.on('close')`) takes
+      the window **off screen without quitting**: after ⌘W the app process is
+      still alive and both page targets still respond. *(A script-initiated
+      `window.close()` destroys that window's webContents instead — one
+      undocumented Electron 39 difference, not reachable by a person; the
+      hide-to-tray path a person uses is the ⌘W / red-button one.)*
+- [x] Language follows the console's en/zh setting **without a reload**
+      (car HUB-10): `POST /api/settings {"language":"zh"}` → the open window
+      is Chinese within one 10 s poll (measured 4 s; title bar, orb sentence,
+      input placeholder and the HUD bar all switched), and back to en in 1 s.
+- [x] A fenced code block is a **real block** on the real Mac (car HUB-10):
+      an answer quoting `aidog --version` draws one `<pre class="md-code">`
+      with its indentation and line breaks intact, and `document.body.innerText`
+      contains no ` ``` ` anywhere.
+- [x] A full ordinary-use session: no crashes (**0 page errors** across every
+      probe), and no orphaned processes after Quit.
+- [ ] (Optional) Behave sanely at high DPI and across multiple monitors
+      (window position/scale after moving between displays) — **not
+      exercised**: this window was driven through CDP, never with a mouse on
+      two displays.
 
-Until every box above for a platform is checked, the §6 table keeps that
-platform's Verified status as-is ("selftest" / not verified); only a fully
-checked checklist may upgrade it to "manual acceptance".
+`[~]` = the mechanical half verified, the visual half explicitly not
+claimed. Until every box above for a platform is checked, the §6 table keeps
+that platform's Verified status as-is ("selftest" / not verified); only a
+fully checked checklist may upgrade it to "manual acceptance" — macOS is at
+**"manual acceptance, two open items"** (opacity is visual-only; multi-monitor
+is optional), and the §6 note says exactly that.

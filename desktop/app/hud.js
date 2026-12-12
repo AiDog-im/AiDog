@@ -9,6 +9,16 @@ const $ = (id) => document.getElementById(id);
 
 const state = { dict: {}, lang: "en", note: false, expanded: false, busy: false };
 
+/* Car HUB-9: the bar speaks the person's language before they touch
+   anything -- settings.language first (the shared server fact), then the
+   browser's own language, then en. Same rule as the window. */
+function browserLang() {
+  const tags = (Array.isArray(navigator.languages) && navigator.languages.length)
+    ? navigator.languages : [navigator.language || ""];
+  for (const tag of tags) { if (/^zh\b/i.test(String(tag || ""))) return "zh"; }
+  return "en";
+}
+
 function t(key, fallback) {
   const v = state.dict[key];
   return v === undefined || v === "" ? (fallback || key) : v;
@@ -41,6 +51,9 @@ function applyI18n() {
   for (const el of document.querySelectorAll("[data-i18n-t]")) {
     el.title = t(el.dataset.i18nT, el.title);
   }
+  // Car HUB-9: the page states the language it is actually written in, so a
+  // screen reader pronounces the bar the way the person set it.
+  document.documentElement.lang = state.lang;
 }
 
 async function loadPack() {
@@ -81,6 +94,16 @@ function paint(pending, usage) {
   }
 }
 
+function followLang(setting) {
+  const next = setting || browserLang();
+  if (!next || next === state.lang) return;
+  state.lang = next;
+  loadPack().then(() => {
+    applyI18n();
+    paint(state.lastPending || "", state.lastUsage || null);
+  });
+}
+
 async function poll() {
   try {
     const [h, u, c] = await Promise.all([
@@ -89,6 +112,9 @@ async function poll() {
       api("/api/control").then(readJson).catch(() => ({})),
     ]);
     state.gwOk = h.status === "ok";
+    // Car HUB-10: the bar follows the console's language in the same poll
+    // (the health answer carries it); a switch there never needs a restart.
+    if (typeof h.language === "string") followLang(h.language);
     state.busy = !!(c && c.stop_seq !== undefined && c.running);
     let pending = "";
     const gate = (c && c.gate) || null;
@@ -99,6 +125,8 @@ async function poll() {
       const st = b && b.usd ? b.usd.state : "";
       if (st === "blocked") pending = t("hub.hud.pending.budget", "Today's budget cap is reached.");
     }
+    state.lastUsage = u;
+    state.lastPending = pending;
     paint(pending, u);
   } catch (e) {
     $("dHudState").textContent = t("hub.hud.offline", "No answer from the console");
@@ -127,7 +155,7 @@ function bind() {
 (async function boot() {
   try {
     const s = await readJson(await api("/api/settings"));
-    state.lang = (s && s.language) || "en";
+    state.lang = (s && s.language) || browserLang();
   } catch (e) { /* keep en */ }
   await loadPack();
   applyI18n();

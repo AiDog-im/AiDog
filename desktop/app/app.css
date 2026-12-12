@@ -207,6 +207,16 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .a-ava{width:19px;height:19px;flex:none;margin-top:3px;border-radius:0 50% 50% 50%;transform:rotate(45deg);
   background:linear-gradient(135deg,var(--cyan),var(--blue));box-shadow:0 1px 3px rgba(40,146,255,.4)}
 .a-ai-b{min-width:0;flex:1}
+/* Car HUB-10: a fenced block is content, not decoration -- the same surface in
+   every layout, because it carries the same thing (code the answer quotes).
+   `white-space:pre-wrap` keeps the author's line breaks without a horizontal
+   scrollbar in a 460px bar; `overflow-wrap:anywhere` breaks a long path. */
+.md-code{margin:7px 0 0;padding:8px 10px;border:1px solid var(--line-solid);border-radius:8px;
+  background:#f6f9fc;font:11px/1.75 var(--mono);color:#3f5a76;white-space:pre-wrap;
+  overflow-wrap:anywhere}
+.md-code code{font:inherit;background:transparent;padding:0;color:inherit}
+.a-ai-b .md-code,.c-said .md-code{margin:6px 0 0}
+.b-msg .md-code{margin:9px 0 0;max-width:648px}
 .a-who{display:flex;align-items:center;gap:7px;margin-bottom:3px;font-size:10.5px;color:#8aa0b4}
 .a-who b{font-size:11.5px;font-weight:600;color:var(--text)}
 .a-ai p{margin:0;max-width:566px;font-size:13px;line-height:1.66;color:#1b3d5e}
@@ -742,6 +752,25 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 /* 只听声音：文字仍在页面上、仍在会话里，只是不占眼睛——屏幕阅读器照样读得到 */
 .d-last.mute{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;
   overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
+/* 首次打开的三步（HUB-9）：一行一句，状态来自真实读取；说过话就退场 */
+.d-first{margin:18px 0 0;max-width:600px;text-align:center}
+.d-first-t{margin:0 0 8px;font:500 11px/1.4 var(--font);letter-spacing:.08em;
+  text-transform:uppercase;color:var(--muted)}
+.d-first-list{margin:0;padding:0;list-style:none;display:grid;gap:6px;justify-items:center}
+.d-first-row{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;
+  font:400 13px/1.5 var(--font);color:var(--navy)}
+.d-first-k{width:18px;height:18px;flex:none;border-radius:50%;background:var(--blue-wash);
+  color:var(--blue-deep);font:600 11px/18px var(--font)}
+.d-first-st{font:400 11.5px/1 var(--font);color:var(--muted)}
+.d-first-st.ok{color:var(--ok)}
+.d-first-st.need{color:var(--amber)}
+.d-first-go{height:24px;padding:0 10px;border:1px solid var(--line);border-radius:999px;
+  background:var(--panel);color:var(--blue-deep);font:400 11.5px/22px var(--font);cursor:pointer}
+.d-first-go:hover{border-color:var(--blue)}
+.d-first-x{margin:10px 0 0;border:0;background:none;color:var(--muted);
+  font:400 11.5px/1.4 var(--font);text-decoration:underline;cursor:pointer}
+.d-first-x:hover{color:var(--blue-deep)}
+.d-first-go:focus-visible,.d-first-x:focus-visible{outline:2px solid var(--blue-deep);outline-offset:2px}
 .d-voicetoggle{margin:14px 0 0;height:26px;padding:0 12px;border:1px solid var(--line);border-radius:999px;
   background:#fff;color:var(--muted);font:400 11.5px/24px var(--sans);cursor:pointer}
 .d-voicetoggle:hover{border-color:var(--blue);color:var(--blue-deep)}

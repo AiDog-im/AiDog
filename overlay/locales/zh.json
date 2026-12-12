@@ -2888,5 +2888,18 @@
   "hub.door.folder": "目录：",
   "onb.get.pass": "口令文件",
   "onb.get.tip.locked": "把这个文件放回上面的位置（或从备份恢复），再用上面的命令读钥匙。",
-  "hub.door.pass": "在下面这个口令文件放回来之前，库读不出任何值："
+  "hub.door.pass": "在下面这个口令文件放回来之前，库读不出任何值：",
+  "hub.first.title": "三件事就能用起来",
+  "hub.first.s1": "先接一个模型",
+  "hub.first.s2": "在下面说句话，或在控制台接入 Telegram",
+  "hub.first.s3": "⌘1 到 ⌘4 换布局；⌘, 打开设置",
+  "hub.first.ok": "已就绪",
+  "hub.first.need": "还没设置",
+  "hub.first.go": "打开控制台",
+  "hub.first.hide": "收起这几步",
+  "hub.door.first": "这个窗口还没保存钥匙。粘贴控制台那把，或者在这里新建一把。",
+  "hub.door.has": "控制台已经有钥匙了——贴到上面即可，下面写着它在哪。",
+  "hub.door.none": "控制台还没有钥匙。在这里新建一把，只会写进这台机器。",
+  "win.back": "← 窗口",
+  "win.back.tip": "回到 AiDog 窗口"
 }
