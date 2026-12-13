@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-12, 0.5.162->0.5.173)
+# AiDog Desktop (car HUB-2->HUB-12, 0.5.162->0.5.174)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -595,7 +595,7 @@ Windows `tar.exe`, which is bsdtar and reads zip natively (PowerShell
 `Expand-Archive` as the second attempt). No npm dependency is added to the
 shell for this.
 
-**Gates**: desktop **+11** (`desktop/test/fetch.test.mjs`): the asset follows
+**Gates**: desktop **+14** (`desktop/test/fetch.test.mjs`): the asset follows
 the machine (an Intel Mac is never handed the arm64 build), the URL is the
 release redirect, the target is `~/AiDog` (`USERPROFILE` on Windows), an
 occupied target refuses **before** anything is downloaded, a full install
@@ -603,8 +603,22 @@ downloads → unpacks → renames the product into place with the stages in orde
 and the work folder gone, the second extractor is used when the first is absent,
 an HTML error page is `archive` and says so, a failed download leaves no
 half-install and never creates the target, an archive without `web/server.py`
-is `no-product`, and an empty target is re-used rather than refused.
-Frontend **+10** (`test_install_screen`, IS-1..IS-10): the install button is the
+is `no-product`, and an empty target is re-used rather than refused. Three
+more legs drive the downloader itself against a loopback HTTP server: a real
+body is streamed to disk with the byte count reported as it lands, the
+`releases/latest/download` redirect is followed (which is what makes a new
+release need no client change), and a 404 fails loudly with **no file created**
+— nothing exists on disk before the archive is known good.
+One language on that page at a time (**0.5.174**): the page carries its own
+bilingual pairs and hides the one that is not current — but the decorative
+subtitle style (`display:block`, small, muted) outranked the plain hide rule, so
+the screen a person sees *before* the product exists printed an English title
+with the Chinese subtitle under it and the English subtitle after that. The hide
+rule is now `html[lang] [data-lang]` (it wins), the line styles come back only
+for the language that shows, and IS-9b opens the page in an en-US context and in
+a zh-CN context and demands exactly one language on screen in each.
+
+Frontend **+12** (`test_install_screen`, IS-1..IS-10 + IS-9b x2): the install button is the
 first and only primary move on the page, the copy says where the product goes
 and that it installs once, one click starts exactly one install and holds the
 button, a second click cannot start a second download, the bar tracks the bytes

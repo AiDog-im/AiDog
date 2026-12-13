@@ -10622,6 +10622,31 @@ def test_install_screen(browser) -> list[str]:
         }""")
         check("IS-9 every sentence on the install screen exists in both languages",
               pairs == 0, f"{pairs} one-language strings")
+        # 9b. ...and only ONE of them is on screen. The decorative `.en` line
+        #     style (block, small, muted) outranked the plain hide rule, so a
+        #     zh/en pair in the title printed BOTH subtitles at once -- on the
+        #     first screen a person without the product ever sees.
+        #     (A fresh context per locale: navigator.language is decided at
+        #     context creation, and the page reads it before anything else.)
+        uri = (ROOT / "desktop" / "setup.html").resolve().as_uri()
+        for locale in ("en-US", "zh-CN"):
+            ctx = browser.new_context(locale=locale)
+            probe = ctx.new_page()
+            try:
+                probe.goto(uri)
+                probe.wait_for_selector("#install")
+                shown = probe.evaluate("""() => {
+                  const vis = (el) => getComputedStyle(el).display !== 'none';
+                  const langs = new Set(
+                    [...document.querySelectorAll('[data-lang]')].filter(vis)
+                      .map((el) => el.getAttribute('data-lang')));
+                  return {langs: [...langs], doc: document.documentElement.lang};
+                }""")
+            finally:
+                ctx.close()
+            check(f"IS-9b {locale} shows exactly one language, not both",
+                  shown["langs"] == [locale[:2]]
+                  and shown["doc"] == locale[:2], str(shown))
         check("IS-10 the install legs raise zero page errors", not errors, str(errors[:3]))
     finally:
         page.close()

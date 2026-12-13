@@ -160,6 +160,38 @@ function productRoot(dir, fsLike) {
   return '';
 }
 
+// The download itself: Node's fetch follows the `releases/latest/download/...`
+// redirect by itself, so the window never has to know which release is current
+// -- the release is the answer. Bytes are reported as they land, because the
+// install screen shows real megabytes rather than a spinner.
+async function downloadTo(url, dest, onProgress) {
+  const res = await fetch(url, { redirect: 'follow' });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const total = Number(res.headers.get('content-length') || 0);
+  const out = fs.createWriteStream(dest);
+  let got = 0;
+  try {
+    for await (const chunk of res.body) {
+      got += chunk.length;
+      if (!out.write(chunk)) {
+        await new Promise((resolve) => out.once('drain', resolve));
+      }
+      if (onProgress) onProgress(got, total);
+    }
+    await new Promise((resolve, reject) => {
+      out.end((err) => (err ? reject(err) : resolve()));
+    });
+  } catch (err) {
+    try {
+      out.destroy();
+    } catch {
+      /* already closed */
+    }
+    throw err;
+  }
+  return got;
+}
+
 function cleanup(p, fsLike) {
   const f = fsLike || fs;
   try {
@@ -183,7 +215,7 @@ async function install(opts = {}) {
   const f = opts.fsLike || fs;
   const p = opts.plan || plan(opts);
   const stage = opts.onStage || (() => {});
-  const download = opts.download;
+  const download = opts.download || downloadTo;
   const run = opts.run || ((cmd, args) =>
     spawnSync(cmd, args, { stdio: 'ignore' }).status === 0);
 
@@ -194,9 +226,6 @@ async function install(opts = {}) {
       reason: 'exists',
       detail: `${p.dir} already has files. This window installs once; it never merges into an existing folder.`,
     };
-  }
-  if (typeof download !== 'function') {
-    return { ok: false, reason: 'download', detail: 'no downloader' };
   }
 
   // Same filesystem as the target, so the final move is a rename: a install
@@ -282,5 +311,6 @@ module.exports = {
   looksLikeZip,
   productRoot,
   isNonEmptyDir,
+  downloadTo,
   install,
 };

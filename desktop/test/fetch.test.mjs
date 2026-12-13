@@ -306,3 +306,84 @@ test('HUB-12: an empty target folder is re-used, not reported as occupied', asyn
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.ok(fsLike.files.has(path.join(TARGET, 'web', 'server.py')));
 });
+
+// ---------------------------------------------------------------------------
+// The downloader itself. Loopback only: a node http server, no network.
+// ---------------------------------------------------------------------------
+
+import http from 'node:http';
+import fsReal from 'node:fs';
+import os from 'node:os';
+
+function serve(handler) {
+  const server = http.createServer(handler);
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        url: `http://127.0.0.1:${server.address().port}`,
+        close: () => server.close(),
+      });
+    });
+  });
+}
+
+test('HUB-12: the downloader streams a real body to disk and counts the bytes', async () => {
+  const body = Buffer.alloc(4096, 7);
+  const site = await serve((req, res) => {
+    res.writeHead(200, { 'content-length': body.length });
+    res.end(body);
+  });
+  const dir = fsReal.mkdtempSync(path.join(os.tmpdir(), 'hub12-dl-'));
+  const dest = path.join(dir, 'asset.zip');
+  const seen = [];
+  try {
+    const wrote = await fetchMod.downloadTo(site.url + '/asset.zip', dest,
+      (got, total) => seen.push([got, total]));
+    const onDisk = fsReal.readFileSync(dest);
+    assert.equal(wrote, body.length);
+    assert.equal(onDisk.length, body.length);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0], [body.length, body.length]);
+  } finally {
+    site.close();
+    fsReal.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HUB-12: the downloader follows the release redirect the product relies on', async () => {
+  const body = Buffer.from('PK\x03\x04 payload');
+  const target = await serve((req, res) => {
+    res.writeHead(200, { 'content-length': body.length });
+    res.end(body);
+  });
+  const front = await serve((req, res) => {
+    res.writeHead(302, { location: target.url + '/real.zip' });
+    res.end();
+  });
+  const dir = fsReal.mkdtempSync(path.join(os.tmpdir(), 'hub12-redir-'));
+  const dest = path.join(dir, 'asset.zip');
+  try {
+    await fetchMod.downloadTo(front.url + '/latest/download/asset.zip', dest);
+    assert.equal(fsReal.readFileSync(dest).toString(), body.toString());
+  } finally {
+    front.close();
+    target.close();
+    fsReal.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HUB-12: a 404 fails loudly and writes no file at all', async () => {
+  const site = await serve((req, res) => {
+    res.writeHead(404);
+    res.end('not here');
+  });
+  const dir = fsReal.mkdtempSync(path.join(os.tmpdir(), 'hub12-404-'));
+  const dest = path.join(dir, 'asset.zip');
+  try {
+    await assert.rejects(() => fetchMod.downloadTo(site.url + '/nope.zip', dest), /HTTP 404/);
+    assert.equal(fsReal.existsSync(dest), false, 'nothing is created before the archive is known good');
+  } finally {
+    site.close();
+    fsReal.rmSync(dir, { recursive: true, force: true });
+  }
+});
