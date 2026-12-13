@@ -7181,35 +7181,44 @@ def _staging() -> dict | None:
 
 
 def _staged() -> dict | None:
-    """The last folder this install prepared for itself (car HUB-17).
+    """Where the next folder is, or the verdict of the last attempt.
 
-    Read from disk every time rather than cached: the staging child writes it
-    minutes after the request that started it, and the banner polls this to
-    learn the answer. Anything unreadable is simply "no staged folder" — a
-    half-written record must never break the version read.
+    TWO files, two facts (car HUB-17b): `data/update_stage.json` is the RUN
+    (running -> done | failed, written by the child), `data/update_staged.json`
+    is the RECORD of an accepted destination. A failure must be reportable
+    before any destination exists, so both are read here — and neither is
+    cached (see `_with_stage_state`).
     """
+    verdict = None
     try:
-        doc = json.loads((REPO / "data" / "update_staged.json").read_text(encoding="utf-8"))
+        verdict = json.loads((REPO / "data" / "update_stage.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        verdict = None
+    if isinstance(verdict, dict) and verdict.get("state") == "failed":
+        return {"state": "failed", "reason": verdict.get("reason"),
+                "version": verdict.get("version")}
+    try:
+        record = json.loads((REPO / "data" / "update_staged.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return None
-    if not isinstance(doc, dict):
-        return None
-    # The last attempt's verdict rides along, so the banner can tell "ready"
-    # from "tried and failed" instead of waiting out a deadline.
-    if doc.get("state") == "failed":
-        return {"state": "failed", "reason": doc.get("reason"),
-                "version": doc.get("version")}
-    if not doc.get("dir"):
-        prev = None
-        try:
-            prev = json.loads((REPO / "data" / "update_staged.json").read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            prev = None
-        return prev if isinstance(prev, dict) and prev.get("dir") else None
-    return doc
+    if isinstance(record, dict) and record.get("dir"):
+        return record
+    return None
+
+
+def _with_stage_state(doc: dict) -> dict:
+    """Attach the two live facts a cached version read must never freeze."""
+    out = dict(doc)
+    out["staged"] = _staged()
+    out["staging"] = _staging()
+    return out
 
 
 def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
+    return _with_stage_state(_collect_version(fresh, privileged=privileged))
+
+
+def _collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
     now = time.time()
     with _version_lock:
         if fresh:
@@ -7251,14 +7260,13 @@ def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
             _version_cache["ts"], _version_cache["data"] = now, data
             return data
         data = {"installed": installed, "latest": None, "update_available": None,
-                "date": None, "notes": None, "self_update": self_update,
-                "staged": _staged(), "staging": _staging()}
+                "date": None, "notes": None, "self_update": self_update}
         try:
             remote = mod.fetch_manifest()
             latest = str(remote.get("version") or "0.0.0")
             data = {"installed": installed, "latest": latest,
                     "update_available": mod.newer(latest, installed),
-                    "self_update": self_update, "staged": _staged(), "staging": _staging(),
+                    "self_update": self_update,
                     "date": remote.get("date"), "notes": remote.get("notes")}
         except Exception as e:  # noqa: BLE001
             data["error"] = type(e).__name__  # offline/honest: update state unknown

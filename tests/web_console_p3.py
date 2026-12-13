@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 BASE = ""  # Assigned only by the disposable fixture launcher.
@@ -7364,6 +7365,39 @@ def mutating_suite(*, report=True) -> int:
               # invents a deadline for a download it cannot see
               and (ver.get("staging") is None or isinstance(ver.get("staging"), dict)),
               f"got {s} {str(ver)[:160]}")
+
+        # car HUB-17c: those two facts are ALIVE, so the 300s version cache must
+        # never freeze them. A real Mac proved it the hard way: the stage POST
+        # was accepted, data/update_stage.json said running, and the console
+        # kept handing back the pre-POST payload — the banner's own progress
+        # poll was blind for five minutes. Read the CACHED path twice, with the
+        # stage state changing in between.
+        _stage_path = _srv.REPO / "data" / "update_stage.json"
+        _stage_keep = _stage_path.read_text(encoding="utf-8") if _stage_path.exists() else None
+        try:
+            get("/api/version?fresh=1")          # warm the cache
+            _stage_path.parent.mkdir(parents=True, exist_ok=True)
+            _stage_path.write_text(json.dumps({
+                "state": "running", "version": "9.9.9",
+                "at": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
+            s, ver2 = get("/api/version")        # cached path, NOT fresh
+            check("GET /api/version: a cached read still reports a stage running now",
+                  s == 200 and isinstance(ver2.get("staging"), dict)
+                  and ver2["staging"].get("state") == "running",
+                  f"got {s} {str(ver2.get('staging'))[:80]}")
+            _stage_path.write_text(json.dumps({
+                "state": "failed", "version": "9.9.9", "reason": "Probe"}),
+                encoding="utf-8")
+            s, ver3 = get("/api/version")        # still cached
+            check("GET /api/version: a cached read still reports a failure that arrived later",
+                  s == 200 and isinstance(ver3.get("staged"), dict)
+                  and ver3["staged"].get("state") == "failed",
+                  f"got {s} {str(ver3.get('staged'))[:80]}")
+        finally:
+            if _stage_keep is None:
+                _stage_path.unlink(missing_ok=True)
+            else:
+                _stage_path.write_text(_stage_keep, encoding="utf-8")
 
         if token:
             # --- §1.2 restart: 400 bad target (never reaches tmux) + ---

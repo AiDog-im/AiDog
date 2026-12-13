@@ -217,6 +217,14 @@ So a folder has one button, and it does the whole thing:
   own sentence with the new folder's path and the next move, and the buttons
   step aside.
 
+**Two facts, two files, never cached** (car HUB-17b): the run writes its
+verdict to `data/update_stage.json` (`running` → `done` | `failed`), the accepted
+destination to `data/update_staged.json`. The console reads both and attaches
+them to *every* `/api/version` answer — inside the five-minute cache too, because
+they are live facts. Both halves of that were real bugs on a real machine: with
+the facts cached, the button looked dead for the whole download; with one file,
+a failure could not be reported before a folder existed.
+
 **One honest limit of a self-updating folder**: the button lives in the
 folder's own code, so it exists from 0.5.178 onward. A folder running 0.5.177
 gets the honest sentence and the download link only — the hop *into* 0.5.178 is

@@ -15,7 +15,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="最新版本"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-5099%2F5099-brightgreen?style=flat-square" alt="核心测试 5099/5099">
-  <img src="https://img.shields.io/badge/console_smoke-1071%2F1071-brightgreen?style=flat-square" alt="控制台冒烟 1071/1071">
+  <img src="https://img.shields.io/badge/console_smoke-1073%2F1073-brightgreen?style=flat-square" alt="控制台冒烟 1071/1071">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="永久免费">
 </p>
 
