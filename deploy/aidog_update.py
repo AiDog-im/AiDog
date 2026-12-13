@@ -551,9 +551,24 @@ def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) ->
               "merged into; delete it first if it is a leftover. Nothing was done.")
         return 2
 
+    # A 20 MB download took SIX MINUTES on a real Mac (blocked github.com, then
+    # the API road), so "how is it going?" is a real question — this file is the
+    # answer the console polls: running -> done | failed.
+    def say(state: str, **extra) -> None:
+        try:
+            out = root / "data" / "update_stage.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps({"state": state,
+                                       "at": datetime.now(timezone.utc).isoformat(),
+                                       "version": latest, **extra}, indent=1),
+                           encoding="utf-8")
+        except OSError:
+            pass
+
     fetch = fetch or _download_asset
     archive = root.parent / f".{name}-stage-{latest}.zip"
     work = root.parent / f".{name}-stage-{latest}"
+    say("running", asset=asset)
     try:
         fetch(asset, archive)
         if archive.read_bytes()[:2] != b"PK":
@@ -566,6 +581,7 @@ def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) ->
             raise RuntimeError(f"the archive has {len(tops)} top folders, expected 1")
         os.replace(tops[0], dest)          # same filesystem: one move, atomic
     except Exception as e:  # noqa: BLE001
+        say("failed", reason=type(e).__name__)
         print(f"staging failed ({type(e).__name__}: {e}) — nothing was changed "
               f"in this folder. You can also download it from {DOWNLOAD_PAGE}.")
         return 1
@@ -594,6 +610,7 @@ def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) ->
             shutil.copy2(extra, dest / extra.name)
             carried.append(extra.name)
     (dest / "VERSION").write_text(latest + "\n", encoding="utf-8")
+    say("done")
 
     record = {"dir": str(dest), "version": latest, "carried": carried,
               "at": datetime.now(timezone.utc).isoformat()}

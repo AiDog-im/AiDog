@@ -7158,6 +7158,28 @@ def _load_update_mod():
     return _update_mod
 
 
+def _staging() -> dict | None:
+    """Is a stage running RIGHT NOW (car HUB-17b)?
+
+    The work is a detached child and a real download took six minutes on a real
+    Mac, so the banner must not declare failure at some arbitrary deadline: it
+    asks this instead. A record older than 45 minutes with no outcome is
+    treated as dead — a crashed child must not make the banner spin forever.
+    """
+    try:
+        doc = json.loads((REPO / "data" / "update_stage.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(doc, dict) or doc.get("state") != "running":
+        return None
+    try:
+        when = datetime.fromisoformat(str(doc.get("at")))
+        age = (datetime.now(timezone.utc) - when).total_seconds()
+    except Exception:  # noqa: BLE001
+        return None
+    return doc if age < 2700 else None
+
+
 def _staged() -> dict | None:
     """The last folder this install prepared for itself (car HUB-17).
 
@@ -7170,8 +7192,20 @@ def _staged() -> dict | None:
         doc = json.loads((REPO / "data" / "update_staged.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return None
-    if not isinstance(doc, dict) or not doc.get("dir"):
+    if not isinstance(doc, dict):
         return None
+    # The last attempt's verdict rides along, so the banner can tell "ready"
+    # from "tried and failed" instead of waiting out a deadline.
+    if doc.get("state") == "failed":
+        return {"state": "failed", "reason": doc.get("reason"),
+                "version": doc.get("version")}
+    if not doc.get("dir"):
+        prev = None
+        try:
+            prev = json.loads((REPO / "data" / "update_staged.json").read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            prev = None
+        return prev if isinstance(prev, dict) and prev.get("dir") else None
     return doc
 
 
@@ -7218,13 +7252,13 @@ def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
             return data
         data = {"installed": installed, "latest": None, "update_available": None,
                 "date": None, "notes": None, "self_update": self_update,
-                "staged": _staged()}
+                "staged": _staged(), "staging": _staging()}
         try:
             remote = mod.fetch_manifest()
             latest = str(remote.get("version") or "0.0.0")
             data = {"installed": installed, "latest": latest,
                     "update_available": mod.newer(latest, installed),
-                    "self_update": self_update, "staged": _staged(),
+                    "self_update": self_update, "staged": _staged(), "staging": _staging(),
                     "date": remote.get("date"), "notes": remote.get("notes")}
         except Exception as e:  # noqa: BLE001
             data["error"] = type(e).__name__  # offline/honest: update state unknown

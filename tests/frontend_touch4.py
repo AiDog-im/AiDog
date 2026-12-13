@@ -10581,8 +10581,25 @@ def test_update_banner(browser) -> list[str]:
         check("folder update: one click asks the console to stage once",
               len(api.stage_posts) == 1 and api.update_posts == [], api.stage_posts)
         # the work lands minutes later; the banner polls for it
+        # car HUB-17b: NO client deadline. A real 20 MB download took six
+        # minutes on a Mac whose github.com is blocked, so the page must keep
+        # waiting as long as the console says the work is alive — and report a
+        # verdict only when the console gives one.
         api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                            "update_available": True, "self_update": False,
+                           "staging": {"state": "running"}, "staged": None}
+        page.wait_for_timeout(7000)
+        still = page.evaluate("""() => ({
+          staging: updStaging,
+          text: document.getElementById('updateText').textContent
+        })""")
+        check("folder update: a slow download keeps waiting instead of failing",
+              still["staging"] is True
+              and en["upd.folderText"].replace("{v}", "0.5.99") in still["text"], still)
+        # ...and the verdict, when it comes, is the console's
+        api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                           "update_available": True, "self_update": False,
+                           "staging": None,
                            "staged": {"dir": "/home/me/aidog-v0.5.99",
                                       "version": "0.5.99",
                                       "carried": ["secrets.env", "state/"]}}

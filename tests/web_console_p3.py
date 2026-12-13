@@ -7359,7 +7359,10 @@ def mutating_suite(*, report=True) -> int:
               # can this install move itself, and has it already prepared a
               # new folder (a path or nothing, never a guess)?
               and ver.get("self_update") in (True, False)
-              and (ver.get("staged") is None or isinstance(ver.get("staged"), dict)),
+              and (ver.get("staged") is None or isinstance(ver.get("staged"), dict))
+              # ...and whether a stage is RUNNING right now, so the banner never
+              # invents a deadline for a download it cannot see
+              and (ver.get("staging") is None or isinstance(ver.get("staging"), dict)),
               f"got {s} {str(ver)[:160]}")
 
         if token:

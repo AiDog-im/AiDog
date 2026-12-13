@@ -217,6 +217,13 @@ So a folder has one button, and it does the whole thing:
   own sentence with the new folder's path and the next move, and the buttons
   step aside.
 
+**One honest limit of a self-updating folder**: the button lives in the
+folder's own code, so it exists from 0.5.178 onward. A folder running 0.5.177
+gets the honest sentence and the download link only — the hop *into* 0.5.178 is
+the last manual one, and every update after it is one click. This is not a
+defect to fix later; it is what "the product you already have does the work"
+means on the first hop.
+
 One silence had to be fixed first: a portable folder has no `origin` remote, and
 the version read used to raise `no origin remote configured` there — so a folder
 install was never told a release existed at all. With no remote it now reads the
@@ -227,7 +234,7 @@ used.
 
 | Suite | Result |
 |---|---|
-| `python3 tests/portable_build.py` | **65/65** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch; car HUB-16 +4 — the assembled folder is asked to update ITSELF: `deploy/aidog_update.py apply` exits **2**, the sentence names the download page and never mentions git, names `state/` and `secrets.env` as the two places that are the person's, and promises nothing was changed; car HUB-17 +7 — the folder prepares its OWN replacement: the new folder lands beside it one version ahead, `state/` travels while product bytes come fresh, the running folder keeps its version and only records where the new one is, no half-downloaded leftovers remain, a second stage refuses instead of merging, and a git checkout is told to use `apply`) |
+| `python3 tests/portable_build.py` | **66/66** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch; car HUB-16 +4 — the assembled folder is asked to update ITSELF: `deploy/aidog_update.py apply` exits **2**, the sentence names the download page and never mentions git, names `state/` and `secrets.env` as the two places that are the person's, and promises nothing was changed; car HUB-17 +7 — the folder prepares its OWN replacement: the new folder lands beside it one version ahead, `state/` travels while product bytes come fresh, the running folder keeps its version and only records where the new one is, no half-downloaded leftovers remain, a second stage refuses instead of merging, and a git checkout is told to use `apply`; car HUB-17b +1 — a finished run reports its verdict) |
 | CI `Portable builds (green)` | macOS + Windows + Linux folders build and pass their own `--check` |
 | the rest of the gate table | unchanged (the bundle adds no runtime code to the console) |
 

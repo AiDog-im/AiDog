@@ -5748,17 +5748,20 @@ async function updateStage() {
     updToast(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
     return;
   }
-  // Poll the version read until the staged record names this release. Three
-  // minutes is generous for the download and honest about the wait.
+  // Poll the version read until the console reports an outcome. There is no
+  // client-side deadline: a real 20 MB download took six minutes on a Mac whose
+  // github.com is blocked, and a deadline would have called that failure while
+  // it was working. The server owns the verdict (`staging` while the child
+  // lives, `staged.state`) — the page only reports it.
   const want = versionData.latest;
-  let waited = 0;
   clearInterval(updStageTimer);
   updStageTimer = setInterval(async () => {
-    waited += 3000;
     try {
       const doc = await fetch("/api/version").then(r => r.json());
       versionData = doc;
-      if (doc.staged && doc.staged.version === want) {
+      const done = doc.staged && doc.staged.version === want &&
+        doc.staged.state !== "failed";
+      if (done) {
         clearInterval(updStageTimer);
         updStaging = false;
         renderVersion();
@@ -5766,13 +5769,21 @@ async function updateStage() {
           t("upd.stageNext", "close this window, then start the new folder (Start AiDog). Your memory, sessions and keys are already in it."), false);
         return;
       }
+      if (doc.staged && doc.staged.state === "failed") {
+        clearInterval(updStageTimer);
+        updStaging = false;
+        renderVersion();
+        updToast(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+        return;
+      }
+      if (!doc.staging) {
+        // nothing is running and nothing was produced: the child died
+        clearInterval(updStageTimer);
+        updStaging = false;
+        renderVersion();
+        updToast(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+      }
     } catch (e) { /* keep waiting */ }
-    if (waited >= 180000) {
-      clearInterval(updStageTimer);
-      updStaging = false;
-      renderVersion();
-      updToast(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
-    }
   }, 3000);
 }
 

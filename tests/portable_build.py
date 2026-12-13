@@ -184,6 +184,11 @@ def main() -> int:
               and record.get("version") == "9.9.9"
               and "state/" in (record.get("carried") or []),
               record)
+        # The console polls for progress, so the run must say it is running and
+        # then say how it ended — never just go silent on a six-minute download.
+        prog = json.loads((base / "data/update_stage.json").read_text(encoding="utf-8"))
+        check("portable: a finished run reports its verdict, not silence",
+              prog.get("state") == "done" and prog.get("version") == "9.9.9", prog)
         check("portable: no half-downloaded leftovers stay behind",
               not list(base.parent.glob(f".{base.name}-stage-*")),
               [p.name for p in base.parent.iterdir()])
