@@ -21,6 +21,11 @@ const fetchMod = require('../fetch.js');
 
 const ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0]);
 
+// Legs that drive one road on purpose still have to answer for the other.
+const noApiRoad = async () => {
+  throw new Error('api road not part of this leg');
+};
+
 // A tiny in-memory filesystem: enough of the surface fetch.js uses, with the
 // same throw-on-missing behaviour, so the module's own error paths are real.
 function fakeFs(seed = {}) {
@@ -160,6 +165,7 @@ test('HUB-12: an occupied target is a REFUSAL, never a merge', async () => {
   const res = await fetchMod.install({
     plan: { platform: 'darwin', arch: 'arm64', dir: TARGET, name: 'a.zip', url: 'u' },
     fsLike,
+    api: noApiRoad,
     download: async () => { downloaded = true; },
     run: () => true,
   });
@@ -176,6 +182,7 @@ test('HUB-12: a full install downloads, unpacks, moves the product into place', 
   const res = await fetchMod.install({
     plan: { platform: 'darwin', arch: 'arm64', dir: TARGET, name: 'aidog-portable-macos.zip', url: 'u' },
     fsLike,
+    api: noApiRoad,
     download: async (url, dest, onProgress) => {
       fsLike.files.set(dest, 'zip');
       if (onProgress) onProgress(ZIP.length, ZIP.length);
@@ -211,6 +218,7 @@ test('HUB-12: a second extractor is tried when the first is missing on this mach
   const res = await fetchMod.install({
     plan: { platform: 'win32', arch: 'x64', dir: TARGET, name: 'w.zip', url: 'u' },
     fsLike,
+    api: noApiRoad,
     download: async (url, dest) => {
       fsLike.files.set(dest, 'zip');
     },
@@ -236,6 +244,7 @@ test('HUB-12: an HTML error page is not an archive, and says so', async () => {
   const res = await fetchMod.install({
     plan: { platform: 'darwin', arch: 'arm64', dir: TARGET, name: 'a.zip', url: 'u' },
     fsLike,
+    api: noApiRoad,
     download: async (url, dest) => {
       fsLike.files.set(dest, '<html>proxy says no</html>');
       fsLike.readSync = (_fd, buf) => {
@@ -257,6 +266,7 @@ test('HUB-12: a failed download leaves no half-install behind', async () => {
   const res = await fetchMod.install({
     plan: { platform: 'darwin', arch: 'arm64', dir: TARGET, name: 'a.zip', url: 'u' },
     fsLike,
+    api: noApiRoad,
     download: async () => {
       throw new Error('socket hang up');
     },
@@ -264,6 +274,8 @@ test('HUB-12: a failed download leaves no half-install behind', async () => {
   });
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'download');
+  assert.match(res.detail, /direct: socket hang up/);
+  assert.match(res.detail, /api: api road not part of this leg/);
   assert.equal(fsLike.existsSync(TARGET), false, 'the target is never created by a failure');
   assert.ok(fsLike.removed.some((p) => p.includes('.aidog-install-')));
 });
@@ -273,6 +285,7 @@ test('HUB-12: an archive without web/server.py is refused, not installed', async
   const res = await fetchMod.install({
     plan: { platform: 'darwin', arch: 'arm64', dir: TARGET, name: 'a.zip', url: 'u' },
     fsLike,
+    api: noApiRoad,
     download: async (url, dest) => {
       fsLike.files.set(dest, 'zip');
     },
@@ -291,6 +304,7 @@ test('HUB-12: an empty target folder is re-used, not reported as occupied', asyn
   const res = await fetchMod.install({
     plan: { platform: 'darwin', arch: 'arm64', dir: TARGET, name: 'a.zip', url: 'u' },
     fsLike,
+    api: noApiRoad,
     download: async (url, dest) => {
       fsLike.files.set(dest, 'zip');
     },
@@ -382,6 +396,158 @@ test('HUB-12: a 404 fails loudly and writes no file at all', async () => {
   try {
     await assert.rejects(() => fetchMod.downloadTo(site.url + '/nope.zip', dest), /HTTP 404/);
     assert.equal(fsReal.existsSync(dest), false, 'nothing is created before the archive is known good');
+  } finally {
+    site.close();
+    fsReal.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Car HUB-13: two roads, because `github.com` is the part that fails.
+// ---------------------------------------------------------------------------
+
+test('HUB-13: the direct road is tried first and a success never touches the api', async () => {
+  const fsLike = fakeFs();
+  const order = [];
+  const res = await fetchMod.install({
+    plan: { platform: 'darwin', arch: 'arm64', dir: TARGET, name: 'a.zip', url: 'https://example.invalid/a.zip' },
+    fsLike,
+    download: async (url, dest) => {
+      order.push(['direct', url]);
+      fsLike.files.set(dest, 'zip');
+    },
+    api: async (name) => {
+      order.push(['api', name]);
+      throw new Error('should not be reached');
+    },
+    run: (cmd, args) => {
+      const dest = args[args.length - 1];
+      const inner = path.join(dest, 'aidog-portable-macos');
+      fsLike.mkdirSync(inner);
+      fsLike.files.set(path.join(inner, 'web', 'server.py'), 'print(1)');
+      return true;
+    },
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(order, [['direct', 'https://example.invalid/a.zip']]);
+});
+
+test('HUB-13: when the direct road fails the api road finishes the install', async () => {
+  const fsLike = fakeFs();
+  const asked = [];
+  const res = await fetchMod.install({
+    plan: { platform: 'darwin', arch: 'arm64', dir: TARGET, name: 'aidog-portable-macos.zip', url: 'u' },
+    fsLike,
+    download: async () => {
+      throw new Error('ETIMEDOUT');
+    },
+    api: async (name, dest, onProgress) => {
+      asked.push(name);
+      fsLike.files.set(dest, 'zip');
+      if (onProgress) onProgress(ZIP.length, ZIP.length);
+    },
+    run: (cmd, args) => {
+      const dest = args[args.length - 1];
+      const inner = path.join(dest, 'aidog-portable-macos');
+      fsLike.mkdirSync(inner);
+      fsLike.files.set(path.join(inner, 'web', 'server.py'), 'print(1)');
+      fsLike.files.set(path.join(inner, 'VERSION'), '0.5.175');
+      return true;
+    },
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(asked, ['aidog-portable-macos.zip'], 'the api road is asked for THIS machine asset');
+  assert.equal(fsLike.files.get(path.join(TARGET, 'VERSION')), '0.5.175');
+  assert.ok(res.dir === TARGET);
+});
+
+test('HUB-13: both roads failing names each one, and leaves nothing behind', async () => {
+  const fsLike = fakeFs();
+  const res = await fetchMod.install({
+    plan: { platform: 'win32', arch: 'x64', dir: TARGET, name: 'a.zip', url: 'u' },
+    fsLike,
+    download: async () => {
+      throw new Error('ECONNRESET');
+    },
+    api: async () => {
+      throw new Error('HTTP 403');
+    },
+    run: () => true,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'download');
+  assert.match(res.detail, /direct: ECONNRESET/);
+  assert.match(res.detail, /api: HTTP 403/);
+  assert.equal(fsLike.existsSync(TARGET), false);
+  assert.ok(fsLike.removed.some((p) => p.includes('.aidog-install-')));
+});
+
+test('HUB-13: the api road resolves the asset by name, then streams it as bytes', async () => {
+  const body = Buffer.concat([ZIP, Buffer.alloc(2048, 3)]);
+  const seen = [];
+  const site = await serve((req, res) => {
+    seen.push([req.url, req.headers.accept, req.headers.authorization]);
+    if (req.url === '/latest') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        tag_name: 'v0.5.175',
+        assets: [
+          { id: 11, name: 'aidog-portable-linux.zip' },
+          { id: 22, name: 'aidog-portable-macos.zip' },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/assets/22') {
+      res.writeHead(302, { location: site.url + '/blob/22' });
+      res.end();
+      return;
+    }
+    if (req.url === '/blob/22') {
+      res.writeHead(200, { 'content-length': body.length });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404);
+    res.end('no');
+  });
+  const dir = fsReal.mkdtempSync(path.join(os.tmpdir(), 'hub13-api-'));
+  const dest = path.join(dir, 'asset.zip');
+  const progress = [];
+  try {
+    const wrote = await fetchMod.apiDownload(
+      'aidog-portable-macos.zip',
+      dest,
+      (got, total) => progress.push([got, total]),
+      (url, init) => fetch(String(url).replace(fetchMod.API_ROOT, site.url), init),
+    );
+    assert.equal(wrote, body.length);
+    assert.equal(fsReal.readFileSync(dest).length, body.length);
+    assert.equal(seen[0][0], '/latest');
+    assert.match(String(seen[0][1]), /github/);
+    assert.equal(seen[1][0], '/assets/22', 'the id comes from the name, not from a guess');
+    assert.equal(seen[1][1], 'application/octet-stream', 'the API only streams with that Accept');
+    assert.equal(seen[2][0], '/blob/22', 'the redirect is followed');
+    assert.deepEqual(progress.at(-1), [body.length, body.length]);
+  } finally {
+    site.close();
+    fsReal.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HUB-13: the api road refuses when the current release does not list the asset', async () => {
+  const site = await serve((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ assets: [{ id: 1, name: 'something-else.zip' }] }));
+  });
+  const dir = fsReal.mkdtempSync(path.join(os.tmpdir(), 'hub13-miss-'));
+  try {
+    await assert.rejects(
+      () => fetchMod.apiDownload('aidog-portable-macos.zip', path.join(dir, 'a.zip'), null,
+        (url, init) => fetch(String(url).replace(fetchMod.API_ROOT, site.url), init)),
+      /is not in the latest release/,
+    );
+    assert.equal(fsReal.existsSync(path.join(dir, 'a.zip')), false);
   } finally {
     site.close();
     fsReal.rmSync(dir, { recursive: true, force: true });

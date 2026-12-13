@@ -23,6 +23,13 @@
 //     arm64 build, which would install and then refuse to start);
 //   - `releases/latest/download/<asset>` is a redirect to the current release,
 //     so the window never needs to parse a release list to stay correct;
+//   - but one road is not enough (car HUB-13): on networks where `github.com`
+//     itself is slow or blocked -- a very common situation for exactly the
+//     people this button exists for -- the redirect never resolves. So after
+//     that road fails, the window asks `api.github.com` for the same asset and
+//     downloads it through the API (a different host, the same bytes). Both
+//     roads failing is reported with each road's own reason, because "download
+//     failed" is not something a person or a supporter can act on;
 //   - an existing non-empty target is a REFUSAL, never a merge: this tool
 //     writes into a person's home directory, and it is not the updater;
 //   - the download is unpacked beside the target (same filesystem) and only
@@ -37,7 +44,11 @@ const fs = require('fs');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const RELEASES = 'https://github.com/AiDog-im/AiDog/releases/latest/download';
+const SLUG = 'AiDog-im/AiDog';
+const RELEASES = `https://github.com/${SLUG}/releases/latest/download`;
+// The API answers on a different host, which is the whole point of the second
+// road below.
+const API_ROOT = `https://api.github.com/repos/${SLUG}/releases`;
 
 // The console artifacts this project publishes, one per machine it can run on
 // (deploy/portable/build.py, docs/features/portable_build.md §3).
@@ -164,9 +175,10 @@ function productRoot(dir, fsLike) {
 // redirect by itself, so the window never has to know which release is current
 // -- the release is the answer. Bytes are reported as they land, because the
 // install screen shows real megabytes rather than a spinner.
-async function downloadTo(url, dest, onProgress) {
-  const res = await fetch(url, { redirect: 'follow' });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+async function downloadTo(url, dest, onProgress, opts = {}) {
+  const doFetch = opts.fetch || fetch;
+  const res = await doFetch(url, { redirect: 'follow', headers: opts.headers });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const total = Number(res.headers.get('content-length') || 0);
   const out = fs.createWriteStream(dest);
   let got = 0;
@@ -190,6 +202,26 @@ async function downloadTo(url, dest, onProgress) {
     throw err;
   }
   return got;
+}
+
+// Road two: ask the API which asset is in the latest release, then stream that
+// asset through the API endpoint. Not a mirror and not a second product -- the
+// same bytes from a host that is not `github.com`, which is the part that
+// fails when a network blocks or throttles that one name.
+async function apiDownload(name, dest, onProgress, doFetch) {
+  const f = doFetch || fetch;
+  const list = await f(`${API_ROOT}/latest`, {
+    redirect: 'follow',
+    headers: { Accept: 'application/vnd.github+json' },
+  });
+  if (!list.ok) throw new Error(`release list: HTTP ${list.status}`);
+  const data = await list.json();
+  const asset = (data.assets || []).find((a) => a.name === name);
+  if (!asset || !asset.id) throw new Error(`${name} is not in the latest release`);
+  return downloadTo(`${API_ROOT}/assets/${asset.id}`, dest, onProgress, {
+    fetch: f,
+    headers: { Accept: 'application/octet-stream' },
+  });
 }
 
 function cleanup(p, fsLike) {
@@ -245,12 +277,32 @@ async function install(opts = {}) {
     return { ok: false, reason: 'target', detail: err.message };
   }
 
-  stage({ stage: 'download', detail: p.url });
-  try {
-    await download(p.url, zip, (got, total) => stage({ stage: 'download', got, total }));
-  } catch (err) {
+  const progress = (got, total) => stage({ stage: 'download', got, total });
+  const api = opts.api || apiDownload;
+  const roads = opts.roads || [
+    { label: 'direct', go: () => download(p.url, zip, progress) },
+    { label: 'api', go: () => api(p.name, zip, progress, opts.fetch) },
+  ];
+  const failures = [];
+  let landed = false;
+  for (const road of roads) {
+    stage({ stage: 'download', detail: p.url, road: road.label });
+    try {
+      await road.go();
+      landed = true;
+      break;
+    } catch (err) {
+      failures.push(`${road.label}: ${(err && err.message) || err}`);
+      try {
+        f.rmSync(zip, { force: true });
+      } catch {
+        /* the next road writes this name again */
+      }
+    }
+  }
+  if (!landed) {
     cleanup(work, f);
-    return { ok: false, reason: 'download', detail: err.message };
+    return { ok: false, reason: 'download', detail: failures.join(' | ') };
   }
   if (!looksLikeZip(zip, f)) {
     cleanup(work, f);
@@ -303,6 +355,7 @@ async function install(opts = {}) {
 
 module.exports = {
   RELEASES,
+  API_ROOT,
   assetFor,
   assetUrl,
   targetDir,
@@ -312,5 +365,6 @@ module.exports = {
   productRoot,
   isNonEmptyDir,
   downloadTo,
+  apiDownload,
   install,
 };

@@ -10609,6 +10609,34 @@ def test_install_screen(browser) -> list[str]:
               "already has files" in refused["text"]
               and refused["disabled"] is False and refused["hidden"] is True,
               str(refused))
+        # 8b. Car HUB-13: `github.com` is the host that gets blocked, so a
+        #     second road exists -- and when both roads stop, the sentence stays
+        #     for the person while the small box names each road and its reason,
+        #     because that is the one thing a helper can act on.
+        page.add_init_script("""
+            window.aidogShell = {
+              isElectron: true, platform: 'darwin',
+              chooseInstall: () => Promise.resolve({ ok: false, reason: 'cancelled' }),
+              openDownload: () => Promise.resolve({ ok: true }),
+              retryBoot: () => Promise.resolve({ ok: false }),
+              installProduct: () => Promise.resolve({
+                ok: false, reason: 'download',
+                detail: 'direct: ETIMEDOUT | api: HTTP 403',
+              }),
+              onInstallProgress: () => {},
+            };
+        """)
+        page.reload()
+        page.wait_for_selector("#install")
+        page.click("#install")
+        page.wait_for_timeout(200)
+        both = page.evaluate("""() => ({text: document.getElementById('status').textContent,
+                                        why: document.getElementById('why').textContent,
+                                        disabled: document.getElementById('install').disabled})""")
+        check("IS-8b a failed download names both roads under the sentence",
+              "did not complete" in both["text"]
+              and "direct: ETIMEDOUT" in both["why"] and "api: HTTP 403" in both["why"]
+              and both["disabled"] is False, str(both))
         # 9. This page carries its own bilingual copy (it runs before any
         #    console exists, so there is no pack loader to ask). Both languages
         #    must be present for every new sentence.

@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-12, 0.5.162->0.5.174)
+# AiDog Desktop (car HUB-2->HUB-13, 0.5.162->0.5.175)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -617,6 +617,39 @@ with the Chinese subtitle under it and the English subtitle after that. The hide
 rule is now `html[lang] [data-lang]` (it wins), the line styles come back only
 for the language that shows, and IS-9b opens the page in an en-US context and in
 a zh-CN context and demands exactly one language on screen in each.
+
+## Two roads to the product (car HUB-13, 0.5.175)
+
+`desktop/fetch.js` no longer has one download road. Measured on a real Mac:
+`https://github.com/AiDog-im/AiDog/releases/latest/download/aidog-portable-macos.zip`
+returned nothing (40 s timeout, twice) while `https://api.github.com/` answered
+in 1.2 s on the same machine — and `api.github.com/repos/.../releases/assets/<id>`
+with `Accept: application/octet-stream` delivered the identical 19,831,627 bytes
+in 8 s. Networks that throttle or block the `github.com` name are a large
+fraction of the people this button exists for, so:
+
+| Road | What it does | Why it is there |
+|---|---|---|
+| `direct` | `GET releases/latest/download/<asset>` (follows the redirect) | no release list to parse; a new release needs no client change |
+| `api` | `GET api.github.com/.../releases/latest` → asset **by name** → `GET .../assets/<id>` with `Accept: application/octet-stream` | a different host, the same bytes |
+
+Rules: the direct road is always tried first and a success never touches the
+API; the asset is still chosen by **this machine's** platform and arch, never by
+the release's file list; each failed road removes its own partial file, and the
+next road writes the same name. Both roads failing returns
+`{reason:'download', detail:'direct: … | api: …'}` — the install screen keeps
+its friendly sentence and prints that detail in a small monospace line
+(`#why`), because "download failed" is not something a person or a helper can
+act on.
+
+Desktop gate **+5** (`desktop/test/fetch.test.mjs`): the direct road is tried
+first and a success never reaches the API; the API road finishes an install the
+direct road could not; both failing names each road and leaves no target and no
+work folder; `apiDownload` resolves the asset **by name** through a loopback
+server (asserting the `Accept` headers and the followed redirect); an asset the
+current release does not list is refused with nothing written. Frontend **+1**
+(IS-8b): a `download` failure keeps the sentence and fills `#why` with both
+roads' reasons, with the button back in hand.
 
 Frontend **+12** (`test_install_screen`, IS-1..IS-10 + IS-9b x2): the install button is the
 first and only primary move on the page, the copy says where the product goes
