@@ -5631,20 +5631,30 @@ let updApplying = false, updToastTimer = null;
 function renderVersion() {
   const banner = document.getElementById("updateBanner");
   const applyBtn = document.getElementById("updateApplyBtn");
-  // the APPLY control exists ONLY while an update is genuinely available
-  // (and never mid-apply); a null/failed check shows neither button state —
-  // that outcome is reported by the check toast instead.
+  // Car HUB-16: a portable folder is a plain directory — "update available"
+  // is true while APPLY can never finish (no git history to fast-forward).
+  // Offering that button is a dead end dressed as a control, so the folder
+  // case gets its own sentence and the download page instead.
+  const folderOnly = !!(versionData && versionData.update_available === true &&
+    versionData.self_update === false);
   if (applyBtn) {
-    applyBtn.hidden = updApplying || !(versionData &&
+    applyBtn.hidden = updApplying || folderOnly || !(versionData &&
       versionData.update_available === true);
   }
+  const link = document.getElementById("updateFolderLink");
+  if (link) link.hidden = !folderOnly || updApplying;
   if (!versionData) { banner.hidden = true; return; }
   if (versionData.update_available &&
       sessionStorage.getItem("aidog_upd_dismiss") !== versionData.latest) {
     banner.hidden = false;
-    document.getElementById("updateText").textContent =
-      t("upd.text", "UPDATE v{v} AVAILABLE").replace("{v}", versionData.latest) +
-      (versionData.notes ? " — " + versionData.notes.slice(0, 90) : "");
+    document.getElementById("updateText").textContent = folderOnly
+      ? t("upd.folderText", "v{v} is out — this folder cannot update itself")
+        .replace("{v}", String(versionData.latest))
+      : t("upd.text", "UPDATE v{v} AVAILABLE").replace("{v}", versionData.latest) +
+        (versionData.notes ? " — " + versionData.notes.slice(0, 90) : "");
+    banner.title = folderOnly
+      ? t("upd.folderHint", "a portable install is a plain folder with no git history. Download the newest folder, then copy state/ and secrets.env out of this one into it — your memory, settings and keys travel that way.")
+      : "";
   } else banner.hidden = true;
 }
 
@@ -5698,6 +5708,11 @@ async function updateCheck() {
 async function updateApply() {
   if (updApplying) return;
   if (!versionData || versionData.update_available !== true) return;
+  if (versionData.self_update === false) {
+    // nothing to attempt: say the same sentence the server would print
+    updToast(t("upd.folderHint", "a portable install is a plain folder with no git history. Download the newest folder, then copy state/ and secrets.env out of this one into it — your memory, settings and keys travel that way."), true);
+    return;
+  }
   if (!window.confirm(t("upd.confirm",
       "Apply the update now? Services restart during the upgrade."))) return;
   const token = localStorage.getItem(TOKEN_KEY) || "";

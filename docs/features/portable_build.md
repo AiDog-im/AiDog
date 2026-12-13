@@ -168,11 +168,33 @@ run anyway" for an unsigned zip, and macOS needs right-click → Open (or
 Windows certificate is the only thing that would change that; the product
 itself is free and stays free.
 
+## 4b. A folder is not a worktree: updating it honestly
+
+`aidog_update.py apply` does one thing — a git fast-forward — so in a folder it
+could only ever print `fatal: not a git repository`. That is the wrong answer
+for the person a portable folder exists for: it names a tool they never
+installed and offers no next step. The console banner had the same defect from
+the other side, saying "UPDATE AVAILABLE" and offering APPLY.
+
+Both now know the difference, from one fact: does this folder have a git
+history? `has_git()` answers it (a `.git` directory, or a working `git
+rev-parse`), `/api/version` carries the answer as `self_update`, and:
+
+- **folder** → `apply` exits 2 with a sentence naming the download page and the
+  two places that travel (`state/` for memory and settings, `secrets.env` for
+  keys), promising the refusal changed nothing; the banner says
+  `v<x> is out — this folder cannot update itself`, hides APPLY, and offers the
+  download page instead;
+- **git checkout** → unchanged: the banner offers the APPLY that can finish.
+
+The rule behind the wording: a refusal must name the move that works. A control
+that cannot finish spends the click and teaches "the product is broken".
+
 ## 5. Gates
 
 | Suite | Result |
 |---|---|
-| `python3 tests/portable_build.py` | **49/49** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch) |
+| `python3 tests/portable_build.py` | **58/58** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch; car HUB-16 +4 — the assembled folder is asked to update ITSELF: `deploy/aidog_update.py apply` exits **2**, the sentence names the download page and never mentions git, names `state/` and `secrets.env` as the two places that are the person's, and promises nothing was changed) |
 | CI `Portable builds (green)` | macOS + Windows + Linux folders build and pass their own `--check` |
 | the rest of the gate table | unchanged (the bundle adds no runtime code to the console) |
 

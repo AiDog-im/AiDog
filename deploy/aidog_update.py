@@ -79,6 +79,45 @@ def state_dir() -> Path:
     return Path(profile_paths.state_dir(REPO))
 
 
+def has_git() -> bool:
+    """True when this folder is a git worktree — the only shape `apply` can
+    move. A portable folder is a plain directory (that is the point: no
+    installer, no git, no administrator rights), so asking it to fast-forward
+    is asking for something it does not have."""
+    if (REPO / ".git").exists():
+        return True
+    try:
+        res = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--git-dir"],
+                             capture_output=True, text=True, timeout=10)
+        return res.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+DOWNLOAD_PAGE = "https://aidog.im/download"
+
+
+def folder_hint() -> str:
+    """The sentence a folder install gets instead of a git error (car HUB-16).
+
+    It has to be actionable for someone who has never used a terminal: where
+    the new folder comes from, that the old one is untouched, and which two
+    places inside it are THEIRS (memory and settings live in `state/`, keys
+    live in `secrets.env`). A refusal that does not say what to do next is a
+    dead end — which is exactly what "fetch failed: fatal: not a git
+    repository" was.
+    """
+    return (
+        "this folder cannot update itself: it carries no git history "
+        "(a portable install is a plain folder, by design). "
+        f"Download the newest folder from {DOWNLOAD_PAGE} and start it. "
+        "What is yours lives inside this folder: state/ holds memory and "
+        "settings, secrets.env holds your keys -- copy those two into the new "
+        "folder and it continues where this one left off. This refusal changed "
+        "nothing."
+    )
+
+
 def installed_version() -> str:
     try:
         return VERSION_FILE.read_text().strip()
@@ -193,7 +232,9 @@ def check(doc: bool = False) -> int:
     except Exception as e:  # noqa: BLE001
         if doc:
             print(json.dumps({"installed": installed, "latest": None,
-                              "update_available": None, "error": type(e).__name__}))
+                              "update_available": None,
+                              "self_update": has_git(),
+                              "error": type(e).__name__}))
         else:
             print(f"check failed: {type(e).__name__}: {e}")
         return 1
@@ -202,6 +243,7 @@ def check(doc: bool = False) -> int:
     if doc:
         print(json.dumps({"installed": installed, "latest": latest,
                           "update_available": available,
+                          "self_update": has_git(),
                           "date": remote.get("date"), "notes": remote.get("notes")}))
     else:
         if available:
@@ -329,6 +371,13 @@ def apply() -> int:
                     'echo "username=x-access-token" && '
                     'echo "password=$AIDOG_GH_PAT"; }')
     git_env = ["git", "-C", str(REPO), helper[0], helper[1]]
+
+    if not has_git():
+        # Car HUB-16: a portable folder is a PLAIN folder. Every line below
+        # this point assumes a worktree, so the honest answer is given here, in
+        # the language of the person who downloaded a zip — never a git error.
+        print(folder_hint())
+        return 2
 
     dirty = _worktree_dirty()
     if dirty:

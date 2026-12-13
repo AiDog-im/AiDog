@@ -318,6 +318,10 @@ class Api:
         self.history_page = 0
         self.posts: list[dict] = []
         self.usage_self: dict | None = None   # None -> the honest empty face
+        # Car HUB-16: GET /api/version fixture. None keeps the historical {}
+        # face; the update banner only exists when this says so.
+        self.version_doc: dict | None = None
+        self.update_posts: list[str] = []
         # D-09 (car A-2 stress): GET /api/usage fixture. None keeps the
         # historical {} face (the header then shows the idle dash).
         self.usage_doc: dict | None = None
@@ -578,6 +582,13 @@ class Api:
                             jobs=self.cron_doc["jobs"][:i] + [merged]
                             + self.cron_doc["jobs"][i + 1:])
             return route.fulfill(status=self.cron_post_status, json=body)
+        if method == "GET" and path.startswith("/api/version"):
+            return route.fulfill(json=dict(self.version_doc
+                                           if self.version_doc is not None
+                                           else {}))
+        if method == "POST" and path == "/api/update/apply":
+            self.update_posts.append(route.request.url)
+            return route.fulfill(status=202, json={"started": True})
         if method == "GET" and path == "/api/settings":
             return route.fulfill(json=dict(self.settings_doc
                                            if self.settings_doc is not None
@@ -7687,6 +7698,7 @@ def main() -> int:
             errors += test_lang_follow(browser)
             errors += test_window_chrome(browser)
             errors += test_install_screen(browser)
+            errors += test_update_banner(browser)
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
@@ -10497,6 +10509,88 @@ def test_window_chrome(browser) -> list[str]:
     finally:
         page.close()
     return []
+
+
+def test_update_banner(browser) -> list[str]:
+    """Car HUB-16: a folder install cannot update itself, and says so.
+
+    The banner used to say "UPDATE AVAILABLE" and offer APPLY to everyone. For
+    a portable folder — a plain directory with no git history, which is the
+    shape the product is downloaded in — APPLY could only ever die on
+    "fatal: not a git repository". A control that cannot finish is worse than
+    no control: it spends the person's click to teach them the product is
+    broken. So the folder case gets its own sentence, the download page, and no
+    APPLY button; a git checkout keeps the APPLY it can actually use.
+    """
+    errors: list[str] = []
+    en = _pack("en")
+
+    # 1. a folder install with an update out: sentence + link, no APPLY
+    api = Api()
+    api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                       "update_available": True, "self_update": False,
+                       "date": "2026-12-13", "notes": "n"}
+    page, errs = open_console(browser, api)
+    errors += errs
+    try:
+        page.wait_for_function(
+            "() => !document.getElementById('updateBanner').hidden", timeout=8000)
+        doc = page.evaluate("""() => ({
+          text: document.getElementById('updateText').textContent,
+          title: document.getElementById('updateBanner').title,
+          apply: !document.getElementById('updateApplyBtn').hidden,
+          link: !document.getElementById('updateFolderLink').hidden,
+          href: document.getElementById('updateFolderLink').getAttribute('href')
+        })""")
+        check("folder update: the banner names the version, not a button",
+              "0.5.99" in doc["text"]
+              and doc["text"] == en["upd.folderText"].replace("{v}", "0.5.99"),
+              doc["text"])
+        check("folder update: APPLY is not offered (it could not finish)",
+              doc["apply"] is False, doc)
+        check("folder update: the download page is offered instead",
+              doc["link"] is True
+              and doc["href"] == "https://aidog.im/download", doc)
+        check("folder update: hovering explains what to carry over",
+              doc["title"] == en["upd.folderHint"]
+              and "state/" in doc["title"] and "secrets.env" in doc["title"],
+              doc["title"][:60])
+        # clicking the (hidden) apply path by calling it must not POST either
+        page.evaluate("() => updateApply()")
+        page.wait_for_timeout(300)
+        check("folder update: no apply request is ever sent",
+              api.update_posts == [], api.update_posts)
+
+        # 2. a git checkout keeps the APPLY it can use
+        api2 = Api()
+        api2.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                            "update_available": True, "self_update": True,
+                            "date": "2026-12-13", "notes": "n"}
+        page2, errs2 = open_console(browser, api2)
+        errors += errs2
+        page2.wait_for_function(
+            "() => !document.getElementById('updateBanner').hidden", timeout=8000)
+        doc2 = page2.evaluate("""() => ({
+          text: document.getElementById('updateText').textContent,
+          apply: !document.getElementById('updateApplyBtn').hidden,
+          link: !document.getElementById('updateFolderLink').hidden
+        })""")
+        check("repo update: the banner is the ordinary one",
+              doc2["text"].startswith(
+                  en["upd.text"].replace("{v}", "0.5.99")), doc2["text"])
+        check("repo update: APPLY is offered, the download link is not",
+              doc2["apply"] is True and doc2["link"] is False, doc2)
+
+        # 3. dismissing hides it and remembers the version it hid
+        page2.click("#updateDismiss")
+        page2.wait_for_timeout(200)
+        check("repo update: dismissing hides the banner",
+              page2.evaluate(
+                  "() => document.getElementById('updateBanner').hidden") is True, "")
+        page2.close()
+    finally:
+        page.close()
+    return errors
 
 
 def test_install_screen(browser) -> list[str]:

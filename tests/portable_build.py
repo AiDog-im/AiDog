@@ -125,6 +125,23 @@ def main() -> int:
               sorted(p.name for p in (base / "desktop").iterdir())
               if (base / "desktop").is_dir() else "no desktop/")
 
+        # --- car HUB-16: a folder install says the truth about updating -----
+        # The banner said "UPDATE AVAILABLE" with an APPLY button, and APPLY
+        # died on "fatal: not a git repository" -- a dead end for exactly the
+        # person a portable folder exists for. The folder now refuses in words
+        # a person can act on, and says which two places inside it are theirs.
+        upd = subprocess.run(
+            [sys.executable, "deploy/aidog_update.py", "apply"],
+            cwd=str(base), capture_output=True, text=True, timeout=120)
+        said = (upd.stdout + upd.stderr).strip()
+        check("portable: a folder install cannot update itself (exit 2)", upd.returncode == 2, upd.returncode)
+        check("portable: the refusal names the download page, not git",
+              "aidog.im/download" in said and "not a git repository" not in said, said[:160])
+        check("portable: the refusal names the two places that are yours",
+              "state/" in said and "secrets.env" in said, said[:200])
+        check("portable: the refusal promises nothing was changed",
+              "nothing" in said.lower(), said[-80:])
+
         launchers = ("Start AiDog.cmd", "Start AiDog.command", "start-aidog.sh")
         check("portable: all three launchers shipped",
               all((base / n).is_file() for n in launchers), launchers)

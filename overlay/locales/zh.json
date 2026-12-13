@@ -2904,5 +2904,8 @@
   "win.back.tip": "回到 AiDog 窗口",
   "hub.win.min": "最小化",
   "hub.win.max": "最大化",
-  "hub.win.close": "关闭到托盘"
+  "hub.win.close": "关闭到托盘",
+  "upd.folderText": "v{v} 已发布 —— 这个文件夹不会自己更新",
+  "upd.folderHint": "portable 安装就是一个普通文件夹，没有 git 历史。下载最新那个文件夹，再把这里的 state/ 和 secrets.env 复制进去——记忆、设置和密钥就是这么带过去的。",
+  "upd.folderLink": "打开下载页"
 }

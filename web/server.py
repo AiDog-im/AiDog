@@ -7181,21 +7181,32 @@ def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
         if _version_cache["data"] is not None and now - _version_cache["ts"] < (
                 30.0 if "error" in _version_cache["data"] else VERSION_TTL):
             return _version_cache["data"]
+        # Car HUB-16: can this install update ITSELF? A portable folder is a
+        # plain directory with no git history, so "update available" is true
+        # while "apply" can never work. The banner needs to know the
+        # difference BEFORE it offers a button that cannot finish.
+        self_update = None
         try:
             mod = _load_update_mod()
             installed = mod.installed_version()
+            try:
+                self_update = bool(mod.has_git())
+            except Exception:  # noqa: BLE001
+                self_update = None
         except Exception as e:  # noqa: BLE001
             data = {"installed": VERSION, "latest": None, "update_available": None,
+                    "self_update": None,
                     "error": type(e).__name__}
             _version_cache["ts"], _version_cache["data"] = now, data
             return data
         data = {"installed": installed, "latest": None, "update_available": None,
-                "date": None, "notes": None}
+                "date": None, "notes": None, "self_update": self_update}
         try:
             remote = mod.fetch_manifest()
             latest = str(remote.get("version") or "0.0.0")
             data = {"installed": installed, "latest": latest,
                     "update_available": mod.newer(latest, installed),
+                    "self_update": self_update,
                     "date": remote.get("date"), "notes": remote.get("notes")}
         except Exception as e:  # noqa: BLE001
             data["error"] = type(e).__name__  # offline/honest: update state unknown
