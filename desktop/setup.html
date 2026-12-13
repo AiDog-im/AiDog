@@ -70,6 +70,12 @@
   #remembered { margin-top: 6px; font-size: 13px; color: var(--muted); }
   #remembered:empty { display: none; }
   .status { margin-top: 14px; font-size: 14px; min-height: 20px; color: var(--blue-deep); }
+  #bar { margin-top: 10px; width: 100%; height: 6px; border-radius: 999px; overflow: hidden;
+         background: var(--wash); border: 1px solid var(--line); }
+  #bar[hidden] { display: none; }
+  #bar > i { display: block; height: 100%; width: 0; background: var(--blue);
+             transition: width .18s linear; }
+  #bar[data-state="unpack"] > i { width: 100% !important; background: var(--line); }
   [data-lang] { display: none; }
   html[lang="zh"] [data-lang="zh"], html[lang="en"] [data-lang="en"] { display: inline; }
 </style>
@@ -91,13 +97,17 @@
   </p>
 
   <div class="actions">
-    <button id="choose" class="primary" type="button">
-      <span data-lang="zh">选择 AiDog 文件夹…</span>
-      <span data-lang="en">Choose the AiDog folder…</span>
+    <button id="install" class="primary" type="button">
+      <span data-lang="zh">帮我装好</span>
+      <span data-lang="en">Set it up for me</span>
+    </button>
+    <button id="choose" type="button">
+      <span data-lang="zh">选择已装好的文件夹…</span>
+      <span data-lang="en">I already have it — choose the folder…</span>
     </button>
     <button id="download" type="button">
-      <span data-lang="zh">下载完整 AiDog</span>
-      <span data-lang="en">Download I'm AiDog</span>
+      <span data-lang="zh">打开下载页</span>
+      <span data-lang="en">Open the download page</span>
     </button>
     <button id="retry" type="button">
       <span data-lang="zh">重试</span>
@@ -106,6 +116,12 @@
   </div>
 
   <div class="status" id="status" role="status" aria-live="polite"></div>
+  <div id="bar" hidden><i style="width:0"></i></div>
+
+  <p class="note" id="installNote">
+    <span data-lang="zh">「帮我装好」会把产品下载到 <code>~/AiDog</code>（约 20 MB，按你这台机器的架构选包），装好后立刻打开。只装一次：那个文件夹里已经有东西时它会拒绝，绝不动你已有的安装。</span>
+    <span data-lang="en">"Set it up for me" downloads the product into <code>~/AiDog</code> (~20 MB, the build for this machine's architecture) and opens it right away. It installs once: if that folder already holds files it refuses rather than merge into your install.</span>
+  </p>
 
   <div id="detail"></div>
   <div id="hint"></div>
@@ -134,6 +150,71 @@
         ? t('上次记住的路径：', 'Remembered folder: ') + d.remembered
         : '';
     };
+
+    var installBtn = document.getElementById('install');
+    var bar = document.getElementById('bar');
+    var fill = bar.querySelector('i');
+
+    function mb(n) {
+      if (!n) return '0';
+      return (Math.round((n / 1048576) * 10) / 10).toFixed(1);
+    }
+
+    function paintProgress(p) {
+      var d = p || {};
+      if (d.stage === 'download') {
+        bar.hidden = false;
+        bar.removeAttribute('data-state');
+        if (d.total) {
+          fill.style.width = Math.min(100, Math.round((d.got / d.total) * 100)) + '%';
+          say(t('正在下载 ', 'Downloading ') + mb(d.got) + ' / ' + mb(d.total) + ' MB…');
+        } else {
+          say(t('正在下载 ', 'Downloading ') + mb(d.got) + ' MB…');
+        }
+      } else if (d.stage === 'unpack') {
+        bar.hidden = false;
+        bar.dataset.state = 'unpack';
+        say(t('正在解压…', 'Unpacking…'));
+      } else if (d.stage === 'done') {
+        bar.hidden = false;
+        bar.dataset.state = 'unpack';
+        say(t('装好了，正在打开…', 'Installed — opening…'));
+      } else if (d.stage === 'target') {
+        say('');
+      }
+    }
+
+    if (bridge && bridge.onInstallProgress) bridge.onInstallProgress(paintProgress);
+
+    installBtn.addEventListener('click', function () {
+      if (!bridge || !bridge.installProduct) {
+        return say(t('这个窗口没有桌面桥。', 'No desktop bridge in this window.'));
+      }
+      installBtn.disabled = true;
+      say(t('开始下载…', 'Starting the download…'));
+      bridge.installProduct().then(function (res) {
+        if (res && res.ok) {
+          say(t('装好了，正在打开…', 'Installed — opening…'));
+          return;
+        }
+        installBtn.disabled = false;
+        bar.hidden = true;
+        var reason = res && res.reason;
+        if (reason === 'exists') {
+          say(t('那个文件夹里已经有东西了。选它就好，或者先清空再试。',
+                'That folder already has files. Choose it instead, or empty it and retry.'));
+        } else if (reason === 'archive' || reason === 'download') {
+          say(t('下载没有完成（网络或代理拦了）。可以再试，或用「打开下载页」手动装。',
+                'The download did not complete (network or proxy). Retry, or use the download page.'));
+        } else {
+          say(String((res && res.detail) || t('安装没有完成。', 'The install did not finish.')));
+        }
+      }).catch(function (err) {
+        installBtn.disabled = false;
+        bar.hidden = true;
+        say(String(err && err.message || err));
+      });
+    });
 
     document.getElementById('choose').addEventListener('click', function () {
       if (!bridge) return say(t('这个窗口没有桌面桥。', 'No desktop bridge in this window.'));

@@ -7686,6 +7686,7 @@ def main() -> int:
             errors += test_window_body(browser)
             errors += test_lang_follow(browser)
             errors += test_window_chrome(browser)
+            errors += test_install_screen(browser)
         finally:
             browser.close()
     print(f"\n{PASSED}/{PASSED + FAILED} checks passed"
@@ -10493,6 +10494,135 @@ def test_window_chrome(browser) -> list[str]:
               str(page.evaluate("() => window.__calls")))
         check("WC-8 the chrome legs raise zero page errors", not errors,
               str(errors[:3]))
+    finally:
+        page.close()
+    return []
+
+
+def test_install_screen(browser) -> list[str]:
+    """Car HUB-12: the window installs the product itself, in one move.
+
+    The install screen used to offer two chores -- get the product yourself,
+    then point the window at the folder. A person who has just downloaded the
+    window is the least equipped to do either. So the first button on that
+    page now does the whole thing, and these legs pin the four things that
+    make it trustworthy: it is the primary move, one click is one install,
+    the progress a person sees is the download itself, and a refusal names
+    the move that works instead.
+    """
+    errors: list[str] = []
+    page = browser.new_page()
+    page.add_init_script("""
+        window.__setups = [];
+        window.__installs = 0;
+        window.__progress = null;
+        window.aidogShell = {
+          isElectron: true, platform: 'darwin',
+          chooseInstall: () => Promise.resolve({ ok: false, reason: 'cancelled' }),
+          openDownload: () => Promise.resolve({ ok: true }),
+          retryBoot: () => Promise.resolve({ ok: false }),
+          installProduct: () => {
+            window.__installs += 1;
+            // never resolves: the page must hold the button, not race itself
+            return new Promise(() => {});
+          },
+          onInstallProgress: (cb) => {
+            window.__setups.push(cb);
+            window.__progress = (payload) => cb(payload);
+          },
+        };
+    """)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.goto((ROOT / "desktop" / "setup.html").resolve().as_uri())
+    page.wait_for_selector("#install")
+    try:
+        shape = page.evaluate("""() => {
+          const b = document.getElementById('install');
+          const all = [...document.querySelectorAll('button')].map((x) => x.id);
+          const primary = [...document.querySelectorAll('button.primary')].map((x) => x.id);
+          return {first: all[0], primary, ids: all,
+                  label: b.textContent.trim(),
+                  note: document.getElementById('installNote').textContent.trim()};
+        }""")
+        check("IS-1 the first move on the install screen is the one that does it",
+              shape["first"] == "install" and shape["primary"] == ["install"]
+              and shape["ids"][:1] == ["install"], str(shape))
+        check("IS-2 the page says where the product goes and that it installs once",
+              "~/AiDog" in shape["note"] and "once" in shape["note"].lower(),
+              shape["note"][:120])
+
+        page.click("#install")
+        page.wait_for_timeout(120)
+        first = page.evaluate("""() => ({installs: window.__installs,
+                                        disabled: document.getElementById('install').disabled})""")
+        check("IS-3 one click starts one install and holds the button",
+              first["installs"] == 1 and first["disabled"] is True, str(first))
+        page.click("#install", force=True)
+        page.wait_for_timeout(120)
+        check("IS-4 a second click cannot start a second download",
+              page.evaluate("() => window.__installs") == 1,
+              str(page.evaluate("() => window.__installs")))
+
+        # 5. Progress is the download, not a spinner that means "something".
+        page.evaluate("""() => window.__progress({stage: 'download', got: 8.4 * 1048576,
+                                                  total: 19.8 * 1048576})""")
+        page.wait_for_timeout(80)
+        mid = page.evaluate("""() => {
+          const bar = document.getElementById('bar');
+          const fill = bar.querySelector('i');
+          return {hidden: bar.hidden, width: fill.style.width,
+                  text: document.getElementById('status').textContent,
+                  state: bar.dataset.state || ''};
+        }""")
+        check("IS-5 the bar tracks the download it is actually doing",
+              mid["hidden"] is False and mid["width"].startswith("42"), str(mid))
+        check("IS-6 the sentence carries real megabytes, not a fake percentage",
+              "8.4" in mid["text"] and "19.8" in mid["text"], mid["text"])
+
+        page.evaluate("() => window.__progress({stage: 'unpack'})")
+        page.wait_for_timeout(80)
+        unpack = page.evaluate("""() => ({state: document.getElementById('bar').dataset.state,
+                                          text: document.getElementById('status').textContent})""")
+        check("IS-7 unpacking is its own step, so the bar does not lie at 100%",
+              unpack["state"] == "unpack" and "npack" in unpack["text"], str(unpack))
+
+        # 8. A refusal must name the move that works: this window never merges
+        #    into an install that is already there.
+        page.add_init_script("""
+            window.aidogShell = {
+              isElectron: true, platform: 'darwin',
+              chooseInstall: () => Promise.resolve({ ok: false, reason: 'cancelled' }),
+              openDownload: () => Promise.resolve({ ok: true }),
+              retryBoot: () => Promise.resolve({ ok: false }),
+              installProduct: () => Promise.resolve({ ok: false, reason: 'exists' }),
+              onInstallProgress: () => {},
+            };
+        """)
+        page.reload()
+        page.wait_for_selector("#install")
+        page.click("#install")
+        page.wait_for_timeout(200)
+        refused = page.evaluate("""() => ({text: document.getElementById('status').textContent,
+                                           disabled: document.getElementById('install').disabled,
+                                           hidden: document.getElementById('bar').hidden})""")
+        check("IS-8 an occupied folder is refused, and the button comes back",
+              "already has files" in refused["text"]
+              and refused["disabled"] is False and refused["hidden"] is True,
+              str(refused))
+        # 9. This page carries its own bilingual copy (it runs before any
+        #    console exists, so there is no pack loader to ask). Both languages
+        #    must be present for every new sentence.
+        pairs = page.evaluate("""() => {
+          const out = {};
+          for (const node of document.querySelectorAll('[data-lang]')) {
+            const key = (node.parentElement || node).textContent.trim();
+            out[key] = (out[key] || []).concat(node.getAttribute('data-lang'));
+          }
+          return Object.entries(out).filter(([, langs]) => langs.length === 1).length;
+        }""")
+        check("IS-9 every sentence on the install screen exists in both languages",
+              pairs == 0, f"{pairs} one-language strings")
+        check("IS-10 the install legs raise zero page errors", not errors, str(errors[:3]))
     finally:
         page.close()
     return []

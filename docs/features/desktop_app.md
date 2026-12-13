@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-11, 0.5.162->0.5.172)
+# AiDog Desktop (car HUB-2->HUB-12, 0.5.162->0.5.173)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -536,3 +536,79 @@ like an Electron framework proves the walker records the **directory** symlink
 on it, dropping `Versions/Current` is caught twice over (dropped link *and* the
 dangling framework link), and a dangling bundle exits 1. A writer of release
 binaries whose gate cannot fail is not gated.
+
+## One click: the window installs the product (car HUB-12, 0.5.173)
+
+HUB-7 settled the shape — the desktop is a **client**: it carries no console,
+copies none, and never invents a second settings file. That ruling left one
+honest gap, and the owner's standing instruction (“a novice must be able to
+drive this”) is what made it worth closing: a person who has just downloaded
+*the window* was told to download *the product*, unzip it somewhere sensible,
+and then point the window at the folder. The person holding the newest artifact
+was the one doing the most work.
+
+So the install screen's first move now does the whole thing. `desktop/fetch.js`
+(pure Node, injectable fs / downloader / extractor, so `node --test` can drive
+every branch) fetches **this machine's** console artifact into `~/AiDog` — the
+folder discovery already looks at first — and `boot()` continues into the normal
+app. Nothing inside the app is a copy: what lands is the ordinary portable
+folder, the same artifact a person could unzip by hand, so updates keep working
+and there is still exactly one brain.
+
+**Which artifact** is decided by platform *and* architecture, never by the
+newest release's file list:
+
+| Machine | Asset fetched |
+|---|---|
+| macOS arm64 | `aidog-portable-macos.zip` |
+| macOS x64 | `aidog-portable-macos-x64.zip` |
+| Windows x64 | `aidog-portable-windows.zip` |
+| Linux x64 | `aidog-portable-linux.zip` |
+
+The arm64 build *installs* on an Intel Mac and only fails when it launches —
+precisely the shape of failure a novice cannot diagnose — so HUB-12 also
+publishes a real Intel console (`docs/features/portable_build.md` §3/§4).
+
+**The URL is a redirect**: `releases/latest/download/<asset>`. The window never
+parses a release list, so shipping 0.5.174 requires no client change and no
+client can be fooled by a stale index.
+
+**Four decisions worth keeping:**
+
+- **An occupied target is a refusal, never a merge.** This tool writes into a
+  home directory and it is *not* the updater: `~/AiDog` with anything in it
+  stops the install with a sentence that names the move that works (“choose it
+  instead”). An *empty* `~/AiDog` is re-used.
+- **The archive is judged before it is unpacked.** A proxy or a login page
+  answering with HTML is caught by its first two bytes (`PK`), which is the
+  commonest real failure of a 20 MB download behind a corporate network.
+- **Unpack beside the target, then rename.** Same filesystem, so the product
+  appears in one move or not at all; a half-download can never look like an
+  install, and every failure path removes its own work folder.
+- **Progress is the download itself** (`got`/`total` bytes streamed over IPC to
+  the install screen, with its own `unpack` stage) — not a spinner that means
+  “something”. A button that is downloading 20 MB silently for a minute is
+  indistinguishable from a button that does nothing.
+
+Extraction uses what the machine already has — `unzip` on macOS/Linux, and on
+Windows `tar.exe`, which is bsdtar and reads zip natively (PowerShell
+`Expand-Archive` as the second attempt). No npm dependency is added to the
+shell for this.
+
+**Gates**: desktop **+11** (`desktop/test/fetch.test.mjs`): the asset follows
+the machine (an Intel Mac is never handed the arm64 build), the URL is the
+release redirect, the target is `~/AiDog` (`USERPROFILE` on Windows), an
+occupied target refuses **before** anything is downloaded, a full install
+downloads → unpacks → renames the product into place with the stages in order
+and the work folder gone, the second extractor is used when the first is absent,
+an HTML error page is `archive` and says so, a failed download leaves no
+half-install and never creates the target, an archive without `web/server.py`
+is `no-product`, and an empty target is re-used rather than refused.
+Frontend **+10** (`test_install_screen`, IS-1..IS-10): the install button is the
+first and only primary move on the page, the copy says where the product goes
+and that it installs once, one click starts exactly one install and holds the
+button, a second click cannot start a second download, the bar tracks the bytes
+it is actually receiving, the sentence carries real megabytes, `unpack` is its
+own stage (so the bar does not sit at 100% while nothing happens), an occupied
+folder is refused and the button comes back, every sentence on the page exists
+in both languages, zero page errors.

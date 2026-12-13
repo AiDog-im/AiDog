@@ -107,7 +107,8 @@ so in one line instead of pretending a printed file can follow the reader.
 | OS | Runtime | Notes |
 |---|---|---|
 | Windows | python.org **embeddable** zip (`python-3.12.8-embed-amd64.zip`) | the product is stdlib-only, so the embeddable distribution is enough; no pip, no site-packages |
-| macOS | python-build-standalone (`install_only`, arm64 on current runners) | an Intel Mac builds from source (`npm run pack:mac` is the shell, `python3 deploy/portable/build.py` the folder) |
+| macOS arm64 | python-build-standalone `cpython-3.12.8+20241206-aarch64-apple-darwin-install_only` | Apple Silicon |
+| macOS x64 | python-build-standalone `cpython-3.12.8+20241206-x86_64-apple-darwin-install_only` | Intel Macs (car HUB-12): an arm64 folder installs there and then refuses to launch, so this is a separate artifact, never a Rosetta bet |
 | Linux | python-build-standalone (`install_only`, x86_64) | same shape as macOS |
 
 Without `--runtime` the build still produces a folder: it then uses whatever
@@ -120,13 +121,25 @@ always bundles.
 runner, runs the gate against each, and uploads them as workflow artifacts. A
 tag push alone only builds, so nothing is published by accident.
 
-**Shipped with v0.5.132**: the three zips are attached to the public release
-(`aidog-portable-windows-x64.zip` 14 MB, `aidog-portable-macos-arm64.zip`
-21 MB, `aidog-portable-linux-x64.zip` 132 MB) — that is the download the site
-now names. The public release lives in a different repository, so the private
-repo's own token cannot write it: the workflow's `attach` job uses an optional
-`AIDOG_PUBLIC_PAT` secret and otherwise skips honestly, leaving the zips as
-artifacts. Publishing binaries stays an owner decision.
+**Released asset names** (the release is where the names are decided, so the
+window can find them without a directory listing):
+
+| Machine | Asset | Size (0.5.172) |
+|---|---|---|
+| Windows x64 | `aidog-portable-windows.zip` | 14 MB |
+| macOS Apple Silicon | `aidog-portable-macos.zip` | 20 MB |
+| macOS Intel | `aidog-portable-macos-x64.zip` | 20 MB |
+| Linux x64 | `aidog-portable-linux.zip` | 131 MB |
+
+Those four names are the contract `desktop/fetch.js` `assetFor(platform, arch)`
+reads: the window downloads its own machine's build from
+`releases/latest/download/<asset>`, so a new release needs no client change.
+A build's folder name comes from `--name` (default `<os>-<arch>`), and the CI
+matrix now passes the released name, so an artifact cannot drift from the
+download it becomes. The public release lives in a different repository, so the
+private repo's own token cannot write it: the workflow's `attach` job uses an
+optional `AIDOG_PUBLIC_PAT` secret and otherwise skips honestly, leaving the
+zips as artifacts. Publishing binaries stays an owner decision.
 
 Nothing is code-signed: Windows shows the ordinary SmartScreen "more info →
 run anyway" for an unsigned zip, and macOS needs right-click → Open (or
@@ -138,7 +151,7 @@ itself is free and stays free.
 
 | Suite | Result |
 |---|---|
-| `python3 tests/portable_build.py` | **37/37** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch) |
+| `python3 tests/portable_build.py` | **49/49** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch) |
 | CI `Portable builds (green)` | macOS + Windows + Linux folders build and pass their own `--check` |
 | the rest of the gate table | unchanged (the bundle adds no runtime code to the console) |
 

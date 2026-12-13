@@ -40,10 +40,19 @@ jobs:
         include:
           - os: windows-latest
             artifact: aidog-portable-windows
+            pyarch: ""
           - os: macos-latest
             artifact: aidog-portable-macos
+            pyarch: aarch64-apple-darwin
+          # Intel Macs get their own console (car HUB-12): the arm64 folder
+          # installs there and then refuses to launch, so the window fetches
+          # this one instead of betting on Rosetta.
+          - os: macos-13
+            artifact: aidog-portable-macos-x64
+            pyarch: x86_64-apple-darwin
           - os: ubuntu-latest
             artifact: aidog-portable-linux
+            pyarch: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -68,8 +77,8 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          arch="x86_64-unknown-linux-gnu"
-          if [ "$RUNNER_OS" = "macOS" ]; then arch="aarch64-apple-darwin"; fi
+          arch="${{ matrix.pyarch }}"
+          if [ -z "$arch" ]; then arch="x86_64-unknown-linux-gnu"; fi
           url="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/cpython-${PBS_VERSION}%2B${PBS_TAG}-${arch}-install_only.tar.gz"
           echo "runtime: $url"
           curl -fsSL "$url" -o "$RUNNER_TEMP/rt.tar.gz"
@@ -80,7 +89,7 @@ jobs:
       # ---- assemble + prove it boots -----------------------------------
       - name: Build the portable folder and smoke it
         shell: bash
-        run: python deploy/portable/build.py --runtime "$RUNTIME_DIR" --check
+        run: python deploy/portable/build.py --runtime "$RUNTIME_DIR" --name "${{ matrix.artifact }}" --check
 
       - name: List the artifacts
         shell: bash

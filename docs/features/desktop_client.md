@@ -308,6 +308,18 @@ console underneath was the 0.5.171 portable build (the window itself later updat
       a 74 px empty reservation for the system's traffic lights. Before the
       car the same 1280×860 window measured **82 px** of native chrome (the
       second bar the owner saw) with three page-painted dots under it.
+- [x] **One click install** (car HUB-12): on a machine with no `~/AiDog` the
+      install screen's first button downloads THIS machine's console artifact
+      (`releases/latest/download/<asset>`), unpacks it into `~/AiDog` and opens
+      the app — proven by the desktop gate (`desktop/test/fetch.test.mjs`) and
+      once end-to-end against real local HTTP with the real shipped archive
+      (local run, not a repo suite: version read back from the folder,
+      `web/server.py` and `Start AiDog.command` present, no
+      `.aidog-install-*` left behind), and by the frontend gate on the page
+      itself. A machine that
+      already has `~/AiDog` is refused, never merged. **Not yet executed from a
+      fresh Mac through the GUI**: the machine used for the other legs already
+      had an install, so the refusal path is what it exercised.
 - [x] A full ordinary-use session: no crashes (**0 page errors** across every
       probe), and no orphaned processes after Quit.
 - [ ] (Optional) Behave sanely at high DPI and across multiple monitors

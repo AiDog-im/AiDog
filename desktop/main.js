@@ -40,6 +40,7 @@ const {
 } = require('./install');
 const { nextSteps } = require('./nextsteps');
 const { chromeOptions } = require('./chrome.js');
+const { plan: installPlan, install: installProduct } = require('./fetch.js');
 
 const argv = process.argv.slice(1);
 const SELFTEST = argv.includes('--selftest');
@@ -98,6 +99,37 @@ function clampOpacity(v) {
   const x = Number(v);
   if (!Number.isFinite(x)) return 1.0;
   return Math.min(1.0, Math.max(0.2, x));
+}
+
+// Stream one release asset to disk. Node's fetch follows the
+// `releases/latest/download/...` redirect by itself, so the window never has
+// to know which release is current -- the release is the answer.
+async function downloadFile(url, dest, onProgress) {
+  const res = await fetch(url, { redirect: 'follow' });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const total = Number(res.headers.get('content-length') || 0);
+  const out = fs.createWriteStream(dest);
+  let got = 0;
+  try {
+    for await (const chunk of res.body) {
+      got += chunk.length;
+      if (!out.write(chunk)) {
+        await new Promise((resolve) => out.once('drain', resolve));
+      }
+      if (onProgress) onProgress(got, total);
+    }
+    await new Promise((resolve, reject) => {
+      out.end((err) => (err ? reject(err) : resolve()));
+    });
+  } catch (err) {
+    try {
+      out.destroy();
+    } catch {
+      /* already closed */
+    }
+    throw err;
+  }
+  return got;
 }
 
 function setupIpc() {
@@ -228,6 +260,36 @@ function setupIpc() {
   ipcMain.handle('shell:retry-boot', async () => {
     await boot();
     return { ok: isAlive(state.mainWin) && !state.setupOpen };
+  });
+
+  // Car HUB-12: the window installs the product itself.
+  //
+  // HUB-7's rule stands -- the desktop carries no console and copies none; the
+  // install this produces is the ordinary portable folder, fetched once into
+  // `~/AiDog` (the place discovery already looks first) and then followed like
+  // any other install. Progress is streamed to the install screen so a 20 MB
+  // download is not a silent button, and a refusal (the folder already has
+  // files) is reported as a refusal rather than retried into someone's home.
+  ipcMain.handle('shell:install-product', async (event) => {
+    const win = windowOf(event);
+    const target = installPlan({
+      platform: process.platform,
+      arch: process.arch,
+      env: process.env,
+    });
+    const onStage = (payload) => send(win, 'shell:install-progress', payload);
+    const result = await installProduct({
+      plan: target,
+      download: downloadFile,
+      onStage,
+    });
+    if (!result.ok) return result;
+    rememberInstall(app.getPath('userData'), result.dir);
+    // Let the answer reach the install screen before it is replaced by the app.
+    setTimeout(() => {
+      boot().catch((err) => log(`install boot failed: ${err.message}`));
+    }, 120);
+    return result;
   });
 
   // Car HUB-7: a reply that lands while the window is docked or unfocused is

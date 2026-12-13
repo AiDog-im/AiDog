@@ -7,8 +7,10 @@
 //   isElectron, platform, getOpacity, setOpacity, getAlwaysOnTop,
 //   setAlwaysOnTop, getClickThrough, setClickThrough, openConsole,
 //   hideWindow, minimize, toggleMaximize, collapseToHud, expandFromHud,
-//   hudNote, captureWindow, chooseInstall, openDownload, retryBoot, notify,
-//   onOpacityChange, onAlwaysOnTopChange, onClickThroughChange
+//   hudNote, captureWindow, chooseInstall, openDownload, retryBoot,
+//   installProduct, notify,
+//   onOpacityChange, onAlwaysOnTopChange, onClickThroughChange,
+//   onInstallProgress
 //
 // Window chrome (car HUB-2): the window draws its own title bar, so the three
 // traffic lights and the HUD fold go through this bridge. Each one targets the
@@ -66,6 +68,11 @@ contextBridge.exposeInMainWorld('aidogShell', {
   chooseInstall: () => ipcRenderer.invoke('shell:choose-install'),
   openDownload: () => ipcRenderer.invoke('shell:open-download'),
   retryBoot: () => ipcRenderer.invoke('shell:retry-boot'),
+  // Car HUB-12: fetch and unpack the product into ~/AiDog, then boot the app.
+  // installProduct resolves { ok, dir } or { ok: false, reason, detail };
+  // onInstallProgress streams { stage, got?, total?, detail? }.
+  installProduct: () => ipcRenderer.invoke('shell:install-product'),
+  onInstallProgress: subscribe('shell:install-progress'),
   notify: (payload) => ipcRenderer.invoke('shell:notify', payload || {}),
 
   onOpacityChange: subscribe('shell:opacity-changed'),
