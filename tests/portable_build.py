@@ -142,6 +142,67 @@ def main() -> int:
         check("portable: the refusal promises nothing was changed",
               "nothing" in said.lower(), said[-80:])
 
+        # --- car HUB-17: the folder prepares its own replacement ------------
+        # A folder cannot fast-forward, so the only road it has is "a new folder
+        # with your things already inside". Asking a person to download, unzip,
+        # find state/ and find secrets.env is the chore that makes people stop
+        # updating. This exercises the shipped copy of the script inside the
+        # folder it was assembled into, with the download injected (no release,
+        # no network): the archive is the folder zipping itself.
+        import importlib.util
+        import zipfile as _zip
+        spec = importlib.util.spec_from_file_location(
+            "aidog_update_in_folder", base / "deploy/aidog_update.py")
+        upd_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(upd_mod)
+        pkg = Path(td) / "fake-newest.zip"
+        with _zip.ZipFile(pkg, "w", _zip.ZIP_DEFLATED) as zf:
+            for root, dirs, files in os.walk(base):
+                dirs[:] = [d for d in dirs if d not in ("__pycache__",)]
+                for f in files:
+                    src = Path(root) / f
+                    zf.write(src, str(Path(base.name) / src.relative_to(base)))
+        before_version = (base / "VERSION").read_text(encoding="utf-8").strip()
+        rc = upd_mod.stage(fetch=lambda asset, dest: pkg.rename(dest) or dest,
+                           manifest={"version": "9.9.9"})
+        staged = base.parent / f"{base.name}-v9.9.9"
+        check("portable: a folder prepares its own replacement", rc == 0, rc)
+        check("portable: the new folder sits beside the old one, one version ahead",
+              staged.is_dir()
+              and (staged / "VERSION").read_text(encoding="utf-8").strip() == "9.9.9",
+              str(staged))
+        check("portable: what is yours travels (state/), product bytes come fresh",
+              (staged / "state").is_dir() and (staged / "mycore/loop.py").is_file(),
+              sorted(p.name for p in staged.iterdir())[:8])
+        # The folder that ran the command keeps its own version (it is not
+        # being updated in place) and records WHERE the new one is, which is
+        # what the console's banner reads back.
+        record = json.loads((base / "data/update_staged.json").read_text(encoding="utf-8"))
+        check("portable: the folder that ran it keeps its version and notes the new one",
+              (base / "VERSION").read_text(encoding="utf-8").strip() == before_version
+              and record.get("dir") == str(staged)
+              and record.get("version") == "9.9.9"
+              and "state/" in (record.get("carried") or []),
+              record)
+        check("portable: no half-downloaded leftovers stay behind",
+              not list(base.parent.glob(f".{base.name}-stage-*")),
+              [p.name for p in base.parent.iterdir()])
+        check("portable: a second stage refuses instead of merging",
+              upd_mod.stage(fetch=lambda asset, dest: pkg.rename(dest) or dest,
+                            manifest={"version": "9.9.9"}) == 2, "merged?")
+        # ...and the OTHER shape gets the other road: a worktree is sent to
+        # apply, because apply is what can actually move it.
+        git_dir = Path(td) / "gitcheck" / "aidog"
+        (git_dir / "deploy").mkdir(parents=True)
+        (git_dir / ".git").mkdir()
+        shutil.copy2(base / "deploy/aidog_update.py", git_dir / "deploy/aidog_update.py")
+        gspec = importlib.util.spec_from_file_location(
+            "aidog_update_in_git", git_dir / "deploy/aidog_update.py")
+        gmod = importlib.util.module_from_spec(gspec)
+        gspec.loader.exec_module(gmod)
+        check("portable: a git checkout is told to use apply, not stage",
+              gmod.stage(manifest={"version": "9.9.9"}) == 2, "stage ran in a worktree")
+
         launchers = ("Start AiDog.cmd", "Start AiDog.command", "start-aidog.sh")
         check("portable: all three launchers shipped",
               all((base / n).is_file() for n in launchers), launchers)

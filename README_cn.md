@@ -15,7 +15,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="最新版本"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-5099%2F5099-brightgreen?style=flat-square" alt="核心测试 5099/5099">
-  <img src="https://img.shields.io/badge/console_smoke-1070%2F1070-brightgreen?style=flat-square" alt="控制台冒烟 1070/1070">
+  <img src="https://img.shields.io/badge/console_smoke-1071%2F1071-brightgreen?style=flat-square" alt="控制台冒烟 1071/1071">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="永久免费">
 </p>
 
@@ -223,7 +223,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 | 套件 | 结果 |
 |---|---|
 | `mycore` 核心套件 | **5099/5099** |
-| 控制台冒烟（真实 HTTP） | **1070/1070**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
+| 控制台冒烟（真实 HTTP） | **1071/1071**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
 | 技能路由 | **37/37** |
 | 记忆持久化 | **58/58** |
 | 安装向导 | **130/130** |
@@ -231,12 +231,12 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 | 桌面壳（`node --test`） | **23/23** |
 | `aidog doctor` | **0 FAIL · 0 WARN**（出站全断时如实报环境 WARN） |
 | 发布闸（deny-by-default 清单） | **READY** |
-| 真机 E2E | profiles **18/18** · channels **12/12** · 国内渠道 **46/46** · 管线 **39/39** · web3 只读 **33/33** · web3 审批 **61/61** · 前端覆盖 **62/62** · 前端 UI **45/45** · 激活 **81/81** · 激活 UI **50/50** · 设置矩阵 **63/63** + UI **20/20** · 守夜任务 **54/54** · 编排看板 **63/63** · 审批挂起 **73/73** · 技能目录（结构检查通过，渲染腿需 Chromium） · 远端目录 **58/58** · 技能安装 API **65/65** · 技能 UI **23/23** · 技能一致 **124/124** · 网关 UI **26/26** · CKX 往返 **39/39** · 控制台 UI 探针 **21/21** + **22/22** · 区域 API **28/28** · 区域 UI **20/20** |
+| 真机 E2E | profiles **18/18** · channels **12/12** · 国内渠道 **46/46** · 管线 **39/39** · web3 只读 **33/33** · web3 审批 **61/61** · 前端覆盖 **62/62** · 前端 UI **45/45** · 激活 **81/81** · 激活 UI **50/50** · 设置矩阵 **63/63** + UI **20/20** · 守夜任务 **65/65** · 编排看板 **63/63** · 审批挂起 **73/73** · 技能目录（结构检查通过，渲染腿需 Chromium） · 远端目录 **58/58** · 技能安装 API **65/65** · 技能 UI **23/23** · 技能一致 **124/124** · 网关 UI **26/26** · CKX 往返 **39/39** · 控制台 UI 探针 **21/21** + **22/22** · 区域 API **28/28** · 区域 UI **20/20** |
 
 目录规模：**32 个注册工具** · **9 家交易所场所** · **28 套真机
 E2E**——全部全绿。
 
-语言包：`en`（默认）+ `zh` 各 **2909 键**，parity lint 把关；官网另有
+语言包：`en`（默认）+ `zh` 各 **2914 键**，parity lint 把关；官网另有
 **424 键**双语站包。
 
 ## 文档

@@ -5643,6 +5643,10 @@ function renderVersion() {
   }
   const link = document.getElementById("updateFolderLink");
   if (link) link.hidden = !folderOnly || updApplying;
+  // Car HUB-17: a folder cannot fast-forward, but it CAN prepare the new
+  // folder for you — that is the only road it has, so it is the button it gets.
+  const stageBtn = document.getElementById("updateStageBtn");
+  if (stageBtn) stageBtn.hidden = !folderOnly || updStaging || updApplying;
   if (!versionData) { banner.hidden = true; return; }
   if (versionData.update_available &&
       sessionStorage.getItem("aidog_upd_dismiss") !== versionData.latest) {
@@ -5652,9 +5656,21 @@ function renderVersion() {
         .replace("{v}", String(versionData.latest))
       : t("upd.text", "UPDATE v{v} AVAILABLE").replace("{v}", versionData.latest) +
         (versionData.notes ? " — " + versionData.notes.slice(0, 90) : "");
-    banner.title = folderOnly
-      ? t("upd.folderHint", "a portable install is a plain folder with no git history. Download the newest folder, then copy state/ and secrets.env out of this one into it — your memory, settings and keys travel that way.")
-      : "";
+    if (folderOnly && versionData.staged &&
+        versionData.staged.version === versionData.latest) {
+      // The folder is already prepared: lead with the path, because that is
+      // the one thing the person needs next.
+      document.getElementById("updateText").textContent =
+        t("upd.stageDone", "ready: {dir}")
+          .replace("{dir}", String(versionData.staged.dir));
+      banner.title = t("upd.stageNext", "close this window, then start the new folder (Start AiDog). Your memory, sessions and keys are already in it.");
+      if (stageBtn) stageBtn.hidden = true;
+      if (link) link.hidden = true;
+    } else {
+      banner.title = folderOnly
+        ? t("upd.folderHint", "a portable install is a plain folder with no git history. Download the newest folder, then copy state/ and secrets.env out of this one into it — your memory, settings and keys travel that way.")
+        : "";
+    }
   } else banner.hidden = true;
 }
 
@@ -5703,6 +5719,61 @@ async function updateCheck() {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+// Car HUB-17: the folder install's one road. The server queues the work and
+// answers at once (a 131 MB download is not a request), so success is not the
+// reply — it is `GET /api/version.staged` showing a folder for this version.
+let updStaging = false;
+let updStageTimer = null;
+
+async function updateStage() {
+  if (updStaging || updApplying) return;
+  if (!versionData || versionData.update_available !== true) return;
+  if (versionData.self_update !== false) return;
+  updStaging = true;
+  renderVersion();
+  updToast(t("upd.staging", "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open."), false);
+  try {
+    const res = await fetch("/api/update/stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 Authorization: "Bearer " + (localStorage.getItem("aidog_token") || "") },
+      body: "{}",
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+  } catch (e) {
+    updStaging = false;
+    renderVersion();
+    updToast(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+    return;
+  }
+  // Poll the version read until the staged record names this release. Three
+  // minutes is generous for the download and honest about the wait.
+  const want = versionData.latest;
+  let waited = 0;
+  clearInterval(updStageTimer);
+  updStageTimer = setInterval(async () => {
+    waited += 3000;
+    try {
+      const doc = await fetch("/api/version").then(r => r.json());
+      versionData = doc;
+      if (doc.staged && doc.staged.version === want) {
+        clearInterval(updStageTimer);
+        updStaging = false;
+        renderVersion();
+        updToast(t("upd.stageDone", "ready: {dir}").replace("{dir}", String(doc.staged.dir)) + " — " +
+          t("upd.stageNext", "close this window, then start the new folder (Start AiDog). Your memory, sessions and keys are already in it."), false);
+        return;
+      }
+    } catch (e) { /* keep waiting */ }
+    if (waited >= 180000) {
+      clearInterval(updStageTimer);
+      updStaging = false;
+      renderVersion();
+      updToast(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+    }
+  }, 3000);
 }
 
 async function updateApply() {
@@ -18316,6 +18387,9 @@ const updCheckEl = document.getElementById("updateCheckBtn");
 if (updCheckEl) updCheckEl.addEventListener("click", updateCheck);
 const updApplyEl = document.getElementById("updateApplyBtn");
 if (updApplyEl) updApplyEl.addEventListener("click", updateApply);
+/* Car HUB-17: the folder install's button — prepare the new folder here. */
+const updStageEl = document.getElementById("updateStageBtn");
+if (updStageEl) updStageEl.addEventListener("click", updateStage);
 const doctorRunEl = document.getElementById("doctorRunBtn");
 if (doctorRunEl) doctorRunEl.addEventListener("click", doctorRun);
 /* Wave 4: X5 endpoint test button + X9 cron create (form + Enter keys) */

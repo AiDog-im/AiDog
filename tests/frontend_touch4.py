@@ -322,6 +322,8 @@ class Api:
         # face; the update banner only exists when this says so.
         self.version_doc: dict | None = None
         self.update_posts: list[str] = []
+        # Car HUB-17: the folder's own road — POST /api/update/stage.
+        self.stage_posts: list[str] = []
         # D-09 (car A-2 stress): GET /api/usage fixture. None keeps the
         # historical {} face (the header then shows the idle dash).
         self.usage_doc: dict | None = None
@@ -586,6 +588,9 @@ class Api:
             return route.fulfill(json=dict(self.version_doc
                                            if self.version_doc is not None
                                            else {}))
+        if method == "POST" and path == "/api/update/stage":
+            self.stage_posts.append(route.request.url)
+            return route.fulfill(status=202, json={"ok": True, "queued": True})
         if method == "POST" and path == "/api/update/apply":
             self.update_posts.append(route.request.url)
             return route.fulfill(status=202, json={"started": True})
@@ -10561,6 +10566,42 @@ def test_update_banner(browser) -> list[str]:
         check("folder update: no apply request is ever sent",
               api.update_posts == [], api.update_posts)
 
+        # Car HUB-17: a folder cannot fast-forward, but it CAN prepare the new
+        # folder for you — that is the button it gets, and the answer to it is
+        # not the 202 but the staged record that shows up in the version read.
+        stage = page.evaluate("""() => ({
+          shown: !document.getElementById('updateStageBtn').hidden,
+          label: document.getElementById('updateStageBtn').textContent.trim()
+        })""")
+        check("folder update: the button offered is prepare-the-new-folder",
+              stage["shown"] is True
+              and stage["label"] == en["upd.stageBtn"], stage)
+        page.click("#updateStageBtn")
+        page.wait_for_timeout(600)
+        check("folder update: one click asks the console to stage once",
+              len(api.stage_posts) == 1 and api.update_posts == [], api.stage_posts)
+        # the work lands minutes later; the banner polls for it
+        api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                           "update_available": True, "self_update": False,
+                           "staged": {"dir": "/home/me/aidog-v0.5.99",
+                                      "version": "0.5.99",
+                                      "carried": ["secrets.env", "state/"]}}
+        page.wait_for_function(
+            "() => document.getElementById('updateText').textContent"
+            ".indexOf('/home/me/aidog-v0.5.99') >= 0", timeout=25000)
+        done = page.evaluate("""() => ({
+          text: document.getElementById('updateText').textContent,
+          title: document.getElementById('updateBanner').title,
+          stage: !document.getElementById('updateStageBtn').hidden,
+          link: !document.getElementById('updateFolderLink').hidden
+        })""")
+        check("folder update: the finished sentence IS the new folder path",
+              done["text"] == en["upd.stageDone"].replace(
+                  "{dir}", "/home/me/aidog-v0.5.99"), done["text"])
+        check("folder update: the next move is stated, and the buttons step aside",
+              done["title"] == en["upd.stageNext"]
+              and done["stage"] is False and done["link"] is False, done)
+
         # 2. a git checkout keeps the APPLY it can use
         api2 = Api()
         api2.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
@@ -10580,6 +10621,9 @@ def test_update_banner(browser) -> list[str]:
                   en["upd.text"].replace("{v}", "0.5.99")), doc2["text"])
         check("repo update: APPLY is offered, the download link is not",
               doc2["apply"] is True and doc2["link"] is False, doc2)
+        check("repo update: staging is never offered where apply works",
+              page2.evaluate(
+                  "() => document.getElementById('updateStageBtn').hidden") is True, "")
 
         # 3. dismissing hides it and remembers the version it hid
         page2.click("#updateDismiss")

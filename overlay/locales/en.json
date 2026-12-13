@@ -2907,5 +2907,10 @@
   "hub.win.close": "Close to the tray",
   "upd.folderText": "v{v} is out — this folder cannot update itself",
   "upd.folderHint": "a portable install is a plain folder with no git history. Download the newest folder, then copy state/ and secrets.env out of this one into it — your memory, settings and keys travel that way.",
-  "upd.folderLink": "OPEN THE DOWNLOAD PAGE"
+  "upd.folderLink": "OPEN THE DOWNLOAD PAGE",
+  "upd.stageBtn": "GET THE NEW FOLDER",
+  "upd.staging": "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open.",
+  "upd.stageDone": "ready: {dir}",
+  "upd.stageNext": "close this window, then start the new folder (Start AiDog). Your memory, sessions and keys are already in it.",
+  "upd.stageFail": "the new folder could not be prepared — open the download page and take it by hand."
 }

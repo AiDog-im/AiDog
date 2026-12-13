@@ -190,11 +190,44 @@ rev-parse`), `/api/version` carries the answer as `self_update`, and:
 The rule behind the wording: a refusal must name the move that works. A control
 that cannot finish spends the click and teaches "the product is broken".
 
+## 4c. The folder prepares its own replacement
+
+Car HUB-16 made the refusal honest; car HUB-17 makes it short. A person who
+sees "this folder cannot update itself" is still being asked to download, unzip,
+find `state/`, find `secrets.env`, and move both — which is the chore that ends
+the update habit.
+
+So a folder has one button, and it does the whole thing:
+
+- **`aidog_update.py stage`** picks the published folder for THIS platform and
+  architecture (`aidog-portable-{macos,macos-x64,windows,linux}.zip` — the same
+  four names the window and the download page use), fetches it by the window's
+  two roads, checks `PK`, unpacks into a work directory **beside** the target so
+  the move is one `rename`, names the result `<current folder>-v<version>`, and
+  carries `state/` (memory, sessions, settings), `secrets.env` (keys) and root
+  `*.local` files into it.
+- **It never touches the folder it ran from** — no move, no delete, no in-place
+  edit; it only records `data/update_staged.json` so the console can say where
+  the new folder is. A destination that already exists is refused, never merged.
+- **A git checkout gets the opposite answer**: `stage` sends it to `apply`,
+  because a worktree is the shape `apply` can actually move.
+- **The console** turns that into one click: `GET THE NEW FOLDER` →
+  `POST /api/update/stage` → 202 (a 131 MB download is not a request) → the
+  banner polls `/api/version` and, when `staged.version` matches, replaces its
+  own sentence with the new folder's path and the next move, and the buttons
+  step aside.
+
+One silence had to be fixed first: a portable folder has no `origin` remote, and
+the version read used to raise `no origin remote configured` there — so a folder
+install was never told a release existed at all. With no remote it now reads the
+product's own release repository, the same fallback a 404 from origin already
+used.
+
 ## 5. Gates
 
 | Suite | Result |
 |---|---|
-| `python3 tests/portable_build.py` | **58/58** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch; car HUB-16 +4 — the assembled folder is asked to update ITSELF: `deploy/aidog_update.py apply` exits **2**, the sentence names the download page and never mentions git, names `state/` and `secrets.env` as the two places that are the person's, and promises nothing was changed) |
+| `python3 tests/portable_build.py` | **65/65** (build, boot, version, isolation, exclusions, launcher text, first-run hand-off + once-per-folder marker; car T-1 +8 — the folder really has no `secrets.env`, the empty slot offers the key, a non-JSON POST cannot mint, the mint writes ONE 0600 token, the next read calls it set and never echoes it, a second mint is refused, the minted key unlocks a real settings write, the token never reaches the log; car U-1 +5 — no `web/settings.json` / `.state.json` / `port.json` in the folder, the example settings ship instead, and the README names the language switch; car HUB-16 +4 — the assembled folder is asked to update ITSELF: `deploy/aidog_update.py apply` exits **2**, the sentence names the download page and never mentions git, names `state/` and `secrets.env` as the two places that are the person's, and promises nothing was changed; car HUB-17 +7 — the folder prepares its OWN replacement: the new folder lands beside it one version ahead, `state/` travels while product bytes come fresh, the running folder keeps its version and only records where the new one is, no half-downloaded leftovers remain, a second stage refuses instead of merging, and a git checkout is told to use `apply`) |
 | CI `Portable builds (green)` | macOS + Windows + Linux folders build and pass their own `--check` |
 | the rest of the gate table | unchanged (the bundle adds no runtime code to the console) |
 

@@ -7158,6 +7158,23 @@ def _load_update_mod():
     return _update_mod
 
 
+def _staged() -> dict | None:
+    """The last folder this install prepared for itself (car HUB-17).
+
+    Read from disk every time rather than cached: the staging child writes it
+    minutes after the request that started it, and the banner polls this to
+    learn the answer. Anything unreadable is simply "no staged folder" — a
+    half-written record must never break the version read.
+    """
+    try:
+        doc = json.loads((REPO / "data" / "update_staged.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(doc, dict) or not doc.get("dir"):
+        return None
+    return doc
+
+
 def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
     now = time.time()
     with _version_lock:
@@ -7200,13 +7217,14 @@ def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
             _version_cache["ts"], _version_cache["data"] = now, data
             return data
         data = {"installed": installed, "latest": None, "update_available": None,
-                "date": None, "notes": None, "self_update": self_update}
+                "date": None, "notes": None, "self_update": self_update,
+                "staged": _staged()}
         try:
             remote = mod.fetch_manifest()
             latest = str(remote.get("version") or "0.0.0")
             data = {"installed": installed, "latest": latest,
                     "update_available": mod.newer(latest, installed),
-                    "self_update": self_update,
+                    "self_update": self_update, "staged": _staged(),
                     "date": remote.get("date"), "notes": remote.get("notes")}
         except Exception as e:  # noqa: BLE001
             data["error"] = type(e).__name__  # offline/honest: update state unknown
@@ -11829,6 +11847,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_recovery_proxy()
         if path == "/api/update/apply":
             return self._handle_update_apply()
+        if path == "/api/update/stage":
+            return self._handle_update_stage()
         if path == "/api/doctor/run":
             return self._handle_doctor_run()
         if path.startswith("/api/exchange/plans/"):
@@ -12478,6 +12498,49 @@ class Handler(BaseHTTPRequestHandler):
                            "note": "applies on the next service restart — "
                                    "RESTART CHAT SERVICE (or boot_services.sh "
                                    "restart for the whole stack)"})
+
+    def _handle_update_stage(self) -> None:
+        """POST /api/update/stage — the folder install's road (car HUB-17).
+
+        A portable folder has no git history, so `apply` can never move it;
+        what a person CAN act on is "a newer folder, with your things already
+        inside". Staging can take minutes (131 MB on Linux), so it runs in a
+        detached child exactly like `apply` and answers 202 at once; the
+        outcome is readable from `GET /api/version.staged` (the script writes
+        data/update_staged.json) and in data/update_stage.log.
+        """
+        if not self._require_token():
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length > MAX_BODY:
+            return self._json({"error": f"body too large (max {MAX_BODY} bytes)"},
+                              413)
+        if length:
+            self.rfile.read(length)
+        log = REPO / "data" / "update_stage.log"
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(log, "ab")
+            try:
+                fh.write(("--- update stage queued "
+                          f"{datetime.now(timezone.utc).isoformat()} "
+                          "(console) ---\n").encode("utf-8"))
+                fh.flush()
+                subprocess.Popen(
+                    [sys.executable, "deploy/aidog_update.py", "stage"],
+                    cwd=str(REPO), stdin=subprocess.DEVNULL,
+                    stdout=fh, stderr=subprocess.STDOUT,
+                    start_new_session=True, close_fds=True)
+            finally:
+                fh.close()
+        except OSError as e:  # noqa: BLE001 — type name only
+            sys.stderr.write(f"update stage queue failed err={type(e).__name__}\n")
+            return self._json({"error": f"queue failed: {type(e).__name__}"}, 500)
+        sys.stderr.write("update stage queued\n")
+        return self._json({"ok": True, "queued": True}, 202)
 
     def _handle_update_apply(self) -> None:
         """POST /api/update/apply — queue `aidog_update.py apply` in a

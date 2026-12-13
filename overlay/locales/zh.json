@@ -2907,5 +2907,10 @@
   "hub.win.close": "关闭到托盘",
   "upd.folderText": "v{v} 已发布 —— 这个文件夹不会自己更新",
   "upd.folderHint": "portable 安装就是一个普通文件夹，没有 git 历史。下载最新那个文件夹，再把这里的 state/ 和 secrets.env 复制进去——记忆、设置和密钥就是这么带过去的。",
-  "upd.folderLink": "打开下载页"
+  "upd.folderLink": "打开下载页",
+  "upd.stageBtn": "准备好新文件夹",
+  "upd.staging": "正在准备新文件夹——下载它，并把你的东西搬过去；可能要几分钟。别关这个页面。",
+  "upd.stageDone": "已就绪：{dir}",
+  "upd.stageNext": "关掉这个窗口，然后启动新文件夹（Start AiDog）。记忆、会话和密钥已经在里面了。",
+  "upd.stageFail": "新文件夹没能准备好——打开下载页手动拿一份。"
 }

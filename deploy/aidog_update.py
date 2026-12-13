@@ -39,10 +39,14 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
 import time
+import zipfile
+from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -216,7 +220,12 @@ def fetch_manifest() -> dict:
     a public clone (AGENTS.md)."""
     repo = origin_repo()
     if not repo:
-        raise RuntimeError("no origin remote configured")
+        # Car HUB-17: a portable folder has NO remote at all — it is a plain
+        # directory someone unzipped. Refusing to look up the newest version
+        # there meant a folder install was never told a new folder exists:
+        # silence is worse than a sentence, and the product's own release
+        # repository is exactly what this read is for.
+        return _fetch_repo_manifest(*FALLBACK_REPO)
     try:
         return _fetch_repo_manifest(*repo)
     except urllib.error.HTTPError as e:
@@ -418,6 +427,189 @@ def apply() -> int:
     return 0
 
 
+# ---------------------------------------------------------------- staging ---
+# Car HUB-17: a folder install cannot fast-forward, so the honest offer is a
+# NEW folder with the person's own two things carried over. Downloading and
+# unpacking by hand is exactly the chore that makes people give up, so this
+# does it: fetch the newest portable folder for THIS machine, unpack it beside
+# the current one, copy `state/` (memory, sessions, settings) and
+# `secrets.env` (keys) into it, and say where it is. It never touches, moves or
+# deletes the folder it was run from — the old folder keeps working.
+
+# The four published folder names, chosen by platform AND architecture: an
+# Apple Silicon Mac cannot run the Intel folder and vice versa. Same names as
+# `desktop/fetch.js assetFor()` and the download page — one contract, three
+# readers.
+PORTABLE_ASSETS = {
+    ("Darwin", "arm64"): "aidog-portable-macos.zip",
+    ("Darwin", "x86_64"): "aidog-portable-macos-x64.zip",
+    ("Darwin", "AMD64"): "aidog-portable-macos-x64.zip",
+    ("Windows", "AMD64"): "aidog-portable-windows.zip",
+    ("Windows", "x86_64"): "aidog-portable-windows.zip",
+    ("Linux", "x86_64"): "aidog-portable-linux.zip",
+    ("Linux", "AMD64"): "aidog-portable-linux.zip",
+}
+
+# What travels with the person. `state/` is memory + sessions + settings;
+# `secrets.env` is keys; `*.local` are this machine's own knobs. Everything
+# else is product bytes, which the new folder brings itself.
+CARRIED_NAMES = ("secrets.env",)
+
+
+def stage_asset(system: str | None = None, machine: str | None = None) -> str | None:
+    """The published folder for this machine, or None when we ship none."""
+    system = system or platform.system()
+    machine = machine or platform.machine()
+    return PORTABLE_ASSETS.get((system, machine))
+
+
+def _download_asset(asset: str, dest: Path) -> Path:
+    """Two roads, the same two `desktop/fetch.js` walks (observation: on some
+    networks `github.com` is unreachable while `api.github.com` answers): the
+    `releases/latest/download` redirect first, then the release API's asset by
+    name. A failed road deletes its own partial file; both failing is reported
+    as both failures, never as one vague one."""
+    repo = "/".join(FALLBACK_REPO)
+    pat = env_slot("AIDOG_GH_PAT") or env_slot("GITHUB_PAT")
+
+    def get(url: str, headers: dict | None = None) -> None:
+        req = urllib.request.Request(url, headers=dict(headers or {}))
+        if pat:
+            req.add_header("Authorization", f"Bearer {pat}")
+        with urllib.request.urlopen(req, timeout=60) as res, open(dest, "wb") as fh:
+            while True:
+                chunk = res.read(262144)
+                if not chunk:
+                    break
+                fh.write(chunk)
+
+    errors = []
+    try:
+        get(f"https://github.com/{repo}/releases/latest/download/{asset}")
+        return dest
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"direct: {type(e).__name__}")
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+    try:
+        with urllib.request.urlopen(urllib.request.Request(
+                f"https://api.github.com/repos/{repo}/releases/latest",
+                headers={"Accept": "application/vnd.github+json",
+                         **({"Authorization": f"Bearer {pat}"} if pat else {})}),
+                timeout=30) as res:
+            doc = json.loads(res.read().decode())
+        hit = next((a for a in doc.get("assets") or [] if a.get("name") == asset), None)
+        if not hit:
+            raise RuntimeError(f"asset {asset} is not in the newest release")
+        get(hit["url"], {"Accept": "application/octet-stream",
+                         "Content-Type": "application/octet-stream"})
+        return dest
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"api: {type(e).__name__}")
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+    raise RuntimeError(" | ".join(errors))
+
+
+def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) -> int:
+    """Make the newest folder, beside this one, carrying what is yours.
+
+    `fetch(asset, dest) -> Path` and `manifest` are injectable so the portable
+    gate can exercise the real code path offline (no release, no network) —
+    the assembled folder zips itself, its copy of this script is asked to
+    stage that zip, and the gate inspects what actually landed."""
+    root = root or REPO
+    if has_git():
+        print("this is a git checkout — `aidog_update.py apply` is the right "
+              "move here (it can fast-forward). Nothing was done.")
+        return 2
+    asset = stage_asset()
+    if not asset:
+        print("no folder is published for this machine "
+              f"({platform.system()} {platform.machine()}) — download one from "
+              f"{DOWNLOAD_PAGE} and start it. Nothing was done.")
+        return 2
+    try:
+        doc = manifest if manifest is not None else fetch_manifest()
+        latest = str(doc.get("version") or "0.0.0")
+    except Exception as e:  # noqa: BLE001
+        print(f"could not read the newest version ({type(e).__name__}) — "
+              f"download it from {DOWNLOAD_PAGE} instead. Nothing was done.")
+        return 1
+    installed = installed_version()
+    if not newer(latest, installed):
+        print(f"already the newest folder (v{installed}) — nothing to stage.")
+        return 0
+    name = root.name if root.name else "aidog"
+    dest = root.parent / f"{name}-v{latest}"
+    if dest.exists():
+        print(f"refusing: {dest} already exists — a staged folder is never "
+              "merged into; delete it first if it is a leftover. Nothing was done.")
+        return 2
+
+    fetch = fetch or _download_asset
+    archive = root.parent / f".{name}-stage-{latest}.zip"
+    work = root.parent / f".{name}-stage-{latest}"
+    try:
+        fetch(asset, archive)
+        if archive.read_bytes()[:2] != b"PK":
+            raise RuntimeError("that download is not a zip")
+        work.mkdir()
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(work)
+        tops = [p for p in work.iterdir() if p.is_dir()]
+        if len(tops) != 1:
+            raise RuntimeError(f"the archive has {len(tops)} top folders, expected 1")
+        os.replace(tops[0], dest)          # same filesystem: one move, atomic
+    except Exception as e:  # noqa: BLE001
+        print(f"staging failed ({type(e).__name__}: {e}) — nothing was changed "
+              f"in this folder. You can also download it from {DOWNLOAD_PAGE}.")
+        return 1
+    finally:
+        for junk in (archive, work):
+            try:
+                if junk.is_dir():
+                    shutil.rmtree(junk, ignore_errors=True)
+                elif junk.exists():
+                    junk.unlink()
+            except OSError:
+                pass
+
+    carried = []
+    for name_ in CARRIED_NAMES:
+        src = root / name_
+        if src.exists():
+            shutil.copy2(src, dest / name_)
+            carried.append(name_)
+    state = root / "state"
+    if state.is_dir():
+        shutil.copytree(state, dest / "state", dirs_exist_ok=True)
+        carried.append("state/")
+    for extra in sorted(root.glob("*.local")):
+        if extra.is_file():
+            shutil.copy2(extra, dest / extra.name)
+            carried.append(extra.name)
+    (dest / "VERSION").write_text(latest + "\n", encoding="utf-8")
+
+    record = {"dir": str(dest), "version": latest, "carried": carried,
+              "at": datetime.now(timezone.utc).isoformat()}
+    try:
+        out = root / "data" / "update_staged.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(record, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    print(f"new folder ready: {dest}")
+    print(f"carried over: {', '.join(carried) if carried else 'nothing (this folder had no state/ or secrets.env)'}")
+    print("close this folder's window, then start the new one — the old folder "
+          "is untouched and still works.")
+    return 0
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     as_json = "--json" in sys.argv
@@ -430,7 +622,9 @@ def main() -> int:
         return snapshot()
     if cmd == "rollback":
         return rollback()
-    print("usage: aidog_update.py [check|apply|snapshot|rollback] [--json]")
+    if cmd == "stage":
+        return stage()
+    print("usage: aidog_update.py [check|apply|snapshot|rollback|stage] [--json]")
     return 2
 
 

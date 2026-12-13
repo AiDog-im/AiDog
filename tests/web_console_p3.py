@@ -7346,13 +7346,20 @@ def mutating_suite(*, report=True) -> int:
               f"got {s}")
         s, body = post("/api/update/apply", {}, None)
         check("POST /api/update/apply no token -> 401", s == 401, f"got {s}")
+        s, body = post("/api/update/stage", {}, None)
+        check("POST /api/update/stage no token -> 401", s == 401, f"got {s}")
         s, body = post("/api/doctor/run", {}, None)
         check("POST /api/doctor/run no token -> 401", s == 401, f"got {s}")
         s, ver = get("/api/version?fresh=1")
         check("GET /api/version?fresh=1 shape (additive cache bypass)",
               s == 200 and isinstance(ver, dict)
               and isinstance(ver.get("installed"), str)
-              and ver.get("update_available") in (True, False, None),
+              and ver.get("update_available") in (True, False, None)
+              # car HUB-16/HUB-17: TWO new fields, both needed by the banner —
+              # can this install move itself, and has it already prepared a
+              # new folder (a path or nothing, never a guess)?
+              and ver.get("self_update") in (True, False)
+              and (ver.get("staged") is None or isinstance(ver.get("staged"), dict)),
               f"got {s} {str(ver)[:160]}")
 
         if token:
