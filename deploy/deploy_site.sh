@@ -571,6 +571,23 @@ if [ "$code" = "200" ]; then
     || { echo "DEPLOY_SITE: VERIFY FAIL /manifest.webmanifest (invalid JSON)" >&2; fail=1; }
 fi
 
+# --- car HUB-14: /download is a real page, and it names the shipped files ---
+# It used to 404 while the desktop window's "open the download page" button
+# pointed at it -- a dead end for exactly the person whose one-click install
+# had just failed. Every asset name here must match what the release ships
+# (deploy/portable/build.py + desktop/fetch.js assetFor).
+code=$(pget https://aidog.im/download "$verify_dir/download.html")
+dl_bad=""
+for a in aidog-portable-macos.zip aidog-portable-macos-x64.zip aidog-portable-windows.zip aidog-portable-linux.zip; do
+  grep -q "releases/latest/download/$a" "$verify_dir/download.html" || dl_bad="$dl_bad $a"
+done
+if [ "$code" = "200" ] && [ -z "$dl_bad" ]; then
+  echo "DEPLOY_SITE: VERIFY OK /download (200, all four portable assets linked)"
+else
+  echo "DEPLOY_SITE: VERIFY FAIL /download (http $code, missing:$dl_bad)" >&2
+  fail=1
+fi
+
 # --- car G: /models statistics page (200 + markers) ------------------------
 code=$(pget https://aidog.im/models "$verify_dir/models.html")
 if [ "$code" = "200" ] && grep -q 'id="daily"' "$verify_dir/models.html" \

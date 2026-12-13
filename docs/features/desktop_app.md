@@ -1,4 +1,4 @@
-# AiDog Desktop (car HUB-2->HUB-13, 0.5.162->0.5.175)
+# AiDog Desktop (car HUB-2->HUB-15, 0.5.162->0.5.176)
 
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
@@ -659,3 +659,58 @@ it is actually receiving, the sentence carries real megabytes, `unpack` is its
 own stage (so the bar does not sit at 100% while nothing happens), an occupied
 folder is refused and the button comes back, every sentence on the page exists
 in both languages, zero page errors.
+
+## The status area gets a small dog (car HUB-15, 0.5.176)
+
+**Owner report (2026-12-13)**: after installing on a Mac, the menu bar showed
+a logo "several logos wide and one logo tall". Nothing was wrong with the
+artwork — that is the ruled 128x128 mark, untouched. The window handed the raw
+128px file to `new Tray(path)`, and a macOS status item draws an image at its
+own pixel size, clipped to the bar's height: 128 wide, 22 tall, one very fat
+dog.
+
+Two things were wrong, and only one of them was the width. The ruled mark is
+drawn on the page's own white with **no alpha channel**, so even at the right
+size it would be a visible white tile on a menu bar — and a near-black menu bar
+in the dark appearance. `deploy/tray_glyph.py` derives
+`desktop/assets/tray-glyph.png` from the same artwork (flood fill from the
+border keys the page out, the halo and the dog stay, pixels otherwise
+untouched); the artwork itself is not redesigned, because the owner ruled on
+that image. That glyph is what the window hands to the tray.
+
+The status area is a **size**, not a picture: `desktop/trayimage.js` builds the
+image at the size the platform expects — **18pt on macOS** (plus a 36px `@2x`
+representation, because every Mac since 2012 is retina and a 1x-only icon is
+soft), **16px on Windows**, **22px on Linux**. `nativeImage` is injected, so
+`node --test` proves the size and the retina representation without starting
+Electron.
+
+The same car stops the progress stream from being chatty: a 20 MB download
+arrives in 16 KiB chunks, so ~1200 IPC messages and ~1200 renderer repaints.
+`desktop/coalesce.js` keeps the newest payload and delivers at most one message
+per 100 ms — **every stage change goes out immediately**, because a stage is an
+answer, not a measurement, and the bar never runs backwards because the newest
+bytes always win.
+
+Desktop gate **+7** (`desktop/test/trayimage.test.mjs`): a mac menu bar icon is
+18pt and every resize is bar-sized and square with `quality: best` (the
+"hand the raw 128px file to Tray" defect cannot come back), the retina
+representation is the 2x resize, Windows/Linux get their own sizes; coalescing
+delivers many chunks as one delivery with the newest value, sends a stage
+change at once instead of queueing it behind bytes, stays silent when nothing
+is pending, and re-opens its window after each delivery so a later push is
+never swallowed.
+
+The glyph gets its own legs: the file is the mark (128x128, 8-bit **RGBA**, so
+an alpha channel really exists), and `createTray` is proven to hand the tray the
+glyph rather than the raw page-white file. Regenerating is deterministic:
+
+```bash
+python3 deploy/tray_glyph.py            # rewrite from the ruled mark
+python3 deploy/tray_glyph.py --check    # 0 when the checked-in file matches
+```
+
+**Honest gap**: the macOS menu bar rendering itself was not re-observed — the
+test Mac went offline the same day, and the status area cannot be reproduced
+off a Mac. The fix is a size contract proven in tests; a visual confirmation is
+still owed on that machine.

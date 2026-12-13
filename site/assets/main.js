@@ -123,11 +123,21 @@
   }
 
   var links = Array.prototype.slice.call(document.querySelectorAll(".nav-link"));
+  // Only same-page anchors can be spied on. A page whose nav points at
+  // "index.html#skills" (docs, skills, download) has no such element, and the
+  // old code read `.id` of an empty set -- one thrown error, and the nav lost
+  // whatever the page had marked active. Cross-page links keep the state the
+  // page declared in its HTML.
   var sections = links
-    .map(function (a) { return document.querySelector(a.getAttribute("href")); })
+    .map(function (a) {
+      var href = a.getAttribute("href") || "";
+      if (href.charAt(0) !== "#") return null;
+      try { return document.querySelector(href); } catch (e) { return null; }
+    })
     .filter(Boolean);
 
   function spy() {
+    if (!sections.length) return;
     var y = window.scrollY + window.innerHeight * 0.32;
     var current = sections[0];
     sections.forEach(function (s) { if (s.offsetTop <= y) current = s; });

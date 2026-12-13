@@ -25,11 +25,14 @@ const {
   dialog,
   Notification,
   shell,
+  nativeImage,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { resolveRepo, baseUrl } = require('./repo');
 const { ensureConsole, stopSpawned } = require('./supervisor');
+const { trayImage } = require('./trayimage.js');
+const { coalesce } = require('./coalesce.js');
 const {
   discoverInstall,
   consoleCommand,
@@ -246,7 +249,15 @@ function setupIpc() {
       arch: process.arch,
       env: process.env,
     });
-    const onStage = (payload) => send(win, 'shell:install-progress', payload);
+    // 20 MB arrives in 16 KiB chunks: ~1200 repaints is not smoothness, it is
+    // noise. Bytes are coalesced to one message per 100 ms (newest wins, so
+    // the bar never runs backwards); every stage change is an answer and goes
+    // out immediately. Car HUB-15.
+    const progress = coalesce((payload) => send(win, 'shell:install-progress', payload), 100);
+    const onStage = (payload) => {
+      if (payload && payload.stage === 'download-bytes') progress(payload);
+      else progress.flush(payload);
+    };
     const result = await installProduct({ plan: target, onStage });
     if (!result.ok) return result;
     rememberInstall(app.getPath('userData'), result.dir);
@@ -531,7 +542,19 @@ function buildTrayMenu() {
 function createTray() {
   let tray;
   try {
-    tray = new Tray(path.join(__dirname, 'assets', 'tray.png'));
+    // Car HUB-15 (owner report): the menu bar drew the 128px mark at its own
+    // pixel width, clipped to bar height -- a logo several logos wide. The
+    // status area expects a bar-sized image (18pt on macOS, with @2x), so that
+    // is what it gets; the artwork is the ruled one, untouched.
+    tray = new Tray(trayImage({
+      platform: process.platform,
+      nativeImage,
+      // The glyph, not the ruled PNG: that file is the artwork on the page's
+      // own white with no alpha, so a menu bar would draw a visible white tile
+      // (near-black appearance especially). `deploy/tray_glyph.py` derives the
+      // same artwork with the background keyed out.
+      source: path.join(__dirname, 'assets', 'tray-glyph.png'),
+    }));
   } catch (err) {
     log(`tray unavailable: ${err.message}`);
     return null;

@@ -329,6 +329,40 @@ def main() -> int:
         check("mac zip: the release command exits 1 on a dangling bundle",
               rc == 1, rc)
 
+    # --- car HUB-14: the person-facing page names the shipped files ---------
+    # `site/download.html` is where the desktop window's "open the download
+    # page" button lands, and where a person who does not want the one-click
+    # route picks a file by hand. It used to 404. The names on that page and
+    # `desktop/fetch.js` assetFor() must be the same four contracts, or the
+    # page sells a file the release does not publish.
+    page = ROOT / "site" / "download.html"
+    html = page.read_text(encoding="utf-8") if page.is_file() else ""
+    shipped = ["aidog-portable-macos.zip", "aidog-portable-macos-x64.zip",
+               "aidog-portable-windows.zip", "aidog-portable-linux.zip"]
+    missing = [a for a in shipped if f"releases/latest/download/{a}" not in html]
+    check("the download page exists and links every shipped portable asset",
+          bool(html) and not missing, missing)
+    check("the download page spends no prose on a file the project never builds",
+          all(name in shipped for name in
+              __import__("re").findall(r"aidog-portable-[a-z0-9-]+\.zip", html))
+          if html else False,
+          __import__("re").findall(r"aidog-portable-[a-z0-9-]+\.zip", html))
+    check("the download page is reachable from the site navigation",
+          all("download.html" in (ROOT / "site" / p2).read_text(encoding="utf-8")
+              for p2 in ("index.html", "docs.html", "models.html", "skills.html")),
+          "")
+    # ...and from the place a person actually starts: the home page used to
+    # open with "git clone" and a third-party installer, never with the folder.
+    index = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+    check("the home page offers the folder route before it offers a terminal",
+          'id="folderRoute"' in index
+          and index.index('id="folderRoute"') < index.index('class="steps reveal"')
+          and 'href="download.html"' in index,
+          "")
+    sitemap = (ROOT / "site" / "sitemap.xml").read_text(encoding="utf-8")
+    check("the download page is in the sitemap",
+          "https://aidog.im/download" in sitemap, "")
+
     if fails:
         print(f"\n{checks - len(fails)}/{checks} checks passed; FAILED: "
               f"{', '.join(fails)}")

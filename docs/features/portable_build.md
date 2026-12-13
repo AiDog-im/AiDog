@@ -134,6 +134,27 @@ window can find them without a directory listing):
 Those four names are the contract `desktop/fetch.js` `assetFor(platform, arch)`
 reads: the window downloads its own machine's build from
 `releases/latest/download/<asset>`, so a new release needs no client change.
+
+**The same four names are the contract of the person-facing page**
+(`site/download.html`, car HUB-14): it is the page the desktop window's "open the
+download page" button lands on, and the page a person who does not want the
+one-click route reads to pick a file by hand. It used to **404**, which made
+that button a dead end for exactly the person whose one-click install had just
+failed. The page lists the four portable assets with sizes and a
+`releases/latest/download/<asset>` link each, plus the three window files (whose
+names carry the release number, so they link to the release page), says which
+machine gets which file (Apple menu → About This Mac → “Chip: Apple M…” or
+“Processor: Intel”; Windows needs no choice), and states the honest notes
+(nothing installed, permanently free, no key to buy, and what to do when a
+network blocks `github.com`). The portable gate **+5** legs hold it: the page
+exists and links every shipped asset, it mentions no file this project never
+builds, every site page's nav reaches it, and it is in `sitemap.xml`.
+`deploy_site.sh` verifies `/download` returns 200 with those four links after a
+deploy. The fifth leg guards the other half of the same dead end: the home
+page's `#start` section used to open with `git clone` and a third-party
+installer and never mentioned the folder, so the easiest route in was the one
+route the front page did not offer — the gate now demands the folder card exist
+**before** the manual steps.
 A build's folder name comes from `--name` (default `<os>-<arch>`), and the CI
 matrix now passes the released name, so an artifact cannot drift from the
 download it becomes. The public release lives in a different repository, so the

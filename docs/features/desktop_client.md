@@ -317,9 +317,18 @@ console underneath was the 0.5.171 portable build (the window itself later updat
       `web/server.py` and `Start AiDog.command` present, no
       `.aidog-install-*` left behind), and by the frontend gate on the page
       itself. A machine that
-      already has `~/AiDog` is refused, never merged. **Not yet executed from a
-      fresh Mac through the GUI**: the machine used for the other legs already
-      had an install, so the refusal path is what it exercised.
+      already has `~/AiDog` is refused, never merged.
+      **Executed on a real Mac (arm64, macOS 26.5.2) with an empty home**:
+      launched with `HOME=/tmp/fakehome`, clicked the button, watched the bar
+      go 0 → 34% → 100%, and `/tmp/fakehome/AiDog` held `VERSION` 0.5.173,
+      `web/server.py`, `Start AiDog.command` and no work folder; the window
+      then attached to the console on 19167. Re-run on the same Mac at 0.5.174
+      it failed — because that Mac's network blocks `github.com` (40 s timeout
+      twice while `api.github.com` answered in 1.2 s) — which is what car
+      HUB-13 (0.5.175) exists for: the API road then delivered the identical
+      19,831,627 bytes in 8 s. A first-time failure therefore now reads
+      `direct: ETIMEDOUT | api: HTTP 403` in the small box under the sentence,
+      and a first-time success can come from the second road.
 - [x] A full ordinary-use session: no crashes (**0 page errors** across every
       probe), and no orphaned processes after Quit.
 - [ ] (Optional) Behave sanely at high DPI and across multiple monitors
