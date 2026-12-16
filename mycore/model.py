@@ -527,8 +527,12 @@ class ChatClient:
                  health: HealthRegistry | None = None,
                  rate: RateRegistry | None = None,
                  rotation: RotationState | None = None,
-                 chat_key: str = "") -> None:
+                 chat_key: str = "",
+                 trust: object | None = None) -> None:
         self.cfg = cfg or ModelConfig()
+        # Car V-8: the turn's receipt (`mycore.trust.Turn`). Optional by
+        # construction — a service/bg call has no owner watching a receipt.
+        self.trust = trust
         # Car B-3: the per-chat attribution key, learned at CONSTRUCTION —
         # each leg already knows who is talking there (tg:<id> / console /
         # cron:<id> / bg). It is accounting metadata only: the request
@@ -793,16 +797,24 @@ class ChatClient:
             payload["stream"] = True
         headers = self._headers(base_url, key_env)
         body = json.dumps(payload).encode("utf-8")
+        # Car V-8: booked BEFORE the wire, so a failed attempt still reports the
+        # bytes that left this machine.
+        self._wire(base_url, len(body))
         url = f"{base_url.rstrip('/')}/chat/completions"
         timeout = opts.get("timeout", cfg.timeout)
         if _is_loopback(base_url):
             # L1: local gateways get the silence floor (LOOPBACK_IDLE_FLOOR)
             timeout = max(timeout, _loopback_idle())
         if not callable(on_delta):
-            return self._finish(self.transport(url, headers, body, timeout))
+            raw = self.transport(url, headers, body, timeout)
+            # Car V-8: the receipt reads the SAME two bodies the transport just
+            # moved — no estimate, no token-to-byte conversion.
+            self._wire_received(_wire_len(raw))
+            return self._finish(raw)
 
         asm = _SseAssembler(on_delta)
         raw = self.stream_transport(url, headers, body, timeout, asm.feed_line)
+        self._wire_received(_wire_len(raw))
         if asm.chunks or asm.done:
             return asm.doc()
         # Endpoint did not stream (ignored `stream`, sent one JSON document):
@@ -821,6 +833,28 @@ class ChatClient:
         if not isinstance(doc, dict) or "choices" not in doc:
             raise ModelError("response missing 'choices'")
         return surface_cached_tokens(doc)
+
+    def _wire(self, base_url: str, sent: int) -> None:
+        """Car V-8: hand this attempt to the turn's receipt. Absent receipt
+        (every caller but a console/desktop turn) is a no-op, and a receipt
+        that fails can never break a call."""
+        trust = getattr(self, "trust", None)
+        if trust is None:
+            return
+        try:
+            trust.call(base_url, sent)
+        except Exception:  # noqa: BLE001 — accounting never breaks a call
+            pass
+
+    def _wire_received(self, received: int | None) -> None:
+        """Car V-8: the bytes this attempt read back (None = unmeasured)."""
+        trust = getattr(self, "trust", None)
+        if trust is None or received is None:
+            return
+        try:
+            trust.received(received)
+        except Exception:  # noqa: BLE001
+            pass
 
     def __repr__(self) -> str:  # defensive: no accidental key surfacing
         return f"ChatClient({self.cfg.describe()})"
@@ -848,6 +882,16 @@ def surface_cached_tokens(doc: dict) -> dict:
     if val is not None and val >= 0:
         usage["cached_tokens"] = val
     return doc
+
+
+def _wire_len(raw: object) -> int | None:
+    """Bytes a transport read back (None when it cannot say — a receipt must
+    never claim a size it did not measure)."""
+    if isinstance(raw, bytes):
+        return len(raw)
+    if isinstance(raw, str):
+        return len(raw.encode("utf-8", "replace"))
+    return None
 
 
 def first_choice_text(doc: dict) -> str | None:

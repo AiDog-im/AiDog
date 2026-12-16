@@ -19,7 +19,9 @@ Surfaces checked:
     in those documents; point-in-time and version-annotated statements such
     as "610/610 at the v0.5.103 baseline" are history and are never touched);
   - `README.md` + `README_cn.md` badges, prose test count, packs/modules/LOC;
-  - `site/index.html` badge + fact strip;
+  - `site/index.html` badge + fact strip + the desktop-shell tile and its
+    `caps.c7B` "desktop suite N/N" copy (car SITE-3), plus the same claim in
+    both site packs and both llms surfaces;
   - `site/i18n/{en,zh}.json` hero badge and architecture sentence;
   - `site/llms.txt` + `site/llms-full.txt` Evidence line and Current release.
 
@@ -28,6 +30,7 @@ English output per repo i18n policy.
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 import subprocess
@@ -155,12 +158,25 @@ def scan_readme(g: dict[str, str], m: dict[str, str]) -> None:
 
 def scan_site(g: dict[str, str], m: dict[str, str]) -> None:
     index = (REPO / "site/index.html").read_text(encoding="utf-8")
-    bm = re.search(r"Self-developed core · (\d+) modules · (\d+)/(\d+) tests", index)
-    if not bm:
-        fail("site/index.html", "missing core badge text")
-    else:
-        check("site/index.html", "badge modules", bm.group(1), m["modules"])
-        check("site/index.html", "badge core", f"{bm.group(2)}/{bm.group(3)}", g["core"])
+    # car SITE-10: the "Self-developed core · N modules · N/N tests" line is
+    # gone from the hero (it lives in the fact strip, pinned below), so the
+    # badge regex is gone with it -- but the words must not come back
+    # unpinned: a returning badge with numbers in it has to be re-gated here.
+    if "Self-developed core ·" in index:
+        fail("site/index.html", "the retired core badge is back -- add it to this gate, "
+                                "or the numbers in it ship unverified")
+    # car SITE-10: the fold button advertises how many cards are behind it, so
+    # that number is a fact about the page and has to be counted, not typed.
+    cards = len(re.findall(r'data-i18n="caps\.c\d+T"', index))
+    for lang in ("en", "zh"):
+        data = json.loads((REPO / f"site/i18n/{lang}.json").read_text(encoding="utf-8"))
+        label = data.get("caps.more", "")
+        nums = re.findall(r"\d+", label)
+        if not nums:
+            fail(f"site/i18n/{lang}.json", "the fold button states no number")
+        elif int(nums[0]) != cards:
+            fail(f"site/i18n/{lang}.json", f"caps.more advertises {nums[0]} capabilities "
+                                         f"but the grid holds {cards}")
     facts = set(re.findall(r"<b>([^<]+)</b>", index))
     if g["core"] not in facts:
         fail("site/index.html", f"fact strip has no {g['core']} core fact (saw {sorted(facts)})")
@@ -176,11 +192,14 @@ def scan_site(g: dict[str, str], m: dict[str, str]) -> None:
     for lang in ("en", "zh"):
         data = json.loads((REPO / f"site/i18n/{lang}.json").read_text(encoding="utf-8"))
         rel = f"site/i18n/{lang}.json"
-        badge = data.get("hero.badgeCore", "")
-        if g["core"] not in badge:
-            fail(rel, f"hero.badgeCore = {badge!r} lacks {g['core']}")
-        if m["modules"] not in badge:
-            fail(rel, f"hero.badgeCore = {badge!r} lacks {m['modules']} modules")
+        # car SITE-10 retired `hero.badgeCore`: the hero now says two facts in
+        # one quiet line, and the module and test counts live only in the fact
+        # strip above, which the checks above already pin. A number that is
+        # printed in two places is a number that will disagree with itself, so
+        # the rule is "one home per number", not "one pin per home".
+        if "hero.badgeCore" in data:
+            fail(rel, "hero.badgeCore has no element on the page -- delete the key "
+                      "rather than leaving a fact nothing renders")
         # The site's own prose states the capability-doc count ("... the
         # capability docs, 67 of them in the repository today"). deploy_site.sh
         # verifies it before a deploy; the LOCAL gate has to catch the same
@@ -311,6 +330,159 @@ def scan_fact_strip_docs(m: dict[str, str]) -> None:
         check("site/index.html", "caps.sub capability docs", m3.group(1), m["docs"])
 
 
+def scan_desktop_claims(g: dict[str, str]) -> None:
+    """The desktop app's own gate number, on every surface that states it.
+
+    Car SITE-3: the site still said "desktop suite 37/37" in the HTML fallback
+    and "38/38" in the pack while the suite had reached 135 — and the fact
+    strip said 135 when it was 140. Four copies, three different numbers, and
+    no gate reading any of them, because `scan_site` only pins the numbers
+    that existed when it was written. A number with no gate is a number that
+    is wrong somewhere; the desktop one is now pinned like the rest.
+    """
+    want = g.get("desktop shell")
+    if not want:
+        fail("docs/handover/HANDOVER.md", "no 'desktop shell' row in section 3")
+        return
+    index = (REPO / "site/index.html").read_text(encoding="utf-8")
+    tile = re.search(r"<b>(\d+/\d+)</b>\s*<span data-i18n=\"facts\.desktop\">", index)
+    if not tile:
+        fail("site/index.html", "the desktop-shell fact tile is gone")
+    else:
+        check("site/index.html", "facts.desktop tile", tile.group(1), want)
+    # the capability card: the HTML fallback and both packs
+    fallback = re.search(
+        r'data-i18n="caps\.c7B"[^>]*>[^<]*?desktop suite (\d+/\d+)', index)
+    if not fallback:
+        fail("site/index.html", "caps.c7B fallback lost its 'desktop suite N/N' claim")
+    else:
+        check("site/index.html", "caps.c7B fallback desktop suite", fallback.group(1), want)
+    for lang, pat in (("en", r"desktop suite (\d+/\d+)"), ("zh", r"\u684c\u9762\u5957\u4ef6 (\d+/\d+)")):
+        data = json.loads((REPO / f"site/i18n/{lang}.json").read_text(encoding="utf-8"))
+        hit = re.search(pat, data.get("caps.c7B", ""))
+        if not hit:
+            fail(f"site/i18n/{lang}.json", "caps.c7B lost its desktop-suite claim")
+        else:
+            check(f"site/i18n/{lang}.json", "caps.c7B desktop suite", hit.group(1), want)
+    for name in ("llms.txt", "llms-full.txt"):
+        text = (REPO / "site" / name).read_text(encoding="utf-8")
+        ev = next((ln for ln in text.splitlines() if ln.startswith("- Evidence")), "")
+        hit = re.search(r"desktop shell (\d+/\d+)", ev)
+        if not hit:
+            fail(f"site/{name}", "Evidence line lacks the desktop-shell figure")
+        else:
+            check(f"site/{name}", "Evidence desktop shell", hit.group(1), want)
+        # the summary line's own copy of the same claim
+        for got in re.findall(r"desktop suite (\d+/\d+)", text):
+            check(f"site/{name}", "desktop suite", got, want)
+
+
+def scan_site_faq() -> None:
+    """The download page's FAQ is copy, so it needs a copy gate.
+
+    Car SITE-4: five questions that stop people (unsigned publisher, blocked
+    github.com, which file, "something is not configured", which version) were
+    answered only in docs nobody finds. The failure mode of a FAQ is the quiet
+    one: a question with no answer, or an answer in one language only, renders
+    as a heading followed by nothing. So every `dl.faq*` key the page names
+    must exist in BOTH site packs, and each question must carry an answer.
+    """
+    page = (REPO / "site/download.html").read_text(encoding="utf-8")
+    keys = re.findall(r'data-i18n="(dl\.faq[^"]*)"', page)
+    questions = [k for k in keys if k.endswith("q")]
+    answers = [k for k in keys if k.endswith("a")]
+    if len(questions) < 5:
+        fail("site/download.html", f"the FAQ lost questions (found {len(questions)})")
+    if len(questions) != len(answers):
+        fail("site/download.html",
+             f"{len(questions)} FAQ questions but {len(answers)} answers")
+    for lang in ("en", "zh"):
+        data = json.loads((REPO / f"site/i18n/{lang}.json").read_text(encoding="utf-8"))
+        for key in keys:
+            val = data.get(key, "")
+            if not str(val).strip():
+                fail(f"site/i18n/{lang}.json", f"FAQ key {key} is missing or empty")
+        # an FAQ answer that quotes a credential-shaped value is a leak, and a
+        # one whose length is a single word is not an answer.
+        for key in answers:
+            val = str(data.get(key, ""))
+            if 0 < len(val) < 40:
+                fail(f"site/i18n/{lang}.json", f"FAQ answer {key} is {len(val)} chars — too short to answer anything")
+            if re.search(r"(?i)\b(bearer|sk-[a-z0-9]{8,}|ghp_[a-z0-9]{10,}|api[_-]?key\s*=)", val):
+                fail(f"site/i18n/{lang}.json", f"FAQ answer {key} quotes something credential-shaped")
+
+
+def scan_site_shot() -> None:
+    """Car SITE-5: the site's console picture must be a capture, not a drawing.
+
+    The `#console` block was a hand-drawn mock (honestly labelled). It now sits
+    under a REAL capture taken by `deploy/capture_site_shots.py` from a
+    throwaway run (empty secrets, temp settings), so the picture can only show
+    the first-run state. The failure modes worth a gate:
+      * the image file disappears while the page still points at it;
+      * the capture grows past the weight budget (site_weight has the page
+        total; this one keeps the single file small);
+      * it stops being lazy (a below-the-fold image that blocks the first
+        screen is a slow site for one picture);
+      * the caption/alt exist in one language only.
+    """
+    page = (REPO / "site/index.html").read_text(encoding="utf-8")
+    shots = re.findall(r'<img[^>]*src="(assets/shot-[^"]+)"[^>]*>', page)
+    if not shots:
+        fail("site/index.html", "the real console capture is gone from the page")
+        return
+    for src in shots:
+        tag = re.search(rf'<img[^>]*src="{re.escape(src)}"[^>]*>', page).group(0)
+        path = REPO / "site" / src
+        if not path.is_file():
+            fail("site/index.html", f"{src} is referenced but not on disk")
+            continue
+        kb = path.stat().st_size / 1024
+        if kb > 60:
+            fail(src, f"{kb:.1f} KB — a single picture past 60 KB costs the first screen")
+        if 'loading="lazy"' not in tag:
+            fail("site/index.html", f"{src} must stay lazy (it is below the fold)")
+        if 'data-i18n-alt=' not in tag:
+            fail("site/index.html", f"{src} has no translated alt text")
+    keys = re.findall(r'data-i18n(?:-alt)?="(console\.(?:shot|window)[^"]*)"', page)
+    for lang in ("en", "zh"):
+        data = json.loads((REPO / f"site/i18n/{lang}.json").read_text(encoding="utf-8"))
+        for key in keys:
+            if not str(data.get(key, "")).strip():
+                fail(f"site/i18n/{lang}.json", f"{key} is missing or empty")
+
+
+def scan_site_anchors() -> None:
+    """Car SITE-7: a link that lands nowhere is a beginner's dead end.
+
+    The site is four hand-written pages and one nav, and car SITE-3 reordered
+    the front page by renaming every section id. Nothing checked that the nav
+    still points at something: a renamed `#desktop` would leave twelve links
+    landing at the top of the page with no error anywhere. So every in-site
+    link that names a page or a fragment must resolve -- the target page exists
+    on disk, and the fragment is an id that page really carries. External
+    (http/mailto/root-relative routes the server answers) are out of scope:
+    this gate knows the files, not the server.
+    """
+    pages = {q.name: q.read_text(encoding="utf-8") for q in (REPO / "site").glob("*.html")}
+    ids = {n: set(re.findall(r'\bid="([^"]+)"', s)) for n, s in pages.items()}
+    broken = []
+    for name, text in pages.items():
+        for href in re.findall(r'href="([^"]+)"', text):
+            if href.startswith(("http", "mailto:", "//", "/")):
+                continue
+            if not (href.startswith("#") or ".html" in href):
+                continue
+            page, _, frag = href.partition("#")
+            target = page or name
+            if page and page not in pages:
+                broken.append(f"{name} -> {href} (no such page)")
+            elif frag and frag not in ids[target]:
+                broken.append(f"{name} -> {href} (no such id in {target})")
+    for b in broken:
+        fail("site anchors", b)
+
+
 def scan_product_handoff(g: dict[str, str], m: dict[str, str]) -> None:
     """The one "current tree" row in the product handoff.
 
@@ -331,6 +503,80 @@ def scan_product_handoff(g: dict[str, str], m: dict[str, str]) -> None:
         check(rel, "current-tree modules", got, m["modules"])
 
 
+
+def scan_site_docs_all() -> None:
+    """Every shipped document is reachable from the page that promises them.
+
+    Car SITE-13: `site/docs.html` says "every feature ships with its own
+    document in the repository" and linked 38 of the 87 in `docs/features/`.
+    The other 49 were shipped and invisible -- reachable only by browsing
+    GitHub, which is only reachable by someone who already knows.
+
+    The list is generated (`deploy/gen_site_docs.py`) and this gate regenerates
+    it in memory, so the ways it can lie are all failures:
+
+      * a document in the tree and not in the list (invisible);
+      * a list row with no file behind it (a dead link);
+      * a row whose visible label is not that document's heading after the
+        generator's own rule (a paraphrase nobody can check);
+      * a row whose `title` attribute does not carry the raw heading (something
+        hidden instead of sorted);
+      * the block not being byte-for-byte what the generator writes (order,
+        indentation, escaping, markers).
+
+    The count is never typed: the honest number is the tree's.
+    """
+    sys.path.insert(0, str(REPO / "deploy"))
+    import gen_site_docs as gen
+    page = (REPO / "site" / "docs.html").read_text(encoding="utf-8")
+    if gen.BEGIN not in page or gen.END not in page:
+        fail("site/docs.html", "the generated document block is gone")
+        return
+    block = page[page.index(gen.BEGIN):page.index(gen.END, page.index(gen.BEGIN))]
+    tree = {p.stem: gen.title_of(p) for p in sorted(gen.FEATURES.glob("*.md"))}
+    row_re = re.compile(
+        r'<a href="' + re.escape(gen.BASE) + r'([a-z0-9_]+)\.md" target="_blank" '
+        r'rel="noopener" title="([^"]*)"><code>([a-z0-9_]+)</code>([^<]*)</a>')
+    listed: dict[str, tuple[str, str, str]] = {}
+    for stem, raw, code, label in row_re.findall(block):
+        if stem in listed:
+            fail("site/docs.html", f"document {stem!r} is listed twice")
+        if stem != code:
+            fail("site/docs.html", f"row {stem!r} shows the code {code!r}")
+        listed[stem] = (html.unescape(raw), html.unescape(label), label)
+    missing = sorted(set(tree) - set(listed))
+    extra = sorted(set(listed) - set(tree))
+    if missing:
+        fail("site/docs.html",
+             f"{len(missing)} shipped document(s) are not in the list: {missing[:5]}")
+    if extra:
+        fail("site/docs.html",
+             f"{len(extra)} row(s) point at documents that do not exist: {extra[:5]}")
+    for stem in sorted(set(tree) & set(listed)):
+        raw, label, escaped = listed[stem]
+        if raw != tree[stem]:
+            fail("site/docs.html",
+                 f"row {stem!r} keeps {raw[:40]!r} as its title attribute but the "
+                 f"heading is {tree[stem][:40]!r}")
+            continue
+        if label != gen.short_title(tree[stem]):
+            fail("site/docs.html",
+                 f"row {stem!r} reads {label[:40]!r} but the generator's rule "
+                 f"makes it {gen.short_title(tree[stem])[:40]!r}")
+        if escaped != html.escape(gen.short_title(tree[stem])):
+            fail("site/docs.html", f"row {stem!r} is not HTML-escaped as generated")
+    # and the generator's own output must be what the page holds, byte for byte
+    if gen.block(gen.entries()) not in page:
+        fail("site/docs.html",
+             "the generated block is not what deploy/gen_site_docs.py writes")
+    # curated rows (the guided path) may word a document their own way, but may
+    # never point at a file that does not exist
+    for stem in re.findall(r'docs/features/([a-z0-9_]+)\.md"', page):
+        if stem not in tree:
+            fail("site/docs.html", f"a link points at docs/features/{stem}.md, "
+                                   "which is not in the tree")
+
+
 def main() -> int:
     g, m = truth()
     scan_standing_gates(g, m)
@@ -339,6 +585,11 @@ def main() -> int:
     scan_deploy_pins(g)
     scan_i18n_fallbacks(m)
     scan_fact_strip_docs(m)
+    scan_desktop_claims(g)
+    scan_site_faq()
+    scan_site_shot()
+    scan_site_anchors()
+    scan_site_docs_all()
     scan_product_handoff(g, m)
     if FAILURES:
         print(f"docs numbers: {len(FAILURES)} mismatch(es)")

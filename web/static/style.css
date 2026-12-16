@@ -337,6 +337,15 @@ body {
 /* the fleet approval card pulses briefly when the board sends the owner there */
 .card.is-focus { border-color: var(--blue-dim); box-shadow: 0 0 0 2px rgba(40, 146, 255, .18); }
 
+/* car CONSOLE-RHYTHM: one vertical scale for everything inside a card.
+   The console had grown 33 inline margins in six different sizes (6, 8, 10, 12,
+   14, 16), which is not a rhythm -- it is a list of one-off decisions. The
+   scale is 0 / 8 / 12 / 16 / 24 and nothing else; tests/console_rhythm.py
+   refuses a seventh number. `.divider` replaces five copies of the same three
+   declarations (dashed rule, 10px of air under it, 12px above). */
+.divider { margin-top: 12px; padding-top: 10px;
+  border-top: 1px dashed var(--line); }
+
 .card { background: var(--panel); border: 1px solid var(--line-solid);
   box-shadow: var(--shadow); padding: 16px 18px 18px; position: relative;
   border-radius: var(--r-md); min-width: 0;
@@ -409,6 +418,26 @@ body {
   text-transform: uppercase; }
 .stat-grid .v { color: var(--text); }
 .stat-note { margin-top: 12px; font-size: var(--fs-sub); color: var(--muted); }
+/* Car V-1 (action ladder): four steps and the tasks this machine remembers.
+   Each row is TEXT, not a control — the console reads the ledger and only the
+   agent's own tool writes it. Rows wrap rather than clip, so a long task name
+   and a long reason both stay readable on a 390px phone. */
+.ladder-rows { display: flex; flex-direction: column; gap: 8px; margin-top: 10px;
+  font-size: var(--fs-sub); font-variant-numeric: tabular-nums; }
+.ladder-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  color: var(--text); }
+.ladder-row .what { color: var(--muted); }
+.ladder-row .gap { color: var(--warn, #b45309); }
+/* Car V-2: the signing command, read as a command (monospace, selectable,
+   wrapping rather than scrolling sideways on a phone) and the copy button
+   that saves typing a br_ id by hand. */
+.broker-cmd { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo,
+  monospace); font-size: var(--fs-sub); color: var(--text);
+  background: var(--brand-soft);
+  border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px;
+  overflow-wrap: anywhere; }
+.broker-copy { font-size: var(--fs-sub); padding: 2px 10px; min-height: 28px;
+  text-transform: none; letter-spacing: 0; }
 /* Car HUB-8: the lost-key recipe. Reads as a short list of commands, not as
    another paragraph — the person arrives here stuck, holding a 401. */
 .access-get { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line);
@@ -589,6 +618,9 @@ body {
 .chat-msg.ok { color: var(--ok); }
 .chat-meta { font-family: var(--mono); font-size: var(--fs-meta);
   color: var(--muted); letter-spacing: .06em; margin-top: 8px; min-height: 13px; }
+/* Car V-8: the receipt is quieter than the turn's own meta line — it is
+   evidence, not a headline, and it must not compete with the answer. */
+.chat-trust { margin-top: 3px; opacity: .85; }
 
 /* ------------------------------------------------------------- armory ----- */
 .gal-count { font-family: var(--mono); color: var(--muted); font-size: var(--fs-meta);
@@ -746,6 +778,23 @@ body {
 .vs-state { font-family: var(--mono); font-size: var(--fs-sub);
   color: var(--muted); min-height: 15px; }
 .vs-state.err { color: var(--red); }
+/* car VOICE-4: the install door — one command, one copy button, one honest
+   size. A reader stays a reader: nothing here can run anything. */
+.stt-install { margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: var(--r-md); background: var(--blue-wash); }
+.stt-cmd { display: block; font-family: var(--mono); font-size: var(--fs-sub);
+  color: var(--text); word-break: break-all; user-select: all; }
+.stt-copy { margin-top: 8px; }
+.stt-install .stat-note { margin-top: 8px; }
+/* car SEC-1: the same door, for a different command. One look for "here is a
+   command, copy it" so a person learns the shape once. */
+.cmd-door { margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: var(--r-md); background: var(--blue-wash); }
+.cmd-door .stat-note { margin-top: 8px; }
+#accessProtect.err { color: var(--red); }
+/* car VOICE-3: the ears' own verdict sits under what was heard, in the same
+   voice as the rest of the card (a warning is still a sentence, not a badge). */
+#vsDoubt { margin-top: 8px; }
 
 /* the key-scope row inside an exchange venue card */
 .ex-scope { margin-top: 10px; padding-top: 8px;
@@ -2936,6 +2985,31 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px;
 }
 .mem-dialog-actions .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* -------------------------------- what changed (car ANNOUNCE-1) -------- *
+   The release note as a document: one heading per section, one paragraph per
+   thought, real list items. Paper/ink like the rest of the console, and a
+   mono-free body because this is reading, not data. The `english-only` line
+   is deliberate: a zh reader must SEE why the text is in English. */
+.upd-notes { width: min(640px, 92vw); }
+.upd-notes-body { margin-top: 12px; border-top: 1px solid var(--line-solid);
+  padding-top: 10px; max-height: 52vh; overflow-y: auto; }
+.upd-notes-body h3 {
+  font-family: var(--font); font-weight: 650; font-size: var(--fs-title);
+  color: var(--ink); margin: 16px 0 6px; line-height: 1.35;
+}
+.upd-notes-body h3:first-child { margin-top: 0; }
+.upd-notes-body p { margin: 0 0 10px; font-size: var(--fs-sub); line-height: 1.6;
+  color: var(--text); overflow-wrap: anywhere; }
+.upd-notes-body ul { margin: 0 0 10px 0; padding-left: 18px; }
+.upd-notes-body li { font-size: var(--fs-sub); line-height: 1.55;
+  margin-bottom: 4px; overflow-wrap: anywhere; }
+.upd-notes-lang {
+  margin: 10px 0 0; padding: 7px 10px; font-size: var(--fs-meta);
+  color: var(--ink); background: rgba(101, 88, 214, .08);
+  border-left: 2px solid var(--violet); border-radius: var(--r-sm);
+}
+.upd-notes-lang[hidden] { display: none; }
 
 /* --------------------------------------- session hits + their FORGET ---- *
    The session search row's hits: every visible hit carries its own

@@ -1787,8 +1787,15 @@ def prepare_order(venue: str, side: str, symbol: str | None, order_type: str,
         lines.append(f"next: run exchange_execute_order with "
                      f"plan_id={plan['id']} (auto-approved within thresholds)")
     else:
-        lines.append("next: the OWNER approves or rejects this plan in the "
-                     "console (Exchange view -> pending plan); then run "
+        # Car V-2: with the approval broker armed, approving in the console
+        # asks for a signature first — typed in a terminal or sent as
+        # /approve in the owner's own chat. Naming both roads here is the
+        # difference between "needs the owner" and a dead end.
+        lines.append("next: the OWNER approves this plan in the console "
+                     "(Exchange view -> pending plan) — with the approval "
+                     "broker armed that click asks for a signature, typed in "
+                     "a terminal (aidog broker list) or sent as "
+                     "/approve <request id> in the owner's chat; then run "
                      f"exchange_execute_order with plan_id={plan['id']}")
     lines.append(f"plans stay valid for {PLAN_TTL_SEC}s; expiry makes this "
                  "plan unexecutable — prepare a new one")
@@ -1826,7 +1833,9 @@ def execute_order(plan_id: str, *, transport: Transport | None = None,
         if status == "pending":
             raise ExchangeError(
                 "awaiting human approval; the OWNER approves this plan in the "
-                "console (Exchange view -> pending plan -> approve)")
+                "console (Exchange view -> pending plan -> approve) — with the "
+                "approval broker armed, that click asks for a signature "
+                "(terminal: aidog broker list; chat: /approve <request id>)")
         if status != "approved":
             raise ExchangeError(f"plan is {status}; only an approved plan executes")
         if plan.get("approval") == "auto-threshold":

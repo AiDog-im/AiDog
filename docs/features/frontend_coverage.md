@@ -427,3 +427,35 @@ jump (tier flips to advanced, remembered); the zh alias `电报` finds
 **Not a second switchboard.** The palette renders no control of its own: it
 navigates to the existing card and focuses the existing input, so every
 write still goes through the one Settings save path.
+
+## 8. The vertical scale (car CONSOLE-RHYTHM, 0.5.181)
+
+The type scale retired its half-pixels in 0.5.127: 319 `font-size` declarations
+collapsed into eight tokens, so 12.5px became *inexpressible*. The **vertical**
+scale never got the same treatment, and it showed in the markup rather than in
+the stylesheet: **33 inline `margin-top` values in six sizes** (6, 8, 10, 12, 14,
+16) plus **five copies of the same dashed rule** written as three declarations
+each. Two cards sitting side by side disagreed about how much air separates a
+heading from its body, and nothing anywhere said why 14 was right in one place
+and 12 in the next — it was a list of one-off decisions wearing the name of a
+layout.
+
+Three changes, none of them a redesign:
+
+* **One scale: 0 / 8 / 12 / 16 / 24.** Every inline margin snapped to the nearest
+  step (6→8, 10→12, 14→12), so the visible shift is at most 2px per gap and the
+  page keeps its composition. A seventh number is now a gate failure rather than
+  a matter of taste.
+* **`.divider` replaces the dashed rule.** Five copies of
+  `margin-top + padding-top + border-top: 1px dashed` became one class with the
+  three declarations in one place; the sixth copy is now impossible to get wrong.
+* **`tests/console_rhythm.py`** reads the markup: it names every off-scale
+  margin with its count, refuses an inline dashed rule, and checks that
+  `.divider` really declares the three things it promises (a class that paints
+  nothing would be a name without a fact).
+
+Measured, not asserted: eleven views captured before and after the change at
+1440x900; differing pixels were 0.03–0.05% on Overview, Sniff, Skills and Help
+and **1.19% on Settings** (the view with the most inline margins, i.e. where the
+snapping actually moved something). What changed is the reason for a number, not
+the page a person reads.

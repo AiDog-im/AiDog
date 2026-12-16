@@ -108,3 +108,57 @@ export function validateReport(doc, nowMs) {
 // start with "_" (reserved by convention, documented in the design doc).
 export const REAL_ROW = "substr(install_id, 1, 1) <> '_'";
 export const PROBE_ROW = "substr(install_id, 1, 1) = '_'";
+
+// ---- edge cache (ops car, 2026-12-14) --------------------------------------
+// D1 bills ROW READS, and every cold /api/stats call scans the ledger table
+// (aggregates + a 5000-row model read). The per-isolate cache below only helps
+// a warm isolate, and Cloudflare runs many; a crawler could therefore turn one
+// URL into thousands of full scans. A real account elsewhere blew its free
+// 5,000,000-row/day budget this way. One shared edge entry per URL per TTL
+// fixes it at the layer that sees all requests.
+//
+// Keyed on the fixed production origin on purpose: the same site answers on
+// aidog.im and on the pages.dev host, and they must not each hold a copy.
+const EDGE_ORIGIN = "https://aidog.im";
+
+export async function edgeCached(request, ttlSeconds, produce) {
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  if (!cache) return produce();
+  let path = "/";
+  try {
+    path = new URL(request.url).pathname;
+  } catch (err) {
+    return produce();
+  }
+  const key = new Request(EDGE_ORIGIN + path);
+  try {
+    const hit = await cache.match(key);
+    if (hit) {
+      // Tell the truth about where this answer came from — the deploy check
+      // and any future on-call both need to see a hit, not infer one.
+      const out = new Response(hit.body, hit);
+      out.headers.set("x-edge-cache", "hit");
+      return out;
+    }
+  } catch (err) {
+    /* cache unavailable in this runtime: serve fresh, never fail the request */
+  }
+  const res = await produce();
+  if (res && res.status === 200) {
+    // The caller is a browser or a monitor; both may hold it too.
+    try {
+      res.headers.set("Cache-Control", "public, max-age=" + ttlSeconds);
+    } catch (err) {
+      /* immutable headers: the edge copy below still gets them */
+    }
+    try {
+      const copy = new Response(res.clone().body, res);
+      copy.headers.set("Cache-Control", "public, max-age=" + ttlSeconds);
+      copy.headers.set("x-edge-cache", "miss");
+      await cache.put(key, copy);
+    } catch (err) {
+      /* a failed put must never fail the read */
+    }
+  }
+  return res;
+}

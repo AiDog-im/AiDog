@@ -168,7 +168,12 @@ h1, h2, h3, h4, .serif {
   border-bottom: 1px solid var(--ink);
   backdrop-filter: blur(8px);
 }
-.brand { display: flex; align-items: center; gap: 10px; }
+.brand { display: flex; align-items: center; gap: 10px;
+  /* the wordmark is letter-spaced uppercase and its last glyph paints past
+     its own box, so a squeezed row made "AIDOG.IM" touch "HOME" (measured at
+     1366: 18px box gap, zero ink gap). Keep the text on one line and leave a
+     real buffer instead of trusting the flex gap. */
+  white-space: nowrap; padding-right: 8px; }
 .brand img {
   width: 30px; height: 30px; border-radius: 50%; object-fit: cover;
   border: 1px solid var(--ink); background: var(--bg2);
@@ -178,7 +183,9 @@ h1, h2, h3, h4, .serif {
   font-size: var(--fs-body); color: var(--navy);
 }
 .brand-dot { color: var(--blue-deep); }
-.nav-links { display: flex; gap: clamp(10px, 2.4vw, 28px); margin: 0 auto; }
+.nav-links { display: flex; gap: clamp(10px, 2.4vw, 28px); margin: 0 auto;
+  min-width: 0; }
+.nav-right { flex: 0 0 auto; }
 .nav-link {
   position: relative;
   font-family: var(--mono); font-size: var(--fs-meta); letter-spacing: .1em;
@@ -297,6 +304,14 @@ h1, h2, h3, h4, .serif {
   font-size: var(--fs-lead); line-height: 1.62; color: var(--ink); }
 .hero-sub { max-width: 560px; margin-top: var(--sp-4); color: var(--muted);
   font-size: var(--fs-body); line-height: 1.7; }
+/* car SITE-10: the hero used to end in three bordered pills stacked like
+   warnings. One quiet line says the same thing, and the numbers that were in
+   the middle pill already live in the facts strip. */
+.hero-facts { display: flex; align-items: baseline; flex-wrap: wrap;
+  gap: 4px 20px; margin-top: var(--sp-6);
+  font-family: var(--mono); font-size: var(--fs-meta); letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted); }
+.hero-facts b { color: var(--coral-ink); font-weight: 600; }
 .hero-badges { display: flex; flex-wrap: wrap; gap: var(--sp-2);
   margin-top: var(--sp-6); }
 .badge {
@@ -526,6 +541,20 @@ main > .section:first-child { padding-top: calc(var(--nav-h) + var(--sp-8)); }
   transition: opacity .7s ease, transform .7s ease; }
 .reveal.in { opacity: 1; transform: none; }
 
+/* --- car SITE-10: four group bands ---------------------------------------
+   Eleven sections in one white rhythm is a page you lose your place in. The
+   bands are the page's own table of contents made visible: a number, what the
+   group answers, and a heavier rule that says "a new question starts here".
+   They carry no content -- delete one and nothing is lost but the signpost. */
+.group-band { display: grid; grid-template-columns: 1fr; gap: 4px;
+  max-width: var(--wrap); margin: 0 auto;
+  padding: clamp(56px, 8vw, 96px) var(--gutter) 0; }
+.group-band .gb-k { font-family: var(--mono); font-size: var(--fs-meta);
+  letter-spacing: .16em; text-transform: uppercase; color: var(--blue-deep);
+  padding-bottom: 10px; border-bottom: 2px solid var(--ink); }
+.group-band .gb-s { font-size: var(--fs-body); color: var(--muted);
+  padding-top: 10px; max-width: 62ch; }
+
 /* ------------------------------------------------------- the watch ------ */
 .watch-head .watch-eyebrow,
 .counsel-eyebrow,
@@ -665,6 +694,31 @@ main > .section:first-child { padding-top: calc(var(--nav-h) + var(--sp-8)); }
 .empty-body { max-width: 620px; margin: 14px auto 26px; color: var(--muted); }
 
 /* ------------------------------------------------------------ console --- */
+
+/* car SITE-5: a real capture beside the drawn mock. The frame is quiet on
+   purpose — the picture is the evidence, the frame is not. */
+.shot {
+  margin: 0 0 26px;
+}
+
+.shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 44px -30px rgba(0, 22, 51, .45);
+  background: var(--paper);
+}
+
+.shot figcaption {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-soft, #5b6b7c);
+  max-width: 74ch;
+}
+
 .mock-frame {
   border: 1px solid var(--ink); overflow: hidden; background: var(--panel);
   box-shadow: 0 30px 70px rgba(0, 22, 51, .10);
@@ -1084,12 +1138,27 @@ main > .section:first-child { padding-top: calc(var(--nav-h) + var(--sp-8)); }
   text-transform: uppercase; color: #7d97ac; }
 
 /* -------------------------------------------------------- responsive --- */
-@media (max-width: 1200px) {
-  /* header: Docs joined the desktop nav row and brand + links + lang +
-     GitHub no longer fit below ~1201px (measured: nav-right right=1201 at
-     vw>=1201, overflowing under that) — hand the links to the burger from
-     1200 down (the 860 block below used to own this); the visible row keeps
-     brand, lang toggle and GitHub. */
+/* car SITE-10: nineteen capability cards is a scroll, not a read. With JS the
+   grid shows six and one button opens the rest; without JS every card is
+   visible (the .js class is what collapses them), so a reader who blocks
+   scripts still gets the whole page. */
+.js .caps-grid.is-folded .feature:nth-child(n + 7) { display: none; }
+.caps-more { display: flex; justify-content: center; margin-top: var(--sp-5); }
+.caps-more .btn { font-size: var(--fs-meta); }
+.caps-more-note { display: block; text-align: center; margin-top: var(--sp-2);
+  font-family: var(--mono); font-size: var(--fs-meta); color: var(--muted); }
+.caps-more[hidden], .caps-more-note[hidden] { display: none; }
+
+@media (max-width: 1519px) {
+  /* header (car SITE-8, measured 2026-12-16): the row really needs >= 1403px
+     of viewport. At 1366 (an ordinary laptop) `nav-right` hung 37.4px past the
+     right edge -- the language toggle and GitHub were CLIPPED, not wrapped --
+     and at 1300 it was 97.4px out. The old breakpoint of 1200 came from a
+     measurement of the wrong edge, so 1201..1360 shipped a header whose last
+     two controls were off-screen. The burger now owns everything below 1520:
+     the row fits from 1441 but with only 18px between the wordmark and "Home",
+     and it relaxes to 37px at 1520 -- below that the twelve links read as one
+     run-on line. The visible row keeps brand, burger, lang toggle and GitHub. */
   .burger { display: block; order: 3; }
   .nav { flex-wrap: wrap; gap: 12px; }
   .nav-links {
@@ -1097,6 +1166,14 @@ main > .section:first-child { padding-top: calc(var(--nav-h) + var(--sp-8)); }
     max-height: 0; overflow: hidden; transition: max-height .3s ease;
   }
   .nav-links.open { max-height: 620px; border-top: 1px solid var(--ink); }
+  /* The header is glass (rgba .94 + blur) so the page shows faintly through it
+     while you scroll -- fine for one row, wrong for a twelve-row menu that
+     covers the hero: at 1366 the open menu had the sphere and both buttons
+     readable through it. While the menu is open the header stops being glass. */
+  .nav:has(.nav-links.open) {
+    background: var(--paper);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
   .nav-link { padding: 12px 4px;
     border-bottom: 1px dashed rgba(165, 183, 202, .55); }
   .nav-right { margin-left: auto; }
@@ -1112,16 +1189,8 @@ main > .section:first-child { padding-top: calc(var(--nav-h) + var(--sp-8)); }
   .trust-grid { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 860px) {
-  .burger { display: block; order: 3; }
-  .nav { flex-wrap: wrap; gap: 12px; }
-  .nav-links {
-    order: 4; width: 100%; flex-direction: column; gap: 0; margin: 0;
-    max-height: 0; overflow: hidden; transition: max-height .3s ease;
-  }
-  .nav-links.open { max-height: 620px; border-top: 1px solid var(--ink); }
-  .nav-link { padding: 12px 4px;
-    border-bottom: 1px dashed rgba(165, 183, 202, .55); }
-  .nav-right { margin-left: auto; }
+  /* the nav rules that used to live here are owned by the 1440 block above
+     (car SITE-8) -- a second copy is how a breakpoint and its comment drift. */
   .hero { min-height: auto; padding-top: 104px; }
   .hero-title { font-size: var(--fs-hero); }
   .steps { flex-direction: column; }

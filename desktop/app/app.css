@@ -111,6 +111,29 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 /* HUB-8: the file name, selectable in one go — a person copies this path. */
 .door-where{margin-top:6px;font-size:11.5px;line-height:1.55;color:var(--blue-ink);
   font-family:var(--mono);overflow-wrap:anywhere;user-select:all;white-space:pre-line}
+/* Car ANNOUNCE-1: a new release, in the window's own voice. A chip beside the
+   version (quiet enough to live in the everyday layout), and the note itself
+   as a card — text nodes only, so a release manifest can never inject markup
+   into this window either. */
+.upd{position:fixed;inset:0;z-index:62;display:grid;place-items:center;
+  background:rgba(232,237,241,.72);backdrop-filter:blur(6px)}
+.upd[hidden]{display:none}
+.upd-card{width:min(560px,92vw);max-height:82vh;display:flex;flex-direction:column;
+  padding:20px 22px 16px;border-radius:14px;background:#fff;border:1px solid var(--line);
+  box-shadow:0 30px 70px rgba(0,22,51,.18)}
+.upd-card h2{margin:0 0 4px;font-size:15px;color:var(--navy)}
+.upd-date{margin:0 0 10px;font-size:11.5px;color:var(--muted)}
+.upd-lang{margin:0 0 10px;padding:6px 9px;font-size:11.5px;color:var(--navy);
+  background:rgba(40,146,255,.08);border-left:2px solid var(--blue);border-radius:6px}
+.upd-lang[hidden]{display:none}
+.upd-body{min-height:0;overflow-y:auto;border-top:1px solid var(--line-solid);padding-top:10px}
+.upd-body h3{margin:14px 0 5px;font-size:12.5px;color:var(--navy);line-height:1.4}
+.upd-body h3:first-child{margin-top:0}
+.upd-body p{margin:0 0 9px;font-size:12.5px;line-height:1.62;color:var(--text);
+  overflow-wrap:anywhere}
+.upd-body ul{margin:0 0 9px;padding-left:17px}
+.upd-body li{margin-bottom:3px;font-size:12.5px;line-height:1.55;overflow-wrap:anywhere}
+.upd-acts{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
 /* ---- toast: one line, lower middle, never covers the input ---- */
 .toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:70;
   max-width:520px;padding:8px 14px;border-radius:10px;background:rgba(0,22,51,.92);color:#fff;
@@ -198,6 +221,14 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
   border-radius:7px;background:transparent;color:var(--muted);font:inherit;font-size:11.5px;cursor:pointer}
 .a-console:hover{background:var(--blue-wash);color:var(--blue-ink)}
 .a-ver{margin-left:auto;font-family:var(--mono);font-size:10px;color:#8aa0b4}
+/* Car ANNOUNCE-1: "a new release exists" — a chip, not a banner. The version
+   stamp keeps its place; this sits in front of it and opens the note. */
+.a-upd{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;
+  border:1px solid rgba(40,146,255,.45);border-radius:999px;background:rgba(40,146,255,.10);
+  color:var(--blue-ink);font:inherit;font-size:10.5px;cursor:pointer;white-space:nowrap}
+.a-upd:hover{background:rgba(40,146,255,.18)}
+.a-upd[hidden]{display:none}
+.a-upd::before{content:"↑";font-size:11px}
 
 /* 中栏 */
 .a-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--bg)}
@@ -344,6 +375,16 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .a-pv-s{margin-top:6px;height:5px;width:34%;border-radius:3px;background:#dde7f0}
 .a-pv-l{height:6px;border-radius:3px;background:#e9eff5;margin-top:7px}
 .a-pv-l.w94{width:94%}.a-pv-l.w86{width:86%}.a-pv-l.w72{width:72%}.a-pv-l.w60{width:60%}
+/* Car HUB-24: the answer itself, as something a person reads. The bars above
+   stay for "an answer is on its way"; this is "here is what came". 1.7 is the
+   line height that keeps a paragraph a paragraph -- at 6px boxes the lines ran
+   into each other, which is what the owner saw. */
+.a-pv-body{font:400 13px/1.7 var(--font);color:#3c4f63;text-align:left;
+  white-space:pre-wrap;overflow-wrap:anywhere}
+.a-pv-body p{margin:0 0 10px}
+.a-pv-body p:last-child{margin-bottom:0}
+.a-pv-more{font:400 11.5px/1.5 var(--font);color:#8296aa;padding-top:10px;
+  border-top:1px solid var(--line-solid)}
 .a-pv-code{margin-top:11px;padding:7px 8px;border-radius:6px;border:1px solid var(--line-solid);background:#f5f9fc;
   font-family:var(--mono);font-size:9px;line-height:1.85;color:#7b93aa;white-space:pre}
 .a-cap{display:flex;align-items:center;gap:6px;margin-top:9px;font-size:11px;color:var(--muted)}
@@ -431,7 +472,7 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .b-sp{margin-left:auto}
 .b-barstatus{display:flex;align-items:center;gap:9px;color:#6c8098}
 .b-barstatus i{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:4px;vertical-align:1px}
-.b-bar .b-gear{width:22px;height:22px;border:0;border-radius:5px;background:transparent;color:var(--muted);
+.b-bar .b-gear{width:24px;height:24px;border:0;border-radius:5px;background:transparent;color:var(--muted);
   display:grid;place-items:center;cursor:pointer;flex:none}
 .b-bar .b-gear:hover{background:var(--blue-wash);color:var(--blue-ink)}
 
@@ -491,6 +532,20 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .b-lang{padding:0 12px;height:27px;border:0;background:var(--panel);color:var(--muted);font:inherit;font-size:12px;cursor:pointer}
 .b-lang+.b-lang{border-left:1px solid var(--line-solid)}
 .b-lang.on{background:var(--blue-wash);color:var(--blue-ink);font-weight:600}
+/* Car HUB-23: the layout picker -- four shapes, the chosen one in the blue
+   wash. Two columns because four would be 110px each in a 520px sheet and a
+   thumb that small stops being a picture. */
+.b-lays{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.b-lay{display:flex;align-items:center;gap:8px;height:34px;padding:0 9px;
+  border:1px solid var(--line-solid);border-radius:9px;background:var(--panel);
+  color:var(--muted);font:inherit;font-size:12px;cursor:pointer;text-align:left}
+.b-lay:hover{border-color:rgba(40,146,255,.4);color:var(--navy)}
+.b-lay.on{border-color:rgba(40,146,255,.55);background:var(--blue-wash);
+  color:var(--blue-ink);font-weight:600}
+.b-lay-i{width:24px;height:18px;flex:none;color:#b9c9da}
+.b-lay.on .b-lay-i{color:var(--blue)}
+.b-lay-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.b-lay:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
 .b-set-foot{display:flex;align-items:center;gap:8px;padding:9px 16px;border-top:1px solid var(--line-solid);
   font-size:10.5px;color:var(--muted)}
 
@@ -533,6 +588,34 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .c-sess-s{display:block;margin-top:1px;font-size:11px;color:#7d92a8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .c-rail-f{flex:none;padding:10px 12px 12px;border-top:1px solid var(--line-solid)}
 .c-new{width:100%;height:31px;font-size:12px}
+
+/* Car I18N-1: one gear, four layouts. The door to the single settings sheet
+   (model, budget, language) used to exist only in the deck — a person who
+   landed in the default one-orb window had to know ⌘, before they could even
+   change the interface language. Same look everywhere, sized for a thumb:
+   24px, the smallest honest target, and the label comes from the pack. */
+.setgear{flex:none;display:grid;place-items:center;width:24px;height:24px;padding:0;
+  border:0;border-radius:6px;background:transparent;color:#8598ad;cursor:pointer}
+.setgear:hover{background:var(--blue-wash);color:var(--blue-ink)}
+.setgear:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.a-rt .setgear{margin-left:2px}
+/* Car I18N-1: this footer is 215px wide inside the rail, and its three items
+   already needed 249 — the release chip's tail hung past the rail's edge into
+   the canvas and no gate noticed. Nothing may shrink (a squeezed chip showed
+   only its arrow glyph) and nothing may hang out, so the chip keeps its whole
+   sentence and moves to its own line when the row is full. The settings door
+   lives in the band's right corner instead of here, where it would have been
+   the fourth item in a row that could not hold three. */
+.a-foot{flex-wrap:wrap;row-gap:4px;min-width:0}
+.a-foot .a-upd{flex:none;min-width:0;overflow:hidden}
+.a-foot .a-console{flex:none}
+.a-foot .a-ver{flex:none}
+.c-rail-f{display:flex;align-items:center;gap:6px}
+.c-rail-f .c-new{flex:1}
+/* Car I18N-1: the one-orb row has a small left cluster and then empty
+   space, so the door sits WITH the other control instead of pinned to
+   the far corner, where it read as an orphan. */
+.d-top .setgear{margin-left:2px}
 
 /* —— 中画布 —— */
 .c-canvas{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--bg)}
@@ -641,7 +724,10 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .c-fprev .lbl{display:block;margin-bottom:7px;text-transform:none;letter-spacing:.03em}
 .c-fprev .c-lbl2{display:block;margin:12px 0 7px}
 .c-fprev pre{margin:0 0 8px;padding:8px 10px;border:1px solid var(--line-solid);border-radius:8px;
-  background:#fff;font:11px/1.7 var(--mono);color:#3f5a76;white-space:pre-wrap}
+  background:#fff;font:11px/1.7 var(--mono);color:#3f5a76;white-space:pre-wrap;
+  /* car STUDIO-1: the preview is bounded and scrolls in place. A 64 KB file
+     must not turn the pane into a wall the window has to scroll past. */
+  max-height:min(52vh,520px);overflow:auto;overscroll-behavior:contain}
 .c-fprev pre .c-dim{color:#8ea6bd}
 .c-fprev p{margin:0;font-size:11.5px;color:#7d92a8}
 .c-tree-note{margin:12px 6px 0;font-size:10.5px;line-height:1.6;color:#94aabf}
@@ -756,8 +842,44 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 @keyframes d-ripple{0%{opacity:.55;transform:scale(1)}100%{opacity:0;transform:scale(1.52)}}
 .d-status{margin:26px 0 0;font-size:16px;letter-spacing:.02em;color:var(--navy);font-weight:500}
 .d-last{margin:9px 0 0;font-size:12px;color:#8b9db1;max-width:520px;text-align:center}
+/* Car HUB-22: the answer, as something to READ.
+
+   Before: one 12px grey line cut at forty-two characters. Now: a caption that
+   says when, and a box that holds the whole answer -- paragraphs kept, code
+   kept (without its fence), left-aligned because that is how text is read, and
+   scrolling on its own once it is taller than `max-height`. The box never takes
+   focus by itself (no autofocus, no tab steal): a window that moves the caret
+   while a person is talking is worse than one that shows too little. */
+.d-words{display:flex;flex-direction:column;align-items:center;width:100%}
+.d-answer{margin:8px auto 0;width:min(100%,600px);max-height:min(34vh,300px);
+  overflow-y:auto;overscroll-behavior:contain;
+  font:400 13.5px/1.65 var(--font);color:#3c4f63;text-align:left;
+  white-space:pre-wrap;overflow-wrap:anywhere;
+  padding:12px 14px;border-radius:14px;background:rgba(255,255,255,.72);
+  border:1px solid rgba(165,183,202,.45);
+  /* the fade below is drawn by the mask, so it needs no extra element */
+  -webkit-mask-image:none;mask-image:none;
+  scrollbar-width:thin}
+.d-answer:focus-visible{outline:2px solid var(--blue-deep);outline-offset:2px}
+/* Car HUB-24: the answer opens at its NEWEST words, so the top edge is the one
+   that fades first; scrolling up flips the fade to the bottom edge. Both edges
+   fade only when there is something cut off on both sides. */
+.d-answer.more{-webkit-mask-image:linear-gradient(#000 calc(100% - 26px),transparent);
+  mask-image:linear-gradient(#000 calc(100% - 26px),transparent)}
+.d-answer.above{-webkit-mask-image:linear-gradient(transparent,#000 26px);
+  mask-image:linear-gradient(transparent,#000 26px)}
+.d-answer.more.above{
+  -webkit-mask-image:linear-gradient(transparent,#000 26px,#000 calc(100% - 26px),transparent);
+  mask-image:linear-gradient(transparent,#000 26px,#000 calc(100% - 26px),transparent)}
+.d-answer::-webkit-scrollbar{width:8px}
+.d-answer::-webkit-scrollbar-thumb{background:rgba(165,183,202,.7);border-radius:8px}
+.d-answer::-webkit-scrollbar-track{background:transparent}
 /* 只听声音：文字仍在页面上、仍在会话里，只是不占眼睛——屏幕阅读器照样读得到 */
 .d-last.mute{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;
+  overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
+/* Car HUB-22: "listen only" mutes the WORDS, caption and answer together --
+   still in the page, still in the session, still read out by a screen reader. */
+.d-words.mute{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;
   overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
 /* 首次打开的三步（HUB-9）：一行一句，状态来自真实读取；说过话就退场 */
 .d-first{margin:18px 0 0;max-width:600px;text-align:center}
@@ -839,26 +961,115 @@ html[data-voice="on"] .d-app.is-listening .d-ripple.r2{animation-duration:1.9s;a
   box-shadow:0 5px 14px rgba(22,104,216,.34),0 0 0 3px rgba(255,255,255,.6);
   animation:d-breathe 4s ease-in-out infinite}
 
-/* 收起态 · HUD 条 460×64 */
+/* Car HUB-18 (owner screenshot, 2026-12-14): the rules above were written for
+   the 1280x860 design canvas -- the bar anchored `right:26px; bottom:26px`
+   INSIDE A PAGE. The collapsed window is not that page: it is 460x64, so the
+   bar hung 26px outside itself on two sides (text clipped along the top edge)
+   and the note card, anchored bottom-LEFT, had nowhere to exist at all.
+   The window now lays out in normal flow and grows upward from its corner.
+
+   Car HUB-21 (owner report, same day): "the two bottom corners are fine but the
+   two TOP corners are square." The page had been asking for 74px (bar + 10px of
+   room under it for its own shadow) and the shell had been answering 64px, so
+   the window's top edge cut the bar's rounded top corners flat. The page is now
+   the only authority on its own size -- there is no padding here that the shell
+   does not know about, because the shell no longer does any arithmetic at all.
+
+   The docked shape, which is the owner's own suggestion and the better one:
+   square RIGHT corners flush against the display edge, rounded LEFT ones, and
+   flush at the bottom. A widget pinned to an edge is not a floating card; the
+   shadow it used to cast into the corner was what made both ends of the bar
+   disagree about whether they touched the screen. Resting it is 252px wide and
+   carries only the ball, one line and a chevron; clicking the chevron (or the
+   line) opens it to 460px, where today's cost, the screenshot button and the
+   door to the console appear. Nothing resizes on hover: a window that opens
+   because a pointer crossed it grows under the cursor and collapses on the way
+   out, which reads as a flicker rather than as an answer. */
+body.hud{background:transparent;overflow:hidden;display:flex;flex-direction:column;
+  justify-content:flex-end;align-items:flex-end;gap:12px;padding:0;width:252px;
+  /* pushed to the right of whatever box holds it: in the window the body IS the
+     window, and in a wide browser tab the tab is the edge it docks to */
+  margin-left:auto}
+body.hud.is-open{width:460px}
+/* Car HUB-22: the hidden state. The window is 44x44 here (hudframe.js DOT_*),
+   and the page is the authority on that too -- no rule below re-derives it. */
+body.hud.is-dot{width:44px}
+body.hud .d-hud{position:static;right:auto;bottom:auto;width:100%;flex:none}
+/* the note hangs ABOVE the bar: `order` moves it, because the markup order
+   (bar first) is what the design canvas wanted and the window does not. */
+body.hud .d-note{position:static;left:auto;bottom:auto;width:auto;flex:none;order:-1}
+
+/* 收起态 · HUD 条：252×64 休息，460×64 展开；右侧直角贴屏 */
 .d-hud{position:absolute;right:26px;bottom:26px;z-index:4;width:460px;height:64px;
-  display:flex;align-items:center;gap:11px;padding:0 12px;border-radius:16px;
-  background:rgba(255,255,255,.9);border:1px solid rgba(165,183,202,.6);
-  box-shadow:0 14px 32px rgba(0,22,51,.14),0 1px 0 #fff inset}
-.d-hudball{width:24px;height:24px;flex:none;border-radius:50%;
+  display:flex;align-items:center;gap:11px;padding:0 12px 0 13px;
+  border-radius:16px 0 0 16px;
+  background:rgba(255,255,255,.94);
+  border:1px solid rgba(165,183,202,.6);border-right:0;border-bottom:0;
+  box-shadow:0 1px 0 #fff inset}
+.d-hudball{width:24px;height:24px;flex:none;padding:0;border:0;background:transparent;
+  cursor:pointer;display:grid;place-items:center}
+.d-ballv{width:24px;height:24px;border-radius:50%;
   background:
     radial-gradient(circle at 34% 26%,#fff,rgba(255,255,255,0) 42%),
     radial-gradient(circle at 62% 78%,#70e4fd,#2892ff 58%,#1668d8);
   box-shadow:0 4px 10px rgba(22,104,216,.3);animation:d-breathe 4s ease-in-out infinite}
+.d-hudball:hover .d-ballv{box-shadow:0 4px 12px rgba(22,104,216,.45),0 0 0 4px rgba(40,146,255,.16)}
+.d-hudball:focus-visible{outline:2px solid var(--blue-deep);outline-offset:2px;border-radius:50%}
 .d-hudtext{display:flex;flex-direction:column;justify-content:center;min-width:0;line-height:1.35}
-.d-hudtext b{font-size:13px;font-weight:600;color:var(--navy)}
-.d-hudtext span{font-size:10.5px;color:#7f93a8;margin-top:2px;white-space:nowrap}
+.d-hudtext b{font-size:13px;font-weight:600;color:var(--navy);cursor:pointer;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.d-hudtext b:hover{color:var(--blue-ink)}
+.d-hudtext span{font-size:10.5px;color:#7f93a8;margin-top:2px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
 .d-hudtext .dot{display:inline-block;vertical-align:middle;margin-left:2px;width:6px;height:6px}
 .d-hudacts{margin-left:auto;display:flex;align-items:center;gap:2px}
 .d-hudacts .d-ib{width:28px;height:28px;border-radius:8px}
+.d-hudmore svg{transition:transform .18s ease}
+body.hud.is-open .d-hudmore svg{transform:rotate(180deg)}
+
+/* What the open state buys -- and what the resting bar keeps. Resting (252px):
+   ball, one line, chevron. Open (460px): plus today's cost, the screenshot
+   button and the door to the console. The chevron exists in BOTH states, so a
+   person who found it once can always use it to go back. A note card does not
+   need the open state to be readable, but the bar widens for it anyway -- see
+   hud.js `syncWidth()` -- because something that wants a nod earns the room. */
+body.hud .d-hudtext span{display:none}
+body.hud .d-hudacts .d-ib{display:none}
+body.hud .d-hudacts .d-hudmore{display:inline-grid}
+body.hud.is-open .d-hudtext span{display:block}
+body.hud.is-open .d-hudacts .d-ib{display:inline-grid}
+/* the resting bar is the ambient one: no drop shadow into the corner it is
+   docked to (that shadow is what made the top and bottom disagree). */
+body.hud .d-hud{box-shadow:0 0 0 1px rgba(165,183,202,.16),0 1px 0 #fff inset}
+
+/* Car HUB-22 · 隐藏态：贴屏的一个小标签。它不是那个球——球在所有别的地方都
+   是「麦克风」，一个东西两种含义正是 HUB-21 修掉的缺陷。直角贴屏、左侧圆角，
+   和那条 bar 同一种「停在屏幕边上」的语言；点它把整条 bar 叫回来。 */
+.d-dot{width:44px;height:44px;flex:none;padding:0;border:1px solid rgba(165,183,202,.6);
+  border-right:0;border-bottom:0;border-radius:12px 0 0 12px;
+  background:rgba(255,255,255,.94);display:grid;place-items:center;cursor:pointer;
+  position:relative;box-shadow:0 0 0 1px rgba(165,183,202,.16),0 1px 0 #fff inset}
+.d-dot:hover{background:#fff}
+.d-dot:focus-visible{outline:2px solid var(--blue-deep);outline-offset:-2px}
+.d-dotmark{width:20px;height:20px;border-radius:50%;
+  background:
+    radial-gradient(circle at 34% 26%,#fff,rgba(255,255,255,0) 42%),
+    radial-gradient(circle at 62% 78%,#70e4fd,#2892ff 58%,#1668d8);
+  box-shadow:0 3px 8px rgba(22,104,216,.28);animation:d-breathe 4s ease-in-out infinite}
+.d-dotbadge{position:absolute;top:6px;right:5px;width:7px;height:7px;border-radius:50%;
+  background:#e98667;box-shadow:0 0 0 2px #fff}
+/* 展开时新出现的东西是「淡进来」的，不是「跳出来」的：窗口的宽度由 shell 逐帧
+   补间（hudframe.hudTween），这里补上内容的那一半，两半在同一个 ~170ms 里结束。 */
+body.hud.is-open .d-hudacts .d-ib,
+body.hud.is-open .d-hudtext span{animation:d-hudin .18s ease-out both}
+@keyframes d-hudin{from{opacity:0;transform:translateX(6px)}to{opacity:1;transform:none}}
 
 /* 收起态 · 左下通知 */
 .d-note{position:absolute;left:26px;bottom:26px;z-index:4;width:334px;border-radius:14px;
   background:#fff;border:1px solid rgba(165,183,202,.6);box-shadow:0 14px 32px rgba(0,22,51,.12);overflow:hidden}
+/* docked above the bar it belongs to: same right edge, same square right side */
+body.hud .d-note{border-radius:14px 0 0 14px;border-right:0;
+  box-shadow:0 0 0 1px rgba(165,183,202,.16),0 10px 24px rgba(0,22,51,.10)}
 .d-notebar{display:flex;align-items:flex-start;gap:10px;width:100%;padding:12px 12px 12px 13px;
   border:0;background:transparent;font:inherit;text-align:left;cursor:pointer}
 .d-notebar:hover{background:rgba(40,146,255,.04)}

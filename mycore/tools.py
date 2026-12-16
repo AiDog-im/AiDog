@@ -80,6 +80,13 @@ RESULT_CAPS: dict[str, int] = {
     "exchange_plans": 4000, "chain_read": 4000,
     # W3 x402 dry run: a structured quote (few accepts, compact lines)
     "x402_quote": 4000,
+    # Car V-1: the action ladder answers one step + a four-row ladder
+    "ladder": 4000,
+    # Car V-7a: a screenful of controls, one line each (already bounded by
+    # MAX_ELEMENTS, so the cap only trims a very long tail)
+    "eyes": 4000,
+    # Car V-3: one routing decision + its shape, or one recorded turn
+    "route": 4000,
     "browser_open": 4000, "browser_click": 4000, "browser_type": 4000,
     "browser_screenshot": 4000, "browser_close": 4000,
     # car C: the settings tool answers short lists/confirmations (the plan
@@ -134,6 +141,36 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset({
     # whitelist admits no send/sign method and the core suite pins that
     # absence against mycore/exchanges.py
     "chain_read",
+    # Car V-1 (action ladder): plan a task onto the most predictable step and
+    # record what happened. Always registered — the settings kill switch and
+    # the missing executors resolve at CALL time as honest refusals, never as
+    # a silently absent capability.
+    "ladder",
+    # Car V-7a (the eyes): read the focused window's accessibility tree. Always
+    # registered; the settings switch (`eyes.enabled`, ships OFF) resolves at
+    # CALL time as an honest refusal. This build has NO HANDS — there is no
+    # click, keystroke or screenshot anywhere in mycore/eyes.py, and the core
+    # suite pins that absence against the source.
+    "eyes",
+    # Car V-3 (routing slots): which of the three model slots should answer a
+    # question, and the per-shape ledger behind that answer. Always
+    # registered; the settings block and the missing cheap model resolve at
+    # CALL time.
+    "route",
+    # Car HOME-2 (the house): read the owner's Home Assistant state list.
+    # Always registered; the settings switch (`home.enabled`, ships OFF) and a
+    # missing HA_TOKEN resolve at CALL time as honest refusals. This build has
+    # NO write verb — mycore/home.py holds one GET and the core suite pins
+    # that absence against the module's syntax tree.
+    "home",
+    # Car HOME-3 (the house, the other half): ASK to switch one light, switch
+    # or fan on/off/toggle. Always registered; the settings switch, a missing
+    # HA_TOKEN, the closed whitelist, an expired window and the owner's
+    # refusal all resolve at CALL time as honest sentences. There is no approve
+    # verb anywhere on this tool: the owner's button lives in the console
+    # (POST /api/home/plans/<id>, Bearer), so the model can propose and never
+    # press. mycore/homeact.py is the only module that sends a service call.
+    "home_action",
     # car C (agent foundation): propose console settings on the owner's
     # behalf — writes stay impossible from the tool (owner-approved plans)
     "settings",
@@ -667,6 +704,19 @@ def _dangerous_shell_patterns() -> list[tuple[str, str]]:
          "shuts the machine down"),
         (r"(?is)\bhistory\s+-c\b|\btruncate\s+-s\s*0\s*/var/log",
          "erases shell history or system logs"),
+        # Car V-7b: the screen hands are the owner's act, not the model's. The
+        # verb is refused here so no agent can press a button by shelling out;
+        # `plan` (read-only) stays allowed, because proposing an action is the
+        # whole point of a plan. Reading (`look`) is untouched.
+        (r"(?is)(?:-m\s+mycore\.eyes|mycore/eyes\.py|mycore\\eyes\.py)\s+act\b",
+         "performs a screen action \u2014 the hands are a human act; print the "
+         "plan and let the owner run it"),
+        # Car V-5: a routine is a bundle of those same acts, so the verb is
+        # refused for the same reason. `list`/`show` stay allowed (reading what
+        # was learned is not pressing anything).
+        (r"(?is)(?:-m\s+mycore\.routine|mycore/routine\.py|mycore\\routine\.py)\s+run\b",
+         "runs a learned sequence of screen actions \u2014 the hands are a "
+         "human act; show the routine and let the owner run it"),
     ]
 
 
@@ -1952,6 +2002,205 @@ def _settings_extra_roots() -> tuple[str, ...]:
     return tuple(out)
 
 
+def _ladder(action: object, task: object, tier: object = None,
+            ok: object = None, reason: object = None,
+            state_dir: str | Path | None = None) -> str:
+    """The `ladder` tool handler (car V-1, action ladder).
+
+    Two actions, one question each: `plan` answers which step to take for this
+    task (and whether a model call is even needed — a remembered step costs
+    none), `record` writes down how the attempt went, which is the ONLY way a
+    task ever becomes free on the second run.
+
+    Honest by construction: the ladder refuses to record an outcome for a step
+    this build has no executor for (`no-executor`), so the ledger cannot grow a
+    click that never happened; a switched-off ladder is an honest ERROR, not a
+    silent success; and a missing state folder is a refusal, because a memory
+    the machine cannot keep is not a memory."""
+    from . import ladder as ladder_mod  # local import: keeps the graph acyclic
+
+    cfg, err = ladder_mod.live_settings()
+    if err:
+        raise ToolError(f"the action ladder cannot read its settings ({err})")
+    if not cfg["enabled"]:
+        raise ToolError("the action ladder is switched off "
+                        "(settings ladder.enabled)")
+    key = ladder_mod.task_key(task)
+    if key is None:
+        raise ToolError("task must be a short name made of letters and digits "
+                        "— it becomes the ledger key")
+    doc = ladder_mod.load(state_dir)
+    if action == "plan":
+        out = ladder_mod.plan(doc, key)
+        if out["verdict"] == "use":
+            doc, facts = ladder_mod.mark_recall(doc, key)
+            if not ladder_mod.save(doc, state_dir):
+                raise ToolError("the ladder ledger could not be written "
+                                "(check the state folder)")
+            out["reused"] = int(facts.get("reused") or 0)
+        if out["verdict"] == "use":
+            out["note"] = ("this step already worked for this task — run it, "
+                           "then record the outcome with action=record")
+        elif out["verdict"] == "try":
+            out["note"] = ("no step is remembered for this task: use the first "
+                           "available one, then record the outcome with "
+                           "action=record (that is what makes the next run "
+                           "free)")
+        else:
+            out["note"] = ("no step in this build can do this task yet — say "
+                           "so instead of guessing")
+        return json.dumps(out, ensure_ascii=False)
+    if action == "record":
+        if not isinstance(tier, str):
+            raise ToolError("record needs tier=script|shortcut|ax|click")
+        if not isinstance(ok, bool):
+            raise ToolError("record needs ok=true|false")
+        doc, row = ladder_mod.observe(doc, key, tier, ok, reason=reason)
+        refused = row.get("refused")
+        if refused:
+            raise ToolError({
+                "bad-tier": "tier must be script|shortcut|ax|click",
+                "no-executor": ("this build has no executor for that step, so "
+                                "its outcome cannot be recorded — the ledger "
+                                "may not contain a step that never ran"),
+                "bad-outcome": "ok must be true|false",
+                "bad-task": "task must be a short name",
+            }.get(refused, "that record was refused"))
+        if not ladder_mod.save(doc, state_dir):
+            raise ToolError("the ladder ledger could not be written "
+                            "(check the state folder)")
+        return json.dumps(row, ensure_ascii=False)
+    raise ToolError("action must be plan | record")
+
+
+def _eyes(limit: object = None, roles: object = None,
+          cursor: object = None) -> str:
+    """The `eyes` tool body (car V-7a): read the focused window, nothing else.
+
+    The permission lives in the module, not here — `eyes.look()` refuses with
+    `EyesOff` when the switch is off, so no importer (this tool, a skill, a
+    subagent) can read a screen the owner never allowed. A platform with no
+    reader answers with the sentence that says so, never with an empty screen
+    that looks like a window with nothing on it.
+
+    `cursor=True` (car V-6) adds where the pointer is and the control it rests
+    on — one fact from the same read, no second process, and it never moves the
+    pointer. Three answers are possible and all three are sentences: the
+    control, a reason there is no control (the window itself, the desktop), or
+    that the position could not be read."""
+    from . import eyes as eyes_mod  # local import: tools stays import-light
+    try:
+        facts = eyes_mod.look(limit=limit if limit is not None
+                              else eyes_mod.DEFAULT_LIMIT, roles=roles,
+                              cursor=bool(cursor))
+    except eyes_mod.EyesOff as e:
+        raise ToolError(str(e)) from None
+    except eyes_mod.EyesError as e:
+        raise ToolError(str(e)) from None
+    return eyes_mod.render(facts)
+
+
+def _home(limit: object = None, match: object = None) -> str:
+    """The `home` tool body (car HOME-2): read the house, never touch it.
+
+    The permission lives in the module — `home.tool_report()` raises
+    `HomeOff` when `settings.home.enabled` is false, so no importer can read a
+    house the owner never pointed at. A filter that matches nothing is a
+    sentence ("no entity matches 'garage'"), never an empty answer that looks
+    like an empty house."""
+    from . import home as home_mod  # local import: tools stays import-light
+    try:
+        return home_mod.tool_report(limit=limit, match=match)
+    except home_mod.HomeOff as e:
+        raise ToolError(str(e)) from None
+
+
+def _home_action(action: object = "status", entity_id: object = None,
+                 service: object = None, id: object = None) -> str:
+    """The `home_action` tool body (car HOME-3): ASK, never press.
+
+    `request` files one owner-approval plan, `status` reads the queue, and
+    `withdraw` retracts the model's own request. There is no approve verb: the
+    owner's button is a console route behind the Bearer token the model does
+    not hold, so a model that could call this tool still cannot act. A refusal
+    (closed whitelist, house off, full queue) is an honest ERROR line and
+    dials nothing."""
+    from . import homeact  # local import: tools stays import-light
+    try:
+        return homeact.tool_answer(action, entity_id=entity_id,
+                                   service=service, id=id)
+    except homeact.ActionError as e:
+        raise ToolError(str(e)) from None
+
+
+def _route(action: object, text: object = None, slot: object = None,
+           shape: object = None, tokens_in: object = None,
+           tokens_out: object = None, escalated: object = None,
+           history_turns: object = None,
+           state_dir: str | Path | None = None) -> str:
+    """The `route` tool handler (car V-3, routing slots).
+
+    Two actions, one question each: `choose` answers which of the three model
+    slots should answer THIS question and why, `record` writes down what a
+    turn spent and whether the owner came back on it.
+
+    Honest by construction: no cheap model, no `instant` (the answer says so in
+    words instead of pretending); a switched-off policy is an honest ERROR, not
+    a silent success; and nothing here calls a model — a router that spent a
+    call to save a call would be the opposite of the point."""
+    from . import route as route_mod  # local import: keeps the graph acyclic
+
+    cfg, err = route_mod.live_settings()
+    if err:
+        raise ToolError(f"the router cannot read its settings ({err})")
+    if not cfg["enabled"]:
+        raise ToolError("the model router is switched off (settings "
+                        "route.enabled)")
+    doc = route_mod.load(state_dir)
+    if action == "choose":
+        if not isinstance(text, str):
+            raise ToolError("choose needs text — the words this turn will send")
+        out = route_mod.choose(text, block=cfg, doc=doc,
+                               history_turns=history_turns or 0)
+        if out["slot"] == "standard" and out["why"] == "no-cheaper-model":
+            out["note"] = ("no cheap model is configured (settings "
+                           "route.cheap_model), so every turn costs what it "
+                           "always cost")
+        elif out["slot"] == "deep":
+            out["note"] = ("answer with the main model and raise its thinking "
+                           "to " + str(out.get("thinking") or "high"))
+        elif out["slot"] == "instant":
+            out["note"] = ("answer with the cheap model; if the owner comes "
+                           "back on this, record escalated=true so this shape "
+                           "stops being routed there")
+        return json.dumps(out, ensure_ascii=False)
+    if action == "record":
+        if not isinstance(shape, str):
+            raise ToolError("record needs shape — the four-character shape "
+                            "code choose reported")
+        if not isinstance(slot, str):
+            raise ToolError("record needs slot=instant|standard|deep")
+        if escalated is not None and not isinstance(escalated, bool):
+            raise ToolError("escalated must be true|false")
+        doc, row = route_mod.record(
+            doc, shape, slot, tokens_in=tokens_in or 0,
+            tokens_out=tokens_out or 0,
+            escalated=bool(escalated) if escalated is not None else False)
+        refused = row.get("refused")
+        if refused:
+            raise ToolError({
+                "bad-shape": "shape must be the four-character code that "
+                             "choose reported",
+                "bad-slot": "slot must be instant|standard|deep",
+                "bad-escalated": "escalated must be true|false",
+            }.get(refused, "that record was refused"))
+        if not route_mod.save(doc, state_dir):
+            raise ToolError("the routing ledger could not be written "
+                            "(check the state folder)")
+        return json.dumps(row, ensure_ascii=False)
+    raise ToolError("action must be choose | record")
+
+
 def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                    state_dir: str | Path | None = None,
                    mcp_raw: str | None = None,
@@ -2252,6 +2501,167 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                                            "URL."}},
                 "required": ["action"]},
                lambda action, url=None: _x402_quote(action, url))
+    # Car V-1 (action ladder): ALWAYS registered — `settings.ladder.enabled`
+    # and the missing executors resolve at CALL time as honest ERROR lines.
+    # The tool decides and remembers; it never presses a key or moves a
+    # pointer (mycore/ladder.py holds no executor at all, and no key or click
+    # path exists in this build).
+    r.register("ladder",
+               # One roster line is a token cost on every turn, and the
+               # console's roster read face caps a message at 2000 chars: the
+               # contract lives in docs/features/action_ladder.md and in the
+               # parameter descriptions, not here.
+               "Action ladder: plan a task's most predictable step (script, "
+               "shortcut, accessibility tree, screen click) and record "
+               "whether it worked, so the same task needs no model call next "
+               "time.",
+               {"type": "object",
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["plan", "record"]},
+                    "task": {"type": "string",
+                             "description": "The task's short name, e.g. "
+                                            "open-settings. Same name = "
+                                            "same task."},
+                    "tier": {"type": "string",
+                             "enum": ["script", "shortcut", "ax",
+                                      "click"],
+                             "description": "Required for action=record: "
+                                            "the step you actually used."},
+                    "ok": {"type": "boolean",
+                           "description": "Required for action=record: did "
+                                          "it work?"},
+                    "reason": {"type": "string",
+                               "description": "Optional for action=record: "
+                                              "ONE short word (timeout, "
+                                              "not-found) — free text is "
+                                              "dropped."}},
+                "required": ["action", "task"]},
+               lambda action, task, tier=None, ok=None, reason=None:
+                   _ladder(action, task, tier, ok, reason, state_dir))
+    # Car V-7a (the eyes): ALWAYS registered — the settings switch resolves at
+    # CALL time (the same backup_run contract). READ-ONLY: the tool answers what
+    # is on screen; this build cannot click, type, activate a window or take a
+    # picture, and the core suite asserts that absence against the source.
+    r.register("eyes",
+               "Look at the focused window: its title and the controls a person "
+               "could use there (role + label, one line each), read from the "
+               "Windows accessibility tree. READ-ONLY \u2014 this tool cannot "
+               "click, type, activate a window or take a screenshot. Requires "
+               "settings eyes.enabled=true (ships OFF); otherwise it refuses "
+               "honestly. Optional: limit (1..200, default 40), roles (filter "
+               "to a few role words such as Button, Edit, MenuItem), "
+               "cursor=true (also say where the pointer is and which control "
+               "it rests on \u2014 still a read: it never moves the pointer).",
+               {"type": "object", "properties": {
+                   "limit": {"type": "integer", "minimum": 1,
+                             "maximum": 200},
+                   "cursor": {"type": "boolean",
+                              "description": "Also report the pointer "
+                                             "position and the control under "
+                                             "it."},
+                   "roles": {"type": "array", "items": _STR, "maxItems": 8}},
+                "required": []},
+               lambda limit=None, roles=None, cursor=None:
+                   _eyes(limit, roles, cursor))
+    # Car HOME-2 (the house): ALWAYS registered — the switch and the slot
+    # resolve at CALL time as honest refusals, so a switched-off house is an
+    # ERROR line a person can act on, never a silently absent capability.
+    r.register("home",
+               "Read the owner's Home Assistant: which entities exist (lights, "
+               "locks, heating, sensors) and what state each is in. READ-ONLY "
+               "\u2014 this tool cannot turn anything on, unlock anything or "
+               "change any state, and the module holds no service-call path. "
+               "Requires settings home.enabled=true (ships OFF) and the "
+               "HA_TOKEN slot; otherwise it refuses honestly. Optional: limit "
+               "(1..200, default 20), match (case-insensitive filter on entity "
+               "id and name).",
+               {"type": "object", "properties": {
+                   "limit": {"type": "integer", "minimum": 1,
+                             "maximum": 200},
+                   "match": _STR}, "required": []},
+               lambda limit=None, match=None: _home(limit, match))
+    # Car HOME-3: the other half of the house — a REQUEST the owner answers.
+    # Three verbs and no fourth one: 'request' files the ask, 'status' reads
+    # the queue, 'withdraw' takes the model's own ask back. The absence of an
+    # approve verb is the whole safety property (the owner's consent is a
+    # console route with the Bearer token), and the core suite pins it.
+    r.register("home_action",
+               "Ask the owner to switch ONE light, switch or fan on, off or "
+               "toggle. This tool only FILES the request: the owner sees it "
+               "in the console and presses the button, so nothing happens "
+               "until they do, and there is no way for you to approve your "
+               "own ask. Only light/switch/fan with turn_on/turn_off/toggle "
+               "(locks, covers, heating and scripts are out of scope). "
+               "Requires settings home.enabled=true (ships OFF) and the "
+               "HA_TOKEN slot.",
+               {"type": "object", "properties": {
+                   "action": {"type": "string",
+                              "enum": ["request", "status", "withdraw"],
+                              "description": "request: file an ask (needs "
+                                             "entity_id and service); "
+                                             "status: what is waiting; "
+                                             "withdraw: take back one of "
+                                             "your own pending asks "
+                                             "(needs id)."},
+                   "entity_id": {"type": "string",
+                                 "description": "For action=request: the "
+                                                "entity, e.g. light.kitchen."},
+                   "service": {"type": "string",
+                               "enum": ["turn_on", "turn_off", "toggle"],
+                               "description": "For action=request: what to "
+                                              "do with it."},
+                   "id": {"type": "string",
+                          "description": "For action=withdraw: the request "
+                                         "id that 'status' printed."}},
+                "required": ["action"]},
+               lambda action="status", entity_id=None, service=None, id=None:
+                   _home_action(action, entity_id, service, id))
+    # Car V-3 (routing slots): ALWAYS registered — the settings block and the
+    # missing cheap model resolve at CALL time as honest refusals. The tool
+    # decides; it never calls a model (a router that spent a call to save a
+    # call would be the opposite of a saving).
+    r.register("route",
+               "Model router: choose which of three slots (cheap, main, main "
+               "with raised thinking) should answer a question, then record "
+               "what it spent and whether the owner came back on it.",
+               {"type": "object",
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["choose", "record"]},
+                    "text": {"type": "string",
+                             "description": "Required for action=choose: the "
+                                            "words this turn will send."},
+                    "history_turns": {"type": "integer",
+                                      "description": "Optional: how many "
+                                                     "turns this "
+                                                     "conversation already "
+                                                     "has."},
+                    "shape": {"type": "string",
+                              "description": "Required for action=record: "
+                                             "the shape code choose "
+                                             "reported."},
+                    "slot": {"type": "string",
+                             "enum": ["instant", "standard", "deep"],
+                             "description": "Required for action=record: the "
+                                            "slot that answered."},
+                    "tokens_in": {"type": "integer",
+                                  "description": "Optional: input tokens "
+                                                 "that turn really spent."},
+                    "tokens_out": {"type": "integer",
+                                   "description": "Optional: output tokens "
+                                                  "that turn really spent."},
+                    "escalated": {"type": "boolean",
+                                  "description": "Optional: did the owner "
+                                                 "come back on the same "
+                                                 "question? Only true when "
+                                                 "it is a fact."}},
+                "required": ["action"]},
+               lambda action, text=None, slot=None, shape=None,
+                      tokens_in=None, tokens_out=None, escalated=None,
+                      history_turns=None:
+                   _route(action, text, slot, shape, tokens_in, tokens_out,
+                          escalated, history_turns, state_dir))
     # --- car 4b: browser automation (capability-honest, like MCP fail-soft) ---
     # The six browser_* tools register ONLY when a browser binary is
     # discoverable (fast probe — discovery never launches anything). No

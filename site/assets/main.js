@@ -87,13 +87,95 @@
     });
   }
 
+  /* ------------------------------------------------ download picker --- */
+  /* Car SITE-12 (0.5.181): the download page lists seven archives and used to
+     say nothing about which one is yours. This marks the rows that match the
+     machine the page is open on, and says so in words. Three rules:
+       * nothing is hidden or reordered -- someone on a machine we cannot
+         detect still sees the whole table, unchanged;
+       * the CHIP is never guessed: macOS ships two archives and no browser can
+         tell Apple Silicon from Intel, so both rows are marked and the line
+         says where to look instead of pretending to know;
+       * an iPad is not a Mac -- iPadOS reports "MacIntel" and would otherwise
+         be told to install a desktop build it cannot run. */
+  var OS_KEY = { mac: "dl.osMac", win: "dl.osWin", linux: "dl.osLinux" };
+
+  function osGuess() {
+    var ua = String(navigator.userAgent || "");
+    var p = String((navigator.userAgentData && navigator.userAgentData.platform) ||
+                   navigator.platform || "").toLowerCase();
+    var mac = /mac/.test(p) || /mac os x/i.test(ua);
+    // iPadOS masquerades as macOS: touch points are the tell.
+    if (mac && navigator.maxTouchPoints > 1) return "";
+    if (mac) return "mac";
+    if (/win/.test(p) || /windows/i.test(ua)) return "win";
+    if (/linux|x11/.test(p) && !/android/i.test(ua)) return "linux";
+    return "";
+  }
+
+  function paintDownloadPick() {
+    var steps = document.querySelector(".dl-steps");
+    if (!steps) return;                       // every other page: nothing to do
+    var os = osGuess();
+    var tables = document.querySelectorAll(".dl-table");
+    var marked = 0;
+    for (var i = 0; i < tables.length; i++) {
+      var rows = tables[i].querySelectorAll("tbody tr");
+      for (var j = 0; j < rows.length; j++) {
+        var row = rows[j];
+        var cell = row.querySelector("td[data-i18n]");
+        if (!cell) continue;
+        var key = cell.getAttribute("data-i18n") || "";
+        var mine = !!os && key.indexOf("dl." + os) === 0;
+        var badge = row.querySelector(".dl-mine");
+        if (mine) {
+          marked++;
+          row.className = row.className.replace(/\s*is-mine/, "") + " is-mine";
+          row.setAttribute("data-own", "1");
+          if (!badge) {
+            badge = document.createElement("span");
+            badge.className = "dl-mine";
+            cell.appendChild(badge);
+          }
+          badge.textContent = tt("dl.mine", "this computer");
+        } else if (badge) {
+          badge.parentNode.removeChild(badge);
+          row.className = row.className.replace(/\s*is-mine/, "");
+          row.removeAttribute("data-own");
+        }
+      }
+    }
+    var line = document.getElementById("dlPick");
+    if (!line) {
+      line = document.createElement("p");
+      line.className = "dl-pick";
+      line.id = "dlPick";
+      steps.parentNode.insertBefore(line, steps.nextSibling);
+    }
+    var text;
+    if (marked === 0) {
+      text = tt("dl.pickUnknown",
+        "This browser does not say which machine you are on. Every machine is listed below — pick the one you are sitting at.");
+    } else {
+      text = tt("dl.pickKnown",
+        "This page is open on {os}. The row marked \u201cthis computer\u201d is the one for it.")
+        .replace("{os}", tt(OS_KEY[os] || "dl.osOther", "this system"));
+      if (os === "mac") text += " " + tt("dl.pickMac",
+        "macOS ships two files: open the Apple menu \u2192 About This Mac and read \u201cChip\u201d \u2014 an Apple M chip takes the first row, Intel the second.");
+    }
+    line.textContent = text;
+  }
+
   function setLang(l) {
     lang = l;
     try { localStorage.setItem(LANG_KEY, l); } catch (e) { /* ignore */ }
     document.documentElement.lang = (l === "zh") ? "zh-Hans" : "en";
     var label = document.getElementById("langLabel");
     if (label) label.textContent = (l === "en") ? "ZH" : "EN";  // pack value overwrites via data-i18n
-    loadDict(l).then(function (d) { applyDict(d); renderShelf(); paintShelfCta(); paintStats(); });
+    loadDict(l).then(function (d) {
+      applyDict(d); renderShelf(); paintShelfCta(); paintStats();
+      paintDownloadPick();   // the badge is built, not in the markup
+    });
   }
 
   var langBtn = document.getElementById("langBtn");
@@ -147,6 +229,34 @@
   }
   window.addEventListener("scroll", spy, { passive: true });
   spy();
+
+  /* ------------------------------- capabilities: six first (car SITE-10) ---
+     Nineteen capability cards is a scroll, not a read. The grid ships folded
+     (the `.js` class is what makes the CSS fold it, so a reader without JS
+     still sees every card), and this button is the only thing that unfolds it.
+     The label says how many are behind it, and the state is announced through
+     aria-expanded so a screen reader hears the same thing a sighted reader
+     sees. */
+  var capsMore = document.getElementById("capsMore");
+  var capsGrid = document.getElementById("capsGrid");
+  if (capsMore && capsGrid) {
+    var setFolded = function (folded) {
+      capsGrid.classList.toggle("is-folded", folded);
+      capsMore.setAttribute("aria-expanded", String(!folded));
+      var key = folded ? "caps.more" : "caps.less";
+      var fallback = folded ? "Show all 18 capabilities" : "Show the first six";
+      capsMore.textContent = (typeof t === "function" ? t(key, fallback) : fallback);
+    };
+    // the fold is the script's decision, not the markup's: a reader without
+    // JS gets the whole grid, which is what the no-JS page must show
+    setFolded(true);
+    capsMore.addEventListener("click", function () {
+      setFolded(capsMore.getAttribute("aria-expanded") === "true");
+      if (capsMore.getAttribute("aria-expanded") === "true") {
+        capsGrid.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
+      }
+    });
+  }
 
   /* --------------------------------------------------------- reveal --- */
   var reveals = document.querySelectorAll(".reveal");

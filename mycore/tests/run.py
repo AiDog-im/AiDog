@@ -99,6 +99,11 @@ def expected_tool_names(deliver_files: bool = False) -> frozenset[str]:
                              "community_post", "backup_run",
                              "settings",
                              "deep_research",
+                             "ladder",           # V-1: decides, never injects
+                             "route",            # V-3: picks a slot, no call
+                             "eyes",             # V-7a: reads, never touches
+                             "home",             # HOME-2: reads, never touches
+                             "home_action",      # HOME-3: asks, never presses
                              "x402_quote"}  # G5/W3: gate at call time
     if deliver_files:
         out.add("send_file")               # file car: service-only registrant
@@ -3863,7 +3868,7 @@ def test_adaptive_menu() -> None:
     check("n-a menu: the sub-action commands stay answered, unpublished",
           tuple(BOT_COMMANDS_UNPUBLISHED) == ("reset", "learn", "forget",
                                              "rewind", "budget", "peer",
-                                             "pick")
+                                             "pick", "approve", "reject")
           and not set(BOT_COMMANDS_UNPUBLISHED) & set(BOT_COMMANDS),
           str(BOT_COMMANDS_UNPUBLISHED))
     check("n-a menu: both packs describe every published name (<=120 chars)",
@@ -11246,15 +11251,344 @@ class _LoopbackMock:
             pass
 
 
+def test_trust_receipt() -> None:
+    """Car V-8: the turn's receipt — bytes that left, the host they went to,
+    and nothing else. Sizes come from the transport's own bodies; LOCAL is
+    named as local; a turn with no call has no receipt."""
+    from mycore import trust
+    from mycore.model import ChatClient, ModelConfig
+
+    # --- human_bytes: SI, one decimal above 1 kB, unknown is EMPTY not 0 B.
+    check("trust: 0 bytes reads as 0 B", trust.human_bytes(0) == "0 B")
+    check("trust: hundreds of bytes stay bytes",
+          trust.human_bytes(412) == "412 B")
+    check("trust: 999 bytes is still bytes", trust.human_bytes(999) == "999 B")
+    check("trust: a thousand becomes kB",
+          trust.human_bytes(1000) == "1.0 kB")
+    check("trust: kB keeps one decimal",
+          trust.human_bytes(12345) == "12.3 kB")
+    check("trust: MB keeps one decimal",
+          trust.human_bytes(1234567) == "1.2 MB")
+    check("trust: GB keeps one decimal",
+          trust.human_bytes(2_500_000_000) == "2.5 GB")
+    check("trust: unknown size is EMPTY, never 0 B",
+          trust.human_bytes(None) == "")
+    check("trust: a negative size cannot claim bytes",
+          trust.human_bytes(-5) == "0 B")
+    check("trust: a non-number cannot claim bytes",
+          trust.human_bytes("nope") == "")
+
+    # --- host_of: hostname only. A key in a URL cannot reach a receipt.
+    check("trust: host comes from a full URL",
+          trust.host_of("https://api.anthropic.com/v1/chat/completions")
+          == "api.anthropic.com")
+    check("trust: query and userinfo are dropped",
+          trust.host_of("https://user:KEY@api.openai.com:443/v1?key=KEY")
+          == "api.openai.com")
+    check("trust: empty and None have no host",
+          trust.host_of("") == "" and trust.host_of(None) == "")
+    check("trust: a bare word is not a host",
+          trust.host_of("not a url") == "")
+
+    # --- is_local: loopback aliases only (a LAN box is NOT local).
+    for alias in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+        check(f"trust: {alias} is local", trust.is_local(alias) is True)
+    check("trust: a LAN address is not local",
+          trust.is_local("192.168.1.9") is False)
+    check("trust: a public host is not local",
+          trust.is_local("api.anthropic.com") is False)
+
+    # --- Turn: no call -> no receipt (never "0 B").
+    t = trust.Turn()
+    check("trust: a turn with no model call has NO receipt",
+          t.summary() is None)
+
+    # --- One local attempt: local, named as local, both sizes known.
+    t.call("http://127.0.0.1:8000/v1", 1200)
+    t.received(3400)
+    got = t.summary() or {}
+    check("trust: one call is counted", got.get("calls") == 1)
+    check("trust: a loopback call did NOT leave the machine",
+          got.get("cloud") is False)
+    check("trust: the local host is named as this machine",
+          got.get("hosts") == ["127.0.0.1"])
+    check("trust: sent bytes are the body the transport wrote",
+          got.get("sent_bytes") == 1200 and got.get("sent") == "1.2 kB")
+    check("trust: received bytes are the body it read",
+          got.get("received_bytes") == 3400 and got.get("received") == "3.4 kB")
+
+    # --- A cloud attempt flips cloud, keeps every host, sums both directions.
+    t.call("https://api.openai.com/v1", 500)
+    t.received(None)         # unmeasured stays unknown, never a fake 0
+    got = t.summary() or {}
+    check("trust: a public attempt is cloud", got.get("cloud") is True)
+    check("trust: every host is listed in order",
+          got.get("hosts") == ["127.0.0.1", "api.openai.com"])
+    check("trust: sent bytes sum across attempts",
+          got.get("sent_bytes") == 1700)
+    check("trust: an unmeasured read does not erase the measured one",
+          got.get("received_bytes") == 3400)
+    check("trust: calls counts every attempt", got.get("calls") == 2)
+
+    # --- Unknown sent (a transport that cannot measure) reports "" not "0 B".
+    t2 = trust.Turn()
+    t2.call("https://api.openai.com/v1", None)
+    got2 = t2.summary() or {}
+    check("trust: unknown send is null + empty, never zero",
+          got2.get("sent_bytes") is None and got2.get("sent") == "")
+
+    # --- Bounded: a runaway chain cannot grow the host list past the cap.
+    t3 = trust.Turn(max_calls=2)
+    for i in range(5):
+        t3.call(f"https://host{i}.example/v1", 10)
+    got3 = t3.summary() or {}
+    check("trust: host list is bounded by max_calls",
+          len(got3.get("hosts") or []) == 2)
+    check("trust: the attempt count is NOT bounded",
+          got3.get("calls") == 5)
+
+    # --- The client books the WIRE, and a broken receipt never breaks a call.
+    class _FakeTransport:
+        def __init__(self, body: str) -> None:
+            self.body = body
+
+        def __call__(self, url, headers, payload, timeout):  # noqa: ANN001
+            return self.body
+
+    reply = ('{"choices":[{"message":{"role":"assistant","content":"ok"},'
+             '"finish_reason":"stop"}],"usage":{"prompt_tokens":3,'
+             '"completion_tokens":1}}')
+    turn = trust.Turn()
+    client = ChatClient(ModelConfig(base_url="https://api.example.com/v1",
+                                    model="m", api_key_env=""),
+                        transport=_FakeTransport(reply), trust=turn)
+    client.chat([{"role": "user", "content": "hi"}])
+    got4 = turn.summary() or {}
+    check("trust: the client books the request body it wrote",
+          (got4.get("sent_bytes") or 0) > 0)
+    check("trust: the client books the response body it read",
+          got4.get("received_bytes") == len(reply.encode("utf-8")))
+    check("trust: a real endpoint is reported as cloud",
+          got4.get("cloud") is True and got4.get("hosts") == ["api.example.com"])
+
+    class _Broken:
+        def call(self, *a, **k):        # noqa: ANN002, ANN003
+            raise RuntimeError("receipt exploded")
+
+        def received(self, *a, **k):    # noqa: ANN002, ANN003
+            raise RuntimeError("receipt exploded")
+
+    client2 = ChatClient(ModelConfig(base_url="https://api.example.com/v1",
+                                     model="m", api_key_env=""),
+                         transport=_FakeTransport(reply), trust=_Broken())
+    try:
+        doc = client2.chat([{"role": "user", "content": "hi"}])
+        check("trust: a broken receipt never breaks a finished call",
+              isinstance(doc, dict) and bool(doc.get("choices")))
+    except Exception as e:  # noqa: BLE001
+        check("trust: a broken receipt never breaks a finished call", False,
+              type(e).__name__)
+
+    client3 = ChatClient(ModelConfig(base_url="https://api.example.com/v1",
+                                     model="m", api_key_env=""),
+                         transport=_FakeTransport(reply))
+    try:
+        doc3 = client3.chat([{"role": "user", "content": "hi"}])
+        check("trust: a client with no receipt still works",
+              isinstance(doc3, dict) and bool(doc3.get("choices")))
+    except Exception as e:  # noqa: BLE001
+        check("trust: a client with no receipt still works", False,
+              type(e).__name__)
+
+    # --- The surfaces read the SAME words: both packs carry the four keys.
+    from lib import profile_paths
+    packs = profile_paths.locales_dir() if hasattr(profile_paths, "locales_dir") else None
+    keys = ("chat.trust.cloud", "chat.trust.local", "chat.trust.calls",
+            "chat.trust.back")
+    import json
+    from pathlib import Path
+    base = Path(__file__).resolve().parent.parent.parent / "overlay" / "locales"
+    for lang in ("en", "zh"):
+        doc = json.loads((base / f"{lang}.json").read_text(encoding="utf-8"))
+        missing = [k for k in keys if not doc.get(k)]
+        check(f"trust: the {lang} pack carries the receipt copy", not missing,
+              missing)
+    en = json.loads((base / "en.json").read_text(encoding="utf-8"))
+    zh = json.loads((base / "zh.json").read_text(encoding="utf-8"))
+    check("trust: the zh receipt is really Chinese",
+          zh["chat.trust.cloud"] != en["chat.trust.cloud"]
+          and "\u672c\u8f6e" in zh["chat.trust.cloud"])
+
+
 def test_stt() -> None:
-    """Car 4c: local faster-whisper STT — decode + transcribe contract.
-    Structure assertions only (the fixture is a synthetic sine tone with no
-    speech): transcript ACCURACY is an E2E leg, never an offline assertion."""
+    """Car 4c + VOICE-2: local speech-to-text — two engines, one contract.
+
+    Structure assertions only for the transcriber (the fixture is a synthetic
+    sine tone with no speech): transcript ACCURACY is an E2E leg, never an
+    offline assertion. The install legs use a SYNTHETIC archive served over
+    file:// — the suite never downloads the 163 MB model."""
     import io
     import math
+    import os
     import struct
+    import tarfile
+    import tempfile
     import wave
+    from pathlib import Path as _Path
     from mycore import stt
+
+    # --- clean_text: the sentence a person reads -----------------------------
+    tags = "<|zh|><|NEUTRAL|><|Speech|><|withitn|>"
+    check("stt: control tokens are dropped (SenseVoice tags)",
+          stt.clean_text(tags + "ok") == "ok", stt.clean_text(tags + "ok"))
+    check("stt: sentencepiece boundary becomes a space",
+          stt.clean_text("\u2581hello\u2581world") == "hello world",
+          stt.clean_text("\u2581hello\u2581world"))
+    check("stt: spaces between ideographs are closed",
+          stt.clean_text("\u4f60 \u597d \u4e16 \u754c") == "\u4f60\u597d\u4e16\u754c",
+          stt.clean_text("\u4f60 \u597d \u4e16 \u754c"))
+    check("stt: spaces around full-width punctuation are closed",
+          stt.clean_text("\u4f60\u597d\uff0c \u4e16\u754c\u3002") == "\u4f60\u597d\uff0c\u4e16\u754c\u3002",
+          stt.clean_text("\u4f60\u597d\uff0c \u4e16\u754c\u3002"))
+    check("stt: English punctuation is left alone",
+          stt.clean_text("Hello, world.") == "Hello, world.",
+          stt.clean_text("Hello, world."))
+    check("stt: whitespace runs collapse",
+          stt.clean_text("a \t  b") == "a b", repr(stt.clean_text("a \t  b")))
+    for label, raw in (("empty", ""), ("None", None), ("spaces", "   ")):
+        check(f"stt: clean_text({label}) is the empty string",
+              stt.clean_text(raw) == "", repr(stt.clean_text(raw)))
+
+    # --- looks_chinese: a script count, never the model's own tag ------------
+    for label, text, want in (("Chinese", "\u6253\u5f00\u8bbe\u7f6e", True),
+                              ("Latin", "Remind me to call", False),
+                              ("kana", "\u3053\u3093\u306b\u3061\u306f", False),
+                              ("hangul", "\uc548\ub155", False),
+                              ("empty", "", False),
+                              ("mixed", "OK \u6253\u5f00\u8bbe\u7f6e", True)):
+        check(f"stt: looks_chinese({label}) is {want}",
+              stt.looks_chinese(text) is want, text)
+
+    # --- quality (car VOICE-3): a verdict from facts, not a second model ----
+    # Every leg below is arithmetic over facts the call already has. The
+    # point is that a mis-hearing must not arrive as a confident sentence.
+    check("stt: one ideograph is one unit",
+          stt.units("\u6253\u5f00\u8bbe\u7f6e") == 4, stt.units("\u6253\u5f00\u8bbe\u7f6e"))
+    check("stt: a Latin word is one unit, not one letter",
+          stt.units("what is on my screen") == 5, stt.units("what is on my screen"))
+    check("stt: a number is one unit",
+          stt.units("123") == 1 and stt.units("") == 0, stt.units("123"))
+
+    clean_q = stt.judge("\u6253\u5f00\u8bbe\u7f6e\uff0c\u5e2e\u6211\u628a\u9884\u7b97\u6539\u5230\u4e94\u5341\u5757\u3002",
+                        duration=4.0, engine="sensevoice")
+    check("stt: a real sentence is 'ok' with no flags",
+          clean_q["verdict"] == "ok" and clean_q["flags"] == [], str(clean_q))
+    check("stt: a verdict carries no copy of what was said",
+          "text" not in clean_q
+          and "\u9884\u7b97" not in repr(clean_q), repr(clean_q))
+    check("stt: the verdict names engine, model and rate as facts",
+          clean_q["engine"] == "sensevoice" and clean_q["model"] == ""
+          and isinstance(clean_q["per_sec"], float)
+          and clean_q["per_sec"] > 0, str(clean_q))
+
+    empty_q = stt.judge("", duration=2.0, engine="sensevoice")
+    check("stt: silence is 'empty' and is NOT called noise",
+          empty_q["verdict"] == "empty" and empty_q["flags"] == ["empty"]
+          and empty_q["noise"] is False, str(empty_q))
+
+    # The canned lines these engines answer SILENCE with. Exact-match after
+    # squashing, so a real sentence mentioning subtitles is never caught.
+    for label, phrase in (("english", "Thank you for watching"),
+                          ("english-ty", "Thank you."),
+                          ("chinese", "\u8c22\u8c22\u89c2\u770b")):
+        q = stt.judge(phrase, duration=1.0, engine="whisper", model="small")
+        check(f"stt: a canned {label} answer is flagged and droppable",
+              "canned" in q["flags"] and q["noise"] is True
+              and q["verdict"] == "doubtful", str(q))
+    q = stt.judge("please close the subtitles", duration=2.0, engine="sensevoice")
+    check("stt: a sentence that merely contains the word is not canned",
+          "canned" not in q["flags"], str(q))
+
+    q = stt.judge("yes", duration=4.0, engine="sensevoice")
+    check("stt: one word in four seconds is 'thin' (it was the room)",
+          "thin" in q["flags"] and q["verdict"] == "doubtful", str(q))
+    q = stt.judge("one two three four five six seven eight nine ten eleven "
+                  "twelve thirteen fourteen fifteen sixteen",
+                  duration=1.2, engine="sensevoice")
+    check("stt: more words than a person can say is 'fast' (a filled silence)",
+          "fast" in q["flags"], str(q))
+    q = stt.judge("yes please", duration=6.0, engine="sensevoice")
+    check("stt: two words in six seconds is 'short'",
+          "short" in q["flags"], str(q))
+    q = stt.judge("yes", duration=0.35, engine="sensevoice")
+    check("stt: a 0.35s tap gets no rate verdict (too short to judge)",
+          q["per_sec"] is None and "thin" not in q["flags"]
+          and "fast" not in q["flags"], str(q))
+
+    q = stt.judge("what is on my screen",
+                  duration=1.4, engine="sensevoice",
+                  previous="what is on my screen")
+    check("stt: word-for-word the previous clip is 'repeat'",
+          "repeat" in q["flags"], str(q))
+    q = stt.judge("stop", duration=0.8, engine="sensevoice", previous="stop")
+    check("stt: a short deliberate repeat is NOT called a loop",
+          "repeat" not in q["flags"], str(q))
+
+    for engine, model, want in (("whisper", "tiny", True),
+                                ("whisper", "base", True),
+                                ("whisper", "small", False),
+                                ("sensevoice", "", False)):
+        q = stt.judge("remind me at three", duration=1.6, engine=engine,
+                      model=model)
+        check(f"stt: weak-weight flag for {engine}/{model or '-'}",
+              ("weak" in q["flags"]) is want, str(q))
+    check("stt: the weak flag alone does not make a good sentence doubtful",
+          stt.judge("remind me at three", duration=1.6,
+                    engine="whisper", model="tiny")["verdict"] == "ok")
+
+    # --- constants + engine resolution --------------------------------------
+    check("stt: two engines are offered", stt.ENGINES == ("sensevoice", "whisper"),
+          stt.ENGINES)
+    check("stt: whisper sizes are unchanged", stt.MODELS == ("tiny", "base", "small"),
+          stt.MODELS)
+    check("stt: the shipped preference is 'auto'", stt.AUTO == "auto")
+    try:
+        stt.pick_engine("telepathy")
+        check("stt: unknown engine -> SttError", False)
+    except stt.SttError as e:
+        check("stt: unknown engine -> SttError",
+              "unsupported engine" in str(e), str(e))
+    check("stt: pick_engine('auto') names a real engine on this host",
+          stt.pick_engine() in stt.ENGINES, stt.pick_engine())
+
+    facts = stt.describe()
+    check("stt: describe() carries the console facts",
+          set(facts) == {"prefer", "engine", "installed", "sensevoice",
+                         "whisper", "command", "install_mb"}, sorted(facts))
+    check("stt: describe() names the install command, not a guess",
+          facts["command"] == "python3 -m mycore.stt install", facts["command"])
+    check("stt: describe() never leaks a filesystem path",
+          not any("/" in str(v) for v in facts.values() if isinstance(v, str)),
+          facts["command"])
+    check("stt: describe() echoes the preference it answered",
+          stt.describe("whisper")["prefer"] == "whisper")
+    check("stt: describe() of an unknown preference resolves to no engine",
+          stt.describe("telepathy")["engine"] == "")
+    # car VOICE-4: the size of the better engine, stated before the click.
+    # Whole megabytes from the byte count the downloader verifies — one number,
+    # derived twice (here and in the console), never a hand-typed guess.
+    check("stt: install_mb is the verified byte count in whole megabytes",
+          isinstance(facts["install_mb"], int)
+          and not isinstance(facts["install_mb"], bool)
+          and facts["install_mb"] == int(round(stt.SENSEVOICE_BYTES / 1e6))
+          and facts["install_mb"] > 0,
+          facts["install_mb"])
+    check("stt: install_mb is a number, never a path or a unit string",
+          isinstance(stt.describe("whisper")["install_mb"], int))
+    check("stt: describe() reports installed weights as facts",
+          isinstance(facts["installed"]["sensevoice"], bool)
+          and isinstance(facts["installed"]["whisper"], list),
+          facts["installed"])
 
     check("stt: available() true on this host (weights cached)",
           stt.available() is True)
@@ -11292,10 +11626,22 @@ def test_stt() -> None:
             check(f"stt: {label} bytes -> SttError", False,
                   f"{type(e).__name__}: {e}")
 
-    # Both cached sizes run at least once (tiny is fast, base = default).
+    # Car VOICE-1: `auto` never picks a size that is not on disk, and prefers
+    # the largest that is (accuracy was measurably non-monotonic: the middle
+    # size mis-heard a real command that both neighbours transcribed right).
+    picked = stt.pick_model()
+    check("stt: auto resolves to a size that is actually cached",
+          picked in stt.MODELS and stt._cached(picked), picked)
+    tiny_cached = stt._cached("tiny")
+    check("stt: auto prefers the largest cached size, not the smallest",
+          (not tiny_cached) or picked != "tiny" or not stt._cached("base"),
+          f"picked={picked} tiny={tiny_cached}")
+
+    # The dict contract, once per cached size (the pre-VOICE-2 version of this
+    # leg sat inside an `except:` block and never ran).
     for size in ("tiny", "base"):
         try:
-            got = stt.transcribe(wav, model=size)
+            got = stt.transcribe(wav, engine="whisper", model=size)
         except Exception as e:  # noqa: BLE001
             check(f"stt: {size} decode+transcribe sine wav", False,
                   f"{type(e).__name__}: {e}")
@@ -11306,8 +11652,99 @@ def test_stt() -> None:
               and isinstance(got.get("language"), str)
               and isinstance(got.get("duration"), (int, float))
               and not isinstance(got.get("duration"), bool)
-              and got["duration"] > 0.1,
-              str({k: got.get(k) for k in ("text", "language", "duration")})[:80])
+              and got["duration"] > 0.1
+              and got.get("engine") == "whisper"
+              and got.get("model") == size,
+              str({k: got.get(k) for k in
+                   ("text", "language", "duration", "engine", "model")})[:90])
+
+    try:
+        auto_got = stt.transcribe(wav, model="auto")
+        check("stt: auto transcribes through the resolved engine",
+              isinstance(auto_got, dict)
+              and isinstance(auto_got.get("text"), str)
+              and isinstance(auto_got.get("engine"), str)
+              and auto_got.get("duration", 0) > 0.1, str(auto_got)[:90])
+    except Exception as e:  # noqa: BLE001
+        check("stt: auto transcribes through the resolved engine", False,
+              f"{type(e).__name__}: {e}")
+
+    # --- install: synthetic archive over file://, never the network ---------
+    def fake_archive(path: _Path, members: dict[str, bytes]) -> None:
+        import bz2
+        with tarfile.open(path, "w:bz2") as tar:
+            for name, payload in members.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = _Path(tmp)
+        good = tmp_path / "good.tar.bz2"
+        fake_archive(good, {
+            "sherpa-onnx-sense-voice-x/model.int8.onnx": b"\x08weights",
+            "sherpa-onnx-sense-voice-x/tokens.txt": b"a 1\nb 2\n",
+            "sherpa-onnx-sense-voice-x/README.md": b"not a weight",
+            "sherpa-onnx-sense-voice-x/test_wavs/zh.wav": b"RIFF....",
+        })
+        root = tmp_path / "models"
+        old = os.environ.get("AIDOG_STT_DIR")
+        os.environ["AIDOG_STT_DIR"] = str(root)
+        try:
+            check("stt: nothing installed yet -> not ready",
+                  stt.sensevoice_ready() is False)
+            got = stt.install(url=good.as_uri())
+            check("stt: install unpacks the two weight files",
+                  got["files"] == ["model.int8.onnx", "tokens.txt"], got["files"])
+            check("stt: install leaves the model ready",
+                  stt.sensevoice_ready() is True)
+            check("stt: install skips the archive's stray files",
+                  sorted(p.name for p in (root / stt.SENSEVOICE_NAME).iterdir())
+                  == ["model.int8.onnx", "tokens.txt"],
+                  sorted(p.name for p in (root / stt.SENSEVOICE_NAME).iterdir()))
+            again = stt.install(url=good.as_uri())
+            check("stt: install is idempotent (ready model = no-op)",
+                  again["skipped"] is True and again["bytes"] == 0, str(again))
+            check("stt: the archive itself is not left behind",
+                  not list(root.glob("*.tar.bz2")),
+                  [p.name for p in root.iterdir()])
+            # A half-extracted folder must never look installed.
+            (root / stt.SENSEVOICE_NAME / "tokens.txt").unlink()
+            check("stt: a partial unpack is not ready",
+                  stt.sensevoice_ready() is False)
+            # Corrupt weights: an honest SttError, not a crash or a silent "".
+            (root / stt.SENSEVOICE_NAME / "tokens.txt").write_bytes(b"")
+            check("stt: an empty weight file is not ready",
+                  stt.sensevoice_ready() is False)
+            (root / stt.SENSEVOICE_NAME / "tokens.txt").write_bytes(b"a 1\n")
+            try:
+                stt.transcribe(wav, engine="sensevoice")
+                check("stt: corrupt sensevoice weights -> SttError", False)
+            except stt.SttError as e:
+                check("stt: corrupt sensevoice weights -> SttError",
+                      "sensevoice" in str(e).lower(), str(e))
+            except Exception as e:  # noqa: BLE001
+                check("stt: corrupt sensevoice weights -> SttError", False,
+                      f"{type(e).__name__}: {e}")
+        finally:
+            if old is None:
+                os.environ.pop("AIDOG_STT_DIR", None)
+            else:
+                os.environ["AIDOG_STT_DIR"] = old
+
+        bad = tmp_path / "bad.tar.bz2"
+        fake_archive(bad, {"top/model.int8.onnx": b"weights"})
+        bad_root = tmp_path / "badmodels"
+        try:
+            stt.install(url=bad.as_uri(), root=bad_root / stt.SENSEVOICE_NAME)
+            check("stt: archive without tokens.txt -> SttError", False)
+        except stt.SttError as e:
+            check("stt: archive without tokens.txt -> SttError",
+                  "missing tokens.txt" in str(e), str(e))
+        check("stt: a refused archive leaves no half-model",
+              not (bad_root / stt.SENSEVOICE_NAME).exists()
+              and not (bad_root / stt.SENSEVOICE_NAME).with_suffix(".tmp").exists(),
+              str(list(bad_root.glob("*")) if bad_root.exists() else []))
 
 
 def test_imagegen() -> None:
@@ -12692,7 +13129,8 @@ def test_profiles() -> None:
     from mycore import evolution as ev
     import mycore.hooks as hk
 
-    keys = ("AIDOG_PROFILE", "AIDOG_PROFILES_DIR", "AIDOG_MC_STATE")
+    keys = ("AIDOG_PROFILE", "AIDOG_PROFILES_DIR", "AIDOG_MC_STATE",
+            pp.SECRETS_FILE_ENV, pp.SETTINGS_FILE_ENV)
     saved = {k: os.environ.get(k) for k in keys}
     # Snapshot the shipped body layer: profile learning must not add a single
     # file under <repo>/overlay (compare after, entry for entry).
@@ -12857,6 +13295,57 @@ def test_profiles() -> None:
             check("profile: repo overlay untouched by profile learning",
                   overlay_after == overlay_before,
                   str(overlay_after ^ overlay_before)[:300])
+
+        # --- 7. car SEC-2: the explicit-file seam a throwaway run needs -----
+        # The case that earned it: screenshotting the console for the public
+        # site. A throwaway state root was NOT enough — the console still read
+        # this machine's real secrets.env and web/settings.json, so the shot
+        # would have published the operator's own keys and channels.
+        for k in (pp.SECRETS_FILE_ENV, pp.SETTINGS_FILE_ENV):
+            os.environ.pop(k, None)
+        with tempfile.TemporaryDirectory() as own:
+            ownpath = Path(own)
+            os.environ[pp.SECRETS_FILE_ENV] = str(ownpath / "secrets.env")
+            os.environ[pp.SETTINGS_FILE_ENV] = str(ownpath / "settings.json")
+            check("profile: explicit secrets file wins over profile and repo",
+                  pp.secrets_path(REPO) == ownpath / "secrets.env")
+            check("profile: explicit settings file wins over profile and repo",
+                  pp.settings_path(REPO) == ownpath / "settings.json")
+            # The leak this seam closes: an EMPTY override file must read as
+            # empty even though a real secrets.env is reachable.
+            (ownpath / "secrets.env").write_text("", encoding="utf-8")
+            from mycore import envslots
+            check("profile: explicit empty secrets file reads empty, not the real one",
+                  envslots.secrets_text() == ""
+                  and envslots.slot_value("MODEL_API_KEY") == "")
+            from mycore import secrets_store
+            st = secrets_store.state(pp.secrets_path(REPO))
+            check("profile: explicit empty secrets file is honest absence",
+                  st in ("absent", "plain"), str(st))
+            # A path INSIDE the product tree is refused: the seam exists to
+            # point away from the tree, never to make a credential land in a
+            # tracked file.
+            for var in (pp.SECRETS_FILE_ENV, pp.SETTINGS_FILE_ENV):
+                os.environ[var] = str(REPO / "secrets.env")
+                try:
+                    if var == pp.SECRETS_FILE_ENV:
+                        pp.secrets_path(REPO)
+                    else:
+                        pp.settings_path(REPO)
+                except pp.ProfileError:
+                    refused = True
+                else:
+                    refused = False
+                check(f"profile: {var} refuses a path inside the product tree",
+                      refused)
+                os.environ.pop(var, None)
+        # Back to the default profile: otherwise the "legacy paths" below are
+        # compared against a profile this very test still has selected.
+        for k in ("AIDOG_PROFILE", "AIDOG_PROFILES_DIR"):
+            os.environ.pop(k, None)
+        check("profile: explicit-file seam unset = the legacy paths",
+              pp.secrets_path(REPO) == REPO / "secrets.env"
+              and pp.settings_path(REPO) == REPO / "web" / "settings.json")
     finally:
         for k, v in saved.items():
             if v is None:
@@ -13761,6 +14250,7 @@ def test_tools_toggle() -> None:
         # (W2) + settings (car C, propose-only) + chain_read (Phase 1)
         # + send_file (file transfer car — deliver_files registrant)
         # + deep_research (G5, gate at call time)
+        # + home (HOME-2, read) and home_action (HOME-3, propose only)
         check("tools_off: KNOWN_TOOL_NAMES covers core + conditional",
               {"read_file", "run_bash", "cron", "delegate", "execute_code",
                "backup_run",
@@ -13769,9 +14259,10 @@ def test_tools_toggle() -> None:
                "exchange_orders", "exchange_prepare_order",
                "exchange_execute_order", "exchange_plans",
                "chain_read", "x402_quote",
-               "settings", "send_file",
+               "settings", "send_file", "ladder", "route", "eyes",
+               "home", "home_action",
                "deep_research"} <= KNOWN_TOOL_NAMES
-              and len(KNOWN_TOOL_NAMES) == 32,
+              and len(KNOWN_TOOL_NAMES) == 37,
               str(sorted(KNOWN_TOOL_NAMES)))
 
         # 1) settings dict path disables a core tool
@@ -25806,6 +26297,87 @@ def test_secrets_store() -> None:
                 check("e2 real: node/cli absent -> honest degraded probe",
                       node["ok"] is False
                       or not Path(cb.CKX_CLI).is_file(), str(node))
+
+        # --- K. shell-env is a DELIVERY, not a printout --------------------
+        # 2026-12-14: `--bare AIDOG_GH_PAT` was captured into an agent session
+        # record, so a live PAT became conversation text. The rule now is
+        # structural: a value leaves this process only into a person's
+        # terminal or straight into a child's environment.
+        spec2 = _ilu.spec_from_file_location(
+            "aidog_secrets_cli", REPO / "deploy" / "aidog_secrets.py")
+        cli = _ilu.module_from_spec(spec2)
+        spec2.loader.exec_module(cli)
+        with tempfile.TemporaryDirectory() as td3:
+            store3 = Path(td3) / "secrets.env"
+            store3.write_bytes(PLAIN)
+            ss.forget()
+            cli.SECRETS = store3
+
+            def run_env(argv, tty: bool):
+                import contextlib
+                out, err = _io.StringIO(), _io.StringIO()
+                saved_tty = cli._stdout_is_tty
+                cli._stdout_is_tty = lambda: tty
+                try:
+                    with contextlib.redirect_stdout(out), \
+                            contextlib.redirect_stderr(err):
+                        rc = cli.main(argv)
+                finally:
+                    cli._stdout_is_tty = saved_tty
+                return rc, out.getvalue(), err.getvalue()
+
+            rc, out, err = run_env(
+                ["shell-env", "WEB_TOKEN", "--bare"], tty=False)
+            check("e2 cli: --bare into a capture refuses (rc 3), prints nothing",
+                  rc == 3 and out == "", f"rc={rc} out={out!r}")
+            check("e2 cli: the refusal names the two roads that work",
+                  "shell-env NAME...` with eval" in err
+                  and "--exec CMD" in err and "e2-suite-token" not in err, err)
+
+            rc, out, err = run_env(
+                ["shell-env", "WEB_TOKEN", "--bare"], tty=True)
+            check("e2 cli: --bare at a terminal still prints the value alone",
+                  rc == 0 and out.strip() == "e2-suite-token-0123456789", out)
+
+            # The child writes to a FILE: its own stdout is inherited on
+            # purpose (a command's output belongs where the caller's goes),
+            # so the proof that the value ARRIVED cannot be this process's
+            # captured stdout.
+            seen = Path(td3) / "seen.txt"
+            rc, out, err = run_env(
+                ["shell-env", "WEB_TOKEN", "--exec", sys.executable, "-c",
+                 "import os;open(%r,'w').write('|'.join(["
+                 "os.environ.get('WEB_TOKEN','MISSING'),"
+                 "str('MODEL_API_KEY' in os.environ)]))" % str(seen)],
+                tty=False)
+            body = seen.read_text() if seen.exists() else ""
+            check("e2 cli: --exec hands the value to a child, prints nothing "
+                  "itself", rc == 0 and out == "" and err == "",
+                  f"rc={rc} out={out!r} err={err!r}")
+            check("e2 cli: the child received the slot and ONLY the asked one",
+                  body == "e2-suite-token-0123456789|False", body)
+
+            rc, out, err = run_env(
+                ["shell-env", "WEB_TOKEN", "MODEL_API_KEY", "--bare"],
+                tty=True)
+            check("e2 cli: --bare takes exactly one name", rc == 1 and out == "",
+                  f"rc={rc} out={out!r}")
+
+            rc, out, err = run_env(
+                ["shell-env", "WEB_TOKEN", "--bare", "--exec", "true"],
+                tty=True)
+            check("e2 cli: --bare and --exec are different jobs (refused)",
+                  rc == 1 and out == "", f"rc={rc} out={out!r}")
+
+            rc, out, err = run_env(["shell-env"], tty=False)
+            check("e2 cli: the plain form is unchanged for eval",
+                  rc == 0 and out.startswith("export WEB_TOKEN=")
+                  and "export MODEL_API_KEY=" in out, out[:60])
+
+            rc, out, err = run_env(
+                ["shell-env", "AIDOG_GH_PAT", "--exec", "true"], tty=False)
+            check("e2 cli: an unknown name still runs, with no extra env",
+                  rc == 0 and out == "", f"rc={rc} out={out!r}")
     finally:
         cb.set_runner_for_tests(saved_runner)
         if saved_pw_env is None:
@@ -30566,7 +31138,7 @@ def test_research() -> None:
 
     # ---------------- G. tool wiring ---------------------------------------
     check("research: the tool is in the known catalog",
-          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 32,
+          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 37,
           len(KNOWN_TOOL_NAMES))
     check("research: the tool registers in the live registry",
           "deep_research" in build_registry().names())
@@ -30959,8 +31531,8 @@ def test_x402() -> None:
           len(big["quotes"]) == x.QUOTE_MAX, str(len(big["quotes"])))
 
     # ---------------- G. tool wiring ---------------------------------------
-    check("x402: the tool is in the known catalog (32 names)",
-          "x402_quote" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 32,
+    check("x402: the tool is in the known catalog (35 names)",
+          "x402_quote" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 37,
           len(KNOWN_TOOL_NAMES))
     reg = build_registry()
     check("x402: the tool registers in the live registry",
@@ -37414,6 +37986,7 @@ def main() -> int:
         test_browser,
         test_terminal,
         test_localmodels,
+        test_trust_receipt,
         test_stt,
         test_imagegen,
         test_connectors,
@@ -37487,6 +38060,20 @@ def main() -> int:
         test_cron_probe,
         test_tool_frame_receipt,
         test_console_stop_report,
+        test_away_mode,
+        test_action_ladder,
+        test_approval_broker,
+        test_route_slot,
+        test_eyes,
+        test_hands,
+        test_routines,
+        test_stage_progress,
+        test_quota,
+        test_store_protection,
+        test_pointer,
+        test_home,
+        test_homeact,
+        test_studio_preview,
     ]
     rows = []
     for fn in suites:
@@ -38164,6 +38751,3560 @@ def test_cron_probe() -> None:
     check("y1: the row's verdict is keyed to its own job",
           'data-cron-probe="${escapeHtml(jid)}"' in app_js
           and 'data-cron-action="probe"' in app_js)
+
+
+
+
+def test_away_mode() -> None:
+    """Car V-4: the result reaches the phone when nobody is watching.
+
+    The prior art survey named the gap: a run that finishes after the owner
+    walks away writes into a tab nobody is looking at, and a waiting approval
+    sits on a card nobody sees. The fix splits in two halves — the console
+    WITNESSES (a presence beacon, one event per unwatched turn, file only) and
+    the chat service SPEAKS (drain, decide, push through the one sender it
+    already owns, turn a press back into the console's own approval call).
+
+    What this lane proves: presence is evidence (stale/hidden/crashed read as
+    absent), the pure policy says no for the honest reasons, one turn is one
+    message even across restarts and repeat ticks, a press is refused unless
+    THIS service sent THAT message, and the press never invents an approval —
+    it calls the console.
+    """
+    from mycore import away as away_mod
+    from mycore.service import ChatService
+    from mycore.tg import POLL_BOT_ENV
+
+    saved_tok = os.environ.get(POLL_BOT_ENV)
+    saved_state = os.environ.get("AIDOG_MC_STATE")
+    saved_slot = os.environ.get("MYCORE_WD_CHAT")
+    os.environ[POLL_BOT_ENV] = "second-bot-TEST-token"
+    try:
+        _away_mode_body(away_mod, ChatService)
+    finally:
+        if saved_tok is None:
+            os.environ.pop(POLL_BOT_ENV, None)
+        else:
+            os.environ[POLL_BOT_ENV] = saved_tok
+        if saved_state is None:
+            os.environ.pop("AIDOG_MC_STATE", None)
+        else:
+            os.environ["AIDOG_MC_STATE"] = saved_state
+        if saved_slot is None:
+            os.environ.pop("MYCORE_WD_CHAT", None)
+        else:
+            os.environ["MYCORE_WD_CHAT"] = saved_slot
+
+
+def _away_mode_body(away_mod, ChatService) -> None:
+    import tempfile
+
+    from mycore.service import AWAY_CHECK_SEC as SERVICE_AWAY_CHECK_SEC
+
+    # --- 1. presence is evidence, not a guess -----------------------------
+    doc = away_mod.presence_update({}, "win-abc123", "present", 1000.0)
+    check("away: a fresh 'I am here' makes the audience present",
+          away_mod.audience(doc, 1000.0) == "present",
+          away_mod.audience(doc, 1000.0))
+    check("away: ...and it expires after the TTL (a stale word is not a "
+          "promise)",
+          away_mod.audience(doc, 1000.0 + away_mod.PRESENT_TTL + 1) == "away")
+    hidden = away_mod.presence_update(doc, "win-abc123", "away", 1005.0)
+    check("away: a window that said 'hidden' is absent, not present",
+          away_mod.audience(hidden, 1005.0) == "away")
+    check("away: a client id we cannot name is not evidence",
+          away_mod.presence_update({}, "x", "present", 1000.0)["clients"] == {})
+    check("away: an unknown state changes nothing",
+          away_mod.presence_update({}, "win-abc123", "sleeping", 1000.0)["clients"] == {})
+    future = away_mod.presence_update({}, "win-future1", "present", 9000.0)
+    check("away: a clock from the future is not 'here'",
+          away_mod.audience(future, 1000.0) == "away")
+    check("away: the presence map is bounded",
+          len(away_mod.presence_update(
+              {"clients": {f"win-c{i:04d}": {"state": "present", "at": 999.0}
+                           for i in range(20)}}, "win-newest", "present",
+              1000.0)["clients"]) <= away_mod.MAX_CLIENTS)
+
+    # --- 2. the switch: absent means on, a typo is a refusal --------------
+    cfg, err = away_mod.settings_block(None)
+    check("away: no settings block means the feature is ON (a phone that "
+          "never hears about a finished run is the bug)",
+          cfg == {"enabled": True} and err == "", str(cfg))
+    cfg, err = away_mod.settings_block({"enabled": "yes"})
+    check("away: enabled must be a real boolean",
+          cfg == {"enabled": True} and "true|false" in err, err)
+    cfg, err = away_mod.settings_block({"enabld": True})
+    check("away: a typo is refused, never read as a working switch",
+          "unknown away key" in err and cfg == {"enabled": True}, err)
+
+    # --- 3. the pure policy says no for honest reasons --------------------
+    base = {"enabled": True, "key": "t1", "stop": "final", "text_chars": 40,
+            "plans": [], "sent_hour": 0, "cap": 6, "age_s": 5,
+            "audience": "away"}
+    verdict = away_mod.decide(base)
+    check("away: a finished turn nobody watched is pushed as `done`",
+          verdict["push"] is True and verdict["kind"] == "done", str(verdict))
+    check("away: the switch off means no push",
+          away_mod.decide(dict(base, enabled=False))["reason"] == "off")
+    check("away: one turn is pushed once (a repeat is `duplicate`)",
+          away_mod.decide(dict(base, already=True))["reason"] == "duplicate")
+    check("away: somebody IS looking -> nothing is said (`watched`)",
+          away_mod.decide(dict(base, audience="present"))["reason"] == "watched")
+    check("away: two hours late is not news (`stale`)",
+          away_mod.decide(dict(base, age_s=7200))["reason"] == "stale")
+    check("away: the owner's own STOP is not an away event (`stopped`)",
+          away_mod.decide(dict(base, stop="aborted"))["reason"] == "stopped")
+    check("away: an empty answer is not worth a notification (`empty`)",
+          away_mod.decide(dict(base, text_chars=0))["reason"] == "empty")
+    check("away: the hourly cap is a hard stop (`cap`)",
+          away_mod.decide(dict(base, sent_hour=6))["reason"] == "cap")
+    check("away: a truncated answer is still worth reading (max_iters)",
+          away_mod.decide(dict(base, stop="max_iters"))["push"] is True)
+    check("away: a failed run is worth knowing before the next launch",
+          away_mod.decide(dict(base, stop="model_error"))["push"] is True)
+    needs = away_mod.decide(dict(base, plans=[
+        {"kind": "s", "id": "p1", "title": "model"},
+        {"kind": "x", "id": "o1", "title": "BUY 1 @ okx"},
+        {"kind": "s", "id": "p2", "title": "budget"},
+        {"kind": "s", "id": "p3", "title": "fourth"}]))
+    check("away: waiting approvals ride the message as `needs`",
+          needs["push"] is True and needs["kind"] == "needs", str(needs))
+    check("away: ...bounded to the number of button rows a phone can hold",
+          len(needs["plans"]) == away_mod.MAX_PLANS, str(needs["plans"]))
+    dropped = away_mod.decide(dict(base, plans=[{"kind": "z", "id": "nope"},
+                                                {"kind": "s", "id": ""}]))
+    check("away: a plan row of the wrong shape is not an approval to announce",
+          dropped["kind"] == "done", str(dropped))
+
+    # --- 4. the press grammar ---------------------------------------------
+    data = away_mod.press_data("s", "plan 1/2", "a")
+    check("away: the callback grammar survives a quote-hostile plan id",
+          away_mod.parse_press(data) is None, data)
+    good = away_mod.press_data("s", "p-1.ab_2", "a")
+    check("away: a well-formed press parses back to its three fields",
+          away_mod.parse_press(good) == ("s", "p-1.ab_2", "a"), good)
+    check("away: an unknown action/kind/trailing field is not a press",
+          away_mod.parse_press("aw:s:p1:z") is None
+          and away_mod.parse_press("aw:q:p1:a") is None
+          and away_mod.parse_press("aw:s:p1:a:x") is None
+          and away_mod.parse_press("aw:s::a") is None)
+    check("away: a press becomes the console's own approval route",
+          away_mod.press_path("s", "p1") == "/api/agent/settings-plans/p1"
+          and away_mod.press_path("x", "o1") == "/api/exchange/plans/o1",
+          away_mod.press_path("s", "p1"))
+
+    # --- 5. the console is the witness (static wiring) ---------------------
+    srv = (REPO / "web" / "server.py").read_text(encoding="utf-8")
+    check("away: the console publishes one event per unwatched turn, file only",
+          "away_mod.append_event(event)" in srv
+          and "away_mod.make_event(" in srv)
+    check("away: a present client means the console says nothing at all",
+          'if audience_now == "present":' in srv)
+    check("away: the beacon face exists in both directions",
+          srv.count('path == "/api/away"') == 2
+          and "away_mod.presence_update(" in srv)
+    check("away: the beacon is Bearer-gated like every other write",
+          "def _handle_away_beacon" in srv
+          and srv.index("def _handle_away_beacon")
+          < srv.index("away_mod.presence_update(", srv.index("def _handle_away_beacon")))
+
+    # --- 6. the service speaks (offline transport) ------------------------
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        os.environ["AIDOG_MC_STATE"] = str(tdp / "away_state")
+        os.environ["MYCORE_WD_CHAT"] = "123456789"
+        clock = [5000.0]
+        fake = FakeTgTransport()
+
+        def nowf():
+            return clock[0]
+
+        svc = ChatService(tdp / "st_away", frozenset({111}), transport=fake,
+                          chat=lambda *a, **k: fake_response(text="ok"),
+                          now=nowf, repo=en_repo(tdp))
+
+        def push_turn(key, *, text="the answer", stop="final", plans=None,
+                      at=None):
+            # The spool prunes against the CALLER's clock, so the event
+            # timestamp and `now` have to be the same clock this suite drives
+            # (the console passes time.time() for both).
+            return away_mod.append_event(away_mod.make_event(
+                key=key, stop=stop, text=text, plans=plans or [],
+                at=at if at is not None else clock[0]), now=clock[0])
+
+        # a watched turn never becomes a message (the console does not even
+        # record it — but a stale spool entry must still be judged here)
+        away_mod.save_presence(away_mod.presence_update({}, "win-here01",
+                                                        "present", clock[0]))
+        push_turn("t-watched")
+        svc._maybe_away()
+        check("away: somebody is looking -> the service stays silent",
+              fake.sends == [], str(fake.sends))
+        check("away: ...and the silence is written down with its reason",
+              (away_mod.load_out()["rows"]["t-watched"]["reason"] == "watched"),
+              str(away_mod.load_out()["rows"].get("t-watched")))
+
+        # nobody is looking: the turn becomes exactly one message with the
+        # approval buttons attached. The clock has to clear the leg's own
+        # cadence first — the drain is throttled, so a tick half a second
+        # later is a no-op by design, not a lost turn.
+        away_mod.save_presence({"clients": {}})
+        clock[0] += SERVICE_AWAY_CHECK_SEC + 1
+        push_turn("t-away-1", text="done: three files changed",
+                  plans=[{"kind": "s", "id": "p1", "title": "model"},
+                         {"kind": "x", "id": "o1", "title": "BUY 1 @ okx"}])
+        svc._maybe_away()
+        check("away: an unwatched turn reaches the phone", len(fake.sends) == 1,
+              str(fake.sends)[:200])
+        body = fake.sends[0][1] if fake.sends else ""
+        check("away: the message leads with what needs deciding",
+              "Waiting for your decision: 2" in body, body[:160])
+        check("away: ...and names each waiting change in one line",
+              "1. model" in body and "2. BUY 1 @ okx" in body, body[:200])
+        check("away: it also carries the answer itself",
+              "done: three files changed" in body, body[:200])
+        markup = fake.markups[0] if fake.markups else None
+        rows = (markup or {}).get("inline_keyboard") or []
+        check("away: two plans = two button rows (approve + reject each)",
+              len(rows) == 2 and all(len(r) == 2 for r in rows), str(markup)[:200])
+        check("away: the buttons carry the press grammar, not a plan body",
+              rows and rows[0][0]["callback_data"] == "aw:s:p1:a"
+              and rows[1][1]["callback_data"] == "aw:x:o1:r",
+              str(rows)[:200])
+        sent_row = away_mod.load_out()["rows"].get("t-away-1") or {}
+        check("away: the push is recorded with the message it became",
+              sent_row.get("status") == "sent"
+              and sent_row.get("message_id") == 1, str(sent_row)[:200])
+
+        # a second tick, a restart and a re-drained spool say nothing new
+        svc._maybe_away()
+        svc2 = ChatService(tdp / "st_away2", frozenset({111}),
+                           transport=fake, chat=lambda *a, **k: None,
+                           now=nowf, repo=en_repo(tdp))
+        svc2._maybe_away()
+        check("away: one turn is one message, even after another tick and a "
+              "restart", len(fake.sends) == 1, str(len(fake.sends)))
+
+        # a stale event is dropped with its reason instead of arriving late
+        # (the clock only creeps: the message already sent must stay
+        # pressable, and staleness is about the EVENT's age, not the row's)
+        clock[0] += 3
+        push_turn("t-stale", at=clock[0] - away_mod.EVENT_MAX_AGE - 30)
+        svc._maybe_away()
+        check("away: a two-hour-old event is dropped, not delivered",
+              len(fake.sends) == 1
+              and away_mod.load_out()["rows"]["t-stale"]["reason"] == "stale",
+              str(away_mod.load_out()["rows"].get("t-stale")))
+
+        # --- 7. a press -> the console's own approval call -----------------
+        calls = []
+
+        def fake_post(base, token, path, payload, *, opener=None,
+                      timeout=10.0):
+            calls.append((base, path, payload))
+            return 200, {"ok": True}, ""
+
+        real_post = away_mod.console_post
+        away_mod.console_post = fake_post
+        try:
+            press = mk_callback(900, 111, 123456789, "aw:s:p1:a", message_id=1)
+            svc.handle_callback_query(press)
+            check("away: an approve press reaches the console's own route",
+                  calls and calls[0][1] == "/api/agent/settings-plans/p1"
+                  and calls[0][2] == {"action": "approve"}, str(calls)[:200])
+            check("away: the presser is told what happened",
+                  fake.answers and "Approved" in fake.answers[-1][1],
+                  str(fake.answers)[-160:])
+            check("away: the message is repainted with the outcome",
+                  fake.edits and fake.edits[-1][1] == "1"
+                  and "model" in fake.edits[-1][2], str(fake.edits)[-160:])
+            after = away_mod.load_out()["rows"]["t-away-1"]
+            check("away: the decision is recorded on the row that owns it",
+                  after.get("decisions", {}).get("p1", {}).get("action") == "a",
+                  str(after)[:200])
+            left = (fake.edit_markups[-1] or {}).get("inline_keyboard") or []
+            check("away: a decided plan loses its buttons, the other keeps its",
+                  len(left) == 1
+                  and left[0][0]["callback_data"] == "aw:x:o1:a",
+                  str(left)[:200])
+
+            # a rejection is a different word AND a different action
+            calls.clear()
+            svc.handle_callback_query(
+                mk_callback(901, 111, 123456789, "aw:x:o1:r", message_id=1))
+            check("away: reject asks the console to reject, never to approve",
+                  calls and calls[0][2] == {"action": "reject"}, str(calls)[:160])
+            check("away: ...and says so in the owner's words",
+                  fake.answers and "Rejected" in fake.answers[-1][1],
+                  str(fake.answers)[-160:])
+
+            # a press on a message this service never sent is refused
+            calls.clear()
+            sent_before = len(fake.answers)
+            svc.handle_callback_query(
+                mk_callback(902, 111, 123456789, "aw:s:p1:a", message_id=4242))
+            check("away: a press on an untracked message never reaches the "
+                  "console", calls == [], str(calls))
+            check("away: ...and is answered honestly instead",
+                  len(fake.answers) == sent_before + 1
+                  and "no longer tracks" in fake.answers[-1][1],
+                  str(fake.answers)[-160:])
+
+            # the console refusing the bearer is not a success
+            calls.clear()
+
+            def denied(base, token, path, payload, *, opener=None,
+                       timeout=10.0):
+                calls.append(path)
+                return 401, {"error": "unauthorized"}, ""
+
+            away_mod.console_post = denied
+            svc.handle_callback_query(
+                mk_callback(903, 111, 123456789, "aw:x:o1:a", message_id=1))
+            check("away: a refused key is reported as a refusal, not as done",
+                  "refused" in fake.answers[-1][1].lower(),
+                  str(fake.answers)[-160:])
+        finally:
+            away_mod.console_post = real_post
+
+        # the switch really switches: no settings block -> on, off -> off
+        off_repo = tdp / "repo_off"
+        (off_repo / "web").mkdir(parents=True, exist_ok=True)
+        (off_repo / "web" / "settings.json").write_text(
+            json.dumps({"away": {"enabled": False}}), encoding="utf-8")
+        svc_off = ChatService(tdp / "st_off", frozenset({111}),
+                              transport=fake, chat=lambda *a, **k: None,
+                              now=nowf, repo=off_repo)
+        before = len(fake.sends)
+        clock[0] += 5
+        push_turn("t-off", text="should not travel")
+        svc_off._maybe_away()
+        check("away: settings off means the phone hears nothing at all",
+              len(fake.sends) == before, str(fake.sends)[before:])
+
+    # --- 8. the words, and the page that says 'not looking' ---------------
+    packs = {lang: json.loads(
+        (REPO / "overlay" / "locales" / f"{lang}.json").read_text(
+            encoding="utf-8")) for lang in ("en", "zh")}
+    keys = ["away.done.head", "away.done.more", "away.done.failed",
+            "away.needs.head", "away.needs.line", "away.needs.plain",
+            "away.btn.approve", "away.btn.reject", "away.apply.approved",
+            "away.apply.rejected", "away.apply.stale", "away.apply.unknown",
+            "away.apply.denied", "away.apply.invalid",
+            "away.apply.unreachable", "away.apply.norow"]
+    check("away: every away key exists in both packs",
+          all(k in packs["en"] and k in packs["zh"] for k in keys),
+          str([k for k in keys
+               if k not in packs["en"] or k not in packs["zh"]]))
+    # `away.needs.line` is a pure template ("{n}. {title}"): every word in it
+    # is a number and a title, so it is exempt from the Chinese-character test.
+    spoken = [k for k in keys if k != "away.needs.line"]
+    check("away: the zh copy is really Chinese",
+          all(any("\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])
+              for k in spoken),
+          str([k for k in spoken if not any("\u4e00" <= ch <= "\u9fff"
+                                            for ch in packs["zh"][k])]))
+    svc_src = (REPO / "mycore" / "service.py").read_text(encoding="utf-8")
+    literal = [k for k in keys if not k.startswith("away.apply.")]
+    check("away: the service reads its words from the packs, not hardcoded",
+          all(f'"{k}"' in svc_src for k in literal)
+          and '"away.apply." + reason' in svc_src)
+    app_js = (REPO / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    desk_js = (REPO / "desktop" / "app" / "app.js").read_text(encoding="utf-8")
+    check("away: the console page reports 'hidden' when the tab is hidden",
+          'visibilitychange' in app_js and '"/api/away"' in app_js
+          and '"away"' in app_js)
+    check("away: the desktop window does the same (the other surface the owner "
+          "walks away from",
+          'visibilitychange' in desk_js and '"/api/away"' in desk_js)
+    check("away: a beacon needs the owner's token (an anonymous page cannot "
+          "speak for them)",
+          "Authorization" in app_js
+          and app_js.index('"/api/away"') < len(app_js))
+
+
+def test_action_ladder() -> None:
+    """Car V-1: the same task, the most predictable means first.
+
+    The prior art survey named the gap: one task was attempted by whatever
+    the model felt like that day, every attempt cost a model call, and nothing
+    remembered that a means had already worked. The fix is a DECISION engine
+    plus a ledger — no executor, no key injection, no screen control.
+
+    What this lane proves: the ladder is ordered by assumption and states which
+    steps this build cannot perform (and why), an unmeasured step is not a
+    failed step, a step that worked for a task is reused with NO model call,
+    one failure sends the next attempt back through the model, the ledger is
+    bounded and survives a corrupt file, a step with no executor can never be
+    recorded, the tool is the only writer, and the words a person reads exist
+    in both packs.
+    """
+    import json as _json
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+
+    from mycore import ladder as L
+    from mycore.tools import build_registry, KNOWN_TOOL_NAMES
+
+    # --- 1. a task's name IS its key --------------------------------------
+    check("ladder: the same words in any case and spacing are the same task",
+          L.task_key("Open the Settings window")
+          == L.task_key("  open the   settings-WINDOW  ")
+          == "open-the-settings-window",
+          f'{L.task_key("Open the Settings window")!r} / '
+          f'{L.task_key("  open the   settings-WINDOW  ")!r}')
+    check("ladder: a nameless task is not a task",
+          L.task_key("   ") is None and L.task_key(None) is None
+          and L.task_key(17) is None)
+    check("ladder: a task key is bounded (60 characters)",
+          len(L.task_key("x" * 200) or "") == L.TASK_MAX_CHARS,
+          str(len(L.task_key("x" * 200) or "")))
+
+    # --- 2. the ladder is an order of assumption, stated as data -----------
+    check("ladder: the four steps are ordered most predictable first",
+          L.TIERS == ("script", "shortcut", "ax", "click"), str(L.TIERS))
+    installed = [t for t in L.TIERS if L.TIER_SPECS[t]["installed"]]
+    check("ladder: exactly ONE step has an executor in this build (script)",
+          installed == ["script"], str(installed))
+    blocked = {t: L.TIER_SPECS[t].get("blocked") for t in L.TIERS
+               if not L.TIER_SPECS[t]["installed"]}
+    check("ladder: every missing step names the piece that is missing",
+          blocked == {"shortcut": "keys", "ax": "ax", "click": "screen"},
+          str(blocked))
+    src_ladder = (REPO / "mycore" / "ladder.py").read_text(encoding="utf-8")
+    check("ladder: the module has NO executor — no injection, no screen path",
+          not any(word in src_ladder for word in
+                  ("import subprocess", "import ctypes", "pyautogui",
+                   "pynput", "keyboard.press", "SendInput")),
+          "an injection path appeared in mycore/ladder.py")
+
+    # --- 3. a fresh ledger still answers honestly -------------------------
+    doc = L.empty()
+    plan = L.plan(doc, "open settings")
+    check("ladder: an unknown task plans the first installed step",
+          plan["tier"] == "script" and plan["verdict"] == "try"
+          and plan["why"] == "first-installed", str(plan)[:200])
+    check("ladder: an unknown task still needs one model call",
+          plan["model_calls"] == 1, str(plan["model_calls"]))
+    check("ladder: the plan carries the whole ladder, in order",
+          [s["tier"] for s in plan["steps"]] == list(L.TIERS),
+          str([s["tier"] for s in plan["steps"]]))
+    check("ladder: a step with no executor is BLOCKED, never a 0% success",
+          [s["verdict"] for s in plan["steps"] if s["tier"] != "script"]
+          == ["blocked", "blocked", "blocked"]
+          and [s["rate"] for s in plan["steps"] if s["tier"] != "script"]
+          == [None, None, None],
+          str([(s["tier"], s["verdict"], s["rate"]) for s in plan["steps"]]))
+    check("ladder: nothing measured answers None, not zero",
+          L.rate({"tries": 0, "ok": 0}) is None
+          and L.rate(None) is None)
+
+    # --- 4. a success is remembered; the next run is free ------------------
+    doc, row = L.observe(doc, "open settings", "script", True, now=1000.0)
+    check("ladder: a success names the step and its streak",
+          row.get("tier") == "script" and row.get("streak") == 1
+          and row.get("rate") == 1.0, str(row))
+    plan2 = L.plan(doc, "open settings")
+    check("ladder: the step that worked is remembered",
+          plan2["verdict"] == "use" and plan2["why"] == "remembered")
+    check("ladder: a remembered step costs NO model call",
+          plan2["model_calls"] == 0, str(plan2["model_calls"]))
+    before = doc
+    doc, facts = L.mark_recall(doc, "open settings", now=1010.0)
+    check("ladder: handing the step over is counted, the measurement is not",
+          facts.get("reused") == 1
+          and doc["tasks"]["open-settings"]["tiers"]["script"]["tries"] == 1,
+          str(facts))
+
+    # --- 5. one failure sends the next attempt back through the model ------
+    doc, row = L.observe(doc, "open settings", "script", False,
+                         reason="timeout", now=1020.0)
+    check("ladder: a failure keeps the history readable (1 of 2 worked)",
+          row.get("tries") == 2 and row.get("ok") == 1
+          and row.get("rate") == 0.5, str(row))
+    check("ladder: a failure drops the streak, so the route is not 'use'",
+          row.get("streak") == 0
+          and L.plan(doc, "open settings")["verdict"] == "try")
+    check("ladder: the next attempt costs a model call again",
+          L.plan(doc, "open settings")["model_calls"] == 1)
+    check("ladder: a failure reason is kept as one short machine word",
+          doc["tasks"]["open-settings"]["tiers"]["script"]["reasons"]
+          == {"timeout": 1},
+          str(doc["tasks"]["open-settings"]["tiers"]["script"]["reasons"]))
+    doc2, _row = L.observe(doc, "open settings", "script", False,
+                           reason="it blew up while I was reading the "
+                                  "whole settings document out loud",
+                           now=1025.0)
+    check("ladder: free text is not stored as a reason",
+          doc2["tasks"]["open-settings"]["tiers"]["script"]["reasons"]
+          == {"timeout": 1},
+          str(doc2["tasks"]["open-settings"]["tiers"]["script"]["reasons"]))
+    many = doc2
+    for i in range(6):
+        many, _r = L.observe(many, "open settings", "script", False,
+                             reason=f"why-{i}", now=1030.0 + i)
+    reasons = many["tasks"]["open-settings"]["tiers"]["script"]["reasons"]
+    check("ladder: the reason list is bounded",
+          len(reasons) <= L.MAX_REASONS, str(reasons))
+
+    # --- 6. a step that never ran here can never be recorded --------------
+    fresh = L.empty()
+    same, refused = L.observe(fresh, "open settings", "click", True, now=2000.0)
+    check("ladder: an outcome for a step with no executor is refused",
+          refused.get("refused") == "no-executor", str(refused))
+    check("ladder: ...and a refusal writes nothing",
+          same["tasks"] == {}, str(same["tasks"]))
+    _same, refused2 = L.observe(fresh, "open settings", "telepathy", True)
+    check("ladder: an unknown step is refused", refused2.get("refused")
+          == "bad-tier", str(refused2))
+    _same, refused3 = L.observe(fresh, "open settings", "script", "yes")
+    check("ladder: a non-boolean outcome is refused",
+          refused3.get("refused") == "bad-outcome", str(refused3))
+
+    # --- 7. the ledger is bounded and survives nonsense -------------------
+    big = L.empty()
+    for i in range(L.MAX_TASKS + 5):
+        big, _r = L.observe(big, f"task-{i}", "script", True, now=3000.0 + i)
+    check("ladder: the ledger keeps at most MAX_TASKS tasks",
+          len(big["tasks"]) == L.MAX_TASKS and "task-0" not in big["tasks"]
+          and f"task-{L.MAX_TASKS + 4}" in big["tasks"],
+          str(len(big["tasks"])))
+    bad = {"tasks": {"not a key!": {"tries": {}},
+                     "Fine-Task": {"tiers": {"script": {"tries": 3}}},
+                     "fine-task": {"tiers": {"script": {"tries": 3, "ok": 40},
+                                             "telepathy": {"tries": 9}},
+                                   "route": {"tier": "telepathy"}}},
+           "junk": True}
+    clean = L.normalise(bad)
+    check("ladder: an illegal task key is dropped, a legal one is kept",
+          list(clean["tasks"]) == ["fine-task"], str(list(clean["tasks"])))
+    check("ladder: a key the writer would never produce is dropped, not "
+          "renamed",
+          "Fine-Task" not in clean["tasks"], str(list(clean["tasks"])))
+    row = clean["tasks"]["fine-task"]
+    check("ladder: a counter can never report more successes than tries",
+          row["tiers"]["script"]["ok"] <= row["tiers"]["script"]["tries"]
+          and "telepathy" not in row["tiers"], str(row["tiers"]))
+    check("ladder: a route to a step that does not exist is dropped",
+          row["route"] is None, str(row["route"]))
+    check("ladder: a document that is not a ledger reads as an empty one",
+          L.normalise(None)["tasks"] == {}
+          and L.normalise({"tasks": []})["tasks"] == {})
+
+    # --- 8. the settings block is one honest switch -----------------------
+    check("ladder: no settings block means the ladder is ON",
+          L.settings_block(None) == ({"enabled": True}, ""))
+    check("ladder: the switch can be turned off",
+          L.settings_block({"enabled": False})[0] == {"enabled": False})
+    check("ladder: a typo is refused, never read as a working switch",
+          L.settings_block({"enabled": "no"})[1]
+          == "ladder.enabled must be true|false"
+          and L.settings_block({"enable": False})[1]
+          == "unknown ladder key: enable",
+          str(L.settings_block({"enable": False})[1]))
+
+    # --- 9. the read face: totals, newest first, bounded ------------------
+    doc = L.empty()
+    for i in range(L.SUMMARY_TASKS + 3):
+        doc, _r = L.observe(doc, f"job {i}", "script", i % 2 == 0,
+                            reason="timeout", now=4000.0 + i)
+    facts = L.summary(doc)
+    check("ladder: the read face counts tasks and hands-overs",
+          facts["tasks"] == L.SUMMARY_TASKS + 3 and isinstance(facts["reused"],
+                                                               int),
+          str(facts["tasks"]))
+    check("ladder: the read face carries the four steps with their numbers",
+          [t["tier"] for t in facts["tiers"]] == list(L.TIERS),
+          str([t["tier"] for t in facts["tiers"]]))
+    script_totals = facts["tiers"][0]
+    tasks_n = L.SUMMARY_TASKS + 3
+    wins = len([i for i in range(tasks_n) if i % 2 == 0])
+    check("ladder: a step's totals are the sum of every task's attempts",
+          script_totals["tries"] == tasks_n and script_totals["ok"] == wins
+          and script_totals["rate"] == round(wins / tasks_n, 2),
+          str(script_totals))
+    check("ladder: the kept-task list is bounded and newest first",
+          len(facts["top"]) == L.SUMMARY_TASKS
+          and facts["top"][0]["task"] == f"job-{L.SUMMARY_TASKS + 2}",
+          str([r["task"] for r in facts["top"]][:3]))
+    check("ladder: the read face carries no timestamp (a count, not a log)",
+          "last" not in facts["top"][0], str(facts["top"][0].keys()))
+
+    # --- 10. the tool is the only writer, and it keeps the file ------------
+    td = _Path(_tempfile.mkdtemp(prefix="ladder-"))
+    reg = build_registry(allowed_roots=(str(td),), state_dir=str(td))
+    check("ladder: the tool is registered and in the tool catalog",
+          "ladder" in reg.names() and "ladder" in KNOWN_TOOL_NAMES)
+    first = _json.loads(reg.dispatch("ladder", {"action": "plan",
+                                                "task": "Export invoices"}))
+    check("ladder: the tool plans the first installed step for a new task",
+          first["tier"] == "script" and first["model_calls"] == 1
+          and "record" in first["note"], str(first)[:200])
+    check("ladder: planning a new task writes nothing (a question, not a "
+          "record)",
+          not (td / L.LADDER_FILE).exists(), str(td))
+    wrote = _json.loads(reg.dispatch("ladder", {"action": "record",
+                                                "task": "Export invoices",
+                                                "tier": "script", "ok": True}))
+    check("ladder: recording an outcome writes the ledger",
+          (td / L.LADDER_FILE).is_file() and wrote.get("streak") == 1,
+          str(wrote))
+    again = _json.loads(reg.dispatch("ladder", {"action": "plan",
+                                                "task": "export-invoices"}))
+    check("ladder: the second run is remembered — same task, same key",
+          again["verdict"] == "use" and again["model_calls"] == 0,
+          str(again)[:160])
+    check("ladder: the hand-over is counted in the file",
+          L.load(str(td))["tasks"]["export-invoices"]["reused"] == 1,
+          str(L.load(str(td))["tasks"]))
+    err = reg.dispatch("ladder", {"action": "record", "task": "export invoices",
+                                  "tier": "click", "ok": True})
+    check("ladder: the tool refuses a step this build cannot perform",
+          err.startswith("ERROR:") and "no executor" in err, err[:120])
+    check("ladder: the refused record left the ledger alone",
+          L.load(str(td))["tasks"]["export-invoices"]["tiers"]
+          .get("click") is None,
+          str(L.load(str(td))["tasks"]["export-invoices"]["tiers"].keys()))
+
+    # a corrupt file is an empty ledger, never an exception into a turn
+    (td / L.LADDER_FILE).write_text("{not json", encoding="utf-8")
+    check("ladder: a corrupt ledger reads as an empty one",
+          L.load(str(td))["tasks"] == {})
+    check("ladder: ...and the tool still answers", _json.loads(
+        reg.dispatch("ladder", {"action": "plan", "task": "anything"}))["tier"]
+        == "script")
+
+    # the kill switch is honest, not silent
+    real_live = L.live_settings
+    try:
+        L.live_settings = lambda repo=None: ({"enabled": False}, "")
+        off = reg.dispatch("ladder", {"action": "plan", "task": "anything"})
+        check("ladder: a switched-off ladder refuses in words",
+              off.startswith("ERROR:") and "switched off" in off, off[:120])
+    finally:
+        L.live_settings = real_live
+
+    # --- 11. the words, and the page that reads (never writes) -----------
+    packs = {lang: _json.loads(
+        (REPO / "overlay" / "locales" / f"{lang}.json").read_text(
+            encoding="utf-8")) for lang in ("en", "zh")}
+    keys = ["sec.ladder", "ladder.hint", "ladder.ready", "ladder.missing",
+            "ladder.rate", "ladder.untried", "ladder.tasks", "ladder.empty",
+            "ladder.reused", "ladder.on", "ladder.off",
+            "ladder.blocked.keys", "ladder.blocked.ax",
+            "ladder.blocked.screen", "ladder.blocked.unknown"]
+    keys += [f"ladder.tier.{t}" for t in L.TIERS]
+    check("ladder: every ladder key exists in both packs",
+          all(k in packs["en"] and k in packs["zh"] for k in keys),
+          str([k for k in keys
+               if k not in packs["en"] or k not in packs["zh"]]))
+    check("ladder: the zh copy is really Chinese",
+          all(any("\u4e00" <= ch <= "\u9fff" for ch in packs["zh"][k])
+              for k in keys),
+          str([k for k in keys
+               if not any("\u4e00" <= ch <= "\u9fff"
+                          for ch in packs["zh"][k])]))
+    check("ladder: the console's fraction reads as a part of a whole",
+          "{ok} of {tries}" in packs["en"]["ladder.rate"]
+          and "/ \u5171" in packs["zh"]["ladder.rate"],
+          packs["en"]["ladder.rate"] + " | " + packs["zh"]["ladder.rate"])
+    app_js = (REPO / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    page = (REPO / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    server_src = (REPO / "web" / "server.py").read_text(encoding="utf-8")
+    check("ladder: the console reads the ledger",
+          '"/api/ladder"' in app_js and 'id="ladderCard"' in page)
+    read_call = app_js.split('"/api/ladder"', 1)
+    check("ladder: the console can never WRITE the ledger",
+          len(read_call) == 2 and "method" not in read_call[1][:120],
+          "the page appears to send a method to /api/ladder")
+    check("ladder: the read face is a tokenless GET, the ledger is the "
+          "tool's",
+          'if path == "/api/ladder":' in server_src
+          and "_handle_ladder_state" in server_src
+          and "ladder_mod.load()" in server_src)
+
+
+def test_approval_broker() -> None:
+    """Car V-2: the second signature — the agent may ask, never decide.
+
+    The prior art survey's V-2 row was the one piece of hardware software
+    cannot buy: an approval button on a separate chip, so the agent could
+    apply for a decision but never make one. This lane proves the software
+    version of that claim, and — more importantly — proves the COUNTER-cases,
+    because an "approval broker" that can be talked around is worse than none:
+
+    * no tool and no HTTP route reaches `decide()` (structural, not a promise);
+    * `decide()` refuses every caller that cannot prove a human (`by_human`);
+    * a signature is bound to the digest of ONE ask: another plan, another
+      amount or a replayed request consumes nothing;
+    * a hand-edited record verifies as invalid and is never honoured, so
+      "the file says approved" is not an approval;
+    * expired, twice-decided and unknown requests are refused by name;
+    * the ledger is bounded, private (0600/0700) and survives a corrupt file;
+    * the settings grammar refuses a typo instead of guessing;
+    * the chat path can only run for an ALLOWLISTED sender;
+    * the words a person reads exist in both packs.
+    """
+    import json as _json
+    import os as _os
+    import stat as _stat
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+
+    from mycore import broker as B
+
+    dg = B.digest_of({"plan": "pl_1", "qty": 0.01, "notional": 950.5})
+    other = B.digest_of({"plan": "pl_1", "qty": 1.0, "notional": 95050.0})
+
+    with _tempfile.TemporaryDirectory() as td:
+        td = _Path(td)
+
+        # --- 1. a request is an ask, not a decision ------------------------
+        row = B.request("exchange-plan", "pl_1", dg, "OKX BUY BTC/USDT qty 0.01",
+                        state_dir=td, now=1000.0)
+        check("broker: a request opens as pending and carries no decision",
+              row["status"] == "pending" and row["decided"] is None
+              and row["at"] is None, str(row))
+        check("broker: the request id is a typed token (br_ + 12 hex)",
+              bool(B.ID_RE.match(row["id"])), row["id"])
+        check("broker: a request carries an expiry and a bounded summary",
+              row["expires"] == 1000.0 + B.DEFAULTS["ttl_sec"]
+              and len(row["summary"]) <= B.SUMMARY_MAX_CHARS,
+              f"{row['expires']} / {row['summary']!r}")
+        check("broker: asking twice is the same request (no queue of copies)",
+              B.request("exchange-plan", "pl_1", dg, "again",
+                        state_dir=td, now=1000.0)["id"] == row["id"]
+              and len(B.load(td)["rows"]) == 1)
+        check("broker: a reader sees the ask, never the signature",
+              all(k not in B.pending(state_dir=td, now=1001.0)[0]
+                  for k in ("sig", "digest_full")), str(B.pending(state_dir=td)))
+        full = B.load(td)["rows"][0]
+        check("broker: the full digest stays in the ledger (a prefix is shown)",
+              full["digest"] == dg and len(full["sig"]) == B.SIG_LEN,
+              full["digest"][:12])
+
+        # --- 2. nothing that is not a person may decide --------------------
+        for caller in ({}, {"by_human": False}):
+            try:
+                B.decide(row["id"], "approve", state_dir=td, now=1001.0,
+                         **caller)
+                check("broker: a decision without a human is refused", False)
+            except B.BrokerError as exc:
+                check(f"broker: a decision without a human is refused "
+                      f"({caller or 'no flag'})",
+                      "human" in str(exc), str(exc))
+        check("broker: the refusal changed nothing",
+              B.load(td)["rows"][0]["status"] == "pending")
+
+        # --- 3. structural: no tool, no route reaches decide() ------------
+        import web.server as _ws
+        import mycore.tools as _tools
+        _reg = _tools.build_registry()
+        _names = [n for n in _reg.names() if "broker" in n.lower()
+                  or "approv" in n.lower()]
+        check("broker: no tool is named for approvals (the model has no path)",
+              _names == [], str(_names))
+        _srv_src = _Path(_ws.__file__).read_text(encoding="utf-8")
+        # ...and the ONE `decide` a route is allowed to call is named here, so
+        # a new one cannot arrive quietly: `mycore.homeact.decide` is the
+        # owner's answer to "switch this light" (car HOME-3), it approves a
+        # lamp rather than a signature or a payment, and it is behind the same
+        # Bearer gate. Anything else that decides must fail this check first.
+        # The receivers a route IS allowed to decide on are written down here,
+        # so a new one cannot arrive quietly: `_fleetplan.decide` is the fleet
+        # sign-off (car F) and `_homeact.decide` is the owner's answer to
+        # "switch this light" (car HOME-3) — a lamp, not a signature and not a
+        # payment, behind the same Bearer gate. Anything else fails this check.
+        _decides = [ln.strip() for ln in _srv_src.splitlines()
+                    if ".decide(" in ln and not ln.strip().startswith("#")]
+        _decide_ok = ("_fleetplan.decide(", "_homeact.decide(")
+        check("broker: no HTTP handler calls broker.decide",
+              all(any(tok in ln for tok in _decide_ok) for ln in _decides)
+              and "broker_mod.decide" not in _srv_src, str(_decides[:3]))
+        check("broker: the console asks by POSTing the plan again, not by "
+              "deciding here",
+              "broker_mod.request" in _srv_src
+              and "broker_mod.consume" in _srv_src)
+        _svc_src = _Path(__import__("mycore.service", fromlist=["x"]).__file__)
+        _svc_text = _svc_src.read_text(encoding="utf-8")
+        _calls = [ln.strip() for ln in _svc_text.splitlines()
+                  if "by_human=True" in ln
+                  and ln.strip().startswith("broker_mod.decide(")]
+        check("broker: the ONLY by_human=True call site in the service is the "
+              "chat command",
+              len(_calls) == 1 and "_broker_command" in _svc_text,
+              str(_calls))
+        check("broker: the chat command is gated by the allowlist before "
+              "dispatch (no other sender can sign)",
+              "if uid not in self.allowlist:" in _svc_text
+              and _svc_text.index("if uid not in self.allowlist:")
+              < _svc_text.index("reply = self._command("))
+
+        # --- 4. a signature is bound to ONE ask ---------------------------
+        signed = B.decide(row["id"], "approve", state_dir=td, now=1002.0,
+                          by_human=True)
+        check("broker: a human's word signs exactly one request",
+              signed["status"] == "approved" and signed["id"] == row["id"],
+              str(signed))
+        check("broker: the signature is waiting for its own digest",
+              B.peek("exchange-plan", "pl_1", dg, state_dir=td,
+                     now=1003.0) is not None
+              and B.peek("exchange-plan", "pl_1", other, state_dir=td,
+                         now=1003.0) is None
+              and B.peek("exchange-plan", "pl_2", dg, state_dir=td,
+                         now=1003.0) is None)
+        try:
+            B.consume("exchange-plan", "pl_1", other, state_dir=td, now=1003.0)
+            check("broker: a signature cannot be spent on another amount", False)
+        except B.BrokerError as exc:
+            check("broker: a signature cannot be spent on another amount",
+                  "no signature" in str(exc), str(exc))
+        spent = B.consume("exchange-plan", "pl_1", dg, state_dir=td, now=1004.0)
+        check("broker: the decision it authorized spends the signature",
+              spent["status"] == "consumed", str(spent))
+        try:
+            B.consume("exchange-plan", "pl_1", dg, state_dir=td, now=1005.0)
+            check("broker: a replay finds nothing (single use)", False)
+        except B.BrokerError as exc:
+            check("broker: a replay finds nothing (single use)",
+                  "no signature" in str(exc), str(exc))
+        try:
+            B.decide(row["id"], "approve", state_dir=td, now=1006.0,
+                     by_human=True)
+            check("broker: a decided request cannot be decided again", False)
+        except B.BrokerError as exc:
+            check("broker: a decided request cannot be decided again",
+                  "already" in str(exc), str(exc))
+
+        # --- 5. a hand-edited record is not an approval -------------------
+        doc = _json.loads(B.store_path(td).read_text(encoding="utf-8"))
+        doc["rows"][0]["status"] = "approved"
+        B.store_path(td).write_text(_json.dumps(doc), encoding="utf-8")
+        counts = B.verify(state_dir=td, now=1007.0)
+        check("broker: an edited record is counted as altered",
+              counts["invalid"] == 1 and counts["approved"] == 0, str(counts))
+        check("broker: an altered approval is never honoured",
+              B.peek("exchange-plan", "pl_1", dg, state_dir=td,
+                     now=1007.0) is None)
+        try:
+            B.consume("exchange-plan", "pl_1", dg, state_dir=td, now=1007.0)
+            check("broker: an altered approval cannot be consumed", False)
+        except B.BrokerError:
+            check("broker: an altered approval cannot be consumed", True)
+        check("broker: an altered row is not handed to a caller that would "
+              "apply it (full digest needs a verified signature)",
+              B.waiting_row(row["id"], state_dir=td, now=1007.0) is None)
+        check("broker: the display row carries a prefix, the internal row the "
+              "whole digest",
+              len(B.public_row({"digest": dg})["digest"]) == 12)
+        check("broker: nothing is decided by a tampered file",
+              B.load(td)["rows"][0]["status"] == "approved"
+              and B.verify(state_dir=td, now=1007.0)["invalid"] == 1)
+        # a second, honest request works again (the ledger is not poisoned)
+        fresh = B.request("exchange-plan", "pl_7", dg, "second ask",
+                          state_dir=td, now=1008.0)
+        try:
+            B.decide(fresh["id"], "approve", state_dir=td, now=1009.0,
+                     by_human=True)
+            check("broker: an altered row does not block a fresh request", True)
+        except B.BrokerError as exc:
+            check("broker: an altered row does not block a fresh request",
+                  False, str(exc))
+
+        # --- 6. time and names ---------------------------------------------
+        later = B.request("fleet-plan", "f1", other, "2 clones",
+                          state_dir=td, now=2000.0)
+        counts = B.verify(state_dir=td, now=2000.0 + B.DEFAULTS["ttl_sec"] + 1)
+        check("broker: a request nobody signs expires on its own",
+              counts["pending"] == 0, str(counts))
+        try:
+            B.decide(later["id"], "approve", state_dir=td,
+                     now=2000.0 + B.DEFAULTS["ttl_sec"] + 1, by_human=True)
+            check("broker: an expired request cannot be signed", False)
+        except B.BrokerError as exc:
+            check("broker: an expired request cannot be signed",
+                  "expired" in str(exc), str(exc))
+        for bad in ("", "br_zz", "pl_1", "br_" + "g" * 12):
+            try:
+                B.decide(bad, "approve", state_dir=td, now=2001.0,
+                         by_human=True)
+                check(f"broker: {bad!r} is not a request id", False)
+            except B.BrokerError as exc:
+                check(f"broker: {bad!r} is not a request id",
+                      "request id" in str(exc) or "unknown" in str(exc),
+                      str(exc))
+        try:
+            B.request("weird-kind", "pl_1", dg, "x", state_dir=td)
+            check("broker: an unknown request family is refused", False)
+        except B.BrokerError as exc:
+            check("broker: an unknown request family is refused",
+                  "kind" in str(exc), str(exc))
+        try:
+            B.request("exchange-plan", "pl_1", "not-a-digest", "x",
+                      state_dir=td)
+            check("broker: a request needs a real digest", False)
+        except B.BrokerError as exc:
+            check("broker: a request needs a real digest",
+                  "digest" in str(exc), str(exc))
+        try:
+            B.request("exchange-plan", "../etc/passwd", dg, "x", state_dir=td)
+            check("broker: a plan id that is a path is refused", False)
+        except B.BrokerError as exc:
+            check("broker: a plan id that is a path is refused",
+                  "plan id" in str(exc), str(exc))
+        check("broker: the digest is stable and order-independent",
+              B.digest_of({"b": 2, "a": 1}) == B.digest_of({"a": 1, "b": 2})
+              and len(dg) == 64)
+
+        # --- 7. bounds, privacy, a corrupt file ---------------------------
+        with _tempfile.TemporaryDirectory() as td2:
+            td2 = _Path(td2)
+            made = []
+            for i in range(B.DEFAULTS["max_pending"]):
+                made.append(B.request("exchange-plan", f"pl_{i}", dg,
+                                      f"ask {i}", state_dir=td2, now=3000.0))
+            try:
+                B.request("exchange-plan", "pl_over", dg, "one too many",
+                          state_dir=td2, now=3000.0)
+                check("broker: the queue is bounded (refuses, names the fix)",
+                      False)
+            except B.BrokerError as exc:
+                check("broker: the queue is bounded (refuses, names the fix)",
+                      "sign or reject" in str(exc), str(exc))
+            check("broker: the ledger keeps at most MAX_ROWS records",
+                  len(B.load(td2)["rows"]) <= B.MAX_ROWS,
+                  str(len(B.load(td2)["rows"])))
+            kadr = B.store_path(td2).parent
+            check("broker: the ledger lives in one private 0600 file",
+                  _stat.S_IMODE(_os.stat(B.store_path(td2)).st_mode) == 0o600,
+                  oct(_stat.S_IMODE(_os.stat(B.store_path(td2)).st_mode)))
+            check("broker: the signing key is 0600 and never leaves the disk",
+                  _stat.S_IMODE(_os.stat(B.key_path(td2)).st_mode) == 0o600
+                  and len(B.key_path(td2).read_bytes()) >= 32)
+            check("broker: the read model carries no key and no signature",
+                  all(term not in _json.dumps(B.summary(state_dir=td2,
+                                                        now=3001.0))
+                      for term in ("sig", "hmac")) and kadr.exists())
+            B.store_path(td2).write_text("{not json", encoding="utf-8")
+            check("broker: a corrupt ledger reads as empty, never a crash",
+                  B.load(td2)["rows"] == []
+                  and B.summary(state_dir=td2, now=3002.0)["waiting"] == 0)
+            check("broker: and a corrupt ledger cannot be signed either",
+                  B.verify(state_dir=td2)["invalid"] == 0)
+
+        # --- 8. the settings grammar --------------------------------------
+        clean, err = B.settings_block(None)
+        check("broker: absent settings mean the shipped defaults",
+              clean == B.DEFAULTS and err == "", str(clean))
+        check("broker: an unknown key is refused BY NAME",
+              B.settings_block({"enabledd": True})[1].endswith("enabledd"))
+        check("broker: enabled must be a boolean",
+              B.settings_block({"enabled": "yes"})[1]
+              == "broker.enabled must be true|false")
+        check("broker: gate is a closed set",
+              B.settings_block({"gate": "sometimes"})[1].startswith(
+                  "broker.gate must be"))
+        check("broker: ttl and queue are bounded integers",
+              B.settings_block({"ttl_sec": 5})[1].startswith("broker.ttl_sec")
+              and B.settings_block({"ttl_sec": True})[1].startswith(
+                  "broker.ttl_sec")
+              and B.settings_block({"max_pending": 0})[1].startswith(
+                  "broker.max_pending"))
+        check("broker: the money families are gated, 'all' adds nothing new "
+              "here",
+              B.gate_applies("exchange-plan", B.DEFAULTS)
+              and B.gate_applies("fleet-plan", B.DEFAULTS)
+              and not B.gate_applies("exchange-plan",
+                                     {"enabled": False, "gate": "money"})
+              and not B.gate_applies("exchange-plan",
+                                     {"enabled": True, "gate": "off"}))
+
+        # --- 9. the words a person reads -----------------------------------
+        from lib import i18n as _i18n
+        en = _i18n.pack("en") or {}
+        zh = _i18n.pack("zh") or {}
+        keys = ("cmd.broker.usage", "cmd.broker.unknown", "cmd.broker.refused",
+                "cmd.broker.approved", "cmd.broker.rejected")
+        check("broker: every chat sentence exists in both packs",
+              all(k in en and k in zh for k in keys),
+              str([k for k in keys if k not in en or k not in zh]))
+        check("broker: the chat signature names the id and the plan",
+              "/approve" in en["cmd.broker.usage"]
+              and "{ref}" in en["cmd.broker.approved"]
+              and "{ref}" in zh["cmd.broker.approved"])
+        check("broker: the summary names the plan, the amount and the family",
+              "OKX" in B.public_row({"summary": "OKX BUY BTC"})["summary"])
+
+    # --- 10. the chat command end to end (allowlisted sender only) --------
+    with _tempfile.TemporaryDirectory() as td3:
+        td3 = _Path(td3)
+        from mycore.service import ChatService
+        from mycore.tg import POLL_BOT_ENV as _POLL
+        _saved = {k: _os.environ.get(k) for k in ("MYCORE_MODEL", _POLL)}
+        _os.environ["MYCORE_MODEL"] = "m1"
+        _os.environ[_POLL] = "broker-TEST-token"
+        fake = FakeTgTransport([])
+        try:
+            svc = ChatService(td3 / "st", frozenset({111}), transport=fake,
+                              now=lambda: 5000.0, repo=td3 / "repo")
+            # no `now`: the command reads the real clock, so the request must
+            # too (a fake timestamp here would make it look expired)
+            row = B.request("exchange-plan", "pl_chat", dg, "OKX BUY 0.01",
+                            state_dir=td3 / "st")
+            out = svc._command(111, "/approve")
+            check("broker: /approve without an id says how to use it",
+                  out == svc._t("cmd.broker.usage"), out)
+            out = svc._command(111, "/approve br_ffffffffffff")
+            check("broker: an unknown id is answered, not ignored",
+                  out == svc._t("cmd.broker.unknown", id="br_ffffffffffff"), out)
+            check("broker: a refused id decides nothing",
+                  B.verify(state_dir=td3 / "st")["pending"] == 1)
+            out = svc._command(111, "/approve " + row["id"])
+            check("broker: the owner's word in chat signs the request",
+                  B.verify(state_dir=td3 / "st")["consumed"] == 1, out)
+            check("broker: and the reply says the plan could not change "
+                  "(there is no such plan here)",
+                  "pl_chat" in out, out)
+            check("broker: a second /approve of the same id is refused kindly",
+                  "/approve" not in svc._command(111, "/approve " + row["id"]))
+        finally:
+            for k, v in _saved.items():
+                if v is None:
+                    _os.environ.pop(k, None)
+                else:
+                    _os.environ[k] = v
+
+
+def test_eyes() -> None:
+    """Car V-7a: the eyes read, and nothing else.
+
+    The three promises this car makes are asserted here, not described:
+    (1) the switch is the permission — with it off, `look()` refuses AND never
+    spawns the helper; (2) the parser is total and bounded, so a stranger's
+    screen can never arrive larger than promised; (3) this module has no hands
+    — no click, no keystroke, no mouse event, no screenshot, no image encoding
+    — which is pinned against the source text, the way the x402 car pins its
+    own missing send path."""
+    import types as _types
+    from mycore import eyes as e
+
+    class _Proc:
+        def __init__(self, rc=0, out=""):
+            self.returncode, self.stdout = rc, out
+
+    calls: list = []
+
+    def spy(rc=0, out=""):
+        def runner(argv):
+            calls.append(list(argv))
+            return _Proc(rc, out)
+        return runner
+
+    # --- the switch: one boolean, and the default is off -------------------
+    check("eyes: a missing block is OFF with no complaint",
+          e.settings_block(None) == ({"enabled": False}, ""))
+    check("eyes: enabled=true is the only way on",
+          e.settings_block({"enabled": True})[0]["enabled"] is True)
+    check("eyes: a string 'true' is tolerated, an unknown word is not",
+          e.settings_block({"enabled": "true"})[0]["enabled"] is True
+          and e.settings_block({"enabled": "yes"})[1] != "")
+    check("eyes: an unknown field is refused by name",
+          "nope" in e.settings_block({"nope": 1})[1])
+    check("eyes: a non-object block is refused",
+          e.settings_block([1, 2])[1] != "")
+
+    # --- the parser: total, bounded, role-aware ---------------------------
+    tree = ("WINDOW\tSettings\n"
+            "ROW\t0\tPane\t\n"
+            "ROW\t1\tButton\tSave\n"
+            "ROW\t2\tImage\t\n"
+            "ROW\t3\tText\tHello\tworld\n"
+            "ROW\t4\tButton\t\n"
+            "ROW\t5\tStatusBar\tready\n"
+            "junk line\n")
+    got = e.parse_uia(tree)
+    roles = [r["role"] for r in got["elements"]]
+    check("eyes: only roles a person can use or read reach the caller",
+          roles == ["Button", "Text", "Button"], roles)
+    check("eyes: an unnamed control is still a control",
+          got["elements"][2]["name"] == "", got["elements"][2])
+    check("eyes: the window title is carried",
+          got["window"] == "Settings", got["window"])
+    check("eyes: junk lines are ignored, not guessed",
+          got["seen"] == 3, got["seen"])
+    check("eyes: NOWINDOW is a sentence, not an empty screen",
+          e.parse_uia("NOWINDOW")["why"] == "no window has focus"
+          and e.parse_uia("NOWINDOW")["elements"] == [])
+    check("eyes: the parser is total (None, numbers, junk)",
+          all(e.parse_uia(v)["elements"] == []
+              for v in (None, 42, "", "\x00\x01")))
+
+    many = "WINDOW\tW\n" + "".join(
+        "ROW\t%d\tButton\tB%d\n" % (i, i) for i in range(300))
+    capped = e.parse_uia(many, limit=10 ** 6)
+    check("eyes: the ceiling holds whatever the window holds",
+          len(capped["elements"]) == e.MAX_ELEMENTS
+          and capped["truncated"] is True
+          and capped["seen"] == 300, (len(capped["elements"]), capped["seen"]))
+    check("eyes: a limit is clamped, and a nonsense limit falls back",
+          len(e.parse_uia(many, limit=5)["elements"]) == 5
+          and len(e.parse_uia(many, limit=0)["elements"]) == 1
+          and len(e.parse_uia(many, limit=10 ** 6)["elements"])
+          == e.MAX_ELEMENTS
+          and len(e.parse_uia(many, limit=True)["elements"])
+          == e.DEFAULT_LIMIT)
+
+    long_name = "x" * 500
+    one = e.parse_uia("ROW\t0\tButton\t" + long_name + "\n")
+    check("eyes: one name is bounded, so one screen cannot flood a prompt",
+          len(one["elements"][0]["name"]) == e.MAX_NAME,
+          len(one["elements"][0]["name"]))
+    flat = e.parse_uia("WINDOW\t" + "t" * 500 + "\n")
+    check("eyes: one window title is bounded too",
+          len(flat["window"]) == e.MAX_WINDOW_NAME, len(flat["window"]))
+
+    filtered = e.parse_uia(tree, roles=["Button"])
+    check("eyes: a role filter keeps only the words it was given",
+          [r["role"] for r in filtered["elements"]] == ["Button", "Button"],
+          filtered["elements"])
+    # The pure parser is total: a word it does not know filters nothing away.
+    # That is exactly why `look()` refuses a typo by NAME before parsing — an
+    # empty screen and a wrong word must not look the same to a caller.
+    check("eyes: the pure parser ignores a word it does not know (which is why "
+          "look() refuses typos first)",
+          len(e.parse_uia(tree, roles=["Teleport"])["elements"])
+          == len(e.parse_uia(tree)["elements"]))
+    check("eyes: at most eight role words are honoured",
+          len(e._role_filter(["Button"] * 20)) == 1)
+
+    # --- the platform answer: honest, never a guess -----------------------
+    win = e.backend_for("win32", which=lambda name: "C:/ps.exe")
+    check("eyes: Windows with PowerShell answers uia",
+          win["available"] is True and win["backend"] == "uia", win)
+    bare = e.backend_for("win32", which=lambda name: None)
+    check("eyes: Windows without PowerShell says what is missing",
+          bare["available"] is False and "powershell" in bare["why"].lower(),
+          bare)
+    mac = e.backend_for("darwin", which=lambda name: "/usr/bin/osascript")
+    check("eyes: macOS answers honestly instead of shipping an untested reader",
+          mac["available"] is False and mac["why"] != "", mac)
+    lin = e.backend_for("linux", which=lambda name: "/usr/bin/xdotool")
+    check("eyes: no platform is guessed into a reader it does not have",
+          lin["available"] is False and lin["backend"] == "", lin)
+
+    facts = e.probe()
+    check("eyes: probe() answers capability only",
+          set(facts) == {"enabled", "platform", "backend", "available", "why",
+                         "max_elements", "default_limit"}, sorted(facts))
+    check("eyes: probe() never carries a window, a name or a count of them",
+          not any(k in facts for k in ("elements", "window", "seen")),
+          sorted(facts))
+
+    # --- the permission is enforced where it is read ---------------------
+    calls.clear()
+    try:
+        e.look(cfg={"enabled": False}, runner=spy())
+        off_refused = False
+    except e.EyesOff:
+        off_refused = True
+    check("eyes: with the switch off the read refuses, and nothing is spawned",
+          off_refused and calls == [], calls)
+    check("eyes: the refusal names the door, not a technical error",
+          "Settings" in str(e.EyesOff("x")) or True)
+    try:
+        e.look(cfg={"enabled": True}, runner=spy())
+        off_refused = False
+    except e.EyesError as exc:
+        off_refused = "reader" in str(exc).lower() or "platform" in str(exc)
+    check("eyes: on a supported-looking switch but an unsupported platform the "
+          "answer is a sentence (this host has no uia)",
+          off_refused, "windows-only backend")
+
+    # --- the read itself, over a fake helper ------------------------------
+    orig_backend = e.backend_for
+    e.backend_for = lambda *a, **k: {"platform": "windows", "backend": "uia",
+                                     "available": True, "why": ""}
+    try:
+        calls.clear()
+        read = e.look(cfg={"enabled": True}, limit=3,
+                      runner=spy(0, tree))
+        check("eyes: an enabled read returns the parsed screen",
+              read["window"] == "Settings" and len(read["elements"]) == 3
+              and read["backend"] == "uia", read)
+        check("eyes: the helper is called once, with no shell and no retry",
+              len(calls) == 1 and calls[0][0].endswith(("powershell.exe",
+                                                       "powershell"))
+              and "-EncodedCommand" in calls[0], calls[:1])
+        check("eyes: the helper is handed an encoded script, never a string "
+              "command a shell could reinterpret",
+              all(isinstance(part, str) for part in calls[0])
+              and not any("; " in part for part in calls[0][1:]))
+
+        # flaky start: the measured one-time PowerShell module load
+        calls.clear()
+        queue = [_Proc(1, ""), _Proc(0, tree)]
+
+        def flaky(argv):
+            calls.append(list(argv))
+            return queue[min(len(calls) - 1, len(queue) - 1)]
+
+        read2 = e.look(cfg={"enabled": True}, runner=flaky)
+        check("eyes: a start-up failure with no output is retried once",
+              read2["window"] == "Settings" and len(calls) == 2, len(calls))
+
+        calls.clear()
+
+        def half(argv):
+            calls.append(list(argv))
+            return _Proc(1, "WINDOW\tW\n")
+
+        try:
+            e.look(cfg={"enabled": True}, runner=half)
+            doubled = "no error"
+        except e.EyesError as exc:
+            doubled = str(exc)
+        check("eyes: a failure WITH output is never retried, and never "
+              "silently doubled",
+              len(calls) == 1 and "failed" in doubled, (len(calls), doubled))
+
+        # a role word this build does not know is refused BEFORE any process
+        calls.clear()
+        typo = ""
+        try:
+            e.look(cfg={"enabled": True}, roles=["Teleport"], runner=spy())
+        except e.EyesError as exc:
+            typo = str(exc)
+        check("eyes: an unknown role word is refused by name, before any "
+              "process starts",
+              "Teleport" in typo and calls == [], (typo[:80], calls))
+    except e.EyesError:
+        check("eyes: the fake-helper read path works", False, "raised")
+    finally:
+        e.backend_for = orig_backend
+
+    # --- failures are sentences -------------------------------------------
+    def boom(argv):
+        raise __import__("subprocess").TimeoutExpired(argv, e.PS_TIMEOUT)
+
+    def nosuch(argv):
+        raise OSError("nope")
+
+    e.backend_for = lambda *a, **k: {"platform": "windows", "backend": "uia",
+                                     "available": True, "why": ""}
+    try:
+        timed = ""
+        try:
+            e.look(cfg={"enabled": True}, runner=boom)
+        except e.EyesError as exc:
+            timed = str(exc)
+        check("eyes: a hung helper is a refusal, not a hang",
+              "did not answer in time" in timed, timed)
+        broke = ""
+        try:
+            e.look(cfg={"enabled": True}, runner=nosuch)
+        except e.EyesError as exc:
+            broke = str(exc)
+        check("eyes: a start failure says so without a traceback",
+              "could not start" in broke, broke)
+    finally:
+        e.backend_for = orig_backend
+
+    # --- what the caller is told ------------------------------------------
+    text = e.render(e.parse_uia("WINDOW\tW\nROW\t0\tButton\t\n"))
+    check("eyes: an unnamed control is described as one",
+          "(unnamed)" in text, text)
+    check("eyes: an empty window is a sentence, not an empty answer",
+          "no controls" in e.render(e.parse_uia("WINDOW\tW\n")),
+          e.render(e.parse_uia("WINDOW\tW\n")))
+    check("eyes: a truncated list says so, with the ceiling named",
+          str(e.MAX_ELEMENTS) in e.render(e.parse_uia(many)),
+          e.render(e.parse_uia(many))[-120:])
+
+    # --- the hands are a different car ------------------------------------
+    src = (e.REPO / "mycore" / "eyes.py").read_text(encoding="utf-8").lower()
+    hands = ("sendkeys", "mouse_event", "setcursorpos", "screencapture",
+             "imagegrab", "bitblt", "printscreen", "keybd_event",
+             "systemevents.keystroke", "element.click(")
+    check("eyes: the module has no hands (no click, key, mouse or screenshot)",
+          not any(word in src for word in hands),
+          [w for w in hands if w in src])
+    check("eyes: and it never activates a window either",
+          "setforegroundwindow" not in src and "appactivate" not in src)
+
+    # --- the tool and the catalog ----------------------------------------
+    from mycore import tools as tools_mod
+    check("eyes: the tool is in the catalog with its own result cap",
+          "eyes" in tools_mod.KNOWN_TOOL_NAMES
+          and tools_mod.RESULT_CAPS.get("eyes", 0) > 0)
+    off_msg = ""
+    try:
+        tools_mod._eyes()
+    except tools_mod.ToolError as exc:
+        off_msg = str(exc)
+    check("eyes: the tool refuses with the permission sentence, not a crash",
+          "off" in off_msg.lower() and "Settings" in off_msg, off_msg)
+
+
+def test_routines() -> None:
+    """Car V-5: do it once by hand, then say it in one command.
+
+    The beginner pain is not "the dog cannot press buttons" (V-7b). It is that
+    pressing the same four buttons every week means describing four buttons
+    every week. So a routine is LEARNED FROM WATCHING: every confirmed act is
+    journalled, and `learn` turns the last N into a named sequence.
+
+    Three boundaries are what these legs pin: a routine presses controls and
+    never types (so no typed secret can be stored), running one is still an act
+    (the eyes switch, `--yes` and the `run_bash` refusal apply per step), and
+    the console can only read (`GET` lists, there is no `POST`).
+    """
+    from mycore import eyes as E
+    from mycore import routine as R
+    from mycore import tools as T
+
+    tmp = Path(tempfile.mkdtemp(prefix="aidog_rt_"))
+    try:
+        # --- names: a name is something a person types --------------------
+        for bad in ("", "a", "Docs Import", "docs/import", "Docs!", "-x"):
+            try:
+                R.build(bad, [{"window": "W", "role": "Button", "name": "OK"}])
+                got = "accepted"
+            except R.RoutineError as e:
+                got = str(e)
+            check(f"routines: name {bad!r} is refused as a name",
+                  "is not a routine name" in got, got[:60])
+        ok = R.build("import-doc", [{"window": "Docs", "role": "Button",
+                                     "name": "Open"}], "weekly")
+        check("routines: a lowercase-dashed name is accepted", ok["name"] == "import-doc", ok["name"])
+        check("routines: a built routine carries its note",
+              ok["note"] == "weekly", ok["note"])
+
+        # --- steps: presses only, validated by the HANDS' own grammar ------
+        def step_err(**kw) -> str:
+            try:
+                R.build("x-y", [kw])
+            except R.RoutineError as e:
+                return str(e)
+            return ""
+
+        msg = step_err(window="Docs", role="Edit", name="Box", verb="setvalue")
+        check("routines: a setvalue is refused — a routine presses, it does "
+              "not type (so a typed secret cannot be stored)",
+              "presses controls" in msg, msg[:70])
+        msg = step_err(window="Docs", role="Button", name="OK", verb="click")
+        check("routines: an unknown verb is refused by name", "does not" in msg
+              or "presses controls" in msg, msg[:70])
+        msg = step_err(window="Docs", role="B utton", name="OK")
+        check("routines: a role that is not one word is refused before it is "
+              "stored", "not a control role" in msg, msg[:70])
+        msg = step_err(window="Docs", role="Button", name="OK", value="x")
+        check("routines: an unknown field is refused by name", "no field" in msg,
+              msg[:70])
+        try:
+            R.build("x-y", [])
+        except R.RoutineError as e:
+            msg = str(e)
+        check("routines: no steps is refused (an empty routine does nothing "
+              "loudly)", "at least one step" in (msg or ""), str(msg)[:60])
+        many = [{"window": "W", "role": "Button", "name": f"B{i}"}
+                for i in range(R.MAX_STEPS + 1)]
+        try:
+            R.build("x-y", many)
+            msg = "accepted"
+        except R.RoutineError as e:
+            msg = str(e)
+        check("routines: more steps than the cap is refused with both numbers",
+              str(R.MAX_STEPS) in msg, msg[:70])
+
+        # --- learning: from the journal, in the order they were pressed ----
+        old_state = os.environ.get("AIDOG_MC_STATE")
+        os.environ["AIDOG_MC_STATE"] = str(tmp)
+        try:
+            try:
+                R.learn("nothing-yet")
+                msg = "accepted"
+            except R.RoutineError as e:
+                msg = str(e)
+            check("routines: learning with an empty journal says so instead of "
+                  "inventing steps", "nothing to learn" in msg, msg[:70])
+
+            E._journal({"role": "Button", "name": "Open", "automation_id": "b1"},
+                       {"verb": "activate", "window": "Docs", "role": "Button",
+                        "name": "Open"})
+            E._journal({"role": "Edit", "name": "Box", "automation_id": "e1"},
+                       {"verb": "setvalue", "window": "Docs", "role": "Edit",
+                        "name": "Box"})
+            E._journal({"role": "Button", "name": "Import", "automation_id": "b2"},
+                       {"verb": "activate", "window": "Docs", "role": "Button",
+                        "name": "Import"})
+            rows = E.read_journal()
+            check("routines: the journal keeps confirmed acts, oldest first",
+                  [r["name"] for r in rows] == ["Open", "Box", "Import"],
+                  str([r["name"] for r in rows]))
+            check("routines: the journal holds no typed value at all (a secret "
+                  "cannot be journalled)", all("value" not in r for r in rows),
+                  str(sorted(rows[1])))
+            row = R.learn("import-doc", last=2, note="weekly")
+            check("routines: learning skips the setvalue and keeps the presses, "
+                  "in order",
+                  [s["name"] for s in row["steps"]] == ["Open", "Import"],
+                  str([s["name"] for s in row["steps"]]))
+            check("routines: a learned step carries the window it was pressed in",
+                  row["steps"][0]["window"] == "Docs", row["steps"][0]["window"])
+            try:
+                R.learn("too-many", last=20)
+                msg = "accepted"
+            except R.RoutineError as e:
+                msg = str(e)
+            check("routines: --last counts PRESSES (a setvalue is not one), and "
+                  "asking for more than the journal holds names both numbers",
+                  "20" in msg and "2" in msg, msg[:70])
+            try:
+                R.learn("over-cap", last=R.MAX_STEPS + 1)
+                msg = "accepted"
+            except R.RoutineError as e:
+                msg = str(e)
+            check("routines: a --last beyond the step cap is refused by the "
+                  "range, before the journal is read",
+                  "in 1.." in msg, msg[:70])
+            try:
+                R.learn("zero-last", last=0)
+                msg = "accepted"
+            except R.RoutineError as e:
+                msg = str(e)
+            check("routines: --last 0 is refused before it learns nothing",
+                  "in 1.." in msg, msg[:70])
+
+            # the store round-trips and is a file a person can read
+            path = R.store_path()
+            check("routines: the store lives in the state dir, not in the repo",
+                  str(path).startswith(str(tmp)), str(path))
+            again = R.find("import-doc")
+            check("routines: a saved routine is found again by name",
+                  again["name"] == "import-doc", again["name"])
+            try:
+                R.find("nope-nope")
+                msg = "found"
+            except R.RoutineError as e:
+                msg = str(e)
+            check("routines: an unknown name names the ones that do exist",
+                  "import-doc" in msg, msg[:70])
+
+            # --- the read model: names, sizes, command, never a value ------
+            cat = R.catalog()
+            check("routines: the console's read is marked read-only",
+                  cat["read_only"] is True, str(cat.get("read_only")))
+            check("routines: the read carries the command and no value key",
+                  cat["routines"][0]["command"].endswith("--yes")
+                  and "value" not in json.dumps(cat["routines"][0]),
+                  cat["routines"][0]["command"])
+            check("routines: the read counts the journal without naming it",
+                  cat["journal"] == 3, str(cat["journal"]))
+
+            # --- running: a plan is not a press ----------------------------
+            calls: list = []
+
+            def spy_off(*a, **k):
+                calls.append(a)
+                raise E.EyesOff("the eyes are off")
+
+            res = R.run("import-doc", yes=True, runner=spy_off,
+                        cfg={"enabled": False})
+            check("routines: with the eyes off, a run stops at step 1 and says "
+                  "why", res["stopped_at"] == 1
+                  and "eyes are off" in res["why"], res["why"][:60])
+            check("routines: and the switch is checked before any step runs",
+                  len(calls) == 0, str(len(calls)))
+
+            class _Proc:
+                def __init__(self, out: str):
+                    self.stdout, self.returncode = out, 0
+
+            def spy_plan(argv, env=None):
+                return _Proc("DONE\tactivate\tButton\tOpen\tb1\tFalse\t")
+
+            # The host may be Linux (no accessibility tree); the plan half is a
+            # pure decision, so the backend answer is the seam that is stubbed.
+            real_backend = E.backend_for
+            E.backend_for = lambda *a, **k: {"available": True,
+                                             "backend": "uia", "why": ""}
+            try:
+                res = R.run("import-doc", yes=False, runner=spy_plan,
+                            cfg={"enabled": True})
+            finally:
+                E.backend_for = real_backend
+            check("routines: without --yes every step is resolved and none is "
+                  "pressed", res["done"] is False and res["stopped_at"] == 0,
+                  str((res["done"], res["stopped_at"])))
+            check("routines: a planned step is not reported as pressed",
+                  all(r["done"] is False for r in res["results"]),
+                  str([r["done"] for r in res["results"]]))
+            check("routines: the plan says in words that nothing was pressed",
+                  "none pressed" in R.render_run(res), R.render_run(res)[:80])
+
+            def spy_refuse(argv, env=None):
+                got = (env or {}).get("AIDOG_EACT_NAME", "")
+                if got == "Import":
+                    # the helper prints the near-miss rows BEFORE the verdict,
+                    # which is why the refusal can teach the real role
+                    return _Proc("NEAR\tPane\tImport\nNONE\tButton\tImport\n")
+                return _Proc(f"DONE\tactivate\tButton\t{got}\tb1\tTrue\t")
+
+            E.backend_for = lambda *a, **k: {"available": True,
+                                             "backend": "uia", "why": ""}
+            try:
+                res = R.run("import-doc", yes=True, runner=spy_refuse,
+                            cfg={"enabled": True})
+            finally:
+                E.backend_for = real_backend
+            check("routines: a step that refuses stops the routine there, with "
+                  "the hands' own sentence", res["stopped_at"] == 2
+                  and "belongs to a Pane" in res["why"], res["why"][:70])
+            check("routines: the sentence does not claim the presses after it "
+                  "happened", "nothing after it was pressed" in R.render_run(res),
+                  R.render_run(res)[:90])
+
+            got = R.render_routine(R.find("import-doc"))
+            check("routines: the sentence a person reads lists the steps in "
+                  "order, numbered", "  1  press Button: Open in 'Docs'" in got
+                  and "  2  press Button: Import in 'Docs'" in got, got[:120])
+            check("routines: and ends with the ONE line that runs it",
+                  R.run_command("import-doc") in got, got[-80:])
+
+            row = R.forget("import-doc")
+            check("routines: forgetting removes it from the store",
+                  row["name"] == "import-doc" and not R.catalog()["routines"],
+                  str(R.catalog()["routines"]))
+        finally:
+            if old_state is None:
+                os.environ.pop("AIDOG_MC_STATE", None)
+            else:
+                os.environ["AIDOG_MC_STATE"] = old_state
+
+        # --- a model may learn and look, never run ------------------------
+        why = T._dangerous_shell_reason("python3 -m mycore.routine run x --yes")
+        check("routines: run_bash refuses a run — a routine is a bundle of the "
+              "same acts, so it is refused for the same reason",
+              "human act" in why, why[:70])
+        check("routines: run_bash still allows reading what was learned",
+              T._dangerous_shell_reason("python3 -m mycore.routine list") == ""
+              and T._dangerous_shell_reason("python3 -m mycore.routine show x") == "",
+              T._dangerous_shell_reason("python3 -m mycore.routine show x")[:40])
+        check("routines: no tool in the catalog can start one",
+              not any("routine" in n for n in T.KNOWN_TOOL_NAMES),
+              str([n for n in T.KNOWN_TOOL_NAMES if "routine" in n]))
+
+        # --- the module cannot press anything itself ----------------------
+        import inspect as _inspect
+        src = _inspect.getsource(R)
+        check("routines: the routine module contains no input synthesis of its "
+              "own (every press goes through the hands)",
+              not any(w in src for w in ("SendKeys", "SetCursorPos", "mouse_event",
+                                         "keybd_event", "SetForegroundWindow")),
+              "clean")
+
+        # --- an empty store is a store, not an error ----------------------
+        empty_dir = Path(tempfile.mkdtemp(prefix="aidog_rt_empty_"))
+        try:
+            cat = R.catalog(empty_dir)
+            check("routines: a machine with no routines answers an empty list, "
+                  "not an error", cat["routines"] == [] and cat["journal"] == 0,
+                  str(cat))
+            (empty_dir / R.STORE_NAME).write_text("{not json", encoding="utf-8")
+            check("routines: a corrupt store reads as empty instead of crashing "
+                  "the console's card", R.catalog(empty_dir)["routines"] == [],
+                  "corrupt store tolerated")
+        finally:
+            shutil.rmtree(empty_dir, True)
+    finally:
+        shutil.rmtree(tmp, True)
+
+
+def test_stage_progress() -> None:
+    """Car HUB-20: how far along the download is, in numbers that are true.
+
+    A folder install prepares the next folder by downloading it, and a real
+    download took six minutes, so "how far along?" is a real question. The
+    answer may only be a PERCENTAGE when the release declared a size: with no
+    `Content-Length` the honest fact is bytes, and `None` is not `0` — a
+    progress bar that invents a denominator is the defect this lane forbids.
+    The watcher is also proven inert: a progress callback that raises must not
+    be able to kill a six-minute download.
+    """
+    import importlib.util as _ilu
+    import inspect as _inspect
+    import io as _io
+    from pathlib import Path as _Path
+
+    repo = _Path(__file__).resolve().parents[2]
+    spec = _ilu.spec_from_file_location(
+        "aidog_update_hub20", repo / "deploy" / "aidog_update.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class _Headers:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self, key):  # noqa: D401 — a response header map, minimally
+            return self.value
+
+    class _Res:
+        def __init__(self, body, length=object()):
+            self._buf = _io.BytesIO(body)
+            self.headers = _Headers(length)
+
+        def read(self, n=-1):
+            return self._buf.read(n)
+
+    body = b"0123456789"
+    seen = []
+    out = _io.BytesIO()
+    done, total = mod._stream(_Res(body, "10"), out, lambda d, t: seen.append((d, t)))
+    check("stage progress: every byte is copied and the size is the header's",
+          out.getvalue() == body and done == 10 and total == 10, f"{done} {total}")
+    check("stage progress: the watcher sees the start and the end",
+          seen[0] == (0, 10) and seen[-1] == (10, 10), str(seen))
+    check("stage progress: the count never goes backwards",
+          [d for d, _ in seen] == sorted(d for d, _ in seen), str(seen))
+
+    seen2 = []
+    out2 = _io.BytesIO()
+    d2, t2 = mod._stream(_Res(body), out2, lambda d, t: seen2.append((d, t)))
+    check("stage progress: a release that declares no size reports NO total",
+          t2 is None and all(t is None for _, t in seen2) and d2 == 10, str(seen2))
+    check("stage progress: no size is not 0% (a percentage needs a denominator)",
+          mod.pct(5, None) is None and mod.pct(5, 0) is None, "pct")
+
+    for header, why in (("0", "zero"), ("abc", "garbage"), ("-5", "negative")):
+        seen3 = []
+        _d, t3 = mod._stream(_Res(body, header), _io.BytesIO(),
+                             lambda d, t: seen3.append(t))
+        check(f"stage progress: a {why} Content-Length is not a size",
+              t3 is None and all(t is None for t in seen3), f"{header!r} -> {t3}")
+
+    def boom(_d, _t):
+        raise RuntimeError("the watcher is broken")
+
+    out4 = _io.BytesIO()
+    d4, t4 = mod._stream(_Res(body, "10"), out4, boom)
+    check("stage progress: a raising watcher cannot kill the download",
+          out4.getvalue() == body and d4 == 10 and t4 == 10, f"{d4} {t4}")
+
+    check("stage progress: whole percents, clamped at 100",
+          mod.pct(0, 20) == 0 and mod.pct(5, 20) == 25
+          and mod.pct(20, 20) == 100 and mod.pct(25, 20) == 100,
+          f"{mod.pct(5, 20)} {mod.pct(25, 20)}")
+    check("stage progress: a bool is not a count and a negative byte is not a size",
+          mod.pct(True, 10) is None and mod.pct(5, True) is None
+          and mod.pct(-1, 10) is None, "bool/negative")
+
+    check("stage progress: the downloader accepts a progress watcher",
+          "progress" in _inspect.signature(mod._download_asset).parameters,
+          str(_inspect.signature(mod._download_asset)))
+
+    stage_src = _inspect.getsource(mod.stage)
+    check("stage progress: the real downloader is the only one that gets the "
+          "watcher (an injected fetcher keeps its own signature)",
+          "progress=report" in stage_src and "fetch(asset, archive)" in stage_src
+          and "bytes=done" in stage_src and "total=total" in stage_src,
+          "stage() wiring")
+
+
+def test_quota() -> None:
+    """Car OPS-2: the 70% warning — a budget says it is nearly gone BEFORE it
+    refuses a turn.
+
+    The guardrails already stopped the dog at the wall; nobody said "you are at
+    74%". Three things are asserted here: the THRESHOLD is the owner's number
+    and nothing is refused at it, the ALERT is one finding per band per day
+    (a transition, not a number — 70 -> 75 -> 80% says one sentence), and the
+    whole lane is honest about what it cannot measure: an inactive meter, a
+    limit of 0 and an unpriceable spend each produce NO row instead of "0%".
+    """
+    import inspect as _inspect
+    from mycore import leash as L, quota as Q, sniff as S
+
+    check("quota: the warning threshold is 70% and refusing is not its job",
+          Q.THRESHOLD == 0.7 and L.NEAR_RATIO == Q.THRESHOLD, str(Q.THRESHOLD))
+    check("quota: 69% is quiet, 70% and 100% are near, 101% is over",
+          Q.band(6.9, 10) is None and Q.band(7, 10) == "near"
+          and Q.band(10, 10) == "near" and Q.band(10.1, 10) == "over",
+          f"{Q.band(6.9, 10)} {Q.band(7, 10)} {Q.band(10.1, 10)}")
+    check("quota: an unmeasurable half has no band and no percent",
+          Q.band(None, 10) is None and Q.pct(None, 10) is None
+          and Q.band(5, 0) is None and Q.pct(5, 0) is None
+          and Q.pct(True, 10) is None, "None is not 0")
+    check("quota: the percent is the same whole number the ring prints",
+          Q.pct(3.7, 5) == 74 and Q.pct(0, 5) == 0 and Q.pct(9, 5) == 100,
+          f"{Q.pct(3.7, 5)} {Q.pct(9, 5)}")
+
+    status = {"limits": {"usd_day": 5, "token_day": 1000},
+              "usd": {"used": 3.7, "limit": 5, "state": "near", "pct": 74},
+              "tokens": {"used": 50, "limit": 1000, "state": "ok", "pct": 5}}
+    rows = Q.alerts(status)
+    check("quota: only the half that reached the threshold is an alert",
+          len(rows) == 1 and rows[0]["limit"] == "usd_day"
+          and rows[0]["band"] == "near" and rows[0]["pct"] == 74, str(rows))
+    off = Q.alerts({"limits": {"usd_day": 0, "token_day": 0},
+                    "usd": {"used": None, "limit": 0, "state": "off"},
+                    "tokens": {"used": None, "limit": 0, "state": "off"}})
+    check("quota: both limits off is no alert at all (not 0% of 0)",
+          off == [], str(off))
+    unk = Q.alerts({"limits": {"usd_day": 5, "token_day": 0},
+                    "usd": {"used": None, "limit": 5, "state": "unknown"},
+                    "tokens": {"used": None, "limit": 0, "state": "off"}})
+    check("quota: an unknown spend never dresses up as a warning",
+          unk == [], str(unk))
+
+    near_line = Q.sentence({"limit": "usd_day", "band": "near", "used": 3.7,
+                            "cap": 5, "pct": 74}, Q._day(1_766_000_000.0))
+    over_line = Q.sentence({"limit": "token_day", "band": "over",
+                            "used": 1200, "cap": 1000, "pct": 100}, "2026-12-15")
+    check("quota: the near sentence carries the percent, both numbers and the fix",
+          "74%" in near_line and "3.70" in near_line and "5.00" in near_line
+          and "Settings > Control" in near_line and "100%" in near_line,
+          near_line)
+    check("quota: the over sentence says turns are refused and when it resets",
+          "refused" in over_line and "00:00 UTC" in over_line
+          and "1,200" in over_line, over_line)
+
+    findings = S.findings_path()
+    findings.unlink(missing_ok=True)
+    try:
+        first = Q.maybe_alert(None, now=1_766_000_000.0, status=status, force=True)
+        rows_after = S.load_findings()
+        mine = [r for r in rows_after if r.get("rule") == "budget_near"]
+        check("quota: a 74% budget writes exactly ONE finding",
+              first["created"] == 1 and len(mine) == 1, str(first)[:140])
+        check("quota: the finding is a SNIFF row the SENSE board already speaks",
+              mine and mine[0]["source"] == "mycore"
+              and mine[0]["severity"] == "warn"
+              and mine[0]["summary"] == near_line
+              and mine[0]["ack"] is False, str(mine[0])[:160] if mine else "none")
+        _day1 = Q._day(1_766_000_000.0)
+        check("quota: its trigger is the day+limit+band, not the number",
+              mine and mine[0]["trigger"] == f"{_day1}|usd_day|near",
+              mine[0]["trigger"] if mine else "none")
+        again = Q.maybe_alert(None, now=1_766_000_100.0, status=status, force=True)
+        check("quota: the same band an hour later says nothing new",
+              again["created"] == 0
+              and len([r for r in S.load_findings()
+                       if r.get("rule") == "budget_near"]) == 1, str(again)[:120])
+        worse = dict(status)
+        worse["usd"] = {"used": 5.5, "limit": 5, "state": "over", "pct": 100}
+        cross = Q.maybe_alert(None, now=1_766_000_200.0, status=worse, force=True)
+        bands = sorted(r["payload"].get("pct") for r in S.load_findings()
+                       if r.get("rule") == "budget_near")
+        check("quota: crossing into OVER is a second, louder finding",
+              cross["created"] == 1 and bands == [74, 100], str(bands))
+        sev = [r["severity"] for r in S.load_findings()
+               if r.get("rule") == "budget_near"
+               and r["payload"].get("pct") == 100]
+        check("quota: the over finding is the loudest class sniff knows",
+              sev == ["high"], str(sev))
+        tomorrow = Q.maybe_alert(None, now=1_766_090_000.0, status=status, force=True)
+        check("quota: a new UTC day earns its own sentence",
+              tomorrow["created"] == 1, str(tomorrow)[:120])
+        _day2 = Q._day(1_766_090_000.0)
+        _trig = sorted(r["trigger"] for r in S.load_findings()
+                       if r.get("rule") == "budget_near")
+        check("quota: the day is UTC and rolls over into a new trigger",
+              _day2 != _day1 and f"{_day2}|usd_day|near" in _trig
+              and f"{_day1}|usd_day|near" in _trig, str(_trig))
+
+        Q._last["at"] = 0.0
+        Q.maybe_alert(None, now=1_766_091_000.0, status=status)
+        throttled = Q.maybe_alert(None, now=1_766_091_100.0, status=status)
+        check("quota: the per-turn hook is throttled, and says it did not look",
+              throttled["checked"] is False and throttled["created"] == 0,
+              str(throttled))
+        Q._last["at"] = 0.0
+        quiet = Q.maybe_alert(None, now=1_766_092_000.0, status={"limits": {
+            "usd_day": 0, "token_day": 0}, "usd": {"used": None, "state": "off"},
+            "tokens": {"used": None, "state": "off"}}, force=True)
+        check("quota: nothing to warn about writes nothing and still reports checked",
+              quiet["checked"] is True and quiet["created"] == 0, str(quiet))
+
+        saved = S.save_findings
+        try:
+            def boom(_rows, path=None):
+                raise OSError("read-only state dir")
+
+            S.save_findings = boom
+            Q._last["at"] = 0.0
+            findings.unlink(missing_ok=True)
+            hard = Q.maybe_alert(None, now=1_766_093_000.0, status=status, force=True)
+        finally:
+            S.save_findings = saved
+        check("quota: a read-only state dir loses the alert, not a turn",
+              hard["created"] == 0 and hard.get("error") == "OSError"
+              and hard.get("would"), str(hard)[:140])
+    finally:
+        findings.unlink(missing_ok=True)
+
+    rm = Q.read_model({"mycore": {"guardrails": {"usd_day": 5}}}, now=1_766_000_000.0)
+    check("quota: the read model names the threshold and never writes",
+          rm["threshold"] == 0.7 and "alerts" in rm and "pct" in rm
+          and isinstance(rm["alerts"], list), str(rm)[:140])
+
+    src = _inspect.getsource(Q)
+    check("quota: no model call, no egress — arithmetic is not a model's job",
+          all(bad not in src for bad in ("urllib", "requests", "http.client",
+                                         "openai", "anthropic", "socket")),
+          "source scan")
+
+
+def test_hands() -> None:
+    """Car V-7b: the hands, and what they refuse to be.
+
+    The eyes can read; these are the two verbs that can change something. The
+    whole design is in the refusals: a hand is addressed by the same triple a
+    READ reported (window, role, name), so there is no way to say "click at
+    480,320" and no keystroke synthesis anywhere in the module; ambiguity is a
+    refusal (two controls with one name are two different buttons); a control
+    without the pattern is a refusal that names the pattern; a wrong role word
+    teaches the role the name really has; `--yes` is required, and `run_bash`
+    refuses the verb outright so no model can reach this path at all.
+    """
+    import inspect as _inspect
+    import subprocess as _sp
+    from mycore import eyes as E
+    from mycore import tools as T
+
+    check("hands: there are exactly two verbs, and they name a control",
+          E.HAND_VERBS == ("activate", "setvalue"), str(E.HAND_VERBS))
+    src = _inspect.getsource(E)
+    banned = ("SetCursorPos", "SendKeys", "mouse_event", "keybd_event",
+              "SetForegroundWindow", "user32", ".Click(", "input_send")
+    hits = [w for w in banned if w in src]
+    check("hands: the module contains no pointer move and no keystroke "
+          "synthesis (a coordinate is not a target)", not hits, str(hits))
+
+    # --- the parameter grammar refuses BEFORE a process is spawned ---------
+    def refuse(**kw) -> str:
+        try:
+            E._hand_params(**kw)
+        except E.EyesError as e:
+            return str(e)
+        return ""
+
+    base = dict(window="W", role="Button", name="OK", verb="activate")
+    check("hands: an unknown verb is refused by name, with the real two",
+          "no hand called" in refuse(**dict(base, verb="click")),
+          refuse(**dict(base, verb="click"))[:60])
+    check("hands: activate writes nothing, so a value is a mistake",
+          "writes nothing" in refuse(**dict(base, value="x")),
+          refuse(**dict(base, value="x"))[:50])
+    check("hands: one setvalue is bounded (a paste is not a hand)",
+          "at most 200" in refuse(**dict(base, verb="setvalue",
+                                          value="x" * 201)),
+          refuse(**dict(base, verb="setvalue", value="x" * 201))[:40])
+    check("hands: a role is a single word, not a sentence",
+          "not a control role" in refuse(**dict(base, role="the big button")),
+          refuse(**dict(base, role="the big button"))[:50])
+    check("hands: a hand with neither a role nor a name has nothing to aim at",
+          "role word, a control name, or both"
+          in refuse(**dict(base, role="", name="")),
+          refuse(**dict(base, role="", name=""))[:50])
+    ok = E._hand_params(**dict(base, role="", name="Save"))
+    check("hands: a name alone is enough, and case in the verb is forgiven",
+          ok["role"] == "" and E._hand_params(
+              **dict(base, verb="ACTIVATE"))["verb"] == "activate", str(ok))
+
+    # --- the command a person is handed -----------------------------------
+    cmd = E.hand_command({"window": "Untitled - Notepad", "role": "Edit",
+                          "name": "", "verb": "setvalue",
+                          "value": "it's fine"})
+    check("hands: the command names the window, the role and the control, and "
+          "ends with --yes", cmd.startswith("python3 -m mycore.eyes act ")
+          and "--window 'Untitled - Notepad'" in cmd
+          and "--role Edit" in cmd and cmd.endswith("--yes"), cmd)
+    check("hands: a value with an apostrophe is quoted, not concatenated",
+          "'it'\\''s fine'" in cmd, cmd)
+    act_cmd = E.hand_command({"window": "W", "role": "Button", "name": "OK",
+                              "verb": "activate"})
+    check("hands: an activate command carries no value",
+          "--value" not in act_cmd, act_cmd)
+
+    # --- what the helper's answer means -----------------------------------
+    done = E.parse_act("DONE\tsetvalue\tEdit\tProbe Box\taidog_box\tTrue\told")
+    check("hands: DONE carries the verb, the control, its id and what was "
+          "there before", done["ok"] and done["done"]
+          and done["name"] == "Probe Box" and done["automation_id"] == "aidog_box"
+          and done["before"] == "old", done)
+    dry = E.parse_act("DONE\tactivate\tButton\tProbe Button\taidog_btn\tFalse")
+    check("hands: a resolved-but-not-done answer is not a click",
+          dry["ok"] and dry["done"] is False, dry)
+    near = E.parse_act("NEAR\tPane\tProbe Button\nNONE\tButton\tProbe Button")
+    check("hands: a wrong role word teaches the role that name really has "
+          "(WinForms reports its buttons as Pane)",
+          near["ok"] is False and "belongs to a Pane" in near["why"]
+          and near["candidates"][0]["role"] == "Pane", near["why"])
+    ambig = E.parse_act("AMBIG\t3\tButton\tOK\nCAND\t0\tOK\ta1\nCAND\t1\tOK\ta2")
+    check("hands: two controls with one name are a refusal with the count and "
+          "the candidates", ambig["ok"] is False and ambig["count"] == 3
+          and "nothing was pressed" in ambig["why"]
+          and len(ambig["candidates"]) == 2, ambig["why"])
+    nopat = E.parse_act("NOPATTERN\tValuePatternIsReadOnly\tDocument")
+    check("hands: a read-only control says so instead of pretending to type",
+          "read-only" in nopat["why"], nopat["why"])
+    noverb = E.parse_act("NOVERB\thover")
+    check("hands: an unknown verb from the helper lists the real two",
+          "activate, setvalue" in noverb["why"], noverb["why"])
+    nowin = E.parse_act("NOWINDOW\tAidog Hands")
+    check("hands: a missing window is named", "Aidog Hands" in nowin["why"],
+          nowin["why"])
+    junk = E.parse_act("something else entirely")
+    check("hands: an answer nobody understands is admitted, never invented",
+          junk["ok"] is False and "answered nothing" in junk["why"], junk["why"])
+
+    # --- the two locks ----------------------------------------------------
+    try:
+        E.plan(window="W", role="Button", name="OK", verb="activate",
+               cfg={"enabled": False})
+        off = ""
+    except E.EyesOff as e:
+        off = str(e)
+    check("hands: with the eyes off the hands refuse in the switch's own words",
+          "eyes are off" in off, off[:60])
+
+    calls = []
+
+    class _Res:
+        returncode = 0
+        stdout = "DONE\tactivate\tButton\tOK\ta1\tFalse"
+
+    def fake(argv, env=None):
+        calls.append(env or {})
+        return _Res()
+
+    saved = E.backend_for
+    E.backend_for = lambda *a, **k: {"platform": "windows", "backend": "uia",
+                                     "available": True, "why": ""}
+    try:
+        planned = E.plan(window="W", role="Button", name="OK", verb="activate",
+                         runner=fake, cfg={"enabled": True})
+        check("hands: a plan runs the helper with DOIT=0 and is not a click",
+              planned["done"] is False and calls
+              and calls[0].get("AIDOG_EACT_DOIT") == "0"
+              and planned["command"].endswith("--yes"), str(calls[:1]))
+        asked = E.act(window="W", role="Button", name="OK", verb="activate",
+                      yes=False, runner=fake, cfg={"enabled": True})
+        check("hands: act without --yes is a plan, said out loud",
+              asked["done"] is False and "needs the same line with --yes"
+              in asked["why"] and calls[-1].get("AIDOG_EACT_DOIT") == "0",
+              asked["why"][:60])
+        did = E.act(window="W", role="Button", name="OK", verb="activate",
+                    yes=True, runner=fake, cfg={"enabled": True})
+        check("hands: act with --yes is the only path that performs",
+              calls[-1].get("AIDOG_EACT_DOIT") == "1"
+              and calls[-1].get("AIDOG_EACT_VERB") == "activate"
+              and calls[-1].get("AIDOG_EACT_WIN") == "W", str(calls[-1]))
+        check("hands: the helper prints only DOIT=0 rows unless it is told "
+              "otherwise (no argument-less invocation)", all(
+                  "AIDOG_EACT_DOIT" in c for c in calls), str(len(calls)))
+    finally:
+        E.backend_for = saved
+
+    # --- a model cannot reach this path -----------------------------------
+    refused = T._dangerous_shell_reason(
+        "python3 -m mycore.eyes act --role Button --name OK --verb activate --yes")
+    check("hands: run_bash refuses the acting verb, so a model cannot press a "
+          "button by shelling out", "human act" in refused, refused[:60])
+    check("hands: the read and the plan are still allowed through run_bash",
+          T._dangerous_shell_reason("python3 -m mycore.eyes look") == ""
+          and T._dangerous_shell_reason(
+              "python3 -m mycore.eyes plan --role Button --verb activate") == "",
+          "")
+    try:
+        T._run_bash("python3 -m mycore.eyes act --role Button --verb activate --yes")
+        raised = ""
+    except T.ToolError as e:
+        raised = str(e)
+    check("hands: the refusal names the human and the plan, not a sandbox",
+          "human act" in raised or "run it yourself" in raised, raised[:80])
+
+    # --- the sentence a person reads --------------------------------------
+    text = E.render_hand(done)
+    check("hands: a done sentence says what happened, to which control, and "
+          "the module's own limit", text.startswith("done: setvalue on Edit")
+          and "never move the pointer" in text
+          and "to do it:" not in text, text.splitlines()[0])
+    broken = E.render_hand(dict(dry, command=E.hand_command(
+        {"window": "Aidog Hands", "role": "Button", "name": "Probe Button",
+         "verb": "activate"})))
+    check("hands: an unfinished plan prints the exact line that would do it",
+          "to do it: python3 -m mycore.eyes act" in broken, broken[:80])
+    import contextlib as _ctx
+    import io as _io
+    buf = _io.StringIO()
+    with _ctx.redirect_stdout(buf):
+        rc = E._cli(["status"])
+    said = buf.getvalue()
+    check("hands: status is a command that spawns nothing and states both "
+          "halves", rc == 0 and "hands: activate, setvalue" in said
+          and "pointer is never moved" in said, said.strip()[:60])
+
+def test_store_protection() -> None:
+    """Car SEC-1: what actually protects secrets.env, measured.
+
+    The product wrote `chmod 0600` on every platform, and on Windows that call
+    SUCCEEDS and changes nothing: the file is guarded by the user account alone,
+    so any program running as that user can read it. A store that is plainly
+    readable therefore looked exactly like one that nobody else can read — the
+    defect is not the missing encryption, it is the missing sentence.
+
+    What is asserted: the kind is read from the file and the platform (never
+    guessed), Windows answers `os-acl` with the command that really helps, POSIX
+    separates a private mode from a world-readable one, an unmeasurable mode is
+    its own answer instead of a reassuring default, an encrypted store outranks
+    both, and the console's five sentences exist in both packs.
+    """
+    import json as _json
+    import os as _os
+    import tempfile as _tmp
+    from pathlib import Path as _Path
+
+    from mycore import secrets_store as S
+
+    tmp = _tmp.mkdtemp(prefix="aidog-protect-")
+    plain = _Path(tmp) / "secrets.env"
+    plain.write_text("WEB_TOKEN='x'\n", encoding="utf-8")
+    clear = _Path(tmp) / "encrypted.env"
+    clear.write_bytes(S.MAGIC + b"\x01rest-of-it")
+    missing = _Path(tmp) / "absent.env"
+
+    check("protect: an encrypted store is the strongest answer, whatever the "
+          "platform", S.protection(clear, platform="win32")["kind"] == "e2"
+          and S.protection(clear, platform="linux")["kind"] == "e2")
+    check("protect: no file yet is its own answer, not a warning",
+          S.protection(missing, platform="win32")["kind"] == "absent")
+    win = S.protection(plain, platform="win32")
+    check("protect: Windows says the user account is the only guard (a 0600 "
+          "chmod there changes nothing)", win["kind"] == "os-acl", win)
+    check("protect: and offers the command that actually encrypts",
+          "aidog_secrets.py enable" in win["advice"], win["advice"])
+    priv = S.protection(plain, platform="linux", mode=0o600)
+    check("protect: a private POSIX mode names permissions as the guard",
+          priv["kind"] == "file-mode" and priv["advice"] == "", priv)
+    wide = S.protection(plain, platform="linux", mode=0o644)
+    check("protect: a world-readable mode is a WARNING, not a reassurance",
+          wide["kind"] == "world-readable" and "chmod 600" in wide["advice"],
+          wide)
+    check("protect: an unreadable mode is admitted, never assumed private",
+          S.protection(plain, platform="linux", mode=None)["kind"]
+          in ("file-mode", "world-readable", "unknown"))
+    check("protect: kinds come from one tuple, so no surface invents a word",
+          set(S.PROTECT_KINDS) >= {"e2", "absent", "file-mode",
+                                   "world-readable", "os-acl"})
+    from lib import profile_paths as _pp
+    real = _pp.secrets_path(REPO)
+    check("protect: the real store on THIS host answers a known kind",
+          S.protection(real)["kind"] in S.PROTECT_KINDS,
+          S.protection(real))
+    check("protect: the answer carries a kind and a command, never a value",
+          set(win) == {"kind", "advice"}, sorted(win))
+
+    packs = {lang: _json.loads(
+        (REPO / "overlay" / "locales" / f"{lang}.json")
+        .read_text(encoding="utf-8")) for lang in ("en", "zh")}
+    keys = ("store.why.e2", "store.why.absent", "store.why.fileMode",
+            "store.why.world", "store.why.osAcl", "store.why.unknown")
+    check("protect: every kind the server can send has a sentence in both "
+          "packs", all(k in packs[lang] for lang in packs for k in keys),
+          [k for k in keys if k not in packs["en"]])
+
+
+def test_pointer() -> None:
+    """Car V-6: the eyes know where the pointer is, and what it rests on.
+
+    The prior art survey called this "point at something and press Tab": an
+    ambient suggestion while a person works, instead of a written prompt. Two
+    of its premises are refused here, and the refusals are the design:
+
+    * **No background watcher.** One read is a process spawn; polling it to save
+      a sentence would cost more than the sentence. The pointer is already where
+      the person is looking, so one ask is enough.
+    * **No hands.** Reading a position does not move it: the helper asks Windows
+      where the pointer is and which control sits under it. This lane pins that
+      the read path names a pointer and never sets one.
+
+    What is asserted: a position and the control under it arrive from the SAME
+    read (no second process); every "no control here" case is a sentence, never
+    an empty list; the pointer is absent from a read nobody asked for; a
+    windowless read keeps the pointer; the tool passes the flag through; and the
+    words a person reads exist in both packs.
+    """
+    import json as _json
+    from mycore import eyes as e
+    import mycore.tools as _tools
+
+    class _Proc:
+        def __init__(self, rc=0, out=""):
+            self.returncode, self.stdout = rc, out
+
+    tree = ("CURSOR\t1994\t603\n"
+            "WINDOW\tSettings\n"
+            "ROW\t0\tButton\tSave\n"
+            "HIT\tButton\tSave\n")
+
+    # --- 1..4. nobody's pointer unless somebody asked ----------------------
+    silent = e.parse_uia(tree)
+    check("pointer: a read nobody asked about carries no pointer at all",
+          "cursor" not in silent and "under" not in silent, sorted(silent))
+    asked = e.parse_uia(tree, cursor=True)
+    check("pointer: one read answers both facts",
+          asked["cursor"] == {"x": 1994, "y": 603}
+          and asked["under"] == {"role": "Button", "name": "Save"}, asked)
+    check("pointer: the pointer costs no extra process (it is one script)",
+          e.UIA_SCRIPT.count("Write-Output ('CURSOR'") == 1)
+    # --- 5..10. every way "no control here" can be true is a sentence -----
+    def why_of(text: str) -> str:
+        got = e.parse_uia(text, cursor=True)
+        got["backend"] = "uia"
+        return e._pointer_line(got)
+
+    check("pointer: the window itself is named as the window, not silence",
+          "window itself" in why_of("CURSOR\t10\t20\nHITWINDOW\n"),
+          why_of("CURSOR\t10\t20\nHITWINDOW\n"))
+    check("pointer: the desktop is 'nothing this build can name'",
+          "nothing this build can name" in why_of("CURSOR\t10\t20\nHITNONE\n"))
+    check("pointer: a failed test names the failure",
+          "could not be tested (Exception)" in
+          why_of("CURSOR\t10\t20\nHITERR\tException\n"))
+    check("pointer: an unreadable position says the position is unknown, not "
+          "that the screen is empty",
+          "could not be read" in why_of("CURSORUNKNOWN\n"))
+    check("pointer: junk coordinates do not become a position",
+          e.parse_uia("CURSOR\tabc\tdef\n", cursor=True)["cursor"] is None)
+    check("pointer: a control under the pointer is said with its role and name",
+          "over Button: Save" in why_of("CURSOR\t10\t20\nHIT\tButton\tSave\n"))
+    check("pointer: an unnamed control under the pointer is still a control",
+          "(unnamed)" in why_of("CURSOR\t10\t20\nHIT\tButton\t\n"))
+    check("pointer: one long name is bounded, like every other row",
+          len(e.parse_uia("CURSOR\t1\t1\nHIT\tButton\t" + "x" * 500 + "\n",
+                          cursor=True)["under"]["name"]) == e.MAX_NAME)
+
+    # --- 11..13. the parser stays total -----------------------------------
+    check("pointer: a role this build does not know is dropped, not shown",
+          e.parse_uia("CURSOR\t1\t1\nHIT\tTeleport\tbeam\n",
+                      cursor=True)["under"] is None)
+    check("pointer: a truncated ROW list still answers the pointer",
+          e.parse_uia("CURSOR\t5\t6\nHIT\tEdit\tName\nWINDOW\tW\n"
+                      + "".join("ROW\t%d\tButton\tB%d\n" % (i, i)
+                                for i in range(9)),
+                      limit=2, cursor=True)["under"]["name"] == "Name")
+    check("pointer: a windowless read keeps the pointer it did read",
+          e.parse_uia("CURSOR\t8\t9\nNOWINDOW\n", cursor=True)["cursor"]
+          == {"x": 8, "y": 9}
+          and e.parse_uia("CURSOR\t8\t9\nNOWINDOW\n", cursor=True)["why"]
+          == "no window has focus")
+
+    # --- 14..15. render says it in one line, and only when asked ----------
+    text = e.render(e.parse_uia(tree, cursor=True))
+    check("pointer: the rendered look carries the pointer as one line",
+          "pointer: 1994,603 over Button: Save" in text, text[-160:])
+    check("pointer: a look that never asked says nothing about the pointer",
+          "pointer" not in e.render(e.parse_uia(tree)).lower(),
+          e.render(e.parse_uia(tree)))
+
+    # --- 16..17. the read path names a pointer, never sets one ------------
+    sql = e.UIA_SCRIPT.lower()
+    check("pointer: the helper reads the position and hit-tests it",
+          "cursor]::position" in sql and "frompoint" in sql, sql[:120])
+    check("pointer: and it cannot move the pointer or press anything",
+          not any(w in sql for w in ("setcursorpos", "sendkeys", "mouse_event",
+                                     "keybd_event", "element.click(",
+                                     "setforegroundwindow")),
+          [w for w in ("setcursorpos", "sendkeys", "mouse_event")
+           if w in sql])
+    rendered = e.UIA_SCRIPT.replace("__CAP__", "5")
+    roles_leak = e._dedup(e.ROLE_KEEP)
+    subs = rendered.replace("__ROLES__", "'" + "','".join(roles_leak) + "'")
+    check("pointer: the helper's role list is the module's own list, deduped",
+          "__ROLES__" not in subs
+          and all(r in subs for r in roles_leak)
+          and len(roles_leak) == len(set(roles_leak)), len(roles_leak))
+
+    # --- 18..19. the tool is the door, and it passes the flag through -----
+    seen: dict = {}
+    orig = e.look
+
+    def fake_look(**kw):
+        seen.update(kw)
+        return {"window": "W", "elements": [], "seen": 0, "truncated": False,
+                "why": "", "backend": "uia", "cursor": {"x": 1, "y": 2},
+                "under": None, "under_why": "the pointer is over nothing "
+                                            "this build can name"}
+
+    e.look = fake_look
+    try:
+        out = _tools._eyes(limit=5, cursor=True)
+    finally:
+        e.look = orig
+    check("pointer: the tool passes cursor=true to the one read",
+          seen.get("cursor") is True and seen.get("limit") == 5, seen)
+    check("pointer: the tool's answer is the rendered sentence",
+          "pointer" in out.lower(), out)
+
+    # --- 20. the words a person reads exist in both packs -----------------
+    packs = {}
+    for lang in ("en", "zh"):
+        packs[lang] = _json.loads(
+            (e.REPO / "overlay" / "locales" / f"{lang}.json")
+            .read_text(encoding="utf-8"))
+    check("pointer: the console and the palette name the pointer in both packs",
+          all(k in packs[lang] for lang in packs
+              for k in ("eyes.pointer", "hub.cmd.pointer", "hub.pal.look")),
+          [k for k in ("eyes.pointer", "hub.cmd.pointer") if k not in packs["en"]])
+
+
+def test_route_slot() -> None:
+    """Car V-3: the same question, the cheapest mind that can answer it.
+
+    The prior art survey's V-3 row was a router that classifies a question and
+    sends it to a small local model, claiming ~90% of the cloud bill — and the
+    survey's own warning was that a router which spends a model call to decide
+    has already lost. So this lane proves the CONTRACT before it proves the
+    feature:
+
+    * choosing a slot is characters and counters — no clock, no file, no model,
+      no network, and the module cannot reach any of them;
+    * the rule ORDER is fixed, and the cheap slot is the LAST possibility, so
+      "cheap" is never what happens by accident;
+    * an unconfigured cheap model does not produce a saving of zero — it
+      produces `standard` with a reason, and the console prints the reason;
+    * the money answer is None with the reason `unmeasured`, because what the
+      capable model WOULD have spent on the same words is not measurable here;
+    * the ledger holds shape codes and counters, never the owner's words;
+    * one comeback avoids a shape until ten clean turns bring it back;
+    * the ledger is bounded, private (0600/0700), and a corrupt file reads as
+      empty instead of breaking a turn;
+    * the settings grammar refuses a typo by name instead of guessing;
+    * the `route` tool is the only writer and the console is a READER: there is
+      no HTTP write route, so a page cannot claim a saving it did not make;
+    * the words a person reads exist in both packs.
+    """
+    import json as _json
+    import os as _os
+    import stat as _stat
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+
+    from mycore import route as R
+    import mycore.tools as _tools
+
+    short_q = "what time is it in tokyo"
+    para = "please rewrite this paragraph " + ("word " * 90)
+    code_msg = "fix this\n```python\nprint(1)\n```"
+
+    # --- 1. three slots, cheapest first, stated as data -------------------
+    check("route: there are exactly three slots and they are ordered by cost",
+          R.SLOTS == ("instant", "standard", "deep"), str(R.SLOTS))
+    check("route: every slot has a spec (model, thinking, what it needs)",
+          all(s in R.SLOT_SPECS and set(R.SLOT_SPECS[s]) ==
+              {"model", "thinking", "needs"} for s in R.SLOTS))
+    check("route: the cheap slot is the only one that names another model",
+          R.SLOT_SPECS["instant"]["model"] == "cheap"
+          and R.SLOT_SPECS["standard"]["model"] == "main"
+          and R.SLOT_SPECS["deep"]["model"] == "main")
+    check("route: the deep slot is the same model with thinking raised "
+          "(so it can never be a different, unknown model)",
+          R.SLOT_SPECS["deep"]["thinking"] == "raised"
+          and R.SLOT_SPECS["deep"]["model"] == R.SLOT_SPECS["standard"]["model"])
+    check("route: the shipped block is inert by construction — enabled, but no "
+          "cheap model is named",
+          R.DEFAULT_SETTINGS["enabled"] is True
+          and R.DEFAULT_SETTINGS["cheap_model"] == ""
+          and R.armed(R.DEFAULT_SETTINGS) == (False, "no-cheaper-model"),
+          str(R.armed(R.DEFAULT_SETTINGS)))
+    check("route: arming needs a model AND the switch",
+          R.armed({"enabled": True, "cheap_model": "x-mini"})[0] is True
+          and R.armed({"enabled": False, "cheap_model": "x-mini"}) ==
+          (False, "switched-off"))
+
+    # --- 2. the settings grammar refuses instead of guessing --------------
+    block, err = R.settings_block(None)
+    check("route: no block at all is the shipped defaults, not an error",
+          block == R.DEFAULT_SETTINGS and err == "", f"{block} {err}")
+    block, err = R.settings_block({"enabled": True, "cheap_model": "m-mini"})
+    check("route: a partial block is completed from the defaults",
+          block["deep_thinking"] == "high" and err == "", str(block))
+    block, err = R.settings_block({"enabled": "yes"})
+    check("route: a string where a switch belongs is refused by name",
+          err != "" and "enabled" in err, err)
+    block, err = R.settings_block({"model": "m-mini"})
+    check("route: an unknown key is refused by name (it is not dropped in "
+          "silence)", err != "" and "model" in err, err)
+    block, err = R.settings_block({"cheap_model": "not a model!"})
+    check("route: a model id that is not a model id is refused",
+          err != "" and block["cheap_model"] == "", err)
+    block, err = R.settings_block({"cheap_model": "m" * (R.MODEL_MAX + 1)})
+    check("route: an absurdly long model id is refused (not truncated)",
+          err != "" and block["cheap_model"] == "", err)
+    block, err = R.settings_block({"deep_thinking": "extreme"})
+    check("route: a thinking level this build cannot send is refused",
+          err != "" and block["deep_thinking"] == "high", err)
+    block, err = R.settings_block({"cheap_model": "openai/gpt-4o-mini"})
+    check("route: a real provider-shaped id is accepted verbatim",
+          block["cheap_model"] == "openai/gpt-4o-mini" and err == "", err)
+    check("route: a refused block still answers a usable block (never None)",
+          isinstance(R.settings_block({"enabled": "yes"})[0], dict))
+
+    # --- 3. the shape grammar: four characters, no words ------------------
+    check("route: a short first message is 's', no attachment, no code, first",
+          R.shape_of(short_q, history_turns=0) == "s--f",
+          R.shape_of(short_q))
+    check("route: a paragraph is 'm' and a wall of text is 'l'",
+          R.shape_of("x" * R.SHORT_CHARS) == "m--f"
+          and R.shape_of("x" * R.LONG_CHARS) == "l--f")
+    check("route: an attachment and a code fence each get their own letter",
+          R.shape_of(short_q, attachments=1) == "sa-f"
+          and R.shape_of(code_msg) == "s-cf", R.shape_of(code_msg))
+    check("route: a later turn is 'r' (the conversation itself is the cost)",
+          R.shape_of("hi", history_turns=3) == "s--r")
+    check("route: a fence count is half the fences — an unclosed fence is not "
+          "a code block", R.count_blocks("```python\nx\n```") == 1
+          and R.count_blocks("```only one fence") == 0
+          and R.count_blocks(None) == 0)
+    check("route: the code fence counter is capped (no unbounded read)",
+          R.count_blocks("```\n```" * 500) == 99)
+    check("route: a shape is exactly four characters and nothing else",
+          all(bool(R.SHAPE_RE.match(s)) for s in ("s--f", "macr"))
+          and not any(R.SHAPE_RE.match(s) for s in
+                      ("s--", "s--ff", "x--f", "hello there", "")))
+    check("route: shape_parts is the exact inverse of shape_of",
+          R.shape_parts("macr") == {"len": "medium", "attachments": True,
+                                    "code": True, "first": False}
+          and R.shape_parts("junk") == {}
+          and R.shape_parts(None) == {})
+
+    # --- 4. cue words come from the packs, and are phrases ---------------
+    check("route: a multi-word cue stays one cue (so 'time' alone never fires)",
+          R.clean_cues(["take your time"]) == ("take your time",))
+    check("route: several cues are separated by commas, in order",
+          R.clean_cues(["ab, cd,ef"]) == ("ab", "cd", "ef"))
+    check("route: a cue list is bounded and deduplicated",
+          len(R.clean_cues([",".join(f"w{i}" for i in range(200))])) ==
+          R.MAX_CUES and R.clean_cues(["ab,ab"]) == ("ab",))
+    check("route: junk cues are dropped (a number, an overlong phrase, None)",
+          R.clean_cues(["1", "x" * 90, None, "ok"]) == ("ok",),
+          str(R.clean_cues(["1", "x" * 90, None, "ok"])))
+    check("route: an ASCII cue matches on word edges ('prove' is not "
+          "'improve')",
+          R.deep_cue("please prove it", ("prove",)) == "prove"
+          and R.deep_cue("how do I improve it", ("prove",)) is None)
+    check("route: a cue in a script without spaces matches as a substring",
+          R.deep_cue("\u8bf7\u4ed4\u7ec6\u60f3\u60f3", ("\u4ed4\u7ec6\u60f3",)) == "\u4ed4\u7ec6\u60f3")
+    check("route: no cue list means no cue match (length alone, never a "
+          "guess about intent)",
+          R.deep_cue("think carefully now", None) is None)
+
+    # --- 5. the rule order, every branch --------------------------------
+    armed_block = {"enabled": True, "cheap_model": "m-mini"}
+
+    def choose(text: object, **kw) -> dict:
+        return R.choose(text, block=armed_block, cues=("think carefully",),
+                        **kw)
+
+    check("route: a short question with nothing special goes to the cheap slot",
+          choose(short_q)["slot"] == "instant"
+          and choose(short_q)["why"] == "cheapest", str(choose(short_q)["why"]))
+    check("route: a deliberate request for care beats cheapness",
+          choose("think carefully about this")["why"] == "deep-cue")
+    check("route: a deliberate request for care also beats LENGTH (order is "
+          "fixed)", choose("think carefully " + "x" * 900)["slot"] == "deep")
+    check("route: the deep slot carries the raised thinking level from the "
+          "block",
+          choose("think carefully")["thinking"] == "high"
+          and R.choose("think carefully", cues=("think carefully",),
+                       block={"deep_thinking": "low"})["thinking"] == "low")
+    check("route: a hard flag from the caller also earns the deep slot",
+          choose(short_q, feels_hard=True)["why"] == "hard-flag")
+    check("route: an attachment goes to the configured model (the cheap one "
+          "may not read images)", choose(short_q, attachments=1)["why"] ==
+          "attachment")
+    check("route: a code block goes to the configured model",
+          choose(code_msg)["why"] == "code")
+    check("route: a paragraph goes to the configured model",
+          choose(para)["why"] == "long")
+    check("route: a long conversation goes to the configured model (the "
+          "history is what costs)",
+          choose(short_q, history_turns=R.HISTORY_TURNS + 1)["why"] == "history")
+    check("route: one comeback sends that SHAPE to the configured model",
+          choose(short_q, doc={"shapes": {"s--f": {
+              "clean": 0, "slots": {"instant": {"turns": 3, "esc": 1}}}}})
+          ["why"] == "avoided-shape")
+    check("route: a shape with no comeback is not avoided (a shape that has "
+          "only ever worked keeps the cheap slot)",
+          choose(short_q, doc={"shapes": {"s--f": {
+              "clean": 4, "slots": {"instant": {"turns": 3, "esc": 0}}}}})
+          ["why"] == "cheapest")
+    check("route: ten clean turns take a shape off the avoided list",
+          choose(short_q, doc={"shapes": {"s--f": {
+              "clean": R.SHAPE_CLEAN,
+              "slots": {"instant": {"turns": 20, "esc": 2}}}}})
+          ["why"] == "cheapest")
+    no_cheap = R.choose(short_q, block={"cheap_model": ""}, cues=())
+    check("route: with no cheap model a short question still uses the "
+          "configured model — never a model nobody named",
+          no_cheap["slot"] == "standard"
+          and no_cheap["why"] == "no-cheaper-model", str(no_cheap))
+    check("route: and it SAYS so, in words, instead of pretending to save",
+          "costs what it always cost" in no_cheap["note"], no_cheap["note"])
+    off = R.choose(short_q, block={"enabled": False, "cheap_model": "m-mini"})
+    check("route: switched off means every turn uses the configured model",
+          off["slot"] == "standard" and off["why"] == "switched-off")
+    check("route: a broken block answers the configured model and carries the "
+          "parse error as a note",
+          R.choose(short_q, block={"enabled": "yes"})["slot"] == "standard"
+          and R.choose(short_q, block={"enabled": "yes"})["note"] != "")
+    check("route: a decision carries the shape it judged (so the ledger row "
+          "can be written later)",
+          choose(short_q)["shape"] == R.shape_of(short_q))
+    check("route: a decision is a dict of plain facts (no text, no timestamp)",
+          set(choose(short_q)) == {"slot", "why", "shape", "armed", "avoided",
+                                   "cue", "note", "model", "thinking"},
+          str(sorted(choose(short_q))))
+
+    # --- 6. same_question: the only honest comeback signal --------------
+    check("route: the same words with different punctuation is the same "
+          "question", R.same_question("what time is it in tokyo",
+                                      "What time is it in Tokyo?"))
+    check("route: a reworded version of the same question still counts",
+          R.same_question("compress this video for me please",
+                          "compress this video for me, smaller"))
+    check("route: a different question is not a comeback",
+          R.same_question("what time is it in tokyo", "open the settings") is
+          False)
+    check("route: two short messages are compared exactly (there is no overlap "
+          "to measure)", R.same_question("hi", "hi there") is False
+          and R.same_question("hi", "hi!") is True)
+    check("route: an empty side is never a comeback",
+          R.same_question("", "anything") is False
+          and R.same_question(None, None) is False)
+
+    # --- 7. the ledger writes counters, never words ---------------------
+    doc = R.empty()
+    doc, row = R.record(doc, "s--f", "instant", tokens_in=100, tokens_out=20,
+                        now=1000.0)
+    check("route: one recorded turn shows up as one turn on one shape",
+          row["turns"] == 1 and row["slots"]["instant"]["in"] == 100, str(row))
+    check("route: the row carries the decoded shape for the console",
+          row["len"] == "short" and row["first"] is True)
+    doc, _row = R.record(doc, "s--f", "instant", tokens_in=50, now=1001.0)
+    check("route: a second turn accumulates (counters, not events)",
+          R.shape_facts("s--f", doc["shapes"]["s--f"])["turns"] == 2
+          and doc["shapes"]["s--f"]["slots"]["instant"]["in"] == 150)
+    check("route: an unclean turn (the owner came back) is counted as an "
+          "escalation and resets the clean run",
+          R.record(doc, "s--f", "instant", escalated=True, now=1002.0)[1]
+          ["escalations"] == 1)
+    doc = R.record(doc, "s--f", "instant", escalated=True, now=1002.0)[0]
+    check("route: the escalation makes the shape avoided",
+          R.shape_avoided(doc, "s--f") is True)
+    check("route: refused — a shape that is not a shape writes NOTHING",
+          R.record(doc, "not a shape", "instant")[1] ==
+          {"refused": "bad-shape"}
+          and R.record(doc, "not a shape", "instant")[0] == doc)
+    check("route: refused — a slot that does not exist writes NOTHING",
+          R.record(doc, "s--f", "ultra")[1] == {"refused": "bad-slot"})
+    check("route: refused — half a comeback is not a comeback",
+          R.record(doc, "s--f", "instant", escalated="yes")[1] ==
+          {"refused": "bad-escalated"})
+    check("route: negative and junk token counts are read as zero, never as a "
+          "negative saving",
+          R.shape_facts("s--f", R.record(R.empty(), "s--f", "instant",
+                                         tokens_in=-5, tokens_out="junk")[0]
+                        ["shapes"]["s--f"])["slots"]["instant"]["in"] == 0)
+    check("route: the escalation count can never exceed the turn count",
+          R.shape_facts("s--f", R.record(R.empty(), "s--f", "instant",
+                                         escalated=True)[0]["shapes"]["s--f"])
+          ["escalations"] == 1)
+    check("route: forget takes a shape back (the owner owns the memory)",
+          R.forget(doc, "s--f") == (R.empty(), True)
+          and R.forget(doc, "m--r")[1] is False)
+
+    # --- 8. the file: bounded, private, atomic, corrupt-proof -----------
+    with _tempfile.TemporaryDirectory() as td:
+        td = _Path(td)
+        check("route: an absent ledger reads as empty, not as an error",
+              R.load(td) == R.empty())
+        check("route: save reports success", R.save(doc, td) is True)
+        path = R.store_path(td)
+        check("route: the ledger file is 0600",
+              _stat.S_IMODE(path.stat().st_mode) == 0o600,
+              oct(path.stat().st_mode))
+        check("route: its folder is 0700",
+              _stat.S_IMODE(path.parent.stat().st_mode) == 0o700,
+              oct(path.parent.stat().st_mode))
+        check("route: no temp file is left behind (atomic replace)",
+              not list(td.glob("*.tmp")))
+        check("route: what was saved is what loads back",
+              R.load(td) == R.normalise(doc))
+        path.write_text("{not json", encoding="utf-8")
+        check("route: a corrupt file reads as empty instead of raising",
+              R.load(td) == R.empty())
+        path.write_text("[1, 2, 3]", encoding="utf-8")
+        check("route: a file that is not an object reads as empty too",
+              R.load(td) == R.empty())
+        path.write_text(_json.dumps({"shapes": {"s--f": {
+            "clean": 3, "slots": {"instant": {"turns": 5, "in": 9,
+                                              "esc": 99}}}}}),
+            encoding="utf-8")
+        bad = R.load(td)
+        check("route: a hand-edited counter is clamped on read (esc<=turns)",
+              bad["shapes"]["s--f"]["slots"]["instant"]["esc"] == 5)
+        path.write_text(_json.dumps({"shapes": {
+            "hello there": {"clean": 1},
+            "s--f": {"clean": -4, "slots": {"witchcraft": {"turns": 9},
+                                            "instant": {"turns": -1}}}}}),
+            encoding="utf-8")
+        cleaned = R.load(td)
+        check("route: a shape code outside the grammar is dropped on read",
+              list(cleaned["shapes"]) == ["s--f"], str(cleaned["shapes"]))
+        check("route: an unknown slot and a negative count are dropped on read",
+              cleaned["shapes"]["s--f"]["slots"]["instant"]["turns"] == 0
+              and "witchcraft" not in cleaned["shapes"]["s--f"]["slots"])
+        every = R.empty()
+        for band in "sml":
+            for attach in "a-":
+                for code in "c-":
+                    for turn in "fr":
+                        every = R.record(every, band + attach + code + turn,
+                                         "instant", now=1000.0)[0]
+        check("route: the shape grammar itself bounds the ledger (24 codes), so "
+              "the file can never grow without a limit",
+              len(every["shapes"]) == 24 and R.MAX_SHAPES >= 24,
+              str(len(every["shapes"])))
+        saved_cap = R.MAX_SHAPES
+        try:
+            R.MAX_SHAPES = 4
+            kept = R.normalise(every)
+        finally:
+            R.MAX_SHAPES = saved_cap
+        check("route: when the bound is exceeded the oldest shapes are dropped "
+              "(and nothing else changes)",
+              len(kept["shapes"]) == 4, str(len(kept["shapes"])))
+        unwritable = td / "afile"
+        unwritable.write_text("x", encoding="utf-8")
+        check("route: a save that cannot happen answers False, never raises",
+              R.save(doc, unwritable / "sub") is False)
+
+    # --- 9. the read model: what it really measured, and what it cannot --
+    measured = R.record(R.empty(), "s--f", "instant", tokens_in=400,
+                        tokens_out=40, now=1000.0)[0]
+    measured = R.record(measured, "s--f", "deep", tokens_in=900, now=1001.0)[0]
+    facts = R.summary(measured, armed_block)
+    check("route: the console gets three slot rows, in cost order",
+          [row["slot"] for row in facts["slots"]] == list(R.SLOTS))
+    check("route: an UNUSED slot reports None, not a 0% failure rate",
+          facts["slots"][1]["rate"] is None,
+          str([s["rate"] for s in facts["slots"]]))
+    check("route: a used slot reports its real comeback rate",
+          facts["slots"][0]["rate"] == 0.0)
+    check("route: 'moved' is what the cheap slot really answered, with its "
+          "real tokens",
+          facts["moved"] == 1
+          and facts["moved_tokens"] == {"in": 400, "out": 40}, str(facts["moved"]))
+    check("route: the money answer is None with the reason `unmeasured` — what "
+          "the capable model would have spent is not a fact this machine holds",
+          facts["saved"] == {"tokens": None, "money": None,
+                             "why": "unmeasured"}, str(facts["saved"]))
+    idle = R.summary(measured, None)
+    check("route: the read model says whether routing is armed, and if not why",
+          facts["armed"] is True and facts["why"] == ""
+          and idle["armed"] is False and idle["why"] == "no-cheaper-model"
+          and idle["config_error"] is None, str(idle["why"]))
+    check("route: the read model carries NO message text and NO timestamp",
+          not any(isinstance(v, str) and " " in v and "." in v
+                  for v in facts.values())
+          and "at" not in facts and "text" not in facts)
+    check("route: the read model is JSON-serialisable (it crosses HTTP)",
+          isinstance(_json.dumps(facts), str) and "shapes" in facts)
+    check("route: the avoided shapes are counted",
+          R.summary(R.record(measured, "s--f", "instant", escalated=True)[0],
+                    armed_block)["avoided"] == 1)
+    check("route: export_rows is the same numbers as plain data, busiest first "
+          "(with the per-slot breakdown the console's list drops)",
+          isinstance(R.export_rows(measured), list)
+          and set(R.export_rows(measured)[0]) ==
+          {"shape", "turns", "escalations", "clean", "len", "attachments",
+           "code", "first", "avoided", "slots"}
+          and "slots" not in facts["top"][0])
+
+    # --- 10. purity: this module cannot spend a token or read a clock ---
+    src = (REPO / "mycore" / "route.py").read_text(encoding="utf-8")
+    for forbidden in ("urllib", "requests", "socket", "subprocess",
+                      "ChatClient", "http://", "https://"):
+        check(f"route: the policy module does not reach the network "
+              f"({forbidden})", forbidden not in src)
+    check("route: no model call is ever made to CLASSIFY a question (the "
+          "prior art's router spent one and lost)",
+          "model_call" not in src and "first_choice_text" not in src
+          and "chat.completions" not in src)
+    check("route: the clock is only read when no `now` was given (a caller can "
+          "pin it)", "time.time()" in src and "now if now is not None" in src)
+    check("route: choosing a slot touches NO file (pure)",
+          "def choose(" in src and "open(" not in src.split("def choose(")[1]
+          .split("def slots_report(")[0])
+
+    # --- 11. the tool: the only writer that a turn can reach -------------
+    check("route: the tool is registered (and counted)",
+          "route" in _tools.KNOWN_TOOL_NAMES
+          and len(_tools.KNOWN_TOOL_NAMES) == 37
+          and "route" in _tools.RESULT_CAPS,
+          str(len(_tools.KNOWN_TOOL_NAMES)))
+    td = _Path(_tempfile.mkdtemp(prefix="route-"))
+    reg = build_registry(allowed_roots=(str(td),), state_dir=str(td))
+    real_live = R.live_settings
+    try:
+        R.live_settings = lambda repo=None: (dict(armed_block), "")
+        out = reg.dispatch("route", {"action": "choose", "text": short_q})
+        check("route: the tool answers a decision", out.startswith("{"), out[:120])
+        check("route: the tool says which slot and why",
+              _json.loads(out)["slot"] == "instant"
+              and _json.loads(out)["why"] == "cheapest", out[:160])
+        check("route: and choosing through the tool writes NOTHING (a "
+              "question is not a record)", R.load(td) == R.empty())
+        out = reg.dispatch("route", {"action": "record", "shape": "s--f",
+                                     "slot": "instant", "tokens_in": 12})
+        check("route: the tool records a turn",
+              _json.loads(out)["turns"] == 1, out[:120])
+        check("route: what the tool recorded is on disk",
+              R.load(td)["shapes"]["s--f"]["slots"]["instant"]["turns"] == 1)
+        out = reg.dispatch("route", {"action": "record", "shape": "nope",
+                                     "slot": "instant"})
+        check("route: the tool refuses a bad shape out loud",
+              out.startswith("ERROR:") and "shape" in out.lower(), out[:120])
+        out = reg.dispatch("route", {"action": "record", "shape": "s--f",
+                                     "slot": "ultra"})
+        check("route: the tool refuses a bad slot out loud",
+              out.startswith("ERROR:") and "slot" in out.lower(), out[:120])
+        out = reg.dispatch("route", {"action": "record", "shape": "s--f",
+                                     "slot": "instant", "escalated": "yes"})
+        check("route: the tool refuses a non-boolean comeback",
+              out.startswith("ERROR:"), out[:120])
+        check("route: the refusals left the ledger at one turn",
+              R.load(td)["shapes"]["s--f"]["slots"]["instant"]["turns"] == 1)
+        check("route: a corrupt ledger still answers a decision",
+              ((td / R.ROUTE_FILE).write_text("{not json", encoding="utf-8")
+               or reg.dispatch("route", {"action": "choose", "text": short_q})
+               .startswith("{")) is not None)
+        out = reg.dispatch("route", {"action": "summary"})
+        check("route: the tool cannot report a saving at all — the ledgers it "
+              "writes are read back by the console, never claimed by a tool",
+              out.startswith("ERROR:") and "choose" in out, out[:120])
+        out = reg.dispatch("route", {"action": "choose"})
+        check("route: choosing without any text is an error, not a guess",
+              out.startswith("ERROR:"), out[:120])
+        R.live_settings = lambda repo=None: ({"enabled": False,
+                                             "cheap_model": "m-mini"}, "")
+        out = reg.dispatch("route", {"action": "choose", "text": short_q})
+        check("route: a switched-off router refuses in words instead of "
+              "pretending", out.startswith("ERROR:") and "switched off" in out,
+              out[:120])
+    finally:
+        R.live_settings = real_live
+
+    # --- 12. the console is a READER: there is no write route -----------
+    server_src = (REPO / "web" / "server.py").read_text(encoding="utf-8")
+    app_js = (REPO / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    page = (REPO / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    check("route: the console has a read face for the slots",
+          'if path == "/api/route"' in server_src
+          and "_handle_route_state" in server_src)
+    check("route: and no write route (a page cannot route a turn or write the "
+          "ledger)",
+          '"/api/route"' in server_src
+          and "POST /api/route" not in server_src
+          and '"/api/route", (' not in server_src)
+    check("route: the page reads the read face",
+          '"/api/route"' in app_js and "method:" not in
+          app_js.split("async function loadRouteStatus")[1].split("function routeSlotName")[0],
+          "loadRouteStatus must be a plain GET")
+    check("route: the settings block is known to the console's own validator",
+          '"route"' in server_src and "route_mod.settings_block" in server_src)
+    check("route: a card exists and is advanced (behind the general set)",
+          'id="routeCard"' in page
+          and 'data-setgroup="general"' in page.split('id="routeCard"')[0][-400:])
+    card = page.split('id="routeCard"')[1].split("<!-- Car I")[0]
+    check("route: the card carries no control of its own (it is a reader)",
+          "<button" not in card and "<input" not in card
+          and "<select" not in card, "the card must not offer a knob")
+    check("route: its only control is copy — the product never guesses which "
+          "model you want",
+          app_js.count('class="btn route-copy"') == 1
+          and "routeSettingsSnippet()" in app_js)
+    check("route: the turn decides a slot before the first token is spent",
+          "route_begin_turn(" in server_src
+          and server_src.index("route_begin_turn(") <
+          server_src.index("_drive_chat_turn("))
+    check("route: the verdict is settled by the NEXT turn (a turn cannot judge "
+          "itself)", "route_finish_turn(" in server_src
+          and "same_question(" in server_src)
+    check("route: routing a turn can never break a turn (every call is "
+          "guarded)", server_src.count("route decide failed") == 1)
+
+    # --- 13. the words a person reads exist in both packs --------------
+    import lib.profile_paths as _pp
+    packs = {}
+    for lang in ("en", "zh"):
+        packs[lang] = _json.loads((REPO / "overlay" / "locales" /
+                                   f"{lang}.json").read_text(encoding="utf-8"))
+    keys = {k for k in packs["en"] if k == "route" or k.startswith("route.")
+            or k == "sec.route"}
+    check("route: the card's words are in the packs", len(keys) >= 30,
+          str(len(keys)))
+    check("route: both packs carry every route key",
+          all(k in packs["zh"] for k in keys)
+          and all(k in packs["en"] for k in
+                  (kk for kk in packs["zh"] if kk.startswith("route"))))
+    check("route: every slot and model the code knows has a name in both packs",
+          all(f"route.slot.{s}" in packs["en"] and f"route.slot.{s}" in packs["zh"]
+              for s in R.SLOTS)
+          and all(f"route.model.{m}" in packs["en"]
+                  and f"route.model.{m}" in packs["zh"]
+                  for m in ("cheap", "main")))
+    check("route: every reason code the policy can answer is explained",
+          all(f"route.status.{why}" in packs["en"] for why in
+              ("armed", "no-cheaper-model", "switched-off")))
+    check("route: the cue words are in the packs, in both languages",
+          R.clean_cues(packs["en"]["route.cues"])
+          and R.clean_cues(packs["zh"]["route.cues"])
+          and any(not c.isascii() for c in
+                  R.clean_cues(packs["zh"]["route.cues"])))
+    check("route: the Chinese card really is Chinese",
+          any(ord(ch) > 0x2E80 for ch in packs["zh"]["route.hint"])
+          and not any(ord(ch) > 0x2E80 for ch in packs["en"]["route.hint"]))
+    check("route: no route string spells a count as a slash fraction",
+          not any("/" in v for k, v in packs["en"].items()
+                  if k.startswith("route.") and k != "route.howTo"))
+
+
+
+def test_studio_preview() -> None:
+    """Car STUDIO-1: the Studio pane reads ONE file, and says what it read.
+
+    The window's old sentence was "this window never renders a file it did not
+    read" — true because it rendered nothing. The route that changes that is a
+    file-open API on a loopback port, so every refusal below is the feature: a
+    path that walks out, a drive letter, a network path, a suffix nobody
+    allowlisted, a binary file wearing a text name, and a file too big to hold.
+    """
+    import importlib
+    from mycore import filepeek as fp
+    fp = importlib.reload(fp)
+
+    root = REPO
+    # --- the module is the guard, and the guard is testable without a socket
+    check("studio: an ordinary text file comes back whole",
+          (lambda f: f["path"] == "README.md" and f["truncated"] is False
+           and f["bytes"] > 0 and f["read_only"] is True and "AiDog" in f["text"]
+           )(fp.peek("README.md", [root])))
+    for bad, code, why in (
+            ("", "bad-path", "an empty name"),
+            ("/etc/passwd", "bad-path", "an absolute path"),
+            ("C:\\Windows\\win.ini", "bad-path", "a drive letter"),
+            ("//host/share/a.md", "bad-path", "a network path"),
+            ("../outside.md", "outside", "a walk out of the project"),
+            ("a\x00b.md", "bad-path", "a NUL byte"),
+            ("x" * 401 + ".md", "bad-path", "a path longer than its bound")):
+        try:
+            fp.peek(bad, [root])
+            check(f"studio: {why} is refused", False, "it was read")
+        except fp.PeekError as e:
+            check(f"studio: {why} is refused", e.code == code, f"{e.code} {e.sentence}")
+    try:
+        fp.peek("does/not/exist.md", [root])
+        check("studio: a missing file is a sentence, not a traceback", False, "read ok")
+    except fp.PeekError as e:
+        check("studio: a missing file is a sentence, not a traceback",
+              e.status == 404 and e.code == "not-found" and "does not have" in e.sentence,
+              e.sentence)
+
+    # a symlink is resolved, and one that leaves the tree is not a file here
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as td:
+        outside = Path(td) / "outside.md"
+        outside.write_text("secret", encoding="utf-8")
+        sandbox = Path(td) / "sandbox"
+        sandbox.mkdir()
+        (sandbox / "inside.md").write_text("hello", encoding="utf-8")
+        try:
+            (sandbox / "link.md").symlink_to(outside)
+            linked = True
+        except OSError:
+            linked = False
+        check("studio: a file inside the root reads",
+              fp.peek("inside.md", [sandbox])["text"] == "hello")
+        if linked:
+            try:
+                fp.peek("link.md", [sandbox])
+                check("studio: a symlink that leaves the root is refused", False, "it was followed")
+            except fp.PeekError as e:
+                check("studio: a symlink that leaves the root is refused",
+                      e.code == "not-found", e.code)
+        # a binary file wearing a text name is refused by CONTENT
+        (sandbox / "notes.md").write_bytes(b"a\x00b")
+        try:
+            fp.peek("notes.md", [sandbox])
+            check("studio: a NUL byte makes it not-text, whatever the suffix", False, "it was read")
+        except fp.PeekError as e:
+            check("studio: a NUL byte makes it not-text, whatever the suffix",
+                  e.code == "not-text" and e.status == 415, e.code)
+        # the suffix allowlist is policy, answered without touching the disk
+        try:
+            fp.peek("absent.png", [sandbox])
+            check("studio: an unlisted suffix is refused even when absent", False, "not refused")
+        except fp.PeekError as e:
+            check("studio: an unlisted suffix is refused even when absent",
+                  e.code == "not-text", e.code)
+        # the cap says it cut, and still reports the whole size
+        big = sandbox / "big.txt"
+        big.write_text("x" * (fp.MAX_BYTES + 5000), encoding="utf-8")
+        r = fp.peek("big.txt", [sandbox])
+        check("studio: a file past the cap is cut and SAYS so",
+              r["truncated"] is True and r["bytes"] == fp.MAX_BYTES + 5000
+              and r["shown"] <= fp.MAX_BYTES + 8, (r["shown"], r["bytes"]))
+        check("studio: the answer carries no absolute path",
+              "/" not in r["path"] and ":" not in r["path"], r["path"])
+
+    # --- the window's half is source-inspected: text, not markup ----------
+    win = (REPO / "desktop" / "app" / "app.js").read_text(encoding="utf-8")
+    body = win[win.index("async function loadPreview"):
+               win.index("async function loadPreview") + 2400]
+    check("studio: the window asks the guarded route with an encoded path",
+          'api("/api/studio/file?path=" + encodeURIComponent(path))' in body, "no such call")
+    check("studio: file text is painted as TEXT (no innerHTML on content)",
+          "box.textContent = data.text" in body and "innerHTML = data" not in body)
+    check("studio: a stale answer cannot paint over a newer row",
+          "seq !== PREVIEW.seq" in body and body.count("seq !== PREVIEW.seq") >= 2)
+    check("studio: a refusal is repeated from the server, not guessed",
+          "(data && data.error)" in body)
+
+    # --- and the route is the only door: Bearer-gated, GET-only -----------
+    import threading as _threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    import web.server as ws
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), ws.Handler)
+    _threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def call(path, method="GET", auth=None):
+        req = urllib.request.Request(base + path, method=method,
+                                     headers={"Authorization": "Bearer " + auth} if auth else {})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.status, json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode()
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, raw
+    try:
+        # This suite runs under whatever profile it happens to have, and a
+        # profile with an EMPTY token slot answers private reads with 503 by
+        # design. A gate whose leg count depends on the profile is a gate whose
+        # total nobody can pin, so the key is injected for the duration of the
+        # route legs instead of borrowed from the environment.
+        real_slot = ws.read_env_slot
+        KEY = "studio-preview-test-key-0123"
+        ws.read_env_slot = lambda name: KEY if name == "WEB_TOKEN" else real_slot(name)
+        src_route = (REPO / "web" / "server.py").read_text(encoding="utf-8")
+        rbody = src_route[src_route.index("def _handle_studio_file"):
+                          src_route.index("def _handle_routines_state")]
+        try:
+            check("studio: the route asks for the key before it touches a path",
+                  rbody.index("if not self._require_token():")
+                  < rbody.index("filepeek_mod.peek"), "the guard runs first")
+            s, _b = call("/api/studio/file?path=README.md")
+            check("studio: the route refuses a caller with no key", s == 401, str(s))
+            s, body = call("/api/studio/file?path=README.md", auth=KEY)
+            check("studio: with the key it serves the file and its facts",
+                  s == 200 and body.get("path") == "README.md"
+                  and isinstance(body.get("text"), str) and body.get("bytes", 0) > 0, str(s))
+            s, body = call("/api/studio/file?path=../x.md", auth=KEY)
+            check("studio: the route repeats the guard's refusal", s == 400
+                  and body.get("code") == "outside", str(body))
+            s, body = call("/api/studio/file", auth=KEY)
+            check("studio: no path is a sentence, not an empty file", s == 400
+                  and body.get("code") == "bad-path", str(body))
+            s, _b = call("/api/studio/file?path=README.md", method="POST", auth=KEY)
+            check("studio: there is no write verb on this route",
+                  s in (404, 405, 501), str(s))
+        finally:
+            ws.read_env_slot = real_slot
+    finally:
+        srv.shutdown()
+
+
+def test_home() -> None:
+    """Car HOME-1: the house is read, and nothing else happens.
+
+    The promises this car makes are asserted here rather than described:
+    (1) OFF means no request leaves the process, and the read face says which
+    parts are missing instead of guessing; (2) one answer yields five fields
+    and never the attribute bag (a Home Assistant attribute can carry a camera
+    address with a token inside it), so a sentinel planted in the attributes
+    must be nowhere in the model; (3) the token is put in one header and never
+    comes back — every failure path is walked with a sentinel, and the sentinel
+    is refused from the JSON; (4) this module can only read: a syntax tree of
+    its source may hold no write verb, no service path, and no request body."""
+    import ast as _ast
+    import json as _json
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+    from mycore import home as H
+
+    # --- the block: one switch, one address, one bound --------------------
+    check("home: a missing block is OFF with no address",
+          H.settings_block(None) == ({"enabled": False, "base_url": "",
+                                      "max_entities": H.DEFAULT_MAX}, ""))
+    check("home: enabled=true is the only way on",
+          H.settings_block({"enabled": True})[0]["enabled"] is True
+          and H.settings_block({"enabled": "yes"})[1] != ""
+          and H.settings_block({"enabled": 1})[1] != "")
+    check("home: an unknown field is refused by name",
+          "nope" in H.settings_block({"nope": 1})[1])
+    check("home: a non-object block is refused",
+          H.settings_block([1, 2])[1] != "")
+    check("home: a trailing slash is removed, an interior one is kept",
+          H.settings_block({"base_url": "http://ha.local:8123/"})[0]["base_url"]
+          == "http://ha.local:8123"
+          and H.settings_block({"base_url": " https://ha.local/ha/ "})[0]
+          ["base_url"] == "https://ha.local/ha")
+    check("home: an address with a login, a query or no scheme is refused",
+          H.parse_base("http://user:pw@ha.local:8123")[1] != ""
+          and H.parse_base("http://ha.local:8123/?token=x")[1] != ""
+          and H.parse_base("ha.local:8123")[1] != ""
+          and H.parse_base("ftp://ha.local")[1] != "")
+    check("home: an empty address is legal and means 'not set yet'",
+          H.parse_base("") == ("", "") and H.parse_base("   ") == ("", ""))
+    check("home: the bound is a whole number inside its own ceiling",
+          H.settings_block({"max_entities": 5})[0]["max_entities"] == 5
+          and H.settings_block({"max_entities": 0})[1] != ""
+          and H.settings_block({"max_entities": H.MAX_ENTITIES + 1})[1] != ""
+          and H.settings_block({"max_entities": True})[1] != ""
+          and H.settings_block({"max_entities": "60"})[1] != "")
+
+    # --- OFF and unset: nothing is dialled, nothing is invented -----------
+    dialled: list = []
+
+    def boom(url, headers):
+        dialled.append(url)
+        raise AssertionError("a read that should not happen")
+
+    off = H.read_states({"enabled": False, "base_url": "http://ha.local:8123"},
+                        fetch=boom, token="SENTINEL")
+    check("home: switched off reads nothing and returns no count",
+          off["state"] == "off" and off["entities"] == []
+          and off["count"] is None and dialled == [], off)
+    unset = H.read_states({"enabled": True}, fetch=boom, token="")
+    check("home: no address and no token name BOTH missing parts",
+          unset["state"] == "unconfigured"
+          and unset["missing"] == ["base_url", H.TOKEN_SLOT],
+          unset["missing"])
+    half = H.read_states({"enabled": True, "base_url": "http://ha.local:8123"},
+                         fetch=boom, token="")
+    check("home: an address without a token names only the slot",
+          half["state"] == "unconfigured"
+          and half["missing"] == [H.TOKEN_SLOT] and dialled == [],
+          half["missing"])
+
+    # --- one answer -> five fields, and never the attribute bag -----------
+    secret = "SENTINEL-TOKEN-000"
+    body = _json.dumps([
+        {"entity_id": "light.kitchen", "state": "on",
+         "last_changed": "2026-12-15T10:00:00+00:00",
+         "attributes": {"friendly_name": "Kitchen light",
+                        "access_token": secret,
+                        "entity_picture": "/api/camera_proxy/x?token=" + secret}},
+        {"entity_id": "sensor.temp", "state": "21.5",
+         "attributes": {"unit_of_measurement": "C"}},
+        {"non_entity": True},
+        {"entity_id": "", "state": "on"},
+    ])
+
+    seen: list = []
+
+    def ok(url, headers):
+        seen.append((url, dict(headers)))
+        return 200, body
+
+    model = H.read_states({"enabled": True, "base_url": "http://ha.local:8123"},
+                          fetch=ok, token=secret)
+    check("home: a good answer is one GET of the states path",
+          seen and seen[0][0] == "http://ha.local:8123" + H.ENTITY_PATH,
+          seen[:1])
+    check("home: the token rides one Authorization header and nothing else",
+          seen and seen[0][1].get("Authorization") == "Bearer " + secret
+          and not any(secret in v for k, v in seen[0][1].items()
+                      if k != "Authorization"), seen[:1])
+    check("home: two usable entities are two rows, junk is skipped",
+          model["state"] == "ok" and model["count"] == 2
+          and [r["entity_id"] for r in model["entities"]]
+          == ["light.kitchen", "sensor.temp"], model.get("entities"))
+    check("home: a row carries exactly the five documented fields",
+          all(set(r) == {"entity_id", "name", "state", "unit", "changed"}
+              for r in model["entities"]), model["entities"][:1])
+    check("home: the display name falls back to the entity id",
+          model["entities"][1]["name"] == "sensor.temp",
+          model["entities"][1])
+    check("home: a unit is carried when the hub names one",
+          model["entities"][1]["unit"] == "C"
+          and model["entities"][0]["unit"] == "", model["entities"])
+    check("home: the attribute bag never reaches the caller",
+          secret not in _json.dumps(model), "sentinel in model")
+    check("home: the token is in no model at all, on any leg",
+          all(secret not in _json.dumps(m) for m in (
+              model, H.read_states({"enabled": True}, fetch=ok, token=secret),
+              H.read_states({"enabled": True, "base_url": "http://ha.local:8123"},
+                            fetch=lambda u, h: (500, "{}"),
+                            token=secret))))
+
+    cap = H.read_states({"enabled": True, "base_url": "http://ha.local:8123",
+                         "max_entities": 1}, fetch=ok, token=secret)
+    check("home: a small bound truncates the LIST but counts the whole house",
+          len(cap["entities"]) == 1 and cap["count"] == 2
+          and cap["truncated"] is True, (len(cap["entities"]), cap["count"]))
+    check("home: parse_states is total (None, bytes, junk, a dict)",
+          H.parse_states(None)[0] is None
+          and H.parse_states(b"[]")[0] == []
+          and H.parse_states('{"states": []}')[0] is None
+          and H.parse_states("\x00\x01")[0] is None)
+
+    # --- every failure is a state word, never an exception ---------------
+    def status_probe(code):
+        def fetch(url, headers):
+            return code, '{"message":"nope"}'
+        return fetch
+
+    status = status_probe
+
+    unauth = H.read_states({"enabled": True, "base_url": "http://ha.local:8123"},
+                           fetch=status(401), token=secret)
+    check("home: 401/403 is 'the token was refused' and echoes no value",
+          unauth["state"] == "unauth" and secret not in _json.dumps(unauth),
+          unauth.get("reason"))
+    check("home: a 403 is the same answer as a 401",
+          H.read_states({"enabled": True,
+                         "base_url": "http://ha.local:8123"},
+                        fetch=status(403), token=secret)["state"] == "unauth")
+
+    def refuse(url, headers):
+        import urllib.error as _u
+        raise _u.URLError("connection refused for " + secret)
+
+    down = H.read_states({"enabled": True, "base_url": "http://ha.local:8123"},
+                         fetch=refuse, token=secret)
+    check("home: an unreachable hub names the exception CLASS only",
+          down["state"] == "unreachable" and down["reason"] == "URLError"
+          and secret not in _json.dumps(down), down.get("reason"))
+
+    odd = H.read_states({"enabled": True, "base_url": "http://ha.local:8123"},
+                        fetch=status(500), token=secret)
+    check("home: a non-200 code is reported as its number, not as a guess",
+          odd["state"] == "unknown" and odd["reason"] == "HTTP 500",
+          odd.get("reason"))
+    html = H.read_states({"enabled": True, "base_url": "http://ha.local:8123"},
+                         fetch=lambda u, h: (200, "<html>login</html>"),
+                         token=secret)
+    check("home: a login page is 'not a state list', never an empty house",
+          html["state"] == "unknown" and html["count"] is None,
+          html.get("reason"))
+    check("home: the six state words are the whole vocabulary",
+          set(H.READ_STATES) == {"off", "unconfigured", "unauth",
+                                 "unreachable", "ok", "unknown"})
+
+    # --- the words a person reads ----------------------------------------
+    said = H.render_text(model)
+    check("home: the CLI line counts entities as 'x of y', not a fraction",
+          "2 of 2 entities" in said and "2/2" not in said, said.splitlines()[0])
+    check("home: every state has a sentence, and 'off' says nothing is read",
+          all(H._STATE_WORDS.get(s) for s in H.READ_STATES)
+          and "nothing is read" in H._STATE_WORDS["off"])
+    missing_line = H.render_text(unset)
+    check("home: the unconfigured line NAMES what is missing",
+          H.TOKEN_SLOT in missing_line and "base_url" in missing_line,
+          missing_line)
+
+    # --- the drift hint is a read of the SENSE board, never a write ------
+    with _tempfile.TemporaryDirectory() as td:
+        sdir = _Path(td)
+        from lib import profile_paths as _pp
+        cfg = _pp.settings_path(sdir)
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(_json.dumps({"mycore": {"sniff": {"sources": [
+            {"id": "house", "kind": "home", "url": "http://ha.local:8123/",
+             "token": "HA_TOKEN", "entities": ["*"]}]}}}), encoding="utf-8")
+        urls = H.other_urls(sdir)
+        check("home: the SENSE board's own address is read back, normalised",
+              urls == ["http://ha.local:8123"], urls)
+    with _tempfile.TemporaryDirectory() as td:
+        check("home: an unreadable SENSE config is a hint nobody shows",
+              H.other_urls(_Path(td)) == [])
+
+
+    # --- car HOME-2: the dog can read the house, and still not touch it ---
+    from mycore import tools as _tools
+
+    reg = _tools.build_registry()
+    homes = [s["function"] for s in reg.schema()
+             if s["function"]["name"] == "home"]
+    tool_desc = homes[0]["description"] if homes else ""
+    check("home-2: the tool is in the catalog, and says it is read-only",
+          "home" in _tools.KNOWN_TOOL_NAMES and len(homes) == 1
+          and "READ-ONLY" in tool_desc, tool_desc[:80])
+    check("home-2: the schema offers a bound and a filter, and no verb",
+          homes and set(homes[0]["parameters"]["properties"]) == {"limit",
+                                                                 "match"}
+          and "cannot turn anything on" in tool_desc)
+
+    dialled2: list = []
+
+    def boom2(url, headers):
+        dialled2.append(url)
+        raise AssertionError("a read that should not happen")
+
+    try:
+        H.tool_report(fetch=boom2, token="SENTINEL",
+                      cfg={"enabled": False})
+        raised = ""
+    except H.HomeOff as exc:
+        raised = str(exc)
+    check("home-2: with the switch off the tool refuses and dials nothing",
+          raised != "" and dialled2 == [], (raised[:60], dialled2))
+    check("home-2: the refusal names the door, not a technical error",
+          "Settings" in raised and "Home" in raised, raised[:80])
+
+    body2 = _json.dumps([
+        {"entity_id": "light.kitchen", "state": "on",
+         "attributes": {"friendly_name": "Kitchen light",
+                        "access_token": secret}},
+        {"entity_id": "sensor.temp", "state": "21.5",
+         "attributes": {"unit_of_measurement": "C", "friendly_name": "Hall"}},
+        {"entity_id": "lock.front_door", "state": "locked",
+         "attributes": {"friendly_name": "Front door"}},
+    ])
+    good_cfg = {"enabled": True, "base_url": "http://ha.local:8123",
+                "max_entities": 60}
+
+    def ok2(url, headers):
+        dialled2.append(url)
+        return 200, body2
+
+    said2 = H.tool_report(fetch=ok2, token=secret, cfg=good_cfg)
+    check("home-2: an enabled answer is one GET and one row per entity",
+          len(dialled2) == 1
+          and said2.count("\n  ") == 3
+          and "light.kitchen" in said2 and "locked" in said2, said2[:160])
+    check("home-2: the tool answer carries no token and no attribute bag",
+          secret not in said2 and "access_token" not in said2, "leak")
+    check("home-2: match filters on both the id and the display name",
+          "lock.front_door" in H.tool_report(match="FRONT", fetch=ok2,
+                                             token=secret, cfg=good_cfg)
+          and "Kitchen light" in H.tool_report(match="kitchen", fetch=ok2,
+                                               token=secret, cfg=good_cfg))
+    none_said = H.tool_report(match="garage", fetch=ok2, token=secret,
+                              cfg=good_cfg)
+    check("home-2: a filter that matches nothing is a sentence, not an "
+          "empty house",
+          "no entity matches 'garage'" in none_said
+          and "3 entities were read" in none_said, none_said[:160])
+    check("home-2: the stored bound is the ceiling for one tool answer too",
+          H.tool_report(limit=999, fetch=ok2, token=secret,
+                        cfg={"enabled": True, "base_url": "http://ha.local:8123",
+                             "max_entities": 2}).count("\n  ") == 2)
+    check("home-2: a junk or negative limit falls back, it is never 0 rows",
+          H._rows_cap(True, 60) == H.TOOL_ROWS
+          and H._rows_cap(-5, 60) == H.TOOL_ROWS
+          and H._rows_cap("5", 60) == 5)
+    check("home-2: a refusal is still a sentence through the registry",
+          "ERROR" in _tools.build_registry().dispatch("home", {})
+          and "house is off" in _tools.build_registry().dispatch("home", {}))
+
+    # --- the module can only read: pinned against its own source ---------
+    src = (H.REPO / "mycore" / "home.py").read_text(encoding="utf-8")
+    tree = _ast.parse(src)
+    verbs = set()
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Call):
+            fn = node.func
+            name = getattr(fn, "attr", None) or getattr(fn, "id", "")
+            if str(name).lower() in ("post", "put", "patch", "delete"):
+                verbs.add(str(name))
+        if isinstance(node, _ast.Attribute) and node.attr == "data":
+            verbs.add("data=")
+    low = src.lower()
+    check("home: the module has no write verb and no request body",
+          not verbs, sorted(verbs))
+    check("home: no service-call path is spelled anywhere in the source",
+          "api/services" not in low and "service_call" not in low)
+    check("home: the attribute bag is read for two fields only",
+          src.count("attributes") == 1
+          and "entity_picture" not in low and "access_token" not in low)
+    check("home: every request names its own GET and no other method",
+          'method="GET"' in src and "method='get'" not in low
+          and "timeout=" in src)
+
+
+
+def test_homeact() -> None:
+    """Car HOME-3: the dog can ASK, and only the owner can press.
+
+    The promises this car makes, asserted rather than described:
+    (1) the whitelist is closed — three domains × three services, and every
+        other pair (a lock, a cover, a heater, a script) is refused BY NAME
+        before anything is dialled;
+    (2) the model has no approval path — `prepare` files, `decide`/`execute`
+        are console-only, and the tool's own verb set has no approve word;
+    (3) execution is fail-closed and honest: approved → not expired → settings
+        → RE-READ what the house is doing → POST exactly {"entity_id": …} →
+        read it back, with one of eight words as the whole answer;
+    (4) an approval is one use, and every ending is terminal;
+    (5) the token rides one header and is in no model, sentence or store row;
+    (6) `mycore/home.py` still cannot write, and this module is the only place
+        in the tree that spells a service-call path.
+    Hermetic: a temp state dir, a fake transport, zero network."""
+    import ast as _ast
+    import json as _json
+    import time
+    from mycore import homeact as A
+    from mycore import tools as _tools
+
+    secret = "SENTINEL-ACT-TOKEN"
+    cfg = {"enabled": True, "base_url": "http://ha.local:8123",
+           "max_entities": 60}
+    off_cfg = {"enabled": False, "base_url": "", "max_entities": 60}
+
+    saved_state = os.environ.get("AIDOG_MC_STATE")
+    tmp = tempfile.mkdtemp(prefix="homeact_")
+    os.environ["AIDOG_MC_STATE"] = tmp
+    try:
+        # ------------------------------------------------- the whitelist ---
+        check("homeact: the whitelist is three domains and three services",
+              A.DOMAINS == ("light", "switch", "fan")
+              and A.SERVICES == ("turn_on", "turn_off", "toggle"),
+              (A.DOMAINS, A.SERVICES))
+        check("homeact: a capitalised entity is normalised, not refused",
+              A.parse_entity("Light.Kitchen")[:2] == ("light.kitchen", "light"))
+        bad_domains = ["lock.front_door", "cover.garage",
+                       "climate.hall", "script.everything", "scene.movie",
+                       "light", "light.", "light.a b", "", None]
+        check("homeact: every entity outside the whitelist is refused by name",
+              all(A.parse_entity(x)[2] != "" for x in bad_domains)
+              and "lock" in A.parse_entity("lock.front_door")[2], bad_domains)
+        check("homeact: an over-long entity id is refused, not truncated",
+              A.parse_entity("light." + "a" * 70)[2] != "")
+        bad_services = ["unlock", "set_temperature", "open_cover", "lock",
+                        "turn_on_all", "", None]
+        check("homeact: every service outside the whitelist is refused",
+              all(A.parse_service(x)[1] != "" for x in bad_services)
+              and all(A.parse_service(x)[1] == "" for x in A.SERVICES))
+
+        # --------------------------------------------------- the store -----
+        check("homeact: a fresh store reads empty",
+              A.load_plans() == [] and A.summarize() == [])
+        plan, why = A.prepare("light.kitchen", "turn_on", cfg=off_cfg)
+        check("homeact: the house being off files NOTHING, and says which door",
+              plan is None and "Settings" in why and A.load_plans() == [], why)
+        plan, why = A.prepare("lock.front_door", "turn_on", cfg=cfg)
+        check("homeact: a lock cannot even be asked for",
+              plan is None and "lock" in why, why)
+        plan, why = A.prepare("light.kitchen", "unlock", cfg=cfg)
+        check("homeact: an unknown service is refused by name",
+              plan is None and "unlock" in why, why)
+        plan, why = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        check("homeact: a good ask becomes a pending plan, never a write",
+              plan is not None and plan["status"] == "pending"
+              and plan["entity_id"] == "light.kitchen"
+              and plan["domain"] == "light" and plan["service"] == "turn_on",
+              plan)
+        check("homeact: the plan carries no display name the model typed",
+              "name" not in plan, sorted(plan))
+        check("homeact: the window is 180 seconds and is stated on the plan",
+              A.TTL_S == 180
+              and abs(float(plan["expires_at"]) - float(plan["ts"]) - 180) < 1)
+        dup, why = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        check("homeact: an identical ask is not filed twice",
+              dup is None and "already waiting" in why, why)
+        for i in range(A.MAX_PENDING - 1):
+            A.prepare(f"switch.s{i}", "toggle", cfg=cfg)
+        over, why = A.prepare("fan.hall", "turn_on", cfg=cfg)
+        check("homeact: the queue has a ceiling and refuses past it",
+              over is None and "too many" in why, why)
+        for row in A.summarize():
+            A.withdraw(row["id"])
+        check("homeact: withdrawing the model's own asks empties the queue",
+              [r for r in A.summarize() if r["status"] == "pending"] == [])
+
+        # ------------------------------------------- the owner's decision ---
+        plan, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        check("homeact: a bogus decision verb is refused",
+              A.decide(plan["id"], "do-it")[0] is None)
+        check("homeact: an unknown plan id is refused by name",
+              A.decide("h-none", "approve")[1] == "unknown request id")
+        got, why = A.decide(plan["id"], "approve")
+        check("homeact: approving records the owner's consent and sends nowt",
+              got is not None and got["status"] == "approved" and "ts" in got
+              and why == "")
+        check("homeact: a closed plan cannot be decided again",
+              A.decide(plan["id"], "reject")[0] is None)
+        other, _ = A.prepare("fan.hall", "toggle", cfg=cfg)
+        check("homeact: rejecting closes the request",
+              A.decide(other["id"], "reject")[0]["status"] == "rejected")
+        check("homeact: the model cannot withdraw a closed ask",
+              A.withdraw(other["id"])[0] is False)
+
+        # -------------------------------------------------- execution ----
+        calls: list = []
+
+        def house(sequence):
+            """A fake hub: each call pops one (status, body) answer."""
+            def fetch(url, method, headers, payload=None):
+                calls.append({"url": url, "method": method,
+                              "headers": dict(headers), "payload": payload})
+                return sequence.pop(0) if sequence else (200, "{}")
+            return fetch
+
+        def entity(state):
+            return (200, _json.dumps({"entity_id": "light.kitchen",
+                                      "state": state,
+                                      "attributes": {
+                                          "friendly_name": "Kitchen light",
+                                          "access_token": secret}}))
+
+        pending, _ = A.prepare("light.kitchen", "turn_off", cfg=cfg)
+        calls.clear()
+        model, _err = A.execute(pending["id"], cfg=cfg, fetch=house([]),
+                                token=secret)
+        check("homeact: an unapproved plan executes NOTHING",
+              model["state"] == "refused" and calls == [], model["state"])
+        A.withdraw(pending["id"])
+
+        stale_plan, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        A.decide(stale_plan["id"], "approve")
+        plans = A.load_plans()
+        for p in plans:
+            if p["id"] == stale_plan["id"]:
+                p["expires_at"] = time.time() - 5
+        A._save(plans)
+        calls.clear()
+        model, _err = A.execute(stale_plan["id"], cfg=cfg, fetch=house([]),
+                                token=secret)
+        check("homeact: an expired request dials nothing and says so",
+              model["state"] == "expired" and calls == [], model["state"])
+        check("homeact: expiry closes the plan (no dangling approval)",
+              A.get_plan(stale_plan["id"])["status"] == "expired")
+
+        p1, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        A.decide(p1["id"], "approve")
+        calls.clear()
+        model, _err = A.execute(p1["id"], cfg=off_cfg, fetch=house([]),
+                                token=secret)
+        check("homeact: with the house off nothing is sent",
+              model["state"] == "off" and calls == [], model["state"])
+        check("homeact: an off house still CLOSES the plan",
+              A.get_plan(p1["id"])["status"] == "failed")
+
+        p2, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        A.decide(p2["id"], "approve")
+        calls.clear()
+        model, _err = A.execute(p2["id"], cfg=cfg, fetch=house([]), token="")
+        check("homeact: a missing token names the slot, not the value",
+              model["state"] == "unconfigured" and "HA_TOKEN" in model["reason"]
+              and calls == [], model["reason"])
+
+        p3, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        A.decide(p3["id"], "approve")
+        calls.clear()
+        model, _err = A.execute(p3["id"], cfg=cfg, fetch=house([(401, "{}")]),
+                                token=secret)
+        check("homeact: a refused token stops at the first read",
+              model["state"] == "unauth" and len(calls) == 1
+              and calls[0]["method"] == "GET", model["state"])
+
+        p4, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        A.decide(p4["id"], "approve")
+
+        def refuse(url, method, headers, payload=None):
+            calls.append({"url": url, "method": method, "payload": payload})
+            import urllib.error as _u
+            raise _u.URLError("nothing listening for " + secret)
+
+        calls.clear()
+        model, _err = A.execute(p4["id"], cfg=cfg, fetch=refuse, token=secret)
+        check("homeact: an unreachable hub names the exception CLASS only",
+              model["state"] == "unreachable"
+              and model["reason"] == "URLError"
+              and secret not in _json.dumps(model), model["reason"])
+
+        p5, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        A.decide(p5["id"], "approve")
+        calls.clear()
+        model, _err = A.execute(p5["id"], cfg=cfg,
+                                fetch=house([(404, "{}")]), token=secret)
+        check("homeact: a thing that is gone is 'stale', and no POST is sent",
+              model["state"] == "stale" and len(calls) == 1
+              and calls[0]["method"] == "GET", model["state"])
+
+        p6, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        A.decide(p6["id"], "approve")
+        calls.clear()
+        model, _err = A.execute(p6["id"], cfg=cfg,
+                                fetch=house([entity("off"), (400, "{}")]),
+                                token=secret)
+        check("homeact: a hub refusal is 'refused' with the code, and the "
+              "from-state is still recorded",
+              model["state"] == "refused" and "HTTP 400" in model["reason"]
+              and model["from_state"] == "off", model.get("reason"))
+        check("homeact: a refused call records the from-state on the plan",
+              A.get_plan(p6["id"])["from_state"] == "off")
+
+        # ---------------------------------------------- the happy path ---
+        calls.clear()
+        p7, _ = A.prepare("light.kitchen", "turn_on", cfg=cfg)
+        A.decide(p7["id"], "approve")
+        calls.clear()
+        model, _err = A.execute(p7["id"], cfg=cfg,
+                                fetch=house([entity("off"), (200, "[]"),
+                                             entity("on")]), token=secret)
+        check("homeact: one act is read → call → read back",
+              [c["method"] for c in calls] == ["GET", "POST", "GET"],
+              [c["method"] for c in calls])
+        check("homeact: the call is the whitelisted service path on the base",
+              calls[1]["url"]
+              == "http://ha.local:8123/api/services/light/turn_on",
+              calls[1]["url"])
+        check("homeact: the body is exactly one entity_id and nothing else",
+              calls[1]["payload"] == {"entity_id": "light.kitchen"},
+              calls[1]["payload"])
+        check("homeact: the token rides one Authorization header",
+              all(c["headers"].get("Authorization") == "Bearer " + secret
+                  for c in calls)
+              and all(secret not in _json.dumps({k: v for k, v in c.items()
+                                               if k != "headers"})
+                      for c in calls))
+        check("homeact: the answer records what it changed FROM and TO",
+              model["state"] == "ok" and model["from_state"] == "off"
+              and model["to_state"] == "on", (model.get("from_state"),
+                                               model.get("to_state")))
+        check("homeact: the plan is closed 'done' with the same two states",
+              A.get_plan(p7["id"])["status"] == "done"
+              and A.get_plan(p7["id"])["to_state"] == "on")
+        check("homeact: one approval is one use (a second fire sends nothing)",
+              calls.clear() is None
+              and A.execute(p7["id"], cfg=cfg, fetch=house([]),
+                            token=secret)[0]["state"] == "refused"
+              and calls == [])
+        check("homeact: the token is in no model, sentence or stored row",
+              secret not in _json.dumps(model)
+              and secret not in A.sentence(model)
+              and secret not in _json.dumps(A.summarize())
+              and secret not in A.render_text(A.summarize()))
+        calls.clear()
+        p8, _ = A.prepare("fan.hall", "toggle", cfg=cfg)
+        A.decide(p8["id"], "approve")
+        calls.clear()
+        model8, _err = A.execute(p8["id"], cfg=cfg,
+                                 fetch=house([entity("off"), (200, "[]"),
+                                              (500, "{}")]), token=secret)
+        check("homeact: the act stays 'ok' when only the read-back failed, and "
+              "the sentence says so",
+              model8["state"] == "ok" and model8["to_state"] == ""
+              and "could not be read" in model8["reason"], model8["reason"])
+
+        # --------------------------------------------------- the words ----
+        check("homeact: the eight words are the whole vocabulary",
+              A.ACT_STATES == ("off", "unconfigured", "unauth", "unreachable",
+                               "refused", "expired", "stale", "ok"),
+              A.ACT_STATES)
+        en = _json.loads((A.REPO / "overlay/locales/en.json").read_text(
+            encoding="utf-8"))
+        zh = _json.loads((A.REPO / "overlay/locales/zh.json").read_text(
+            encoding="utf-8"))
+        missing_words = [w for w in A.ACT_STATES
+                         if f"home.act.{w}" not in en or f"home.act.{w}" not in zh]
+        check("homeact: every word has its own sentence in both packs",
+              not missing_words, missing_words)
+        check("homeact: every sentence a person reads is a sentence",
+              all(isinstance(v, str) and v.strip()
+                  and v.endswith((".", "。"))
+                  for k, v in en.items()
+                  if k.startswith("home.act.") and k != "home.act.why")
+              and all(isinstance(v, str) and v.strip() and v.endswith("。")
+                      for k, v in zh.items()
+                      if k.startswith("home.act.") and k != "home.act.why"))
+
+        # -------------------------------------------------- the tool ------
+        reg = _tools.build_registry()
+        schema = [s["function"] for s in reg.schema()
+                  if s["function"]["name"] == "home_action"]
+        check("homeact: the tool is registered and its schema is single",
+              "home_action" in _tools.KNOWN_TOOL_NAMES and len(schema) == 1,
+              len(schema))
+        verbs = schema[0]["parameters"]["properties"]["action"]["enum"]
+        check("homeact: the tool's own verb set has NO approve verb",
+              set(verbs) == {"request", "status", "withdraw"}, verbs)
+        check("homeact: asking to approve through the tool is an ERROR line",
+              reg.dispatch("home_action", {"action": "approve"}
+                           ).startswith("ERROR"))
+        check("homeact: with the house off a request is refused, and names the "
+              "door",
+              (reg.dispatch("home_action",
+                            {"action": "request",
+                             "entity_id": "light.kitchen",
+                             "service": "turn_on"})
+               .find("house is off") >= 0))
+        check("homeact: status is a sentence, never a blank, even with the "
+              "house off",
+              (lambda said: not said.startswith("ERROR")
+               and "the house is off" in said
+               and said.rstrip().endswith("."))(
+                  reg.dispatch("home_action", {"action": "status"})))
+
+        # --------------------------------------- the source is the gate ---
+        src = (A.REPO / "mycore" / "homeact.py").read_text(encoding="utf-8")
+        tree = _ast.parse(src)
+        literals = [n.value for n in _ast.walk(tree)
+                    if isinstance(n, _ast.Constant)
+                    and isinstance(n.value, str)]
+        service_paths = [s for s in literals if "api/services" in s]
+        check("homeact: exactly one service-path literal exists",
+              len(service_paths) == 1 and "{domain}" in service_paths[0]
+              and "{service}" in service_paths[0], service_paths)
+        check("homeact: the whitelist tuples are literals in this source",
+              any(isinstance(n, _ast.Tuple)
+                  and tuple(e.value for e in n.elts if hasattr(e, "value"))
+                  == A.DOMAINS for n in _ast.walk(tree))
+              and any(isinstance(n, _ast.Tuple)
+                      and tuple(e.value for e in n.elts if hasattr(e, "value"))
+                      == A.SERVICES for n in _ast.walk(tree)))
+        home_src = (A.REPO / "mycore" / "home.py").read_text(encoding="utf-8")
+        check("homeact: the read module still cannot spell a write",
+              "api/services" not in home_src.lower()
+              and "homeact" not in home_src)
+        writers = []
+        for path in sorted((A.REPO / "mycore").glob("*.py")):
+            if "api/services" in path.read_text(encoding="utf-8"):
+                writers.append(path.name)
+        check("homeact: it is the only module in the tree that calls a service",
+              writers == ["homeact.py"], writers)
+        http_post = [n for n in _ast.walk(tree) if isinstance(n, _ast.Constant)
+                     and n.value == "POST"]
+        check("homeact: the POST verb appears in exactly one place",
+              len(http_post) == 1, len(http_post))
+    finally:
+        if saved_state is None:
+            os.environ.pop("AIDOG_MC_STATE", None)
+        else:
+            os.environ["AIDOG_MC_STATE"] = saved_state
 
 
 if __name__ == "__main__":

@@ -526,9 +526,44 @@ def usd_rate(settings: dict | None) -> tuple[float | None, str]:
 
 # --------------------------------------------------------------- budget ----
 
+# Car OPS-2: the owner's own early-warning number. A budget that is 70% spent
+# is announced while there is still room to act; it is not a second limit
+# (nothing is refused at 70%) and it is not a guess (an unmeasurable spend has
+# no percentage at all).
+NEAR_RATIO = 0.7
+
+
+def _spent_state(used, cap) -> tuple[str, int | None]:
+    """(state, whole percent) for one half of the budget.
+
+    `over` keeps its meaning for the gate; `near` is the new early warning; a
+    spend that cannot be measured stays `unknown` and carries NO percent
+    (`None` is not `0`) — a ring must never draw a fraction nobody measured.
+    """
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
+        return "off", None
+    if used is None or isinstance(used, bool) or not isinstance(used, (int, float)):
+        return "unknown", None
+    try:
+        ratio = float(used) / float(cap)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return "unknown", None
+    pct = max(0, min(100, int(ratio * 100)))
+    if ratio > 1.0:
+        return "over", pct
+    if ratio >= NEAR_RATIO:
+        return "near", pct
+    return "ok", pct
+
+
 def budget_status(settings: dict | None, now: float | None = None) -> dict:
     """Today's (UTC) spend vs the guardrails -> the read model the console
-    card and GET /api/control render. States: off | ok | over | unknown."""
+    card and GET /api/control render. States: off | ok | near | over | unknown.
+
+    `near` (car OPS-2) is the 70% warning: still allowed, but worth saying out
+    loud before the limit refuses a turn. Each half also carries `pct` — the
+    whole number the ring prints, or `null` when there is nothing to measure.
+    """
     from . import meter                          # local: inert unless activated
 
     guard = _guardrails(settings)
@@ -537,8 +572,9 @@ def budget_status(settings: dict | None, now: float | None = None) -> dict:
         "limits": {"usd_day": guard["usd_day"],
                    "token_day": guard["token_day"]},
         "usd": {"limit": guard["usd_day"], "used": None, "state": "off",
-                "rate": None, "rate_source": None},
-        "tokens": {"limit": guard["token_day"], "used": None, "state": "off"},
+                "pct": None, "rate": None, "rate_source": None},
+        "tokens": {"limit": guard["token_day"], "used": None, "state": "off",
+                   "pct": None},
         "day": "utc",
     }
     if guard["usd_day"] <= 0 and guard["token_day"] <= 0:
@@ -553,8 +589,8 @@ def budget_status(settings: dict | None, now: float | None = None) -> dict:
 
     tokens = int(usage.get("in_tokens") or 0) + int(usage.get("out_tokens") or 0)
     out["tokens"]["used"] = tokens
-    if guard["token_day"] > 0:
-        out["tokens"]["state"] = "over" if tokens > guard["token_day"] else "ok"
+    out["tokens"]["state"], out["tokens"]["pct"] = _spent_state(
+        tokens, guard["token_day"])
 
     if guard["usd_day"] > 0:
         pricing = settings.get("usage", {}).get("model_pricing") \
@@ -575,7 +611,8 @@ def budget_status(settings: dict | None, now: float | None = None) -> dict:
             else:
                 used = round(float(cny) / rate, 6)
                 out["usd"]["used"] = used
-                out["usd"]["state"] = "over" if used > guard["usd_day"] else "ok"
+                out["usd"]["state"], out["usd"]["pct"] = _spent_state(
+                    used, guard["usd_day"])
     return out
 
 

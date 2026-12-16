@@ -39,6 +39,22 @@
 .dl-table td code { overflow-wrap: anywhere; color: var(--blue-deep); font-size: var(--fs-meta); }
 .dl-table .dl-size { white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: var(--fs-meta); }
 .dl-table tr:hover td { background: rgba(40, 146, 255, .05); }
+/* Car SITE-12: the picker's own clothes. The line is the page's one sentence
+   about "which file is mine"; the badge rides INSIDE the machine cell it
+   belongs to, so a marked row still reads as one row on a phone. */
+.dl-pick {
+  margin-top: var(--sp-6); padding: var(--sp-3) var(--sp-4);
+  border-left: 3px solid var(--blue); background: rgba(40, 146, 255, .06);
+  color: var(--ink); font-size: var(--fs-body); max-width: 72ch;
+}
+.dl-table tr.is-mine td { background: rgba(40, 146, 255, .08); }
+.dl-table tr.is-mine td:first-child { color: var(--blue-deep); font-weight: 600; }
+.dl-mine {
+  display: inline-block; margin-left: 8px; padding: 1px 7px;
+  border: 1px solid var(--blue); border-radius: 999px; color: var(--blue-deep);
+  font-family: var(--mono); font-size: var(--fs-meta); letter-spacing: .04em;
+  white-space: nowrap;
+}
 .dl-go { white-space: nowrap; }
 .dl-go a {
   display: inline-block; padding: 6px 14px; border: 1px solid var(--blue);
@@ -48,7 +64,7 @@
 .dl-go a:hover { background: var(--blue); color: #fff; }
 .dl-note { margin-top: var(--sp-4); font-size: var(--fs-body); color: var(--muted); max-width: 72ch; }
 .dl-note code { color: var(--ink); }
-.dl-honest { margin-top: var(--sp-6); padding-left: var(--sp-5); }
+.dl-honest { margin-top: var(--sp-6); padding-left: var(--sp-4);   /* was --sp-5: not a token on this scale */ }
 .dl-honest li { margin: var(--sp-2) 0; font-size: var(--fs-body); color: var(--muted); max-width: 72ch; }
 @media (max-width: 780px) {
   .dl-steps { grid-template-columns: 1fr; }
@@ -64,7 +80,7 @@
 
 <header class="nav" id="nav">
   <a class="brand" href="index.html">
-    <img src="assets/logo.jpg" alt="I'm AiDog logo" width="30" height="30" data-i18n-alt="brand.logoAlt">
+    <img src="assets/logo-64.jpg" alt="I'm AiDog logo" width="30" height="30" data-i18n-alt="brand.logoAlt">
     <span class="brand-name">AIDOG<span class="brand-dot">.IM</span></span>
   </a>
   <button class="burger" id="burger" aria-label="menu" aria-expanded="false"><span></span><span></span><span></span></button>
@@ -98,17 +114,58 @@
   </div>
 
   <ol class="dl-steps">
-    <li><b data-i18n="dl.step1Title">1 · Find your machine</b><span data-i18n="dl.step1Body">macOS: Apple menu → About This Mac → “Chip: Apple M…” or “Processor: Intel”. Windows: every PC running Windows 10 or 11 uses the same file.</span></li>
-    <li><b data-i18n="dl.step2Title">2 · Download that one file</b><span data-i18n="dl.step2Body">~15–130 MB depending on the platform. Nothing is installed into the system, nothing runs as root.</span></li>
-    <li><b data-i18n="dl.step3Title">3 · Unzip, double-click Start</b><span data-i18n="dl.step3Body">“Start AiDog.command” on macOS (first time: right-click → Open), “Start AiDog.cmd” on Windows, “Start AiDog.sh” on Linux. Your browser opens the console.</span></li>
+    <li><b data-i18n="dl.step1Title">1 · Find your machine</b><span data-i18n="dl.step1Body">macOS: Apple menu → About This Mac → “Chip” (an Apple M chip or Intel). Windows and Linux: one file each, no choice to make.</span></li>
+    <li><b data-i18n="dl.step2Title">2 · Download that one file</b><span data-i18n="dl.step2Body">~14–130 MB depending on platform. The window file is an app you double-click; the folder file is an archive you unzip. Neither installs into the system or asks for an administrator password.</span></li>
+    <li><b data-i18n="dl.step3Title">3 · Start it</b><span data-i18n="dl.step3Body">The window: double-click the file you downloaded — on first launch it fetches the product folder for you. The folder: unzip it, then “Start AiDog.command” on macOS (first time: right-click → Open), “Start AiDog.cmd” on Windows, “Start AiDog.sh” on Linux. Either way your browser opens the console.</span></li>
   </ol>
 </section>
 
 <div class="engrave-rule" aria-hidden="true"><svg class="guilloche" id="docsBand" viewBox="0 0 1440 34" preserveAspectRatio="none"></svg></div>
 
+<section class="section" id="window-files">
+  <div class="section-head reveal in">
+    <span class="section-index">01 · SIMPLEST</span>
+    <h2 data-i18n="dl.windowTitle">The window (a face, not a brain)</h2>
+    <p class="section-sub" data-i18n="dl.windowSub">A desktop window that can fetch the product folder for you: on first launch it downloads the product into ~/AiDog and opens it, then leaves an AiDog Desktop shortcut on your desktop. It is optional — the console already runs in your browser.</p>
+  </div>
+
+  <table class="dl-table">
+    <thead>
+      <tr>
+        <th data-i18n="dl.colMachine">Your machine</th>
+        <th data-i18n="dl.colFile">File</th>
+        <th data-i18n="dl.colSize">Size</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td data-i18n="dl.macArmWin">macOS · Apple Silicon (M1–M4)</td>
+        <td><code>aidog-desktop-VERSION-mac-arm64.zip</code></td>
+        <td class="dl-size">125.7 MB</td>
+        <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
+      </tr>
+      <tr>
+        <td data-i18n="dl.macIntelWin">macOS · Intel</td>
+        <td><code>aidog-desktop-VERSION-mac-x64.zip</code></td>
+        <td class="dl-size">130.0 MB</td>
+        <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
+      </tr>
+      <tr>
+        <td data-i18n="dl.winWin">Windows 10 or 11 · 64-bit</td>
+        <td><code>aidog-desktop-VERSION-win-x64.exe</code></td>
+        <td class="dl-size">102 MB</td>
+        <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <p class="dl-note" data-i18n="dl.windowNames">The window files carry the release number in their name, so they link to the release page instead of one fixed address: open the newest release and pick the row with your machine. macOS builds are unsigned by design — right-click → Open the first time.</p>
+</section>
+
 <section class="section" id="console-files">
   <div class="section-head reveal in">
-    <span class="section-index">THE PRODUCT</span>
+    <span class="section-index">02 · THE FOLDER</span>
     <h2 data-i18n="dl.portableTitle">The product folder</h2>
     <p class="section-sub" data-i18n="dl.portableSub">This is the whole companion: the console, the skills, the memory, all of it — in one folder you can move, back up or delete.</p>
   </div>
@@ -155,45 +212,19 @@
 
 <div class="engrave-rule" aria-hidden="true"><svg class="guilloche" id="docsBand2" viewBox="0 0 1440 34" preserveAspectRatio="none"></svg></div>
 
-<section class="section" id="window-files">
-  <div class="section-head reveal in">
-    <span class="section-index">OPTIONAL</span>
-    <h2 data-i18n="dl.windowTitle">The window (a face, not a brain)</h2>
-    <p class="section-sub" data-i18n="dl.windowSub">A desktop window that talks to the folder above. It is optional: the console already runs in your browser. On first launch the window offers to fetch the product into ~/AiDog and opens it — so you can start from the window and skip the table entirely.</p>
+<section class="section" id="faq">
+  <div class="section-head reveal">
+    <span class="section-index">FAQ</span>
+    <h2 data-i18n="dl.faqTitle">Before you ask: the five things that stop people</h2>
+    <p class="section-sub" data-i18n="dl.faqSub">Every answer here is already true of the build in the table above — nothing is promised for later.</p>
   </div>
-
-  <table class="dl-table">
-    <thead>
-      <tr>
-        <th data-i18n="dl.colMachine">Your machine</th>
-        <th data-i18n="dl.colFile">File</th>
-        <th data-i18n="dl.colSize">Size</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td data-i18n="dl.macArmWin">macOS · Apple Silicon (M1–M4)</td>
-        <td><code>aidog-desktop-VERSION-mac-arm64.zip</code></td>
-        <td class="dl-size">125.7 MB</td>
-        <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
-      </tr>
-      <tr>
-        <td data-i18n="dl.macIntelWin">macOS · Intel</td>
-        <td><code>aidog-desktop-VERSION-mac-x64.zip</code></td>
-        <td class="dl-size">130.0 MB</td>
-        <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
-      </tr>
-      <tr>
-        <td data-i18n="dl.winWin">Windows 10 or 11 · 64-bit</td>
-        <td><code>aidog-desktop-VERSION-win-x64.exe</code></td>
-        <td class="dl-size">102 MB</td>
-        <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
-      </tr>
-    </tbody>
-  </table>
-
-  <p class="dl-note" data-i18n="dl.windowNames">The window files carry the release number in their name, so they link to the release page instead of one fixed address: open the newest release and pick the row with your machine. macOS builds are unsigned by design — right-click → Open the first time.</p>
+  <ul class="dl-honest">
+    <li><b data-i18n="dl.faq1q">Windows says “unknown publisher” — did I get a broken file?</b><br><span data-i18n="dl.faq1a">No. There is no code-signing certificate yet, so Windows cannot name us and SmartScreen warns about every unsigned program. Check the file name and size against the table above, then “More info → Run anyway”. Nothing is installed into the system, so deleting the folder removes it completely.</span></li>
+    <li><b data-i18n="dl.faq2q">My network cannot reach github.com. Now what?</b><br><span data-i18n="dl.faq2a">Use the desktop window: it asks api.github.com as well, which is a second road through the same release. If both are blocked, AiBOX on the Start page is a third. The folder itself never needs GitHub afterwards — updates are the only thing that do.</span></li>
+    <li><b data-i18n="dl.faq3q">Which line is my machine?</b><br><span data-i18n="dl.faq3a">Apple menu → About This Mac: a “Chip: Apple M…” means macOS · Apple Silicon; “Processor: Intel” means macOS · Intel. Every PC running Windows 10 or 11 uses the same Windows file. Linux takes the Linux file, which is bigger because the portable Python is inside it.</span></li>
+    <li><b data-i18n="dl.faq4q">It opened, but it says something is not configured.</b><br><span data-i18n="dl.faq4a">That is the honest first state, not an error. The console names the one missing slot (usually a model endpoint or a chat channel) and the banner opens the card that fills it. A model key is optional: a local endpoint needs none. `aidog doctor` prints the same answer in a terminal.</span></li>
+    <li><b data-i18n="dl.faq5q">Which version am I actually running?</b><br><span data-i18n="dl.faq5a">The console's Overview shows the installed version, and `aidog --version` prints it. When a newer release exists the console raises its own banner — it never updates itself silently, and nothing here auto-updates without you pressing it.</span></li>
+  </ul>
 </section>
 
 <section class="section" id="honest">
@@ -223,5 +254,6 @@
 </footer>
 
 <script src="assets/main.js?v=20261207-1" defer></script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"7ffe3f32bb65471e8685ac2cb88051cd"}'></script>
 </body>
 </html>

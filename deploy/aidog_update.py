@@ -463,7 +463,63 @@ def stage_asset(system: str | None = None, machine: str | None = None) -> str | 
     return PORTABLE_ASSETS.get((system, machine))
 
 
-def _download_asset(asset: str, dest: Path) -> Path:
+def _stream(res, fh, progress=None, chunk: int = 262144) -> tuple[int, int | None]:
+    """Copy one response body to disk, reporting progress as `(done, total)`.
+
+    `total` is whatever the server declared (`Content-Length`), or None when it
+    declared nothing usable — a progress bar must never invent a denominator,
+    so a caller that cannot know the size says the BYTES instead of a
+    percentage (car HUB-20).
+
+    `progress` is a WATCHER, not a participant: if it raises, the download
+    still finishes. A broken observer must not cost a person a six-minute
+    download.
+    """
+    total = None
+    try:
+        raw = res.headers.get("Content-Length")
+        if raw is not None:
+            n = int(raw)
+            if n > 0:
+                total = n
+    except Exception:  # noqa: BLE001 — a header is not worth a failure
+        total = None
+    done = 0
+    if progress:
+        try:
+            progress(done, total)
+        except Exception:  # noqa: BLE001
+            pass
+    while True:
+        buf = res.read(chunk)
+        if not buf:
+            break
+        fh.write(buf)
+        done += len(buf)
+        if progress:
+            try:
+                progress(done, total)
+            except Exception:  # noqa: BLE001
+                pass
+    return done, total
+
+
+def pct(done, total) -> int | None:
+    """Whole-percent progress, or None when there is no honest denominator.
+
+    `None` is not `0`: an unknown size produces no percentage at all, and a
+    bool is not a count (it is `isinstance(int)` in Python, so it is refused
+    by name).
+    """
+    for v in (done, total):
+        if isinstance(v, bool) or not isinstance(v, int):
+            return None
+    if total <= 0 or done < 0:
+        return None
+    return min(100, int(done * 100 / total))
+
+
+def _download_asset(asset: str, dest: Path, progress=None) -> Path:
     """Two roads, the same two `desktop/fetch.js` walks (observation: on some
     networks `github.com` is unreachable while `api.github.com` answers): the
     `releases/latest/download` redirect first, then the release API's asset by
@@ -477,11 +533,7 @@ def _download_asset(asset: str, dest: Path) -> Path:
         if pat:
             req.add_header("Authorization", f"Bearer {pat}")
         with urllib.request.urlopen(req, timeout=60) as res, open(dest, "wb") as fh:
-            while True:
-                chunk = res.read(262144)
-                if not chunk:
-                    break
-                fh.write(chunk)
+            _stream(res, fh, progress)
 
     errors = []
     try:
@@ -565,12 +617,32 @@ def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) ->
         except OSError:
             pass
 
-    fetch = fetch or _download_asset
+    # Car HUB-20: "how far along?" is answered in the same file the console
+    # already polls. One write per whole percent (or per second while the size
+    # is unknown) — a file per 256 KB chunk would be a writer nobody needs.
+    def report(done, total) -> None:
+        now = time.monotonic()
+        p = pct(done, total)
+        if p is None:
+            if now - report.last < 1.0:
+                return
+        elif p == report.lastp:
+            return
+        report.last, report.lastp = now, p
+        say("running", asset=asset, bytes=done, total=total)
+
+    report.last, report.lastp = 0.0, -1
+    downloader = fetch or _download_asset
     archive = root.parent / f".{name}-stage-{latest}.zip"
     work = root.parent / f".{name}-stage-{latest}"
     say("running", asset=asset)
     try:
-        fetch(asset, archive)
+        if fetch is None:
+            downloader(asset, archive, progress=report)
+        else:
+            # An injected fetcher (the portable gate, an offline test) has its
+            # own signature; it never gets a keyword it would not understand.
+            fetch(asset, archive)
         if archive.read_bytes()[:2] != b"PK":
             raise RuntimeError("that download is not a zip")
         work.mkdir()

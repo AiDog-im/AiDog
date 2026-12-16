@@ -583,6 +583,14 @@ from mycore.steer import SteerQueue, SteerError  # noqa: E402 (batch 4-2: queuei
 from mycore.model import (ChatClient, effective_timeout,  # noqa: E402
                           public_error_class)
 from mycore import failurecopy  # noqa: E402  (car U-1: what a model failure MEANS)
+from mycore import away as away_mod  # noqa: E402  (car V-4: nobody is watching)
+from mycore import ladder as ladder_mod  # noqa: E402  (car V-1: the action ladder)
+from mycore import broker as broker_mod  # noqa: E402  (car V-2: the approval broker)
+from mycore import route as route_mod  # noqa: E402  (car V-3: the router)
+from mycore import eyes as eyes_mod  # noqa: E402  (car V-7a: eyes, no hands)
+from mycore import routine as routine_mod  # noqa: E402  (car V-5: learned presses)
+from mycore import home as home_mod  # noqa: E402  (car HOME-1: the house, read only)
+from mycore import filepeek as filepeek_mod  # noqa: E402  (car STUDIO-1: one text file, one read)
 from mycore.service import (read_lang_file,  # noqa: E402  (0.5.122 bridge)
                             state_dir as mycore_state_dir,  # noqa: E402
                             menu_preview,  # noqa: E402 (car N-C preview)
@@ -919,7 +927,8 @@ DEFAULT_SETTINGS: dict = {
     # the zh phrase is \u-escaped so this source file stays ASCII per the
     # source-language lint (locale packs are the only CJK-bearing files).
     "media": {"image_base_url": "", "image_model": "", "tts_base_url": "", "tts_model": "",
-              "stt_model": "base", "tts_engine": "edge",
+              "stt_engine": "auto", "stt_model": "auto", "stt_language": "auto",
+              "tts_engine": "edge",
               "wake_phrases": ["hey aidog"]},
     # W2 Web3 auto-approval caps (owner decree 2026-10-25): FAIL-CLOSED
     # zeros — 0 means nothing approves itself, so every plan waits for the
@@ -999,13 +1008,58 @@ DEFAULT_SETTINGS: dict = {
     # shell opens. The app writes this one key; `presence` is the shipped
     # default (the owner's 2026-12-11 ruling: the tray companion is the
     # everyday face, the other three are a choice).
-    "desktop": {"mode": "presence"},
+    # Car VOICE-1: `input` is the window's own modality memory -- "voice"
+    # means the microphone opens on the next launch (hands-free), "text" is
+    # the shipped default (nobody's microphone opens without a choice).
+    "desktop": {"mode": "presence", "input": "text"},
+    # Car V-4 (Away mode): when nobody is watching the console, a finished
+    # turn is handed to the chat service, which speaks it to the owner's
+    # phone. ON by default — an install with a phone should reach that phone
+    # without being taught to — and `false` is the one kill switch.
+    "away": dict(away_mod.AWAY_DEFAULTS),
+    # Car V-1 (action ladder): the ledger of which means worked for which
+    # task. ON by default — it costs nothing until a caller asks it a
+    # question — and `false` is the one kill switch (the tool then refuses
+    # honestly instead of quietly forgetting).
+    "ladder": dict(ladder_mod.LADDER_DEFAULTS),
+    # Car V-2 (approval broker): a money approval needs a signature from a
+    # terminal, so the console's approve button asks for one instead of
+    # deciding. ON by default (gate="money") — an install that can move money
+    # should ask a person the first time; `enabled: false` or `gate: "off"`
+    # is the documented, deliberate way to run without it.
+    "broker": dict(broker_mod.DEFAULTS),
+    # Car V-7a (the eyes): read the focused window's accessibility tree. OFF
+    # until a person turns it on — other applications' text is a permission, not
+    # a feature. There is no hand in this build: nothing here can click, type or
+    # take a screenshot (asserted against mycore/eyes.py by the core suite).
+    "eyes": dict(eyes_mod.EYES_DEFAULTS),
+    # Car V-3 (routing slots): which of three minds answers which question.
+    # `enabled` ships ON and `cheap_model` ships EMPTY — the policy is inert
+    # until the owner names a second model, so a fresh install spends exactly
+    # as much as before (see mycore.route.armed).
+    "route": dict(route_mod.DEFAULT_SETTINGS),
+    # Car HOME-1 (the house): one Home Assistant address, read on demand and
+    # never written to. OFF with no address — a card that reads a house nobody
+    # pointed it at would be a card that guesses. The token is NOT here: it
+    # lives in the HA_TOKEN slot, so the settings file stays credential-free
+    # (the `settings get` invariant) and the same slot feeds a SENSE source.
+    "home": dict(home_mod.DEFAULT_SETTINGS),
+    # Car ANNOUNCE-1: which release note this person has already read. ONE
+    # version string ("" = none), written when they close the banner or the
+    # note itself. It lives in settings — not in the browser's session — so
+    # "do not show me this one again" survives a closed tab, and the NEXT
+    # release announces itself because the stored word stops matching.
+    "update": {"dismissed": ""},
 }
 
 # Car HUB-2: the four layouts AiDog Desktop can wear. The first one is the
 # default; an unknown word is refused by the settings grammar rather than
 # silently ignored, so a corrupted file cannot leave the app with no layout.
 DESKTOP_MODES = ("presence", "cockpit", "deck", "studio")
+# Car VOICE-1: the two ways the window's conversation may start. A closed set
+# for the same reason as the layouts -- a typo must be refused, not guessed
+# into either a dead microphone or an unexpected one.
+DESKTOP_INPUTS = ("voice", "text")
 # The Need-A partitions (owner profiling, outer-web search) live INSIDE the
 # `mycore` block — `mycore.profiling` and `mycore.search` are the only
 # readers (mycore/profiling.py:settings_block, mycore/prosearch.py:settings_block)
@@ -1020,10 +1074,46 @@ ALLOWED_TOP = ("language", "refresh_sec", "sound", "voice_volume",
                "evolution", "channels", "hooks", "media", "web3", "mission",
                "bridge", "guardrails", "obedience", "ledger", "extensions",
                "skills", "outbound_proxy", "region", "botmenu",
-               "pipeline", "x402", "desktop")
+               "pipeline", "x402", "desktop", "away", "ladder", "broker",
+               "update", "route", "eyes", "home")
 # Car I: the only legal region.code values (explicit owner choice, never a
 # detected value — see the DEFAULT_SETTINGS note).
 REGION_CODES = ("global", "cn")
+# Car ANNOUNCE-1: what `settings.update.dismissed` may hold — empty (nothing
+# dismissed) or one version token. Deliberately not a strict semver: the gate's
+# job is to refuse a sentence or an object, not to argue about suffixes.
+DISMISSED_RE = re.compile(r"^$|^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$")
+def _broker_exchange_fields(plan: dict) -> dict:
+    """The fields an exchange approval is bound to (car V-2).
+
+    Deliberately a SMALL, number-only subset: approving `pl_ab12` for 0.01
+    BTC must not be able to approve 1 BTC, another venue or another side, so
+    every value that decides what moves is in the digest. Timestamps and
+    counters stay out — they change without changing the decision."""
+    fields: dict = {}
+    for key in ("id", "venue", "side", "symbol", "order_type", "qty",
+                "price", "notional_usd"):
+        val = plan.get(key)
+        fields[key] = val if isinstance(val, (str, int, float)) \
+            and not isinstance(val, bool) else None
+    return fields
+
+
+def _broker_exchange_summary(plan: dict) -> str:
+    """One line a person can judge at a glance in `aidog broker list`."""
+    venue = str(plan.get("venue") or "?").upper()
+    side = str(plan.get("side") or "?").upper()
+    symbol = str(plan.get("symbol") or "?")
+    notional = plan.get("notional_usd")
+    qty = plan.get("qty")
+    parts = [venue, side, symbol]
+    if isinstance(qty, (int, float)) and not isinstance(qty, bool):
+        parts.append(f"qty {qty:g}")
+    if isinstance(notional, (int, float)) and not isinstance(notional, bool):
+        parts.append(f"~${notional:,.2f}")
+    return " ".join(parts)
+
+
 USAGE_KEYS = ("metrics_url", "pricing_config", "log_dir", "model_pricing")
 MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp",
                "mcp_official", "shell",
@@ -1120,13 +1210,21 @@ _CHANNEL_SCHEMA = {
 # URLs must be http(s)+host (empty = off), models/engines are closed enums,
 # wake phrases are a short list of single-line strings.
 MEDIA_KEYS = ("image_base_url", "image_model", "tts_base_url", "tts_model",
-              "stt_model", "tts_engine", "wake_phrases")
+              "stt_engine", "stt_model", "stt_language", "tts_engine",
+              "wake_phrases")
 # W2 Web3 partition: the two auto-approval caps, all-or-nothing like every
 # other block (both keys or neither), numbers only, bounded by the same
 # THRESHOLD_MAX_USD mycore.exchanges applies at read time.
 WEB3_KEYS = ("auto_usd_per_tx", "auto_usd_daily")
 WEB3_CAP_USD = 1000000
-STT_MODELS = ("tiny", "base", "small")
+# car VOICE-2: `auto` = SenseVoice when its weights are installed, else the
+# largest whisper weight on disk. A reader may name a specific engine too —
+# then a missing engine is an honest 503 "install it", never a silent fallback.
+STT_ENGINES = ("auto", "sensevoice", "whisper")
+STT_MODELS = ("auto", "tiny", "base", "small")
+# Spoken language hint (whisper only; SenseVoice detects it). `auto` is the
+# default because a console language is not a speech language.
+STT_LANGUAGES = ("auto", "zh", "en", "ja", "ko", "yue")
 TTS_ENGINES = ("edge", "byok")
 WAKE_PHRASES_MAX = 3
 WAKE_PHRASE_MAX_LEN = 64
@@ -1161,14 +1259,21 @@ SECRET_GROUPS: dict = {
     # settings file itself must hold no credentials (the `settings get`
     # invariant), so the auth lives here, presence/listen-only everywhere.
     "connections": ("CLOUDFLARE_API_TOKEN", "GITHUB_TOKEN",
-                    "AIDOG_PROXY_AUTH"),
+                    "AIDOG_PROXY_AUTH",
+                    # Car HOME-1: the Home Assistant long-lived token. A curated
+                    # slot because the SENSE board's `home` source names it too
+                    # (`HA_TOKEN` is the product's own placeholder), so ONE
+                    # token feeds both the house card and a sweep — and a person
+                    # can paste it in the console instead of hand-editing
+                    # secrets.env. Presence/listen-only like every row here.
+                    "HA_TOKEN"),
     # Car 8 (CKX-P2): the agent-backup passphrase. Presence-only like every
     # other row here; its VALUE never enters a response, a log line, argv or
     # the model context — mycore.ckxbackup hands it to ONE child environment.
     "backup": ("AIDOG_CKX_PASSWORD",),
 }
 SECRET_SLOTS: dict = {name: group for group, names in SECRET_GROUPS.items()
-                      for name in names}          # 38 editable slots
+                      for name in names}          # 39 editable slots
 SECRET_PRESENCE_ONLY = ("WEB_TOKEN",)             # listed, never writable
 SECRET_VALUE_MAX = 4096                           # chars, one line
 
@@ -1194,7 +1299,7 @@ BACKUP_MAX_BODY = 4 * 1024 * 1024         # restore body budget: a whole
                                            # payload rides in on one request
 # Exportable slots = the 38 catalog slots + the model-key pool slots that
 # are NOT catalogued (writable by POST /api/secrets but not listed): the two
-# overlap names are dropped, so the union is 46 today. WEB_TOKEN is
+# overlap names are dropped, so the union is 47 today. WEB_TOKEN is
 # presence-only and therefore can never appear in a backup.
 BACKUP_SECRET_SLOTS = tuple(SECRET_SLOTS) + tuple(
     name for name in MODEL_KEY_SLOTS if name not in SECRET_SLOTS)
@@ -2416,7 +2521,7 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
         if not isinstance(dt, dict):
             errors.append("desktop must be an object")
         else:
-            dt_unknown = set(dt) - {"mode"}
+            dt_unknown = set(dt) - {"mode", "input"}
             if dt_unknown:
                 errors.append("unknown desktop key: "
                               + ", ".join(sorted(dt_unknown)))
@@ -2427,8 +2532,86 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                 else:
                     errors.append("desktop.mode must be one of: "
                                   + "|".join(DESKTOP_MODES))
+            if "input" in dt:
+                if dt["input"] in DESKTOP_INPUTS:
+                    clean_dt["input"] = dt["input"]
+                else:
+                    errors.append("desktop.input must be one of: "
+                                  + "|".join(DESKTOP_INPUTS))
             if clean_dt:
                 clean["desktop"] = clean_dt
+    if "away" in patch:
+        # Car V-4: one boolean kill switch. The grammar is the module's own
+        # (`mycore.away.settings_block`), so the console, the tool and the
+        # service cannot disagree about what a legal block is.
+        aw_clean, aw_err = away_mod.settings_block(patch["away"])
+        if aw_err:
+            errors.append(aw_err)
+        else:
+            clean["away"] = aw_clean
+    if "ladder" in patch:
+        # Car V-1: same contract — the grammar lives in `mycore.ladder` so the
+        # console write and the tool's own read cannot drift apart.
+        ld_clean, ld_err = ladder_mod.settings_block(patch["ladder"])
+        if ld_err:
+            errors.append(ld_err)
+        else:
+            clean["ladder"] = ld_clean
+    if "broker" in patch:
+        # Car V-2: the grammar lives in `mycore.broker` — the console write and
+        # the CLI read must not be able to disagree about what is legal.
+        bk_clean, bk_err = broker_mod.settings_block(patch["broker"])
+        if bk_err:
+            errors.append(bk_err)
+        else:
+            clean["broker"] = bk_clean
+    if "eyes" in patch:
+        # Car V-7a: one boolean, and the grammar is `mycore.eyes`'s own — the
+        # console write and the tool's read cannot disagree about what is legal.
+        ey_clean, ey_err = eyes_mod.settings_block(patch["eyes"])
+        if ey_err:
+            errors.append(ey_err)
+        else:
+            clean["eyes"] = ey_clean
+    if "route" in patch:
+        # Car V-3: same contract — the grammar lives in `mycore.route`, so the
+        # console write, the tool's read and the turn's own decision cannot
+        # drift apart about what a legal block is.
+        rt_clean, rt_err = route_mod.settings_block(patch["route"])
+        if rt_err:
+            errors.append(rt_err)
+        else:
+            clean["route"] = rt_clean
+    if "home" in patch:
+        # Car HOME-1: the house's address and the switch, and nothing else.
+        # The grammar lives in `mycore.home`, so the console write and the read
+        # face cannot disagree about what a legal address is; the token is not
+        # a field here at all (HA_TOKEN is a credential slot).
+        hm_clean, hm_err = home_mod.settings_block(patch["home"])
+        if hm_err:
+            errors.append(hm_err)
+        else:
+            clean["home"] = hm_clean
+    if "update" in patch:
+        # Car ANNOUNCE-1: the banner's memory — ONE field, a version string.
+        # Grammar: object shape, unknown keys refused, and the value must look
+        # like a version (or be empty, meaning "nothing dismissed"); a hand
+        # edit or a typo cannot leave the banner permanently silenced.
+        up = patch["update"]
+        if not isinstance(up, dict):
+            errors.append("update must be an object")
+        else:
+            up_unknown = set(up) - {"dismissed"}
+            if up_unknown:
+                errors.append("unknown update key: "
+                              + ", ".join(sorted(up_unknown)))
+            elif "dismissed" in up:
+                val = up["dismissed"]
+                if not isinstance(val, str) or not DISMISSED_RE.match(val):
+                    errors.append("update.dismissed must be a version string "
+                                  "(e.g. 0.5.181) or empty")
+                else:
+                    clean["update"] = {"dismissed": val}
     if "botmenu" in patch:
         # Discoverability car: the Telegram command-menu partition — an
         # object with the two known keys only; refusals name the field and
@@ -3354,6 +3537,18 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                     if val not in STT_MODELS:
                         errors.append("media.stt_model must be one of: "
                                       + "|".join(STT_MODELS))
+                        continue
+                    clean_med[key] = val
+                elif key == "stt_engine":
+                    if val not in STT_ENGINES:
+                        errors.append("media.stt_engine must be one of: "
+                                      + "|".join(STT_ENGINES))
+                        continue
+                    clean_med[key] = val
+                elif key == "stt_language":
+                    if val not in STT_LANGUAGES:
+                        errors.append("media.stt_language must be one of: "
+                                      + "|".join(STT_LANGUAGES))
                         continue
                     clean_med[key] = val
                 elif key == "tts_engine":
@@ -6772,6 +6967,12 @@ STT_RATE_LIMIT = 30            # transcription requests per sliding minute
 STT_RATE_WINDOW = 60.0
 _stt_times: deque = deque()
 _stt_lock = threading.Lock()
+# Car VOICE-3: the previous CLEAN transcript, kept only so `judge()` can tell a
+# loop from a repeat (the two look identical without it). It is one string in
+# memory and is never written to disk, logged, or returned — the judgement
+# itself carries counts and class names only.
+_stt_last: dict = {"text": ""}
+_stt_last_lock = threading.Lock()
 # W1 web3: /api/exchange/quote gets its OWN budget — sharing the STT window
 # would let a market probe starve the microphone (and vice versa).
 EXCHANGE_QUOTE_RATE_LIMIT = 10  # quote probes per sliding minute
@@ -7025,9 +7226,26 @@ def media_capability(settings: dict) -> dict:
     stt_blk: dict = {"available": False}
     try:
         from mycore import stt as _stt
-        if _stt.available():
-            stt_blk = {"available": True,
-                       "model": str(med.get("stt_model") or "base")}
+        want_eng = str(med.get("stt_engine") or "auto")
+        want = str(med.get("stt_model") or "auto")
+        # never loads a model: stat + import only
+        facts = _stt.describe(want_eng)
+        # car VOICE-2: name the engine that would answer a press, the weight an
+        # `auto` request resolves to, and the one-line command that installs
+        # the better engine — so the console can stop saying "auto" (a rule)
+        # to someone asking "which model?". `engine` is "" when the PREFERRED
+        # engine is missing: that is a different fact from "nothing works",
+        # and the row says so instead of silently falling back.
+        stt_blk = {"available": bool(_stt.available()),
+                   "engine": facts["engine"],
+                   "preferred": want_eng,
+                   "model": want,
+                   "installed": facts["installed"],
+                   "command": facts["command"],
+                   # car VOICE-4: how big the step is, in whole megabytes
+                   "install_mb": int(facts.get("install_mb") or 0)}
+        if want == "auto" and stt_blk["available"]:
+            stt_blk["model_resolved"] = _stt.pick_model()
     except Exception as e:  # noqa: BLE001 — absent module = unavailable, honestly
         sys.stderr.write(f"capabilities stt probe failed err={type(e).__name__}\n")
     # image generation: configured flag + honest, URL-stripped reason
@@ -7138,6 +7356,10 @@ _update_mod = None
 _version_lock = threading.Lock()
 _version_cache: dict = {"ts": 0.0, "data": None, "last_fresh": 0.0}
 VERSION_TTL = 300.0
+# Car ANNOUNCE-1: a release note is a document, not a paragraph of JSON — one
+# bound so a pathological manifest cannot inflate the version payload twice
+# over (the page renders at most the same amount).
+VERSION_NOTE_MAX = 20000
 # Audit P2: `?fresh=1` on the anonymous read faces is rate-limited IN
 # PROCESS — a loopback caller (no Bearer) can force at most one upstream
 # hit per FRESH_MIN_INTERVAL per cache; every further fresh request inside
@@ -7177,7 +7399,18 @@ def _staging() -> dict | None:
         age = (datetime.now(timezone.utc) - when).total_seconds()
     except Exception:  # noqa: BLE001
         return None
-    return doc if age < 2700 else None
+    if not (age < 2700):
+        return None
+    # Car HUB-20: the download's own progress, passed through as NUMBERS or
+    # not at all — a string, a negative and a bool are each refused by name,
+    # because a page that prints "12 %" from the string "12" is inventing a
+    # measurement. `total` absent means the release did not say how big it is.
+    out = dict(doc)
+    for key in ("bytes", "total"):
+        v = out.get(key)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            out.pop(key, None)
+    return out
 
 
 def _staged() -> dict | None:
@@ -7218,6 +7451,18 @@ def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
     return _with_stage_state(_collect_version(fresh, privileged=privileged))
 
 
+def _version_note(value) -> str | None:
+    """One release-note body, as this server will hand it to a page.
+
+    Car ANNOUNCE-1: `release.json` may carry `notes` (English) and `notes_zh`
+    (optional Chinese). Both cross this function, so both get the same rule: a
+    string or nothing, bounded — a manifest is somebody else's file and the
+    console renders it as text."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value[:VERSION_NOTE_MAX]
+
+
 def _collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
     now = time.time()
     with _version_lock:
@@ -7255,19 +7500,31 @@ def _collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
                 self_update = None
         except Exception as e:  # noqa: BLE001
             data = {"installed": VERSION, "latest": None, "update_available": None,
-                    "self_update": None,
+                    "self_update": None, "notes": None, "notes_zh": None,
                     "error": type(e).__name__}
             _version_cache["ts"], _version_cache["data"] = now, data
             return data
+        # Car ANNOUNCE-1: both note fields exist in EVERY shape this read can
+        # answer — including the failure shapes, where they are empty but
+        # present. A page that sees `undefined` cannot tell "no note
+        # published" from "this console is older than the field".
         data = {"installed": installed, "latest": None, "update_available": None,
-                "date": None, "notes": None, "self_update": self_update}
+                "date": None, "notes": None, "notes_zh": None,
+                "self_update": self_update}
         try:
             remote = mod.fetch_manifest()
             latest = str(remote.get("version") or "0.0.0")
             data = {"installed": installed, "latest": latest,
                     "update_available": mod.newer(latest, installed),
                     "self_update": self_update,
-                    "date": remote.get("date"), "notes": remote.get("notes")}
+                    "date": remote.get("date"),
+                    "notes": _version_note(remote.get("notes")),
+                    # Car ANNOUNCE-1: the note in the reader's own language,
+                    # when the release published one. Absent stays absent (the
+                    # page says "English only" instead of inventing a
+                    # translation) — never an empty string that reads as
+                    # "there is nothing to read".
+                    "notes_zh": _version_note(remote.get("notes_zh"))}
         except Exception as e:  # noqa: BLE001
             data["error"] = type(e).__name__  # offline/honest: update state unknown
         _version_cache["ts"], _version_cache["data"] = now, data
@@ -11397,6 +11654,209 @@ def cron_control(action: str, job_id: str,
                  "queued": action in ("run", "probe")}
 
 
+# ------------------------------------------------- car V-3: model router ---
+# The console is the DECIDER half of the routing slots: it picks one of three
+# slots for a turn (cheap model / configured model / configured model with
+# raised thinking) before the first token is spent, and it settles the
+# ledger row of the PREVIOUS turn when the next one starts — because the owner
+# coming back on the same question is the only signal that the cheap answer
+# was not enough, and that signal only exists one turn later.
+#
+# Two rules keep this from being a second job for the turn:
+#   * nothing here may raise: a routing decision that breaks a turn would cost
+#     more than every token it saves (every call below answers a default);
+#   * nothing here calls a model. The policy is characters and counters.
+_ROUTE_MARK: dict[str, dict] = {}
+_ROUTE_MARK_MAX = 32
+
+
+def route_cues() -> tuple[str, ...]:
+    """The deep-question cue words, from BOTH locale packs (car V-3).
+
+    The words live in the packs (`route.cues`), never in `mycore/route.py`:
+    the policy must not know one language's vocabulary, and a hand-edited pack
+    must not be able to turn every turn into a dictionary scan (both are
+    bounded by `route.clean_cues`). Both languages are read at once because
+    the machine does not know which one the owner will type."""
+    words: list[str] = []
+    try:
+        packs = i18n.load()
+    except Exception:  # noqa: BLE001 — a broken pack tree means length alone
+        return ()
+    for lang in sorted(packs or {}):
+        raw = (packs[lang] or {}).get("route.cues")
+        if isinstance(raw, str) and raw.strip():
+            words.append(raw)
+    return route_mod.clean_cues(words)
+
+
+def route_begin_turn(key: str, cfg, text, *, image: object = None,
+                     history_turns: int = 0,
+                     explicit_model: bool = False) -> dict:
+    """Decide THIS turn's slot, and settle the previous turn's ledger row.
+
+    Called once per console turn, after the model config is resolved and
+    before the first token is spent. It mutates `cfg` in place (the cheap
+    model, or a raised reasoning setting) exactly like the router call site
+    above it, and returns what it decided so the stream can say so.
+
+    A turn with no cheap model configured changes NOTHING: `route.armed` is
+    false, the decision is `standard`, and no ledger row is opened — a
+    machine that routes nothing must not report a saving."""
+    decision = {"slot": "standard", "why": "no-cheaper-model",
+                "applied": False, "shape": "", "armed": False}
+    try:
+        block, cfg_err = route_mod.live_settings()
+        if cfg_err:
+            return decision
+        is_armed, arm_why = route_mod.armed(block)
+        doc = route_mod.load()
+        # Settle the previous turn for this chat first: its shape and slot were
+        # recorded when it STARTED, and only now can it be called clean or
+        # escalated (a turn that died, or the owner asking the same thing
+        # again, is a comeback).
+        prev = _ROUTE_MARK.pop(key, None)
+        if prev and prev.get("slot"):
+            escalated = bool(prev.get("stop") != "final" and prev.get("stop"))
+            if not escalated and route_mod.same_question(prev.get("text"), text):
+                escalated = True
+            doc, _row = route_mod.record(
+                doc, prev.get("shape"), prev.get("slot"),
+                tokens_in=prev.get("in") or 0,
+                tokens_out=prev.get("out") or 0, escalated=escalated)
+            route_mod.save(doc)
+        if not is_armed:
+            decision.update({"why": arm_why or "no-cheaper-model"})
+            return decision
+        got = route_mod.choose(text, block=block, doc=doc, cues=route_cues(),
+                               history_turns=history_turns,
+                               attachments=1 if image else 0)
+        decision.update({"slot": got["slot"], "why": got["why"],
+                         "shape": got["shape"], "armed": True,
+                         "avoided": got.get("avoided", False)})
+        if explicit_model:
+            # An explicit pick in the model picker is the owner's own choice:
+            # the router never overrules it (it only fills in the slot).
+            decision["why"] = "explicit-model"
+            return decision
+        if got["slot"] == "instant" and got.get("model") == "cheap":
+            cheap = block.get("cheap_model") or ""
+            if cheap:
+                cfg.model = cheap
+                decision["applied"] = True
+        elif got["slot"] == "deep" and isinstance(getattr(cfg, "extra_body", None), dict) \
+                and cfg.extra_body.get("reasoning_effort"):
+            # Only a model the owner ALREADY told this build to send a
+            # reasoning setting to is raised: inventing the parameter for an
+            # endpoint that never accepted it would turn a saving into a 400.
+            cfg.extra_body = dict(cfg.extra_body,
+                                  reasoning_effort=str(got.get("thinking")
+                                                       or "high"))
+            decision["applied"] = True
+        elif got["slot"] == "deep":
+            decision["thinking"] = None
+        if is_armed:
+            _ROUTE_MARK[key] = {"shape": got["shape"], "slot": got["slot"],
+                                "text": (text or "")[:4000], "stop": None,
+                                "in": 0, "out": 0}
+            while len(_ROUTE_MARK) > _ROUTE_MARK_MAX:
+                _ROUTE_MARK.pop(next(iter(_ROUTE_MARK)), None)
+    except Exception as e:  # noqa: BLE001 — routing never breaks a turn
+        sys.stderr.write(f"route decide failed err={type(e).__name__}\n")
+        return decision
+    return decision
+
+
+def route_finish_turn(key: str, res) -> None:
+    """Remember how the turn ended, so the NEXT turn can judge it.
+
+    The verdict (clean or a comeback) is deliberately not this turn's to give:
+    an answer cannot know whether it was enough. It records the facts only."""
+    mark = _ROUTE_MARK.get(key)
+    if not isinstance(mark, dict):
+        return
+    try:
+        mark["stop"] = getattr(res, "stop", None) or "unknown"
+        mark["in"] = int(getattr(res, "in_tok", 0) or 0)
+        mark["out"] = int(getattr(res, "out_tok", 0) or 0)
+    except Exception:  # noqa: BLE001 — a missing number is 0, never a crash
+        pass
+
+
+# ------------------------------------------------- car V-4: away mode ----
+# The console is the WITNESS half of away mode: it knows whether a client is
+# still looking (a beacon per browser window), and it publishes one event per
+# finished turn that nobody watched. It never sends a Telegram message — the
+# chat service owns every outbound TG leg — so the turn's `done` frame is
+# never delayed by a network call.
+
+def away_settings() -> tuple[dict, str]:
+    """The live `away` block -> (clean block, parse error text)."""
+    try:
+        raw = load_settings().get("away")
+    except Exception:  # noqa: BLE001 — a broken settings file must not break a turn
+        return dict(away_mod.AWAY_DEFAULTS), "unreadable settings"
+    return away_mod.settings_block(raw)
+
+
+def away_pending_snapshot() -> dict:
+    """The approvals waiting for the owner RIGHT NOW, keyed by kind.
+
+    Two stores, both local: agent settings plans (car C) and prepared orders
+    (W2). Only ids and one-line titles travel — never a patch body, never a
+    credential. A store that cannot be read is honestly empty: an unknown
+    plan is not an approval to announce."""
+    rows: dict[str, dict[str, str]] = {"s": {}, "x": {}}
+    try:
+        from mycore import agentplan as _agentplan
+        for plan in _agentplan.load_plans():
+            if plan.get("status") != "pending":
+                continue
+            pid = str(plan.get("id") or "")
+            if not pid:
+                continue
+            try:
+                keys = _agentplan.top_keys(plan.get("patch"))
+            except Exception:  # noqa: BLE001 — a title is a nicety
+                keys = []
+            rows["s"][pid] = ", ".join(keys)[:away_mod.TITLE_CHARS]
+    except Exception:  # noqa: BLE001 — store absent = nothing pending
+        pass
+    try:
+        from mycore import exchanges as _exchanges
+        for plan in _exchanges.list_plans():
+            if plan.get("status") != "pending":
+                continue
+            pid = str(plan.get("id") or "")
+            if not pid:
+                continue
+            title = " ".join(str(plan.get(k) or "") for k in
+                              ("side", "symbol"))
+            venue = str(plan.get("venue") or "")
+            label = (title + (" @ " + venue if venue else "")).strip()
+            rows["x"][pid] = label[:away_mod.TITLE_CHARS]
+    except Exception:  # noqa: BLE001 — store absent = nothing pending
+        pass
+    return rows
+
+
+def away_new_plans(before: dict, after: dict) -> list[dict]:
+    """The approvals that appeared DURING this turn (a diff, not a list):
+    an older pending plan is somebody else's news, not this turn's."""
+    out: list[dict] = []
+    for kind in ("s", "x"):
+        old = before.get(kind) if isinstance(before, dict) else None
+        new = after.get(kind) if isinstance(after, dict) else None
+        if not isinstance(new, dict):
+            continue
+        known = set(old) if isinstance(old, dict) else set()
+        for pid, title in new.items():
+            if pid in known:
+                continue
+            out.append({"kind": kind, "id": pid, "title": title})
+    return out[:away_mod.MAX_PLANS]
+
+
 # ----------------------------------------------------------------- server ----
 
 MIME = {
@@ -11487,6 +11947,58 @@ class Handler(BaseHTTPRequestHandler):
                         _tok.encode("utf-8"), nonce.encode("utf-8"),
                         hashlib.sha256).hexdigest()
             return self._json(payload)
+        if path == "/api/away":
+            # Car V-4: read face — counts only. No client id, no chat id, no
+            # plan id, no text: the console renders state, and the phone is
+            # the only place the message itself appears.
+            return self._handle_away_state()
+        if path == "/api/ladder":
+            # Car V-1: read face — the four steps and the kept tasks, numbers
+            # only. The ledger is WRITTEN by the agent's own `ladder` tool, so
+            # this page can never invent a measurement it did not observe.
+            return self._handle_ladder_state()
+        if path == "/api/route":
+            # Car V-3: read face — the three slots, the shapes this machine
+            # has routed and the honest `saved` answer. There is NO write
+            # route: the ledger is written by the turn itself, so a page can
+            # never claim a saving it did not make.
+            return self._handle_route_state()
+        if path == "/api/eyes":
+            # Car V-7a: read face — what this machine could look with, and
+            # whether the owner has allowed it. NOTHING on screen is returned
+            # here: a page may ask what the eyes ARE, never what they saw. A
+            # read happens only through the `eyes` tool, behind the switch.
+            return self._handle_eyes_state()
+        if path == "/api/home":
+            # Car HOME-1: read face — what the house says right now, or why it
+            # could not be read. There is no write route on purpose: turning a
+            # light on is an ACTION, and this product's actions pass an
+            # approval gate, not a settings page.
+            return self._handle_home_state()
+        if path == "/api/home/plans":
+            # Car HOME-3: the queue of acts the dog has ASKED for. Read face —
+            # entity, action, status and the two states it saw; the console
+            # decides through the sibling POST, and `POST /api/home` itself
+            # stays 404 (do_POST has no branch for it).
+            return self._handle_home_plans()
+        if path == "/api/routines":
+            # Car V-5: read face — the routines this machine has learned from
+            # confirmed presses, and the exact line that runs one. There is no
+            # POST route: a page that can start a routine is a page that can
+            # press five buttons, and the console is a reader.
+            return self._handle_routines_state()
+        if path == "/api/broker":
+            # Car V-2: read face — what is waiting for a signature, and the
+            # exact command that signs it. The console can LIST and never
+            # DECIDE (there is no POST route here; see _handle_broker_state).
+            return self._handle_broker_state()
+        if path == "/api/studio/file":
+            # Car STUDIO-1: the Studio pane's preview. Bearer-gated because a
+            # file's text is the most private thing this console holds; the
+            # guards (relative path, owned roots, text suffixes, 64 KB cap) live
+            # in mycore/filepeek.py so the suite can test every refusal without
+            # a socket. Read-only by construction: there is no POST sibling.
+            return self._handle_studio_file()
         if path == "/api/status":
             payload = collect_status()
             # P1-1: the config view is a tokenless read — project the base_url
@@ -11837,6 +12349,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_outbound_proxy_test()
         if path == "/api/evolution":
             return self._handle_evolution()
+        if path == "/api/away":
+            # Car V-4: one browser window saying whether anyone is looking.
+            # Bearer-gated like every other write: an unauthenticated page
+            # could otherwise silence the phone for the real owner.
+            return self._handle_away_beacon()
         if path == "/api/chat":
             return self._handle_chat()
         if path == "/api/channels/webhook":
@@ -11896,6 +12413,14 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/exchange/plans/"):
             return self._handle_exchange_plan_decide(
                 path[len("/api/exchange/plans/"):])
+        if path.startswith("/api/home/plans/"):
+            # Car HOME-3: the owner's button. Bearer inside the handler; the
+            # model holds no token, so this route is the only approval path in
+            # the product. POST /api/home itself has NO branch here on purpose
+            # (a bare write route would skip the plan), and the console smoke
+            # suite pins that it answers 404.
+            return self._handle_home_plan_decide(
+                path[len("/api/home/plans/"):])
         if path.startswith("/api/agent/settings-plans/"):
             return self._handle_agent_settings_plan_decide(
                 path[len("/api/agent/settings-plans/"):])
@@ -11948,9 +12473,16 @@ class Handler(BaseHTTPRequestHandler):
                      "writable": False})
         st = secrets_store.state(SECRETS)
         return self._json({"slots": rows, "writable": bool(token),
-                           "store": {"state": st,
-                                     "encrypted": st in ("locked", "unlocked"),
-                                     "locked": st == "locked"}})
+                           "store": {
+                               "state": st,
+                               "encrypted": st in ("locked", "unlocked"),
+                               "locked": st == "locked",
+                               # Car SEC-1: what actually protects the file
+                               # on this machine (kind + a copyable command),
+                               # measured, not assumed: on Windows a 0600
+                               # chmod is a no-op, so a plain store there is
+                               # guarded by the user account alone.
+                               "protection": secrets_store.protection(SECRETS)}})
 
     def _handle_setup_token(self) -> None:
         """POST /api/setup/token — mint the console token on a fresh folder.
@@ -13966,6 +14498,445 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return False
 
+    def _handle_away_state(self) -> None:
+        """GET /api/away — the read face (car V-4).
+
+        Tokenless, and deliberately blind: counts and one audience word, the
+        same shape `/api/status` and `/api/control` answer with. A client id
+        names a browser window, an event key names a turn and a row names a
+        plan — none of those leave the files they live in."""
+        try:
+            cfg, cfg_err = away_settings()
+            facts = away_mod.summary()
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"away state failed err={type(e).__name__}\n")
+            return self._json({"enabled": False, "audience": "away"})
+        return self._json({"enabled": cfg["enabled"],
+                           "config_error": cfg_err or None,
+                           "audience": facts["audience"],
+                           "clients": facts["clients"],
+                           "events": facts["events"],
+                           "sent_last_hour": facts["sent_last_hour"]})
+
+    def _handle_ladder_state(self) -> None:
+        """GET /api/ladder — the read face (car V-1).
+
+        Tokenless, and read-only by construction: the console cannot write the
+        ledger, only the agent's own `ladder` tool can. What leaves the file is
+        per-step counts (with `rate: null` where nothing was ever measured), a
+        `blocked` code for a step this build has no executor for, and up to
+        eight task names with their numbers. No paths, no reasons text, no
+        environment."""
+        try:
+            cfg, cfg_err = ladder_mod.live_settings()
+            facts = ladder_mod.summary(ladder_mod.load())
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"ladder state failed err={type(e).__name__}\n")
+            return self._json({"enabled": False, "tiers": [], "tasks": 0,
+                               "reused": 0, "top": []})
+        return self._json({"enabled": cfg["enabled"],
+                           "config_error": cfg_err or None,
+                           "tiers": facts["tiers"],
+                           "tasks": facts["tasks"],
+                           "reused": facts["reused"],
+                           "top": facts["top"]})
+
+    # ------------------------------------------- car V-3: model router ---
+    def _handle_route_state(self) -> None:
+        """GET /api/route — the read face (car V-3).
+
+        Tokenless and read-only by construction: the console cannot route a
+        turn and cannot write the ledger, so every number here was produced by
+        a real turn. What leaves the file is per-slot counts, per-shape counts
+        (a shape is four characters, never the owner's words), the honest
+        `saved` answer — which is `None` with the reason `unmeasured`, because
+        what the capable model WOULD have spent is not a fact this machine
+        holds — and whether the router can do anything at all (`armed`)."""
+        try:
+            cfg, cfg_err = route_mod.live_settings()
+            facts = route_mod.summary(route_mod.load(), cfg)
+            if cfg_err:
+                facts["config_error"] = cfg_err
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"route state failed err={type(e).__name__}\n")
+            return self._json({"enabled": True, "armed": False,
+                               "why": "no-cheaper-model", "slots": [],
+                               "shapes": 0, "moved": 0,
+                               "saved": {"tokens": None, "money": None,
+                                          "why": "unmeasured"},
+                               "top": []})
+        return self._json(facts)
+
+    def _handle_eyes_state(self) -> None:
+        """GET /api/eyes — the read face (car V-7a).
+
+        Answers capability only: platform, backend, available, and whether the
+        switch is on. Never a window title, never an element name, never a
+        count of what was seen — the console shows what the eyes could do, and
+        a caller that wants a screen asks the tool (behind the switch)."""
+        try:
+            facts = eyes_mod.probe()
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"eyes probe failed err={type(e).__name__}\n")
+            facts = {"enabled": False, "platform": "unknown", "backend": "",
+                     "available": False,
+                     "why": "the eyes could not report their own state",
+                     "max_elements": eyes_mod.MAX_ELEMENTS,
+                     "default_limit": eyes_mod.DEFAULT_LIMIT}
+        return self._json(facts)
+
+    def _handle_home_state(self) -> None:
+        """GET /api/home — the read face (car HOME-1).
+
+        One on-demand read of the owner's Home Assistant, bounded and
+        attribute-free: entity id, display name, state, unit and when it last
+        changed. The token rides one request header inside `mycore.home` and is
+        never part of this answer; a failure names its CLASS (unauth /
+        unreachable / unknown), never a URL with a query or a credential."""
+        try:
+            model = home_mod.read_states()
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"home read failed err={type(e).__name__}\n")
+            model = {"enabled": False, "state": "unknown", "missing": [],
+                     "entities": [], "count": None, "truncated": False,
+                     "max_entities": home_mod.DEFAULT_MAX, "reason":
+                     "the house could not report its own state",
+                     "base_url": "", "sense_urls": []}
+        # A drift hint is a READ of the SENSE board's config, never a write to
+        # it: if the two forms point at different hubs, the card says so
+        # instead of letting a person wonder which one is live.
+        try:
+            model["sense_urls"] = home_mod.other_urls()
+        except Exception:  # noqa: BLE001 — a hint is never worth a 500
+            model["sense_urls"] = []
+        return self._json(model)
+
+    def _handle_home_plans(self) -> None:
+        """GET /api/home/plans — the asks waiting for the owner (car HOME-3).
+
+        Read, no token (same contract as every GET): entity id, the action,
+        the status and the two states the house reported. No address, no
+        token, no request body. Fail-soft: an unavailable store answers 503
+        {error}, never a 500 — a console that cannot list the queue must still
+        paint the rest of the card."""
+        try:
+            from mycore import homeact as _homeact
+        except Exception as e:  # noqa: BLE001 — module absent = honest 503
+            sys.stderr.write(f"home plans import failed err={type(e).__name__}\n")
+            return self._json({"error": "request store unavailable"}, 503)
+        try:
+            rows = _homeact.summarize()
+        except Exception as e:  # noqa: BLE001 — store trouble = honest 503
+            sys.stderr.write(f"home plans list failed err={type(e).__name__}\n")
+            return self._json({"error": "request store unavailable"}, 503)
+        return self._json({"plans": rows, "ttl_sec": _homeact.TTL_S,
+                           "max_pending": _homeact.MAX_PENDING,
+                           "domains": list(_homeact.DOMAINS),
+                           "services": list(_homeact.SERVICES)})
+
+    def _handle_home_plan_decide(self, plan_id: str) -> None:
+        """POST /api/home/plans/<id> — THE approval surface (car HOME-3).
+
+        Bearer WEB_TOKEN first (the model has no token and therefore no
+        approve path), then {action: approve|reject}. Approve decides AND
+        executes in one gesture, because "do it" that only marks a plan
+        approved would leave the owner with a second button to press. The
+        execution is fail-closed in `mycore.homeact.execute` (approved → not
+        expired → settings → re-read what the house is doing → POST → read
+        back), so this handler never sends a service call of its own.
+
+        The answer carries the plan row and the house's own result word; a
+        refused/expired/stale outcome is still HTTP 200, because the request
+        was served — the HOUSE said no, and the word says which of the eight
+        it was. Unknown id 404, an already-decided plan 409."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        action = doc.get("action")
+        if not isinstance(action, str) or action not in ("approve", "reject"):
+            return self._json(
+                {"error": "invalid action",
+                 "details": ["action must be one of approve|reject"]}, 400)
+        pid = str(urllib.parse.unquote(plan_id) or "").strip()
+        if not pid:
+            return self._json({"error": "not found"}, 404)
+        try:
+            from mycore import homeact as _homeact
+        except Exception as e:  # noqa: BLE001 — module absent = honest 503
+            sys.stderr.write(f"home plan decide import failed "
+                             f"err={type(e).__name__}\n")
+            return self._json({"error": "request store unavailable"}, 503)
+        plan = _homeact.get_plan(pid)
+        if plan is None:
+            return self._json({"error": "unknown request id"}, 404)
+        if plan.get("status") != _homeact.PENDING:
+            return self._json(
+                {"error": f"that request is {plan.get('status')}, not waiting"},
+                409)
+        decided, err = _homeact.decide(pid, action)
+        if decided is None:
+            return self._json({"error": err or "decision failed"}, 409)
+        if action == "reject":
+            return self._json({"ok": True, "plan_id": pid,
+                               "status": "rejected",
+                               "plan": _homeact.row(decided)})
+        try:
+            result, err = _homeact.execute(pid)
+        except Exception as e:  # noqa: BLE001 — never a 500 at the owner
+            sys.stderr.write(f"home plan execute failed "
+                             f"err={type(e).__name__}\n")
+            return self._json({"error": "the action could not be carried out",
+                               "plan_id": pid}, 502)
+        if result is None:
+            return self._json({"error": err or "unknown request id"}, 404)
+        row = _homeact.get_plan(pid)
+        return self._json({"ok": result.get("state") == "ok", "plan_id": pid,
+                           "status": (row or {}).get("status"),
+                           "plan": _homeact.row(row or {}),
+                           "result": result})
+
+    def _handle_studio_file(self) -> None:
+        """GET /api/studio/file?path=<relative> -- one text file, one read.
+
+        A preview that renders a file it did not read is a screenshot; a preview
+        that renders a file the browser asked for is a file-open API. The
+        difference is entirely in the guard and in what the answer admits: this
+        one says how big the file is, how much of it was shown, and whether the
+        rest was cut.
+        """
+        if not self._require_token():
+            return
+        raw = ""
+        if "?" in self.path:
+            raw = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                   .get("path") or [""])[0]
+        roots = [Path(REPO)]
+        try:
+            roots.append(Path(MYCORE_STATE_DIR))
+        except Exception:  # noqa: BLE001 - a missing profile dir is not a 500
+            pass
+        try:
+            facts = filepeek_mod.peek(raw, roots)
+        except filepeek_mod.PeekError as e:
+            return self._json(e.payload(), e.status)
+        except Exception as e:  # noqa: BLE001 - a read face never 500s
+            sys.stderr.write(f"studio file read failed err={type(e).__name__}\n")
+            return self._json({"error": "the file could not be read",
+                               "code": "not-readable"}, 503)
+        return self._json(facts)
+
+    def _handle_routines_state(self):
+        """GET /api/routines — the read face (car V-5).
+
+        Names, sizes and the command; never a keystroke, never a value (a
+        routine has no values by construction — it presses controls)."""
+        try:
+            facts = routine_mod.catalog()
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"routines read failed err={type(e).__name__}\n")
+            facts = {"routines": [], "journal": 0,
+                     "max_steps": routine_mod.MAX_STEPS, "read_only": True,
+                     "why": "the routines could not report their own state"}
+        return self._json(facts)
+
+    # ------------------------------------------ car V-2: approval broker ---
+    def _broker_state(self) -> dict:
+        """The read model both the route and the gate builders share."""
+        try:
+            cfg, cfg_err = broker_mod.live_settings()
+        except Exception:  # noqa: BLE001 — a missing module is not a 500
+            cfg, cfg_err = dict(broker_mod.DEFAULTS), "settings unreadable"
+        try:
+            facts = broker_mod.summary(block=cfg)
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"broker summary failed err={type(e).__name__}\n")
+            facts = {"enabled": bool(cfg.get("enabled")),
+                     "gate": str(cfg.get("gate")), "ttl_sec": 0,
+                     "counts": {"rows": 0, "valid": 0, "invalid": 0,
+                                "pending": 0, "approved": 0, "consumed": 0},
+                     "pending": [], "waiting": 0}
+        facts["config_error"] = cfg_err or None
+        return facts
+
+    def _handle_broker_state(self) -> None:
+        """GET /api/broker — the read face (car V-2).
+
+        Tokenless and read-only, like the other state reads: who is waiting
+        for a signature, for which plan, with a digest PREFIX (never the full
+        digest), an expiry countdown, and the command a person types. There is
+        no route that decides: `POST /api/broker` answers 404/405 by
+        construction, so a page cannot approve anything and neither can the
+        model."""
+        return self._json(self._broker_state())
+
+    def _broker_gate(self, kind: str, ref: str, digest: str,
+                     summary: str) -> "bool | None":
+        """Consume a signature for this exact ask, or answer 409 asking for
+        one. `None` == the caller may proceed.
+
+        The shape of the 409 is the product decision: it names the request id,
+        the digest prefix and the ONE command, because "needs approval" with
+        no road is the dead end car HUB-16 spent a release removing."""
+        try:
+            cfg, _err = broker_mod.live_settings()
+        except Exception:  # noqa: BLE001 — defaults are the safe reading
+            cfg = dict(broker_mod.DEFAULTS)
+        try:
+            armed = broker_mod.gate_applies(kind, cfg)
+        except Exception:  # noqa: BLE001 — never block a decision on the gate
+            armed = False
+        if not armed:
+            return None
+        try:
+            broker_mod.consume(kind, ref, digest)
+            return None
+        except broker_mod.BrokerError:
+            pass
+        except Exception as e:  # noqa: BLE001 — an unreadable ledger asks, not 500s
+            sys.stderr.write(f"broker consume failed err={type(e).__name__}\n")
+        try:
+            row = broker_mod.request(kind, ref, digest, summary, block=cfg)
+        except broker_mod.BrokerError as exc:
+            try:
+                return self._json({"error": str(exc),
+                                   "needs_signature": True}, 409)
+            except Exception:  # noqa: BLE001 — answer already sent
+                return False
+        except Exception as e:  # noqa: BLE001 — store trouble, not a 500
+            sys.stderr.write(f"broker request failed err={type(e).__name__}\n")
+            return self._json({"error": "approval ledger unavailable"}, 502)
+        left = int(max(0.0, float(row.get("expires") or 0) - time.time()))
+        return self._json(
+            {"error": "a money approval needs a signature from a terminal",
+             "needs_signature": True,
+             "request": {"id": row.get("id"),
+                         "ref": ref,
+                         "digest": str(row.get("digest") or "")[:12],
+                         "expires_in_sec": left,
+                         "command": broker_mod.command_for(str(row.get("id")))}},
+            409)
+
+    def _broker_gate_for_exchange(self, exchanges_mod, plan_id: str):
+        """/api/exchange/plans/<id> approve — bound to the plan's own fields.
+
+        Only an OPEN plan is gated: a closed one is reported by `plan_decide`
+        itself (and a signature must not be burned on a plan that cannot
+        move). Any read trouble means "ask for a signature", never "let it
+        through"."""
+        try:
+            plan = next((p for p in exchanges_mod.plans_list()
+                         if isinstance(p, dict) and p.get("id") == plan_id), None)
+        except Exception as e:  # noqa: BLE001 — unreadable store = ask anyway
+            sys.stderr.write(f"broker exchange plan read failed "
+                             f"err={type(e).__name__}\n")
+            plan = None
+        if plan is None or plan.get("status") != "pending":
+            return None
+        try:
+            digest = broker_mod.digest_of(_broker_exchange_fields(plan))
+        except Exception:  # noqa: BLE001 — no digest = no gate, plan_decide rules
+            return None
+        summary = _broker_exchange_summary(plan)
+        return self._broker_gate("exchange-plan", plan_id, digest, summary)
+
+    def _broker_gate_for_fleet(self, fleetplan_mod, plan_id: str):
+        """Fleet dispatches already carry their own preview digest; the broker
+        signs that exact digest, so the second signature cannot approve a
+        different brief than the one the owner read."""
+        try:
+            plan = fleetplan_mod.get_plan(plan_id)
+        except Exception as e:  # noqa: BLE001 — unreadable store = ask anyway
+            sys.stderr.write(f"broker fleet plan read failed "
+                             f"err={type(e).__name__}\n")
+            return None
+        if not isinstance(plan, dict) or plan.get("status") != "pending":
+            return None
+        digest = str(plan.get("digest") or "")
+        if not broker_mod.DIGEST_RE.match(digest):
+            return None
+        clones = plan.get("clones")
+        tools = plan.get("tools") if isinstance(plan.get("tools"), list) else []
+        summary = (f"{clones} clone(s) · " + ", ".join(str(t) for t in tools[:3])
+                   if clones else "fleet dispatch")
+        return self._broker_gate("fleet-plan", plan_id, digest, summary)
+
+    def _handle_away_beacon(self) -> None:
+        """POST /api/away — one window's word about itself (car V-4).
+
+        Body {client, state} with state in present|away. The client id is a
+        random name the page mints per load and keeps in this tab only; it
+        is never a user id, never a fingerprint and never stored anywhere but
+        the presence file (bounded, pruned after `PRESENT_TTL`).
+
+        Answers the audience the server now believes, so a page can prove the
+        beacon landed instead of assuming."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(4096)
+        if doc is None:
+            return
+        client = doc.get("client")
+        state = doc.get("state")
+        if not isinstance(client, str) or not away_mod.CLIENT_RE.match(client):
+            return self._json({"error": "validation failed",
+                               "details": ["client must be 6..40 chars of "
+                                           "A-Za-z0-9_-"]}, 400)
+        if state not in away_mod.STATES:
+            return self._json({"error": "validation failed",
+                               "details": ["state must be present|away"]},
+                              400)
+        now = time.time()
+        try:
+            doc_presence = away_mod.load_presence()
+            updated = away_mod.presence_update(doc_presence, client, state, now)
+            ok = away_mod.save_presence(updated)
+        except Exception as e:  # noqa: BLE001 — a beacon must never 500 the page
+            sys.stderr.write(f"away beacon failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "error": "presence store failed"},
+                              503)
+        if not ok:
+            return self._json({"ok": False, "error": "presence store failed"},
+                              503)
+        return self._json({"ok": True,
+                           "audience": away_mod.audience(updated, now),
+                           "clients": len(updated["clients"])})
+
+    def _away_note_turn(self, turn_id: str, stop: str, text: str,
+                        before: dict, *, surface: str = "console") -> None:
+        """Car V-4: publish ONE event for a finished turn nobody watched.
+
+        Three decisions, in this order, and each one leaves a log line:
+          1. the switch is off -> nothing is recorded at all (`off`);
+          2. a client is looking right now -> nothing is recorded
+             (`watched`) — the console in front of them IS the delivery;
+          3. otherwise the turn becomes an event the chat service will speak.
+        Nothing here touches the network: the `done` frame must never wait
+        for Telegram, and the service owns every outbound TG leg.
+        """
+        try:
+            cfg, cfg_err = away_settings()
+            if not cfg["enabled"]:
+                sys.stderr.write(f"away turn={turn_id} result=off\n")
+                return
+            now = time.time()
+            audience_now = away_mod.audience(away_mod.load_presence(), now)
+            if audience_now == "present":
+                sys.stderr.write(f"away turn={turn_id} result=watched\n")
+                return
+            plans = away_new_plans(before, away_pending_snapshot())
+            event = away_mod.make_event(key=turn_id, stop=stop, text=text,
+                                        plans=plans, audience_now=audience_now,
+                                        at=now, surface=surface)
+            ok = away_mod.append_event(event)
+            sys.stderr.write(
+                f"away turn={turn_id} result={'queued' if ok else 'failed'} "
+                f"plans={len(plans)} chars={event['chars']}"
+                + (f" config={cfg_err}" if cfg_err else "") + "\n")
+        except Exception as e:  # noqa: BLE001 — bookkeeping never breaks a turn
+            sys.stderr.write(f"away note failed err={type(e).__name__}\n")
+
     def _handle_chat(self) -> None:
         """POST /api/chat — one streamed agent turn (same loop/stack/session
         contract as the TG pipeline), or {action:'clear'} to archive,
@@ -14202,6 +15173,16 @@ class Handler(BaseHTTPRequestHandler):
         history = visible_session_messages(
             history, directory=chat_sessions_dir())
 
+        # Car V-3: pick this turn's model slot BEFORE the first token is
+        # spent, and settle the previous turn's ledger row in the same call
+        # (the owner coming back on the same question is the only signal that
+        # the cheap slot was not enough, and it only exists one turn later).
+        # Never raises; a turn with no cheap model configured is untouched.
+        route_decided = route_begin_turn(
+            key, cfg, text, image=image,
+            history_turns=len([m for m in history if m.get("role") == "user"]),
+            explicit_model=bool(model))
+
         # Car A-5 (token economy), console leg: the zero-token lane answers a
         # state question (tools / credential presence / runtime / usage) from
         # local facts; the capability snapshot rides the stack so the model
@@ -14247,6 +15228,10 @@ class Handler(BaseHTTPRequestHandler):
         # persisted as an ordinary row pair so the transcript stays honest,
         # and the client gets the same delta/done frames the model path sends.
         if zero is not None:
+            # Car V-3: a turn answered from local facts spent no tokens and
+            # consulted no model, so it settles no routing row either — the
+            # marker is dropped rather than recorded as a clean cheap turn.
+            _ROUTE_MARK.pop(key, None)
             if not self._sse("meta", {"model": cfg.model}):
                 return False
             persisted = True
@@ -14264,6 +15249,11 @@ class Handler(BaseHTTPRequestHandler):
                 return False
             ids = ({"user": base_len, "assistant": base_len + 1}
                    if persisted else None)
+            # Car V-4: a local answer is still an answer — if nobody is at the
+            # screen it rides the same away road as a model turn (one event,
+            # no second delivery code path).
+            self._away_note_turn(secrets.token_hex(8), "final", zero["text"],
+                                 {}, surface="desktop" if desktop else "console")
             return self._sse("done", {"text": zero["text"],
                                        "stop": "final", "iterations": 0,
                                        "tool_calls": 0, "ids": ids,
@@ -14336,7 +15326,9 @@ class Handler(BaseHTTPRequestHandler):
         _bump_active_turn(1)
         alive = [True]
         try:
-            if not self._sse("meta", {"model": cfg.model}):
+            if not self._sse("meta", {"model": cfg.model,
+                                     "slot": route_decided.get("slot"),
+                                     "slot_why": route_decided.get("why")}):
                 return False
             if decided:
                 # The queued rows are already in the transcript above (or
@@ -14452,7 +15444,16 @@ class Handler(BaseHTTPRequestHandler):
                 orig_prog(payload)
 
         registry.bind_progress(_busy_progress)
-        chat_fn = ChatClient(cfg, chat_key="console").chat
+        # Car V-8: this turn's own receipt — the bytes it wrote and read, and
+        # the host they went to. One per turn; a turn with no model call has
+        # none (the surfaces must not claim a request that never happened).
+        from mycore import trust as _trust
+        turn_receipt = _trust.Turn()
+        # Car V-4: the approvals waiting BEFORE this turn — the diff after it
+        # is what the phone is told to decide (an older pending plan is not
+        # this turn's news).
+        away_before = away_pending_snapshot()
+        chat_fn = ChatClient(cfg, chat_key="console", trust=turn_receipt).chat
 
         def _on_failover(facts: dict) -> None:
             """Car B-5 (D-04): a dead primary is announced, never silent.
@@ -14639,6 +15640,10 @@ class Handler(BaseHTTPRequestHandler):
             raw_owner = (owner_row or {}).get("content") \
                 if isinstance(owner_row, dict) else content
             owner_text = raw_owner if isinstance(raw_owner, str) else ""
+            # Car V-3: remember how this turn ended — the verdict (clean or a
+            # comeback) belongs to the NEXT turn, which is the only place that
+            # fact exists.
+            route_finish_turn(key, res)
             sys.stderr.write(chat_turn_audit_line(
                 turn_id=turn_id, model=cfg.model, msgs=len(messages),
                 wire_chars=measure(messages),
@@ -14650,11 +15655,18 @@ class Handler(BaseHTTPRequestHandler):
                 rows=(len(ids or {}) if ids else 0)))
         except Exception as e:  # noqa: BLE001 — the audit never breaks the stream
             sys.stderr.write(f"chat turn audit failed err={type(e).__name__}\n")
+        # Car V-4: nobody confirmed they are looking -> the finished turn
+        # becomes one event for the chat service (file write only; the stream
+        # never waits for a network leg).
+        self._away_note_turn(turn_id, res.stop, receipt or "", away_before,
+                             surface="desktop" if desktop else "console")
         payload = {"text": receipt, "stop": res.stop,
                    "iterations": res.iterations,
                    "tool_calls": res.tool_calls,
                    "error_kind": error_kind,
-                   "ids": ids, "queued": queued_left}
+                   "ids": ids, "queued": queued_left,
+                   # Car V-8: what this turn sent and read back, by host.
+                   "trust": turn_receipt.summary()}
         if desktop:
             # Car HUB-3: ONE decision, made here. The desktop app never reads
             # the reply matrix itself — it asks this turn and plays what the
@@ -15758,7 +16770,9 @@ class Handler(BaseHTTPRequestHandler):
         stt_settings = load_settings()
         stt_media = (stt_settings.get("media")
                      if isinstance(stt_settings.get("media"), dict) else {})
-        model = str(stt_media.get("stt_model") or "base")
+        model = str(stt_media.get("stt_model") or "auto")
+        engine = str(stt_media.get("stt_engine") or "auto")
+        language = str(stt_media.get("stt_language") or "auto")
         try:
             from mycore import stt as _stt   # lazy: lands with the media wave
         except Exception as e:  # noqa: BLE001
@@ -15775,7 +16789,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "speech-to-text unavailable "
                                "(local model weights not present)"}, 503)
         try:
-            res = _stt.transcribe(data, model=model)
+            res = _stt.transcribe(data, engine=engine, model=model,
+                                 language=language)
         except Exception as e:  # noqa: BLE001
             # Audit P2: the transcriber's message can name a model path or
             # a temp file — full text to the SERVER log only; the client
@@ -15797,14 +16812,42 @@ class Handler(BaseHTTPRequestHandler):
             text = str(res.get("text") or "")
             lang = str(res.get("language") or "")
             dur = float(res.get("duration") or 0.0)
+            # Which engine actually heard the clip (car VOICE-2): the console
+            # shows it, because "auto" that silently means whisper-small is
+            # exactly the ambiguity this car exists to end.
+            heard = str(res.get("engine") or "")
         except (AttributeError, TypeError, ValueError):
             return self._json({"error": "speech-to-text returned an "
                                "unexpected result"}, 503)
         if dur > STT_MAX_DURATION:
             return self._json({"error": f"audio too long ({dur:.0f}s — "
                                f"limit {STT_MAX_DURATION}s)"}, 422)
-        return self._json({"text": text.strip(), "language": lang,
-                           "duration": round(max(dur, 0.0), 3)})
+        # Car VOICE-3: what the ears can say about their own answer, from facts
+        # this call already has. Pure arithmetic in mycore.stt (no second model
+        # call, no stored text). An older module simply has no judge, and then
+        # the key is ABSENT rather than false — a console must not call a
+        # transcript doubtful because the server is old.
+        quality = None
+        try:
+            with _stt_last_lock:
+                previous = str(_stt_last.get("text") or "")
+                if text.strip():
+                    _stt_last["text"] = text.strip()
+            judge = getattr(_stt, "judge", None)
+            if callable(judge):
+                quality = judge(text, duration=dur, engine=heard,
+                                model=str(res.get("model") or ""),
+                                previous=previous)
+        except Exception as e:  # noqa: BLE001 — a verdict never breaks a clip
+            sys.stderr.write(f"stt judge failed err={type(e).__name__}\n")
+            quality = None
+        out = {"text": text.strip(), "language": lang,
+               "duration": round(max(dur, 0.0), 3),
+               "engine": heard,
+               "model": str(res.get("model") or "")}
+        if quality is not None:
+            out["quality"] = quality
+        return self._json(out)
 
     def _handle_image(self) -> None:
         """POST /api/image — image trial panel (car 4c). Bearer WEB_TOKEN;
@@ -16023,6 +17066,15 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"exchange plan decide import failed "
                              f"err={type(e).__name__}\n")
             return self._json({"error": "plan store unavailable"}, 503)
+        if action == "approve":
+            # Car V-2: the money approval needs a second signature, and this
+            # route is not allowed to give one. A signed record for exactly
+            # this plan and digest is CONSUMED here; anything else answers
+            # 409 with the one command that signs it. Reject/cancel stay
+            # un-gated on purpose: saying no must never be harder than yes.
+            stop = self._broker_gate_for_exchange(_exchanges, pid)
+            if stop is not None:
+                return stop
         try:
             plan = _exchanges.plan_decide(pid, action, decided_by="console")
         except _exchanges.ExchangeError as e:
@@ -16088,6 +17140,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001 — module absent = honest 503
             sys.stderr.write(f"fleet plans import failed err={type(e).__name__}\n")
             return self._json({"error": "plan store unavailable"}, 503)
+        if action == "approve":
+            stop = self._broker_gate_for_fleet(_fleetplan, pid)
+            if stop is not None:
+                return stop
         plan, err = _fleetplan.decide(pid, action, doc.get("digest"))
         if plan is None:
             code = {"unknown plan id": 404, _fleetplan.UNAVAILABLE: 503}.get(err, 409)

@@ -18,7 +18,15 @@ const MODE_KEY = "aidog_desktop_mode";
 // Car HUB-7: a display choice, not a product setting -- it belongs to this
 // window (localStorage), never to settings.json and never to the console.
 const VOICE_TEXT_KEY = "aidog_voice_text";
-const MODES = ["presence", "cockpit", "deck", "studio"];
+/* Car HUB-19: the layout decision lives in layout.js (pure, node-tested).
+   The fallback list below keeps an older cached app.js working if that file
+   is missing, but it is never the decision-maker when the module is there. */
+const LAYOUT = (typeof window !== "undefined" && window.AidogLayout) || null;
+const MODES = (LAYOUT && LAYOUT.MODES) || ["presence", "cockpit", "deck", "studio"];
+// Car VOICE-1: the ears. A plain script (voice.js) so the timing can be
+// tested by node without Electron; absent here means the window records the
+// old two-press way rather than not recording at all.
+const EARS = (typeof window !== "undefined" && window.aidogVoice) || null;
 const $ = (id) => document.getElementById(id);
 // Car HUB-9: a display choice about the first-run steps, not a product
 // setting -- localStorage, like the voice-text toggle (HUB-7).
@@ -44,6 +52,10 @@ const state = {
   control: {},
   usage: {},
   voice: null,
+  // Car V-6: what the eyes can do on this machine (capability only, no
+  // content). Asked once at boot so the palette can offer "what is under my
+  // pointer?" exactly when the answer could be real.
+  eyes: { enabled: false, available: false },
   sessions: [],
   cron: [],
   mode: "presence",
@@ -56,9 +68,21 @@ const state = {
   // finished must not overwrite the transcript that turn just wrote.
   turnGen: 0,
   live: "",
+  // Car HUB-22: the words in the presence layout's reading block, kept as the
+  // LAST string painted so a repaint that changes nothing cannot throw the
+  // reader back to the top of a long answer.
+  words: "",
   abort: null,
   recorder: null,
   chunks: [],
+  // Car VOICE-1: the microphone's own plumbing -- the analyser that decides
+  // when a sentence ended, and its 50 ms tick. One recording at a time.
+  vad: null,
+  tick: null,
+  stream: null,
+  actx: null,
+  micWanted: false,
+  speaking: false,
   audio: null,
   voiceMode: false,
   paused: false,
@@ -76,6 +100,11 @@ const state = {
   tokenSet: null,
   // /api/setup model_endpoint.state, the first step's own word (HUB-9).
   setupReady: null,
+  // Car ANNOUNCE-1: the newest release the console can see, and whether this
+  // person has already closed its note. `updDismissedNow` is only the
+  // in-session copy for a write that could not be saved.
+  version: {},
+  updDismissedNow: null,
 };
 
 /* ------------------------------------------------------------------ i18n */
@@ -88,11 +117,25 @@ function applyI18n() {
   for (const el of document.querySelectorAll("[data-i18n]")) {
     el.textContent = t(el.dataset.i18n, el.textContent);
   }
+  // Car HUB-23: the layout chips are BUILT from the pack, so they are repainted
+  // whenever the words arrive. The first boot painted them before the
+  // dictionary did, and four chips read `presence` / `cockpit` / ... -- the
+  // keys, not the names -- until the next click.
+  paintLayouts();
   for (const el of document.querySelectorAll("[data-i18n-ph]")) {
     el.placeholder = t(el.dataset.i18nPh, el.placeholder);
   }
   for (const el of document.querySelectorAll("[data-i18n-t]")) {
     el.title = t(el.dataset.i18nT, el.title);
+  }
+  // Car I18N-1: the window's ARTICULATED names follow the same language. The
+  // orb carried `data-i18n-aria` and nothing read it, so a zh window showed
+  // Chinese on screen and announced "Talk by voice" to a screen reader — one
+  // surface in two languages is a half-translated window, and the half a
+  // blind person hears is the half that matters most.
+  for (const el of document.querySelectorAll("[data-i18n-aria]")) {
+    const name = t(el.dataset.i18nAria, el.getAttribute("aria-label") || "");
+    if (name) el.setAttribute("aria-label", name);
   }
   document.documentElement.lang = state.lang;
 }
@@ -226,6 +269,8 @@ function toolSize(x) {
 /* ------------------------------------------------------------------ boot */
 async function boot() {
   const saved = localStorage.getItem(MODE_KEY) || "";
+  // The first paint uses this machine's memory (settings are still flying);
+  // the settings read below re-decides, and the console's word wins.
   state.mode = MODES.includes(saved) ? saved : "presence";
   applyMode(state.mode);
 
@@ -235,8 +280,7 @@ async function boot() {
     state.settings = {};
   }
   state.lang = state.settings.language || browserLang();
-  const mode = state.settings.desktop && state.settings.desktop.mode;
-  if (MODES.includes(mode)) applyMode(mode);
+  applyStoredMode(state.settings);
 
   await loadPack();
   applyI18n();
@@ -245,8 +289,18 @@ async function boot() {
   paintVoiceMode(); // HUB-7: restore "listen only" before the first paint
 
   await refreshAll();
+  loadEyes();             // V-6: capability only; the palette row follows it
   loadConsoleFacts();     // HUB-8: only used to name the key file on the door
   paintAll();
+
+  /* Car VOICE-1: a person who chose voice mode keeps it. Restored AFTER the
+     capability read (loadVoice), because a build that cannot hear must land
+     on text instead of opening a dead microphone; `persist:false` keeps this
+     read from writing the value it just read. */
+  const lastInput = (state.settings.desktop || {}).input;
+  if (lastInput === "voice" && !micBlocked()) {
+    setVoiceMode(true, { quiet: true, listen: true, persist: false });
+  }
 
   /* Car HUB-9: a first open has no key, and the old window painted an empty
      connected scene -- the door only appeared after the person typed
@@ -264,6 +318,124 @@ async function boot() {
 function paintStatic() {
   const v = (state.status && state.status.version) || "";
   if ($("aVer")) $("aVer").textContent = v ? "v" + v : "";
+  paintVersion();
+}
+
+/* Car ANNOUNCE-1: "a new release exists" belongs in the window too — it used
+   to exist only in the console, so somebody who lives in this window could
+   run a months-old build without ever being told. Two rules:
+     1. the news is a CHIP beside the version stamp (this is a place people
+        talk), and it opens the note;
+     2. a dismissed release stays dismissed — the word comes from
+        settings.update.dismissed, the same fact the console writes, so a
+        person who read it once is not told twice.
+   Acting on the release stays in the console: this window SHOWS, it does not
+   fast-forward a git tree. */
+function paintVersion() {
+  const btn = $("aUpd");
+  if (!btn) return;
+  const v = state.version || {};
+  const latest = v.update_available === true ? String(v.latest || "") : "";
+  const saved = ((state.settings || {}).update || {}).dismissed || "";
+  const show = !!latest && saved !== latest && state.updDismissedNow !== latest;
+  btn.hidden = !show;
+  if (show) {
+    btn.textContent = t("hub.upd.chip", "v{v} is out").replace("{v}", latest);
+    btn.title = t("hub.upd.tip", "read what changed");
+  }
+}
+
+function updPicked() {
+  const lib = window.AidogNotes;
+  const lang = String(state.lang || "en");
+  if (!lib) return { text: (state.version || {}).notes || "", englishOnly: false };
+  return lib.pick(state.version, lang);
+}
+
+function openUpdPanel() {
+  const panel = $("updPanel");
+  if (!panel) return;
+  const v = state.version || {};
+  const picked = updPicked();
+  $("updPanelTitle").textContent =
+    t("upd.notesTitle", "what changed in v{v}").replace("{v}", String(v.latest || ""));
+  $("updPanelDate").textContent = v.date
+    ? t("upd.notesDate", "released {d}").replace("{d}", String(v.date)) : "";
+  const langEl = $("updPanelLang");
+  langEl.hidden = !picked.englishOnly;
+  langEl.textContent = picked.englishOnly
+    ? t("upd.englishOnly", "English only — this release was published without Chinese notes.")
+    : "";
+  const body = $("updPanelBody");
+  body.textContent = "";
+  const blocks = window.AidogNotes ? window.AidogNotes.toBlocks(picked.text) : [];
+  if (!blocks.length) {
+    const p = document.createElement("p");
+    p.textContent = t("upd.notesEmpty", "this release carries no notes");
+    body.appendChild(p);
+  }
+  let list = null;
+  for (const b of blocks) {
+    if (b.kind === "h") {
+      const h = document.createElement("h3");
+      h.textContent = b.text;
+      body.appendChild(h);
+      list = null;
+    } else if (b.kind === "li") {
+      if (!list) { list = document.createElement("ul"); body.appendChild(list); }
+      const li = document.createElement("li");
+      li.textContent = b.text;
+      list.appendChild(li);
+    } else {
+      const p = document.createElement("p");
+      p.textContent = b.text;
+      body.appendChild(p);
+      list = null;
+    }
+  }
+  panel.hidden = false;
+  const got = $("updPanelGot");
+  if (got) got.focus();
+}
+
+function closeUpdPanel() {
+  const panel = $("updPanel");
+  if (panel) panel.hidden = true;
+  const btn = $("aUpd");
+  if (btn) { try { btn.focus(); } catch (e) { /* focus is optional */ } }
+}
+
+/* Closing the note here means "I have read this release" — written down where
+   the console can read it too (settings.update.dismissed). A write that fails
+   still closes the panel and keeps the chip away for this session, and says
+   so: pretending the choice was saved would bring it back silently. */
+async function updDismiss() {
+  const latest = String((state.version || {}).latest || "");
+  closeUpdPanel();
+  if (!latest) { paintVersion(); return; }
+  if (!localStorage.getItem(TOKEN_KEY)) {
+    // The door owns this window: nothing can be written yet, so the chip comes
+    // back next launch rather than pretending the choice was stored.
+    state.updDismissedNow = latest;
+    paintVersion();
+    return;
+  }
+  try {
+    await api("/api/settings", { method: "POST",
+                                  json: { update: { dismissed: latest } } });
+    state.settings.update = Object.assign({}, state.settings.update || {},
+                                          { dismissed: latest });
+    state.updDismissedNow = latest;
+    paintVersion();
+  } catch (e) {
+    // The choice was NOT saved. Putting the chip back is the honest outcome:
+    // a silently re-appearing "new version" reads as a bug, not as a memory
+    // that failed.
+    state.updDismissedNow = null;
+    paintVersion();
+    announce(t("upd.dismissFail", "hidden for now — this console could not save the choice, so it will show again next time: {e}")
+      .replace("{e}", String(e && e.message ? e.message : e).slice(0, 120)));
+  }
 }
 
 /* ------------------------------------------------------------- data pull */
@@ -287,6 +459,9 @@ async function refreshCore() {
       state.paused = !!state.control.paused;
     }),
     api("/api/usage").then(readJson).then((d) => { state.usage = d || {}; }),
+    // Car ANNOUNCE-1: the same version answer the console reads (it is cached
+    // server-side for 300s, so this poll costs nothing upstream).
+    api("/api/version").then(readJson).then((d) => { state.version = d || {}; }),
   ]);
   if (lang !== null) followLang(lang);
   paintTop();
@@ -503,6 +678,73 @@ function paintTop() {
   if ($("aPart")) $("aPart").textContent = state.paused ? t("hub.paused", "paused") : t("hub.gate.ready", "ready");
 }
 
+/* Car HUB-22: an answer, as something a person can READ.
+
+   Markdown noise never reaches this block -- a fence, a `**`, a `#` heading are
+   wire format, not writing. What it keeps is the thing the old one-liner threw
+   away: the line breaks (paragraphs are how a person reads), the code inside a
+   fence (without the fence), and the whole length (the box scrolls).
+
+   `READ_CAP` is not a summary: it is a bound on how much text one window will
+   lay out. Past it the block says so in the pack's own words instead of
+   silently stopping mid-sentence. */
+const READ_CAP = 8000;
+
+function readingText(content) {
+  let flat = String(content || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/```[a-zA-Z0-9_+.#-]*[ \t]*\n?/g, "")   // fences, keep the code
+    .replace(/`{1,3}/g, "")
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")          // headings
+    .replace(/^[ \t]{0,3}>[ \t]?/gm, "")              // quotes
+    .replace(/\*\*|__/g, "")                           // emphasis
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  let cut = false;
+  if (flat.length > READ_CAP) {
+    flat = flat.slice(0, READ_CAP).replace(/\s+$/, "");
+    cut = true;
+  }
+  return { text: flat, cut };
+}
+
+/* The block is repainted on every paint (status, poll, language), so it is
+   written ONLY when the words actually changed -- otherwise a 10-second poll
+   would throw the reader back to the top of a long answer, every ten seconds,
+   which is worse than showing too little. */
+function paintWords(text) {
+  const box = $("dAnswer");
+  if (!box) return;
+  // Unhide BEFORE writing or scrolling: a `hidden` element has no layout box,
+  // so `scrollTop` is a no-op on it -- the first answer of a session would
+  // then open at the top and stay there.
+  box.hidden = !text;
+  if (text !== state.words) {
+    state.words = text;
+    box.textContent = text;
+    // Car HUB-24 (owner report, 2026-12-15): "it always jumps to the very top;
+    // I have to scroll down by hand to see the latest part". The newest words
+    // ARE the answer -- an answer is written top-down, so the part that just
+    // arrived is the part to show. Starting at the top made the window read
+    // like an archive of a conversation that had already moved on.
+    if (text) box.scrollTop = box.scrollHeight;
+  }
+  markWords();
+}
+
+/* A fade on an edge is the honest answer to "is there more that way?" -- it
+   appears only when something is actually cut off on THAT side, and it goes
+   away when the reader gets there. Since a new answer now opens at its end,
+   the top edge is the one that fades first; scrolling up flips it. */
+function markWords() {
+  const box = $("dAnswer");
+  if (!box) return;
+  const above = !box.hidden && box.scrollTop > 2;
+  const more = !box.hidden && box.scrollHeight - box.scrollTop - box.clientHeight > 2;
+  box.classList.toggle("more", more);
+  box.classList.toggle("above", above);
+}
+
 function paintPresence() {
   const app = $("dApp");
   if (!app) return;
@@ -510,31 +752,39 @@ function paintPresence() {
   app.classList.toggle("is-listening", isListening());
   let line;
   if (isListening()) line = t("hub.orb.listening", "Listening…");
+  else if (state.speaking) line = t("hub.orb.speaking", "Saying it out loud…");
   else if (state.busy) line = t("hub.orb.thinking", "Here. Doing what you asked.");
   else if (state.paused) line = t("hub.d.paused", "Here. Paused until you say go.");
+  // Car VOICE-1: while voice mode waits for the next sentence, the line that
+  // is already on screen says how to leave -- the one instruction a person
+  // with no keyboard in hand needs.
+  else if (state.voiceMode) line = t("hub.voice.cmd.hint", "Say \u201cstop listening\u201d to go back to typing.");
   else line = t("hub.orb.idle", "Here. Not busy.");
   if ($("dStatus")) $("dStatus").textContent = line;
 
   const last = lastAssistant();
-  let sub = "";
+  const age = lastTurnAgo();
   if (last && last.content) {
-    /* one readable sentence: fenced blocks and markdown noise never reach
-       the presence line — the owner reads a summary, not the wire format */
-    const flat = String(last.content)
-      .replace(/```[\s\S]*?```/g, " ")
-      .replace(/`{1,3}/g, "")
-      .replace(/[*_>#]+/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-    const tail = flat.slice(0, 42) + (flat.length > 42 ? "…" : "");
-    const age = lastTurnAgo();
-    sub = age
-      ? t("hub.d.lastAgo", "Last: {text}, {ago}").replace("{text}", tail).replace("{ago}", age)
-      : t("hub.d.last", "Last: {v}").replace("{v}", tail);
+    /* Car HUB-22: the caption says WHEN, the block says WHAT.
+       The old line was `flat.slice(0, 42)` -- a summary of a summary, and the
+       only way to read the rest was to leave this window. A person talking by
+       voice reads with their eyes; forty-two characters is not reading. */
+    if ($("dLast")) {
+      $("dLast").textContent = age
+        ? t("hub.d.lastAgo.when", "Last answer, {ago}").replace("{ago}", age)
+        : t("hub.d.last.just", "Last answer, just now");
+    }
+    const read = readingText(String(last.content));
+    // Past the bound the block SAYS so, in the pack's words: a box that stops
+    // mid-sentence without a word about it is the old defect wearing a bigger
+    // number.
+    paintWords(read.text + (read.cut
+      ? "\n\n" + t("hub.d.answer.more", "…the rest is in the conversation.")
+      : ""));
   } else {
-    sub = t("hub.d.last.none", "Nothing said yet.");
+    if ($("dLast")) $("dLast").textContent = t("hub.d.last.none", "Nothing said yet.");
+    paintWords("");
   }
-  if ($("dLast")) $("dLast").textContent = sub;
   if ($("dHist")) $("dHist").title = t("hub.d.hist.tip", "⌘K — the same place as the console's conversation list");
   paintFirst();
 }
@@ -910,21 +1160,89 @@ function paintStudioFiles() {
   if ($("cFP")) {
     $("cFP").innerHTML = '<span class="lbl" id="cPrevT">' +
       esc(t("hub.c.preview", "preview · {path}").replace("{path}", sel.path)) + "</span>" +
-      '<pre id="cPrevD">' + esc([
-        toolSize(sel),
-        t("hub.c.preview.console",
-          "The full text stays in the console; this window never renders a file it did not read."),
-      ].filter(Boolean).join("\n")) + "</pre>";
+      '<pre id="cPrevD">' + esc(toolSize(sel)) + "</pre>";
+    loadPreview(sel.path);
   }
+}
+
+/* Car STUDIO-1 (0.5.181): the pane used to say "this window never renders a
+   file it did not read", and it said it beside nothing. Now it reads — ONE
+   file, over ONE Bearer-gated route, and it says how much of it it got. Three
+   rules the code below keeps:
+     * a stale answer never paints over a newer row (the seq check), because a
+       fast click on two files is the ordinary way to make that happen;
+     * a refusal is the SERVER's sentence, not a client guess — the server owns
+       the guard, so it owns the words;
+     * no `innerHTML` on file content. A preview is text; text that can become
+       markup is a second, quieter way to render what you did not read. */
+const PREVIEW = { seq: 0 };
+
+async function loadPreview(path) {
+  const box = $("cPrevD");
+  if (!box) return;
+  const seq = ++PREVIEW.seq;
+  box.textContent = t("hub.c.preview.reading", "reading {path}…").replace("{path}", path);
+  let res;
+  try {
+    res = await api("/api/studio/file?path=" + encodeURIComponent(path));
+  } catch (e) {
+    if (seq !== PREVIEW.seq) return;
+    box.textContent = (e && e.code === 401)
+      ? t("hub.door.first", "No key is saved in this window yet. Paste the console's key, or create one here.")
+      : t("hub.c.preview.console", "Read live from the file, not from this window's memory.");
+    return;
+  }
+  const data = await readJson(res).catch(() => null);
+  if (seq !== PREVIEW.seq) return;
+  if (!res.ok || !data) {
+    box.textContent = (data && data.error) ||
+      t("hub.c.preview.console", "Read live from the file, not from this window's memory.");
+    return;
+  }
+  const head = $("cPrevT");
+  if (head) {
+    const facts = data.truncated
+      ? t("hub.c.preview.cut", "first {shown} of {total} — the rest was not read")
+        .replace("{shown}", sizeLabel(data.shown)).replace("{total}", sizeLabel(data.bytes))
+      : t("hub.c.preview.facts", "{size} · read-only — this window shows exactly what it read.")
+        .replace("{size}", sizeLabel(data.bytes));
+    head.textContent = t("hub.c.preview", "preview · {path}").replace("{path}", data.path) +
+      " · " + facts;
+  }
+  box.textContent = data.text;
+}
+
+/* Car HUB-24 (owner report, 2026-12-15): "in every place with a conversation,
+   it opens at the very top and I have to drag it down to the latest". `near`
+   alone can never be true on a first paint -- scrollTop is 0 and the content
+   is taller than the box -- so the first paint of a conversation ALWAYS lands
+   on the newest row, and after that the tail is kept only while the reader is
+   near it (someone scrolled up to read history is never yanked back). */
+const TAILED = new Map();          // element id -> the conversation already tailed
+function conversationKey() {
+  // A conversation is identified by its FIRST message (a stamp when the
+  // server sends one, its opening words otherwise): stable across repaints of
+  // the same conversation, different the moment a different one is opened.
+  const h = state.history || [];
+  if (!h.length) return "";
+  const first = h[0] || {};
+  return String(first.ts || first.when || first.id || "")
+    + "|" + String(first.content || "").slice(0, 30);
 }
 
 function scrollTail(el) {
   if (!el) return;
+  const key = conversationKey();
+  const fresh = TAILED.get(el.id) !== key;
   const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-  if (near || state.busy) el.scrollTop = el.scrollHeight;
+  if (fresh || near || state.busy) el.scrollTop = el.scrollHeight;
+  TAILED.set(el.id, key);
 }
 
 /* ---- cockpit drawer: tools / files / preview of THIS turn ---- */
+const PV_LINES = 24;               // paragraphs shown before the rest is named
+const PV_CHARS = 400;              // one paragraph, long enough not to cut a sentence
+
 function paintDrawer() {
   if (!$("aSteps")) return;
   const tools = state.tools;
@@ -957,13 +1275,40 @@ function paintDrawer() {
   $("aFilesMeta").innerHTML = "<span>" +
     esc(t("hub.a.filesCount", "{n} files in this turn").replace("{n}", String(files.length))) + "</span>";
 
+  // Car HUB-24 (owner report, 2026-12-15): "the preview text has almost no line
+  // spacing -- the lines run into each other". It was real sentences written
+  // into `.a-pv-l`, which is a 6px-tall LOADING BAR (the skeleton drawn while
+  // an answer is on its way): six pixels of height for fourteen pixels of text,
+  // so every line sat on top of the next one. The bar is the right shape for
+  // "something is coming" and the wrong shape for "here is what came" -- so the
+  // two states are now drawn differently, and the answer is a paragraph you can
+  // read, capped at 24 of them with the rest named instead of silently cut.
   const last = lastAssistant();
   const text = state.busy ? state.live : (last ? last.content : "");
-  $("aPrev").innerHTML = text
-    ? text.split("\n").filter(Boolean).slice(0, 24).map((line) => (
-      '<div class="a-pv-l">' + esc(line.slice(0, 120)) + "</div>"
-    )).join("")
-    : '<div class="a-pv-empty">' + esc(t("hub.a.noPreview", "Nothing to preview yet.")) + "</div>";
+  const box = $("aPrev");
+  if (text) {
+    // the same cleaner the reading block uses: a `##` or a `**` is wire
+    // format, not writing, and a preview is still reading
+    const lines = readingText(text).text.split("\n")
+      .map((x) => x.trim()).filter(Boolean);
+    const shown = lines.slice(0, PV_LINES);
+    box.innerHTML = '<div class="a-pv-body">'
+      + shown.map((line) => "<p>" + esc(line.slice(0, PV_CHARS)) + "</p>").join("")
+      + (lines.length > shown.length
+        ? '<p class="a-pv-more">'
+          + esc(t("hub.a.pvMore", "\u2026 the rest is in the console"))
+          + "</p>"
+        : "")
+      + "</div>";
+  } else if (state.busy) {
+    // nothing has arrived yet: this is the one case the bars were drawn for
+    box.innerHTML = '<div class="a-pv-t"></div><div class="a-pv-s"></div>'
+      + '<div class="a-pv-l w94"></div><div class="a-pv-l w86"></div>'
+      + '<div class="a-pv-l w72"></div><div class="a-pv-l w60"></div>';
+  } else {
+    box.innerHTML = '<div class="a-pv-empty">'
+      + esc(t("hub.a.noPreview", "Nothing to preview yet.")) + "</div>";
+  }
   $("aPvCap").textContent = t("hub.a.previewCap", "the last answer, as it stands");
 
   const secs = state.busy ? (Date.now() - state.startedAt) / 1000 : state.elapsed;
@@ -1280,49 +1625,148 @@ async function resumeSession(id) {
 }
 
 /* ---------------------------------------------------------------- voice */
+/* Car VOICE-1: one press, one sentence, no second press.
+
+   The old loop asked a person to press the microphone again to stop, and it
+   uploaded the room even when nobody had spoken. Now the window listens for
+   itself: 700 ms of quiet ends the sentence (see voice.js for the timing and
+   desktop/test/voice.test.mjs for the proof), a cough or a silent room is
+   thrown away instead of being transcribed, and in voice mode the microphone
+   reopens after the answer is spoken -- so a conversation never needs the
+   keyboard back. */
 async function toggleMic() {
-  if (isListening()) { stopMic(); return; }
+  if (isListening()) { state.micWanted = false; stopMic(); return; }
+  state.micWanted = true;
+  await startListening();
+}
+
+async function startListening() {
+  if (isListening()) return true;
   const blocked = micBlocked();
-  if (blocked === "hub.mic.recorder") {
-    toast(t(blocked, "No recorder in this window."));
-    return;
+  if (blocked) {
+    toast(t(blocked, blocked === "hub.mic.recorder"
+      ? "No recorder in this window." : "No speech engine here"));
+    if (state.voiceMode) setVoiceMode(false, { quiet: true, persist: false });
+    return false;
   }
-  if (blocked) { toast(t(blocked, "No speech engine here")); return; }
-  if (!navigator.mediaDevices || !window.MediaRecorder) {
-    toast(t("hub.mic.recorder", "No recorder in this window."));
-    return;
-  }
+  // One voice at a time: the answer stops before the microphone opens, so the
+  // window never records what it is saying.
+  stopSpeaking();
+  let stream = null;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    state.chunks = [];
-    const mr = new MediaRecorder(stream);
-    mr.ondataavailable = (e) => { if (e.data && e.data.size) state.chunks.push(e.data); };
-    mr.onstop = () => {
-      stream.getTracks().forEach((tr) => tr.stop());
-      transcribe(new Blob(state.chunks, { type: mr.mimeType || "audio/webm" }));
-    };
-    mr.start();
-    state.recorder = mr;
-    for (const id of ["aMic", "bMic", "cMic", "dMic"]) {
-      const el = $(id);
-      if (el) el.setAttribute("aria-pressed", "true");
-    }
-    paintPresence();
-    announce(t("hub.mic.start", "Listening."));
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
   } catch (e) {
     toast(t("hub.mic.denied", "I could not reach the microphone."));
-    if (state.voiceMode) setVoiceMode(false, { quiet: true });
+    if (state.voiceMode) setVoiceMode(false, { quiet: true, persist: false });
+    return false;
+  }
+  const mr = new MediaRecorder(stream);
+  state.chunks = [];
+  mr.ondataavailable = (e) => { if (e.data && e.data.size) state.chunks.push(e.data); };
+  mr.onstop = () => {
+    releaseMic();
+    const verdict = state.vad ? state.vad.result() : "done";
+    const blob = new Blob(state.chunks, { type: mr.mimeType || "audio/webm" });
+    state.chunks = [];
+    state.vad = null;
+    // "done" is the only verdict worth a transcription: "short" is a cough
+    // and "none" is an empty room, and uploading either spends the engine on
+    // nothing (and teaches the person that the button lies).
+    if (verdict !== "done") { discarded(verdict); return; }
+    transcribe(blob);
+  };
+  try {
+    mr.start();
+  } catch (e) {
+    stream.getTracks().forEach((tr) => tr.stop());
+    toast(t("hub.mic.recorder", "No recorder in this window."));
+    return false;
+  }
+  state.recorder = mr;
+  state.stream = stream;
+  const ears = EARS && EARS.createVad ? EARS.createVad() : null;
+  state.vad = ears;
+  const ctx = ears ? startMeter(stream, ears) : null;
+  state.actx = ctx;
+  paintMicButtons(true);
+  paintPresence();
+  announce(t("hub.mic.start", "Listening."));
+  return true;
+}
+
+/* The analyser is the only thing that touches the audio stream: it computes
+   one RMS per frame and hands the number to the detector. No audio is kept
+   here -- the MediaRecorder owns the bytes and nothing else reads them. */
+function startMeter(stream, ears) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  let ctx = null;
+  try {
+    ctx = new Ctx();
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 1024;
+    an.smoothingTimeConstant = 0.2;
+    src.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const t0 = performance.now();
+    state.tick = setInterval(() => {
+      an.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / buf.length);
+      const verdict = ears.push(rms, performance.now() - t0);
+      if (verdict === "end" || verdict === "short" || verdict === "idle") stopMic();
+    }, 50);
+    return ctx;
+  } catch (e) {
+    if (ctx) { try { ctx.close(); } catch (err) { /* gone */ } }
+    return null;   // no analyser: the person's own second press still works
+  }
+}
+
+function paintMicButtons(on) {
+  for (const id of ["aMic", "bMic", "cMic", "dMic"]) {
+    const el = $(id);
+    if (el) el.setAttribute("aria-pressed", on ? "true" : "false");
   }
 }
 
 function stopMic() {
-  for (const id of ["aMic", "bMic", "cMic", "dMic"]) {
-    const el = $(id);
-    if (el) el.setAttribute("aria-pressed", "false");
-  }
-  paintPresence();
-  if (state.recorder && state.recorder.state !== "inactive") state.recorder.stop();
+  paintMicButtons(false);
+  if (state.tick) { clearInterval(state.tick); state.tick = null; }
+  const mr = state.recorder;
   state.recorder = null;
+  paintPresence();
+  if (mr && mr.state !== "inactive") mr.stop();
+  else releaseMic();
+}
+
+function releaseMic() {
+  if (state.tick) { clearInterval(state.tick); state.tick = null; }
+  if (state.stream) {
+    try { state.stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* gone */ }
+    state.stream = null;
+  }
+  if (state.actx) {
+    try { state.actx.close(); } catch (e) { /* gone */ }
+    state.actx = null;
+  }
+  paintMicButtons(false);
+}
+
+/* A recording nobody asked for: say nothing about an empty room (it was the
+   window's own timer), admit a cough, and -- in voice mode only -- keep the
+   ears open, because a person who chose voice mode should never have to
+   press again. The 350 ms gap is the speaker's tail leaving the room. */
+function discarded(verdict) {
+  if (verdict === "short") toast(t("hub.mic.empty", "I did not catch that."));
+  if (!state.micWanted || !state.voiceMode || state.busy) return;
+  setTimeout(() => {
+    if (state.micWanted && state.voiceMode && !state.busy && !isListening()) startListening();
+  }, 350);
 }
 
 async function transcribe(blob) {
@@ -1334,7 +1778,11 @@ async function transcribe(blob) {
     });
     const body = await readJson(res);
     const text = String((body && body.text) || "").trim();
-    if (res.status === 429) { toast(t("hub.mic.busy", "One at a time \u2014 try again in a moment.")); return; }
+    if (res.status === 429) {
+      toast(t("hub.mic.busy", "One at a time \u2014 try again in a moment."));
+      listenAgainSoon(2000);
+      return;
+    }
     if (!res.ok) {
       // The console names the class of failure; repeating "I did not catch
       // that" for a missing dependency would blame the operator's voice.
@@ -1345,14 +1793,76 @@ async function transcribe(blob) {
         toast(t("hub.mic.absent", "No speech engine here"));
       } else {
         toast(t("hub.mic.empty", "I did not catch that."));
+        listenAgainSoon(800);
       }
       return;
     }
-    if (!text) { toast(t("hub.mic.empty", "I did not catch that.")); return; }
+    // Car VOICE-3: the ears' own verdict. A canned line is what these
+    // models say to SILENCE; sending it is how "thank you for watching"
+    // becomes a prompt. Doubtful text still goes through -- the person can
+    // see it and correct it, and the window says what it suspects.
+    const q = (body && body.quality) || null;
+    const flags = (q && q.flags) || [];
+    const has = f => flags.indexOf(f) >= 0;
+    const secs = Math.max(1, Math.round(Number((q && q.seconds) || 0)));
+    const units = String((q && q.units) || 0);
+    if (q && q.noise) {
+      toast(t("hub.mic.noise",
+              "That was silence, and the ear answered with a canned phrase \u2014 "
+              + "I ignored it."));
+      listenAgainSoon(800);
+      return;
+    }
+    if (!text || (q && q.verdict === "empty")) {
+      toast(t("hub.mic.empty", "I did not catch that."));
+      listenAgainSoon(800);
+      return;
+    }
+    if (has("thin") || has("short")) {
+      toast(t("hub.mic.thin",
+              "{u} words from {d}s \u2014 that sounds like the room, not you.")
+        .replace("{u}", units).replace("{d}", String(secs)));
+    } else if (has("fast")) {
+      toast(t("hub.mic.fast",
+              "{u} words out of {d}s \u2014 the ear may have filled a silence.")
+        .replace("{u}", units).replace("{d}", String(secs)));
+    } else if (has("repeat")) {
+      toast(t("hub.mic.repeat",
+              "Word-for-word what I heard last time \u2014 did you say something new?"));
+    }
+    // A phrase that means "give me the keyboard back" is an instruction to
+    // THIS window, not a prompt: it never reaches the model.
+    if (EARS && EARS.matchVoiceCommand && EARS.matchVoiceCommand(text)) {
+      leaveVoice();
+      return;
+    }
     sendTurn(text, "voice");
   } catch (e) {
     toast(t("hub.mic.failed", "Transcription failed."));
+    listenAgainSoon(1200);
   }
+}
+
+/* The hands-free loop must survive a hiccup: a rate limit or one bad decode
+   is not a reason to make the person reach for the mouse. A BUILD that cannot
+   hear is -- that branch never comes back here. */
+function listenAgainSoon(ms) {
+  if (!state.micWanted || !state.voiceMode) return;
+  setTimeout(() => {
+    if (state.micWanted && state.voiceMode && !state.busy && !isListening()) startListening();
+  }, ms);
+}
+
+/* A phrase that means "give me the keyboard back" (close voice, stop
+   listening, switch to text -- the Chinese spellings live in voice.js): one
+   sentence, then the mode is off and the microphone closes. The confirmation
+   is SPOKEN -- the person asking for this is looking away from the screen. */
+function leaveVoice() {
+  const sentence = t("hub.voice.cmd.text", "Okay \u2014 typing from here.");
+  announce(sentence);
+  toast(sentence);
+  setVoiceMode(false, { quiet: true });
+  speak(sentence);
 }
 
 async function speak(text, lang) {
@@ -1370,17 +1880,83 @@ async function speak(text, lang) {
     const url = URL.createObjectURL(new Blob([buf], { type: "audio/mpeg" }));
     const audio = new Audio(url);
     state.audio = audio;
+    state.speaking = true;
+    paintPresence();
     audio.volume = Math.min(1, Math.max(0, Number((state.settings || {}).voice_volume ?? 80) / 100));
+    // Car VOICE-1: in voice mode the window stays within reach of a person
+    // who wants to cut in. The monitor notices a voice over the answer and
+    // stops playback; it records NOTHING (that is the recorder's job, and it
+    // starts only after the answer is silent).
+    const stopBarge = state.voiceMode ? await startBarge(audio) : null;
     /* The voice loop needs to know WHEN the answer stopped sounding, not
        when playback started: the microphone may only reopen after that. */
     await new Promise((done) => {
       const finish = () => { URL.revokeObjectURL(url); done(); };
       audio.onended = finish;
       audio.onerror = finish;
+      // A pause is how an interruption arrives; without this listener the
+      // promise would wait for an "ended" that never comes.
+      audio.onpause = finish;
       audio.play().catch(finish);
     });
+    if (stopBarge) stopBarge();
   } catch (e) { /* silence is the honest fallback */ }
-  finally { state.audio = null; }
+  finally {
+    state.speaking = false;
+    state.audio = null;
+    paintPresence();
+  }
+}
+
+function stopSpeaking() {
+  if (state.audio) {
+    try { state.audio.pause(); } catch (e) { /* gone */ }
+    state.audio = null;
+  }
+  state.speaking = false;
+}
+
+/* The interruption monitor: a SECOND, analyser-only microphone while the
+   answer plays (echo-cancelled by the platform, so the speaker's own voice is
+   not heard as a person). Its stream is closed the moment it fires. */
+async function startBarge(audio) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx || !navigator.mediaDevices) return null;
+  let stream = null;
+  let ctx = null;
+  let timer = null;
+  const close = () => {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (stream) { try { stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* gone */ } stream = null; }
+    if (ctx) { try { ctx.close(); } catch (e) { /* gone */ } ctx = null; }
+  };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    // The answer may already have finished while the device was opening.
+    if (audio.paused || audio.ended || state.audio !== audio) { close(); return null; }
+    ctx = new Ctx();
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const barge = EARS && EARS.createBarge ? EARS.createBarge() : null;
+    if (!barge) { close(); return null; }
+    timer = setInterval(() => {
+      an.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
+      if (!barge.push(Math.sqrt(sum / buf.length))) return;
+      close();
+      try { audio.pause(); } catch (e) { /* gone */ }
+    }, 50);
+  } catch (e) {
+    close();
+    return null;
+  }
+  return close;
 }
 
 /* ------------------------------------------------------- voice mode (HUB-7)
@@ -1408,23 +1984,32 @@ function paintVoiceMode() {
       : t("hub.d.voice.text.off", "Listen only");
     toggle.title = t("hub.d.voice.text.tip", "The words stay in the conversation and in the console");
   }
-  if ($("dLast")) $("dLast").classList.toggle("mute", on && !voiceTextShown());
+  const muted = on && !voiceTextShown();
+  if ($("dLast")) $("dLast").classList.toggle("mute", muted);
+  // Car HUB-22: "listen only" hides the WORDS, not just the caption -- the
+  // answer block is part of the words, and it stays in the DOM for a reader.
+  if ($("dWords")) $("dWords").classList.toggle("mute", muted);
 }
 
 function setVoiceMode(on, opts) {
   const next = !!on;
+  const quiet = !!(opts && opts.quiet);
   if (state.voiceMode === next) { paintVoiceMode(); return; }
   state.voiceMode = next;
+  state.micWanted = next;
   paintVoiceMode();
   paintPresence();
   if (next) {
-    announce(t("hub.d.voice.on", "Voice conversation. Speak, and I will answer out loud. Esc leaves."));
-    if (!(opts && opts.quiet)) autoListen();
+    if (!quiet) announce(t("hub.d.voice.on", "Voice conversation. Speak, and I will answer out loud. Esc leaves."));
+    if (!opts || opts.listen !== false) autoListen();
   } else {
     stopMic();
-    if (state.audio) { try { state.audio.pause(); } catch (e) { /* gone */ } state.audio = null; }
-    announce(t("hub.d.voice.off", "Voice conversation off."));
+    stopSpeaking();
+    if (!quiet) announce(t("hub.d.voice.off", "Voice conversation off."));
   }
+  // Car VOICE-1: the mode is remembered for the NEXT launch, in the same
+  // settings block the console reads -- one fact, never a per-window copy.
+  if (!opts || opts.persist !== false) saveInput(next ? "voice" : "text");
 }
 
 function toggleVoiceText() {
@@ -1439,8 +2024,12 @@ function toggleVoiceText() {
    while the person is still in voice mode (a click on Esc must win). */
 function autoListen() {
   if (!state.voiceMode || isListening()) return;
+  state.micWanted = true;
   if (micBlocked()) {
-    setVoiceMode(false, { quiet: true });
+    // A build that cannot hear must not stay in a mode it cannot serve -- but
+    // it must not rewrite the person's preference either (the engine may come
+    // back with the next install).
+    setVoiceMode(false, { quiet: true, persist: false });
     toast(t(micBlocked(), "No speech engine here"));
     return;
   }
@@ -1480,12 +2069,90 @@ async function setPaused(on) {
 }
 
 /* ---------------------------------------------------------------- modes */
+
+/* Car HUB-23: one picture per layout, drawn from the shape rather than from a
+   screenshot. 24x18 is enough to tell four arrangements apart at a glance, and
+   it cannot go stale the way four PNGs would the first time a panel moves. */
+const LAY_SHAPES = {
+  cockpit: '<rect x="1" y="1" width="22" height="4" rx="1.2"/>' +
+           '<rect x="1" y="7" width="8" height="10" rx="1.2"/>' +
+           '<rect x="11" y="7" width="12" height="10" rx="1.2"/>',
+  deck: '<rect x="1" y="1" width="22" height="3" rx="1.2"/>' +
+        '<rect x="4" y="6" width="16" height="3" rx="1.2"/>' +
+        '<rect x="4" y="11" width="16" height="3" rx="1.2"/>' +
+        '<rect x="4" y="16" width="16" height="1" rx=".5"/>',
+  studio: '<rect x="1" y="1" width="5" height="16" rx="1.2"/>' +
+          '<rect x="8" y="1" width="9" height="16" rx="1.2"/>' +
+          '<rect x="19" y="1" width="4" height="16" rx="1.2"/>',
+  presence: '<circle cx="12" cy="9" r="4.6"/>',
+};
+
+function paintLayouts() {
+  const box = $("bLays");
+  if (!box) return;
+  box.innerHTML = MODES.map((m) => {
+    const name = t("hub.mode." + m, m);
+    const why = t("hub.mode." + m + ".d", "");
+    const on = m === state.mode;
+    return '<button class="b-lay' + (on ? " on" : "") + '" type="button"' +
+      ' data-mode="' + esc(m) + '" aria-pressed="' + (on ? "true" : "false") +
+      '" aria-label="' + esc(name + (why ? " — " + why : "")) +
+      '" title="' + esc(why) + '">' +
+      '<svg class="b-lay-i" viewBox="0 0 24 18" aria-hidden="true" ' +
+      'fill="currentColor">' + LAY_SHAPES[m] + "</svg>" +
+      '<span class="b-lay-t">' + esc(name) + "</span></button>";
+  }).join("");
+}
+
 function applyMode(mode) {
   state.mode = mode;
   document.documentElement.dataset.mode = mode;
   localStorage.setItem(MODE_KEY, mode);
+  paintLayouts();
   const sub = $("winSub");
   if (sub) sub.textContent = t("hub.win.sub", "· everyday window");
+}
+
+/* Car HUB-19: the console's word, adopted or not. ONE rule (layout.js):
+   the server's valid `desktop.mode` wins over this machine's localStorage;
+   a typo is ignored rather than repaired by guessing. Returns the layout the
+   window now shows. */
+function applyStoredMode(doc) {
+  const block = (doc && typeof doc.desktop === "object" && doc.desktop) || {};
+  const next = LAYOUT
+    ? LAYOUT.resolve(localStorage.getItem(MODE_KEY) || "", block.mode)
+    : (MODES.includes(block.mode) ? block.mode : state.mode);
+  if (next !== state.mode) applyMode(next);
+  return next;
+}
+
+/* A window that is ALREADY open must not sit in yesterday's layout while the
+   console says otherwise: coming back to the window re-reads the one key.
+   Throttled to 5 s so clicking around does not hammer the settings route, and
+   it never writes back -- the value it just read is the value it adopts, so
+   two windows cannot ping-pong each other. */
+let layoutSyncAt = 0;
+async function syncLayoutFromSettings() {
+  const now = Date.now();
+  if (now - layoutSyncAt < 5000) return;
+  layoutSyncAt = now;
+  let doc = null;
+  try {
+    doc = await readJson(await api("/api/settings"));
+  } catch (e) {
+    return;                        // offline: keep what is on screen
+  }
+  if (!doc || typeof doc !== "object") return;
+  state.settings = Object.assign({}, state.settings || {}, doc);
+  const block = (typeof doc.desktop === "object" && doc.desktop) || {};
+  const follow = LAYOUT
+    ? LAYOUT.shouldFollow(state.mode, block.mode)
+    : (MODES.includes(block.mode) && block.mode !== state.mode);
+  if (!follow) return;
+  applyMode(block.mode);
+  announce(t("hub.mode.followed", "Layout: ") + t("hub.mode." + block.mode, block.mode));
+  applyI18n();
+  paintAll();
 }
 
 function setMode(mode, persist) {
@@ -1510,6 +2177,21 @@ async function saveMode(mode) {
       toast(t("hub.mode.local.token", "Layout applied to this window; it is kept for the next launch once a key is entered."));
     }
   }
+}
+
+/* Car VOICE-1: "voice" or "text", remembered across launches. Written into
+   the same `desktop` block the console reads, so the window and the console
+   never keep two answers. An older console refuses the key; that is one
+   failed write, not a broken window -- the mode still holds for this launch
+   (the settings block is re-read, and its absence means text). */
+async function saveInput(input) {
+  try {
+    const res = await api("/api/settings", { method: "POST", json: { desktop: { input } } });
+    if (!res.ok) return;
+    state.settings = Object.assign({}, state.settings, {
+      desktop: Object.assign({}, (state.settings || {}).desktop || {}, { input }),
+    });
+  } catch (e) { /* this launch keeps the choice; the next one asks again */ }
 }
 
 async function switchModel(model) {
@@ -1547,6 +2229,17 @@ function paletteRows() {
       icon: '<path d="M8 2.4l1.5 3.6 3.6 1.5-3.6 1.5L8 12.6l-1.5-3.6L2.9 7.5l3.6-1.5z"/>',
     });
   });
+  /* Car V-6: pointing is cheaper than describing. The row exists only when a
+     look could actually answer (switch on AND a reader on this machine): an
+     entry that can only ever say "the eyes are off" is a dead click dressed as
+     a feature, and a beginner would blame the product, not the switch. */
+  if (state.eyes && state.eyes.enabled && state.eyes.available) {
+    rows.push({
+      id: "pointer", grp: t("hub.pal.look", "Look"),
+      name: t("hub.cmd.pointer", "What is under my pointer?"),
+      icon: '<path d="M3.2 2.6l9 4.2-3.7 1.1-1.1 3.7z"/>',
+    });
+  }
   rows.push({
     id: "pause", grp: t("hub.pal.leash", "Control"),
     name: state.paused ? t("hub.act.resume", "Resume me") : t("hub.act.pause", "Pause me"),
@@ -1617,11 +2310,41 @@ function runPaletteRow(id) {
   hidePalette();
   if (id === "console") openConsole();
   else if (id === "new") newConversation();
+  else if (id === "pointer") askAboutPointer();
   else if (id === "pause") setPaused(!state.paused);
   else if (id === "settings") openSettings();
   else if (id.startsWith("mode:")) setMode(id.slice(5));
   else if (id.startsWith("model:")) switchModel(id.slice(6));
   else if (id.startsWith("sess:")) openConsole();
+}
+
+/* Car V-6: "point at it and ask" -- one keystroke instead of a description.
+
+   It fills the box the person is already typing in and puts the cursor there;
+   it does not send. Two reasons: a suggestion that types and sends on its own
+   is an action the person did not review, and the sentence is often only the
+   beginning ("...is this the thing that uploads?"). Nothing here reads the
+   screen -- the reading happens in the turn, through the eyes tool, so the
+   console page still cannot ask for a look. */
+function askAboutPointer() {
+  const box = activeInput();
+  if (!box) return;
+  const words = t("hub.cmd.pointer", "What is under my pointer?");
+  box.value = words;
+  box.focus();
+  try { box.setSelectionRange ? box.setSelectionRange(words.length, words.length) : 0; }
+  catch (e) { /* a textarea that refuses a range is still focused */ }
+  autoGrow(box);
+  announce(words);
+}
+
+async function loadEyes() {
+  try {
+    const d = await readJson(await api("/api/eyes"));
+    state.eyes = { enabled: !!(d && d.enabled), available: !!(d && d.available) };
+  } catch (e) {
+    state.eyes = { enabled: false, available: false };   // unknown is not "on"
+  }
 }
 
 /* -------------------------------------------------------------- settings */
@@ -1645,10 +2368,18 @@ function paintModels() {
     (m === cur ? "true" : "false") + '" data-model="' + esc(m) + '">' + esc(m) + "</button>"
   )).join("");
   const langs = ["en", "zh"];   // the packs that ship; a new pack appears here
+  // Car I18N-1: a language is named in ITS OWN language. The chips used to be
+  // labelled from the pack currently loaded, so a Chinese reader sitting in an
+  // English window had to recognise the English word "Chinese" to find their
+  // own language — the one label that must work without reading the interface
+  // was the only one that required it. The current-language name stays as the
+  // tooltip, so hover still says what it is in the language you are in.
+  const autonym = { en: "English", zh: "\u4e2d\u6587" };
   $("bLangs").innerHTML = langs.map((l) => (
     '<button class="b-lang' + (l === state.lang ? " on" : "") + '" type="button" aria-pressed="' +
-    (l === state.lang ? "true" : "false") + '" data-lang="' + l + '">' +
-    esc(t("hub.lang." + l, l)) + "</button>"
+    (l === state.lang ? "true" : "false") + '" data-lang="' + l +
+    '" title="' + esc(t("hub.lang." + l, l)) + '">' +
+    esc(autonym[l] || t("hub.lang." + l, l)) + "</button>"
   )).join("");
 }
 
@@ -1751,6 +2482,13 @@ function bind() {
   });
   $("aSearch").addEventListener("click", () => openPalette(""));
   $("aConsole").addEventListener("click", openConsole);
+  // Car ANNOUNCE-1: the chip opens the note; the note's foot offers the two
+  // honest moves — "read it" (close) and "do not show this one again" (write
+  // settings.update.dismissed, the same fact the console reads).
+  $("aUpd").addEventListener("click", openUpdPanel);
+  $("updPanelGot").addEventListener("click", updDismiss);
+  $("updPanelClose").addEventListener("click", closeUpdPanel);
+  $("updPanelConsole").addEventListener("click", () => { closeUpdPanel(); openConsole(); });
   $("aSend").addEventListener("click", sendFromActive);
   $("aStop").addEventListener("click", stopTurn);
   $("aMic").addEventListener("click", toggleMic);
@@ -1784,7 +2522,12 @@ function bind() {
   $("bMic").addEventListener("click", toggleMic);
   $("bPaletteBtn").addEventListener("click", () => openPalette(""));
   $("bSlashBtn").addEventListener("click", () => openPalette("/"));
-  $("bSetBtn").addEventListener("click", openSettings);
+  // Car I18N-1: ONE sheet, four doors. Binding by the shared hook means a
+  // layout cannot quietly lose its way into settings the way three of them
+  // had (only the deck shipped a gear).
+  for (const el of document.querySelectorAll("[data-settings]")) {
+    el.addEventListener("click", openSettings);
+  }
   $("bCopyBtn").addEventListener("click", async () => {
     const last = lastAssistant();
     if (!last) return;
@@ -1883,6 +2626,10 @@ function bind() {
   /* Car HUB-7: the sphere IS the door to a voice conversation. */
   $("dOrbBtn").addEventListener("click", () => setVoiceMode(!state.voiceMode));
   $("dVoiceText").addEventListener("click", toggleVoiceText);
+  // Car HUB-22: the block decides for itself whether a fade is needed, and it
+  // decides again every time the reader moves. Passive: reading must never
+  // block a scroll.
+  $("dAnswer").addEventListener("scroll", markWords, { passive: true });
   $("dShot").addEventListener("click", screenshot);
   $("dTodo").addEventListener("click", () => openPalette(""));
   $("dHist").addEventListener("click", () => {
@@ -2153,3 +2900,44 @@ async function mintToken() {
 boot().catch((err) => {
   announceAlert(String(err && err.message || err));
 });
+
+/* ------------------------------------------------- car V-4: away beacon ----
+   Same witness as the console page, for the window the owner actually walks
+   away from. The rules are identical (token required, errors swallowed,
+   "hidden" reported honestly); only the `api()` helper differs. */
+(function wireAwayBeacon() {
+  const CLIENT_KEY = "aidog_away_client";
+  const RESTATE_MS = 25000;
+  function clientId() {
+    let id = "";
+    try { id = sessionStorage.getItem(CLIENT_KEY) || ""; } catch (e) { id = ""; }
+    if (/^[A-Za-z0-9_-]{6,40}$/.test(id)) return id;
+    const bytes = new Uint8Array(9);
+    try { crypto.getRandomValues(bytes); } catch (e) {
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    id = "w" + Array.prototype.map.call(bytes, (b) => b.toString(36)).join("").slice(0, 23);
+    try { sessionStorage.setItem(CLIENT_KEY, id); } catch (e) { /* per-load id is fine */ }
+    return id;
+  }
+  const cid = clientId();
+  function tell(state) {
+    if (!localStorage.getItem(TOKEN_KEY)) return;
+    Promise.resolve()
+      .then(() => api("/api/away", { json: { client: cid, state: state } }))
+      .catch(() => { /* a beacon never surfaces an error */ });
+  }
+  function restate() { tell(document.hidden ? "away" : "present"); }
+  document.addEventListener("visibilitychange", restate);
+  window.addEventListener("pagehide", () => tell("away"));
+  window.addEventListener("pageshow", restate);
+  /* Car HUB-19: coming back to the window is the moment to notice a layout
+     chosen in the console (the console is usually another window). Cheap,
+     throttled, and read-only -- see syncLayoutFromSettings. */
+  window.addEventListener("focus", () => { syncLayoutFromSettings(); });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) syncLayoutFromSettings();
+  });
+  restate();
+  setInterval(() => { if (!document.hidden) tell("present"); }, RESTATE_MS);
+})();

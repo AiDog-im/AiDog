@@ -23,9 +23,11 @@ on:
         description: "Describe the release this build belongs to (no upload)"
         required: false
         default: ""
-  push:
-    tags:
-      - "v*"
+  # Car OPS-1 (2026-12-14): NO tag trigger. Every v* push used to start seven
+  # matrix jobs across three OSes (macOS bills at 10x), which exhausted the
+  # account's included Actions minutes and left later jobs queued for hours and
+  # artifact uploads answering 401. Releases are built locally (see
+  # docs/features/portable_build.md); this workflow is now a manual safety net.
 permissions:
   contents: read
 concurrency:
@@ -95,4 +97,4 @@ jobs:
             desktop/dist/*.zip
             desktop/dist/*.tar.gz
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 3

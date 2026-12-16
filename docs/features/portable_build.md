@@ -225,6 +225,27 @@ they are live facts. Both halves of that were real bugs on a real machine: with
 the facts cached, the button looked dead for the whole download; with one file,
 a failure could not be reported before a folder existed.
 
+**How far along, in numbers that are true** (car HUB-20): a 20 MB stage took
+six minutes on a real Mac, so "preparing the new folder — this can take a few
+minutes" was a long silence. The child now streams the body through
+`_stream()` and writes `bytes` (and `total` when the server declared a
+`Content-Length`) into the same `update_stage.json`, **one write per whole
+percent** — a file per 256 KB chunk would be a writer nobody needs. The banner
+reads those two numbers on its existing three-second poll and says one of
+three things, never a fourth:
+
+| what is known | what the line says |
+|---|---|
+| bytes and a size | `downloading the new folder — 5.0 of 20.0 MB (25%)` |
+| bytes, no size | `downloading the new folder — 5.0 MB so far; this release does not say how big it is.` |
+| nothing measured | the original sentence (this can take a few minutes) |
+
+`None` is not `0`: a percentage needs a denominator, so a release that declares
+no size gets bytes, and a stage that reported nothing gets the sentence rather
+than a fake 0%. The server refuses a non-integer by name (`"5242880"` and `true`
+are not byte counts), and a progress watcher that raises cannot kill the
+download — the stream still finishes.
+
 **One honest limit of a self-updating folder**: the button lives in the
 folder's own code, so it exists from 0.5.178 onward. A folder running 0.5.177
 gets the honest sentence and the download link only — the hop *into* 0.5.178 is

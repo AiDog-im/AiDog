@@ -356,6 +356,38 @@ def check_secrets_store() -> None:
             "store state unreadable (mycore import failed)")
 
 
+def check_approval_broker() -> None:
+    """Car V-2: is the second signature armed, and does the ledger still
+    match itself? Three facts, no key material: the gate in force, how many
+    requests wait for a person, and how many records no longer verify (an
+    altered record is never honoured, so a nonzero count is a real finding,
+    not a cosmetic one)."""
+    try:
+        if str(REPO) not in sys.path:
+            sys.path.insert(0, str(REPO))
+        from mycore import broker  # noqa: PLC0415 — repo root on sys.path now
+    except Exception as e:  # noqa: BLE001 — an import failure is a finding
+        add("WARN", "mycore.broker", f"module unreadable: {type(e).__name__}")
+        return
+    try:
+        cfg, err = broker.live_settings(REPO)
+        counts = broker.verify()
+    except Exception as e:  # noqa: BLE001
+        add("WARN", "mycore.broker", f"state unreadable: {type(e).__name__}")
+        return
+    armed = broker.gate_applies("exchange-plan", cfg)
+    add("PASS", "mycore.broker",
+        f"{'armed' if armed else 'off'} (gate={cfg.get('gate')}) · "
+        f"{counts['pending']} waiting for a signature · "
+        f"{counts['consumed']} used")
+    if counts["invalid"]:
+        add("WARN", "mycore.broker.ledger",
+            f"{counts['invalid']} record(s) no longer match their signature — "
+            "an altered record is never honoured; re-ask from the console")
+    if err:
+        add("WARN", "mycore.broker.settings", err)
+
+
 def check_profile_env() -> None:
     envf = PROFILE / ".env"
     if not envf.exists():
@@ -701,7 +733,8 @@ def check_mycore_web() -> None:
 SHIM_BOUND_FNS = {check_upstream_clean, check_profile_env, check_config,
                   check_soul_sync, check_memory, check_processes, check_version}
 MYCORE_FNS = (check_mycore_service, check_mycore_watchdog,
-              check_mycore_secrets, check_mycore_web)
+              check_mycore_secrets, check_mycore_web,
+              check_approval_broker)
 
 
 def _run(fn) -> None:

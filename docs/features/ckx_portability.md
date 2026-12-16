@@ -21,7 +21,7 @@ rules, so the two faces cannot drift apart.
 
 | Section | Contents | Restore semantics |
 |---|---|---|
-| `secrets` | the console-editable credential slots that are set (46 today) | slot by slot; a refusal is reported, the others still land. `WEB_TOKEN` never rides (it is presence-only). |
+| `secrets` | the console-editable credential slots that are set (47 today) | slot by slot; a refusal is reported, the others still land. `WEB_TOKEN` never rides (it is presence-only). |
 | `settings` | the whole settings document | through the existing all-or-nothing validator, merged onto what is stored |
 | `memory` | `MEMORY_curated.md`, `USER_curated.md`, `EVOLUTION_learned.md` + the travelling suppression set | whole-file overwrite, filtered by the local ledger **and** the travelling set; the memory timeline records the change |
 | `skills` | `data/skills/<slug>/SKILL.md` (+ a small `PROVENANCE.json`) | never overwrites an existing slug (`present`), refuses a body whose lint rules name a secret shape |

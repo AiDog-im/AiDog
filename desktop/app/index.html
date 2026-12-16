@@ -105,6 +105,17 @@
                     data-i18n-t="hub.a.drawer.tip" title="Fold the right drawer" aria-label="This turn">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M10.2 2.8v10.4"/></svg>
             </button>
+            <!-- Car I18N-1: every layout needs ONE visible door to the one
+                 settings sheet. The deck had a gear, the other three did not —
+                 so a person in the default layout had to know ⌘, before they
+                 could change the interface language. It lives in this corner,
+                 not in the rail's footer: that footer is 215px wide and
+                 already carries the console button, the version and the
+                 release chip. -->
+            <button class="a-set setgear" type="button" data-settings
+                    data-i18n-t="hub.b.set.tip" title="Settings"
+                    data-i18n-aria="hub.b.set.tip" aria-label="Settings"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.4M8 12.7v1.4M2.7 8H1.3M14.7 8h-1.4M4.2 4.2l-1-1M12.8 12.8l-1-1M11.8 4.2l1-1M3.2 12.8l1-1"/></svg>
+            </button>
           </span>
 
           <div class="a-menu" id="aMenu" role="listbox" aria-label="Available models" hidden>
@@ -140,6 +151,13 @@
                 <span data-i18n="hub.a.console">Open the console</span>
               </button>
               <span class="a-ver" id="aVer">—</span>
+              <!-- Car ANNOUNCE-1: the window can SEE a new release too. It is
+                   a chip, not a banner: the everyday window is somewhere a
+                   person talks, so the news sits beside the version (the
+                   one line that already answers "what am I running?") and
+                   opens the note itself. Acting on it stays in the console —
+                   this window shows; the console updates. -->
+              <button class="a-upd" id="aUpd" type="button" hidden></button>
             </div>
           </aside>
 
@@ -266,7 +284,7 @@
             <span id="bGw"><i></i><span data-i18n="hub.gateway">gateway</span></span>
             <span class="mono" id="bClock">—</span>
           </span>
-          <button class="b-gear" id="bSetBtn" type="button" data-i18n-t="hub.b.set.tip" title="Settings" aria-label="Settings">
+          <button class="b-gear setgear" id="bSetBtn" type="button" data-settings data-i18n-t="hub.b.set.tip" title="Settings" data-i18n-aria="hub.b.set.tip" aria-label="Settings">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.4M8 12.7v1.4M2.7 8H1.3M14.7 8h-1.4M4.2 4.2l-1-1M12.8 12.8l-1-1M11.8 4.2l1-1M3.2 12.8l1-1"/></svg>
           </button>
         </footer>
@@ -305,6 +323,17 @@
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
       </button>
     </div>
+
+    <!-- Car HUB-23: four layouts exist, and until now the only door to them was
+         a keyboard shortcut a beginner has no reason to know. This row is that
+         door. The sheet is 520px and sits at the top of the window, so the
+         scene behind it stays visible: clicking a shape changes the window you
+         are already looking at. -->
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="hub.b.set.layout">layout</b><span data-i18n="hub.b.set.layout.sub">this window's shape</span></div>
+      <div class="b-set-v b-lays" id="bLays" role="group" aria-label="Layout"></div>
+    </div>
+    <div class="b-set-note" data-i18n="hub.b.set.layout.hint">pick one — the window behind this sheet changes as you click</div>
 
     <div class="b-set-row">
       <div class="b-set-k"><b data-i18n="hub.model">model</b><span id="bSetGw">—</span></div>
@@ -351,6 +380,9 @@
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 3.6v8.8M3.6 8h8.8"/></svg>
             <span data-i18n="hub.c.new">new conversation</span>
           </button>
+          <button class="c-set setgear" type="button" data-settings
+                  data-i18n-t="hub.b.set.tip" title="Settings"
+                  data-i18n-aria="hub.b.set.tip" aria-label="Settings"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.4M8 12.7v1.4M2.7 8H1.3M14.7 8h-1.4M4.2 4.2l-1-1M12.8 12.8l-1-1M11.8 4.2l1-1M3.2 12.8l1-1"/></svg></button>
         </div>
       </nav>
 
@@ -452,6 +484,9 @@
           <b>I'm AiDog</b>
           <span class="d-sep" aria-hidden="true"></span>
           <button class="d-hist" id="dHist" type="button" aria-expanded="false" data-i18n="hub.d.hist">⌘K history</button>
+          <button class="d-set setgear" type="button" data-settings
+                  data-i18n-t="hub.b.set.tip" title="Settings"
+                  data-i18n-aria="hub.b.set.tip" aria-label="Settings"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.4M8 12.7v1.4M2.7 8H1.3M14.7 8h-1.4M4.2 4.2l-1-1M12.8 12.8l-1-1M11.8 4.2l1-1M3.2 12.8l1-1"/></svg></button>
           <span class="d-peek" id="dPeek" role="status" data-i18n="hub.d.peek">History is not here. The console's Conversations view is the only list; this window keeps one key, ⌘K, and it goes to the same place.</span>
         </div>
 
@@ -465,7 +500,20 @@
             <span class="d-orb" id="dOrb" aria-hidden="true"></span>
           </button>
           <p class="d-status" id="dStatus" role="status">—</p>
-          <p class="d-last" id="dLast"></p>
+          <!-- Car HUB-22 (owner report, 2026-12-14): "in the words-on state the
+               reply is very short -- it should show more, and scroll for the
+               rest". It was `flat.slice(0, 42)` -- forty-two characters of a
+               whole answer, with no way to see the rest without leaving the
+               window. The caption says WHEN, the block says WHAT: the whole
+               answer, plain text, in a box that scrolls on its own (wheel,
+               trackpad, arrows once it has focus) and never steals focus to
+               do it. -->
+          <div class="d-words" id="dWords">
+            <p class="d-last" id="dLast"></p>
+            <div class="d-answer scroll" id="dAnswer" tabindex="0" role="group"
+                 data-i18n-aria="hub.d.answer.aria"
+                 aria-label="The answer I just gave" hidden></div>
+          </div>
           <!-- car HUB-9: a first open has nothing to report yet, so the
                window shows the three things that make it work instead of an
                empty scene. Painted from /api/setup (the console's own read,
@@ -541,10 +589,32 @@
   </div>
 </div>
 
+<div class="upd" id="updPanel" hidden>
+  <div class="upd-card" role="dialog" aria-modal="true" aria-labelledby="updPanelTitle">
+    <h2 id="updPanelTitle">what changed</h2>
+    <p class="upd-date" id="updPanelDate"></p>
+    <p class="upd-lang" id="updPanelLang" hidden></p>
+    <div class="upd-body" id="updPanelBody"></div>
+    <div class="upd-acts">
+      <button class="btn primary" id="updPanelGot" type="button" data-i18n="upd.notesGot">GOT IT</button>
+      <button class="btn" id="updPanelConsole" type="button" data-i18n="hub.upd.open">update in the console</button>
+      <button class="btn ghost" id="updPanelClose" type="button" data-i18n="hub.close">Close</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast" role="status" hidden></div>
 <div class="sr-only" id="announce" role="status" aria-live="polite"></div>
 <div class="sr-only" id="announceAlert" role="alert" aria-live="assertive"></div>
 
+<script src="/app/voice.js"></script>
+<!-- Car HUB-19: which of the four layouts to open in -- one pure function, so
+     the two memories (this machine's last launch, the server's shared answer)
+     cannot disagree, and the rule is proven without Electron. -->
+<script src="/app/layout.js"></script>
+<!-- Car ANNOUNCE-1: the SAME renderer the console uses (one origin, one
+     rule: a note is text, and a zh reader is told when a note is English). -->
+<script src="/static/notes.js"></script>
 <script src="/app/app.js"></script>
 </body>
 </html>

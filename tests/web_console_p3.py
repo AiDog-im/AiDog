@@ -614,6 +614,298 @@ def mutating_suite(*, report=True) -> int:
           "available" in voice and "voices" in voice and "max_chars" in voice and
           isinstance(voice.get("available"), bool))
 
+    # Car VOICE-1: the shipped reading default is `auto` -- the best weight
+    # already on disk, never a size the machine does not have. An install that
+    # carries nothing behaves exactly as it did before the word existed.
+    s, setdoc = get("/api/settings")
+    stt_model = ((setdoc or {}).get("media") or {}).get("stt_model")
+    check("GET settings: media.stt_model ships as 'auto'",
+          s == 200 and stt_model == "auto", f"got {s} {stt_model!r}")
+    if token:
+        s, _body = post("/api/settings", {"media": {"stt_model": "auto"}}, token)
+        s2, after = get("/api/settings")
+        check("POST settings: 'auto' is an accepted stt_model",
+              s == 200 and s2 == 200
+              and ((after or {}).get("media") or {}).get("stt_model") == "auto",
+              f"got {s} {str(after)[:80]}")
+    s, caps = get("/api/capabilities")
+    stt_cap = ((caps or {}).get("media") or {}).get("stt") \
+        if isinstance(caps, dict) else None
+    ok_shape = (isinstance(stt_cap, dict) and stt_cap.get("model") == "auto"
+                and (stt_cap.get("available") is False
+                     or stt_cap.get("model_resolved") in ("tiny", "base", "small")))
+    check("GET /api/capabilities: `auto` also names the size a press gets",
+          s == 200 and ok_shape, f"{s} {str(stt_cap)[:120]}")
+
+    # Car VOICE-2: three ear settings, all defaulting to `auto`, and a
+    # capability block that names the engine that would actually answer.
+    med = (setdoc or {}).get("media") or {}
+    check("GET settings: media.stt_engine ships as 'auto'",
+          med.get("stt_engine") == "auto", med.get("stt_engine"))
+    check("GET settings: media.stt_language ships as 'auto'",
+          med.get("stt_language") == "auto", med.get("stt_language"))
+    check("GET /api/capabilities: stt names the engine + install command",
+          isinstance(stt_cap, dict)
+          and stt_cap.get("preferred") == "auto"
+          and stt_cap.get("engine") in ("", "sensevoice", "whisper")
+          and stt_cap.get("command") == "python3 -m mycore.stt install"
+          and isinstance((stt_cap.get("installed") or {}).get("sensevoice"), bool)
+          and isinstance((stt_cap.get("installed") or {}).get("whisper"), list),
+          str(stt_cap)[:160])
+    # car VOICE-4: the size of the better engine travels with the command, so
+    # the console can state it BEFORE the click. A number, never a formatted
+    # string — the words belong to the locale pack.
+    check("GET /api/capabilities: stt states the install size in whole MB",
+          isinstance(stt_cap, dict)
+          and isinstance(stt_cap.get("install_mb"), int)
+          and not isinstance(stt_cap.get("install_mb"), bool)
+          and stt_cap.get("install_mb") > 0,
+          str((stt_cap or {}).get("install_mb")))
+    if token:
+        for eng in ("sensevoice", "whisper", "auto"):
+            s, _b = post("/api/settings", {"media": {"stt_engine": eng}}, token)
+            s2, after = get("/api/settings")
+            got_eng = ((after or {}).get("media") or {}).get("stt_engine")
+            check(f"POST settings: stt_engine={eng!r} is accepted",
+                  s == 200 and s2 == 200 and got_eng == eng,
+                  f"got {s} {got_eng!r}")
+            if eng != "auto":
+                # ...and the capability block answers for THAT preference,
+                # not for the default one.
+                s3, caps2 = get("/api/capabilities")
+                blk = ((caps2 or {}).get("media") or {}).get("stt") or {}
+                check(f"GET capabilities: stt answers for {eng!r}",
+                      s3 == 200 and blk.get("preferred") == eng,
+                      str(blk)[:120])
+        post("/api/settings", {"media": {"stt_engine": "auto"}}, token)
+        for lang in ("zh", "en", "ja", "ko", "yue", "auto"):
+            s, _b = post("/api/settings", {"media": {"stt_language": lang}}, token)
+            s2, after = get("/api/settings")
+            got_lang = ((after or {}).get("media") or {}).get("stt_language")
+            check(f"POST settings: stt_language={lang!r} is accepted",
+                  s == 200 and s2 == 200 and got_lang == lang,
+                  f"got {s} {got_lang!r}")
+
+    # --- car V-7a: the eyes are a permission, not a feature ---------------
+    s, eyes = get("/api/eyes")
+    check("GET /api/eyes answers tokenless with capability only",
+          s == 200 and isinstance(eyes, dict)
+          and set(eyes) == {"enabled", "platform", "backend", "available",
+                            "why", "max_elements", "default_limit"},
+          f"{s} {sorted(eyes or {})}")
+    check("GET /api/eyes ships switched OFF and carries no screen",
+          isinstance(eyes, dict) and eyes.get("enabled") is False
+          and not any(k in eyes for k in ("elements", "window", "seen")),
+          str(eyes)[:140])
+    s, setdoc2 = get("/api/settings")
+    check("GET /api/settings carries the eyes block, off by default",
+          s == 200 and ((setdoc2 or {}).get("eyes") or {}).get("enabled")
+          is False, str(((setdoc2 or {}).get("eyes")))[:80])
+    if token:
+        s, _b = post("/api/settings", {"eyes": {"enabled": True}}, token)
+        s2, after = get("/api/settings")
+        s3, eyes2 = get("/api/eyes")
+        check("POST settings: eyes.enabled=true is accepted and reported",
+              s == 200 and s2 == 200 and s3 == 200
+              and ((after or {}).get("eyes") or {}).get("enabled") is True
+              and (eyes2 or {}).get("enabled") is True,
+              f"{s} {s2} {s3} {(after or {}).get('eyes')}")
+        s, body = post("/api/settings", {"eyes": {"enabled": "yes"}}, token)
+        check("POST settings: a non-boolean eyes.enabled is refused by name",
+              s == 400 and "eyes.enabled" in json.dumps(body or {}),
+              f"{s} {str(body)[:120]}")
+        s, body = post("/api/settings", {"eyes": {"teleport": 1}}, token)
+        check("POST settings: an unknown eyes field is refused",
+              s == 400 and "teleport" in json.dumps(body or {}),
+              f"{s} {str(body)[:120]}")
+        s, _b = post("/api/settings", {"eyes": {"enabled": False}}, token)
+        s2, after = get("/api/settings")
+        check("POST settings: the switch goes back off and stays off",
+              s == 200 and ((after or {}).get("eyes") or {}).get("enabled")
+              is False, f"{s} {(after or {}).get('eyes')}")
+    s, _ct, _b = post_raw("/api/eyes", {"limit": 5})
+    check("POST /api/eyes is not a route (a page cannot ask for a look)",
+          s in (404, 405, 501), f"got {s}")
+
+    # --- car HOME-1: the house is read, never touched ----------------------
+    s, home = get("/api/home")
+    check("GET /api/home answers tokenless with the read model",
+          s == 200 and isinstance(home, dict)
+          and set(home) == {"enabled", "state", "missing", "entities", "count",
+                            "truncated", "max_entities", "reason", "base_url",
+                            "sense_urls"},
+          f"{s} {sorted(home or {})}")
+    check("GET /api/home ships switched OFF and reads nothing",
+          isinstance(home, dict) and home.get("enabled") is False
+          and home.get("state") == "off" and home.get("entities") == []
+          and home.get("count") is None, str(home)[:140])
+    s, setdoc3 = get("/api/settings")
+    _hb = (setdoc3 or {}).get("home") or {}
+    check("GET /api/settings carries the home block, off with no address",
+          s == 200 and _hb.get("enabled") is False
+          and _hb.get("base_url") == "" and _hb.get("max_entities") == 60,
+          str(_hb)[:120])
+    if token:
+        s, _b = post("/api/settings", {"home": {
+            "enabled": True, "base_url": "http://127.0.0.1:9/",
+            "max_entities": 5}}, token)
+        s2, after = get("/api/settings")
+        check("POST settings: a home address is accepted and normalised",
+              s == 200 and s2 == 200
+              and ((after or {}).get("home") or {}).get("base_url")
+              == "http://127.0.0.1:9"
+              and ((after or {}).get("home") or {}).get("max_entities") == 5,
+              f"{s} {(after or {}).get('home')}")
+        s, body = post("/api/settings",
+                       {"home": {"base_url": "http://u:p@ha.local:8123"}}, token)
+        check("POST settings: an address with a login inside is refused",
+              s == 400 and "base_url" in json.dumps(body or {}),
+              f"{s} {str(body)[:120]}")
+        s, body = post("/api/settings", {"home": {"teleport": 1}}, token)
+        check("POST settings: an unknown home field is refused by name",
+              s == 400 and "teleport" in json.dumps(body or {}),
+              f"{s} {str(body)[:120]}")
+        s, body = post("/api/settings", {"home": {"max_entities": 0}}, token)
+        check("POST settings: a bound outside its ceiling is refused",
+              s == 400 and "max_entities" in json.dumps(body or {}),
+              f"{s} {str(body)[:120]}")
+        # ...and a live read against a dead local port is a STATE, not a 500.
+        s, home2 = get("/api/home")
+        check("GET /api/home says the hub is unreachable instead of 500",
+              s == 200 and isinstance(home2, dict)
+              and home2.get("state") in ("unreachable", "unauth",
+                                         "unconfigured", "unknown")
+              and home2.get("entities") == [], str(home2)[:160])
+        s, _b = post("/api/settings", {"home": {
+            "enabled": False, "base_url": "", "max_entities": 60}}, token)
+        s2, after = get("/api/settings")
+        check("POST settings: the house goes back off and stays off",
+              s == 200 and ((after or {}).get("home") or {}).get("enabled")
+              is False, f"{s} {(after or {}).get('home')}")
+    s, _ct, _b = post_raw("/api/home", {"enabled": True})
+    check("POST /api/home is not a route (a page cannot act on the house)",
+          s in (404, 405, 501), f"got {s}")
+
+    # --- car HOME-3: the dog may ASK, and only the owner may press ---------
+    # The door is two plain routes and no third: a tokenless LIST, and a
+    # Bearer-gated DECIDE that runs the module's fail-closed executor. The
+    # model holds no token, so it holds no button; the page builds no service
+    # path, so the only party that can dial the hub is `mycore.homeact`.
+    from mycore import homeact as _ha
+    s, plans = get("/api/home/plans")
+    check("GET /api/home/plans answers tokenless with the queue model",
+          s == 200 and isinstance(plans, dict)
+          and set(plans) == {"plans", "ttl_sec", "max_pending", "domains",
+                             "services"}
+          and isinstance(plans.get("plans"), list),
+          f"{s} {sorted(plans or {}) if isinstance(plans, dict) else plans}")
+    check("...and states the door's own limits instead of hiding them",
+          plans.get("ttl_sec") == _ha.TTL_S
+          and plans.get("max_pending") == _ha.MAX_PENDING
+          and plans.get("domains") == list(_ha.DOMAINS)
+          and plans.get("services") == list(_ha.SERVICES), str(plans)[:200])
+    _raw = json.dumps(plans or {})
+    check("...and carries no address, no token and no request body",
+          "http" not in _raw and "HA_TOKEN" not in _raw
+          and "Bearer" not in _raw, _raw[:160])
+    if token:
+        # one live request, filed by the model's own path (no hand-written
+        # JSON: this is the shape the tool writes), then answered by the route
+        _cfg = {"enabled": True, "base_url": "http://127.0.0.1:9",
+                "max_entities": 60}
+        _p, _why = _ha.prepare("light.smoke", "turn_on", cfg=_cfg)
+        _preject, _w2 = _ha.prepare("fan.smoke", "toggle", cfg=_cfg)
+        check("smoke: the module files the request the route will answer",
+              _p is not None and _preject is not None, _why or _w2)
+        s, _b = post("/api/home/plans/" + str((_p or {}).get("id")),
+                     {"action": "approve"}, None)
+        check("home plan approve WITHOUT the token -> 401 (no third party "
+              "presses)", s == 401, f"got {s} {str(_b)[:120]}")
+        s, _b = post("/api/home/plans/h-nope", {"action": "approve"}, token)
+        check("home plan approve of an unknown id -> 404", s == 404,
+              f"got {s} {str(_b)[:120]}")
+        s, _b = post("/api/home/plans/" + str((_p or {}).get("id")),
+                     {"action": "do-it"}, token)
+        check("home plan decide with a third verb -> 400 by name",
+              s == 400 and "approve|reject" in json.dumps(_b or {}),
+              f"got {s} {str(_b)[:120]}")
+        s, body = post("/api/home/plans/" + str((_p or {}).get("id")),
+                       {"action": "approve"}, token)
+        _res = (body or {}).get("result") or {}
+        check("home plan approve runs the fail-closed executor: house off -> "
+              "the word 'off', nothing sent, HTTP 200",
+              s == 200 and _res.get("state") == "off"
+              and (body or {}).get("ok") is False
+              and "Nothing was sent" in str(_res.get("sentence") or ""),
+              f"{s} {str(body)[:200]}")
+        check("...and the request is closed as failed, not left approved",
+              (body or {}).get("status") == "failed"
+              and ((body or {}).get("plan") or {}).get("status") == "failed",
+              str((body or {}).get("status")))
+        s, _b = post("/api/home/plans/" + str((_p or {}).get("id")),
+                     {"action": "approve"}, token)
+        check("home plan approve twice -> 409 (one approval is one use)",
+              s == 409, f"got {s} {str(_b)[:120]}")
+        s, body = post("/api/home/plans/" + str((_preject or {}).get("id")),
+                       {"action": "reject"}, token)
+        check("home plan reject closes the request and sends nothing",
+              s == 200 and (body or {}).get("status") == "rejected"
+              and ((body or {}).get("plan") or {}).get("status")
+              == "rejected", f"{s} {str(body)[:160]}")
+    s, _ct, _b = post_raw("/api/home/plans", {"action": "approve"})
+    check("POST /api/home/plans (no id) is not a route",
+          s in (404, 405, 501), f"got {s}")
+
+    # --- car V-5: the routines read face ---
+    # A routine is what a person pressed once. The console may LIST one and
+    # copy the line that runs it; it can never start one, and the payload
+    # carries no keystroke and no value (a routine holds none).
+    import json as _json
+    from mycore import routine as _rt
+    _rst = _srv.mycore_state_dir()
+    s, rts = get("/api/routines")
+    check("GET /api/routines answers tokenless as a read model", s == 200
+          and isinstance(rts, dict) and isinstance(rts.get("routines"), list),
+          f"got {s} {str(rts)[:160]}")
+    check("...and says in the payload that it is read-only",
+          rts.get("read_only") is True, str(rts.get("read_only")))
+    # A store written by another process (the CLI) must never break the card:
+    # the read face answers the same schema whether the file is legible to this
+    # process or not. The listing behaviour itself is a module property and is
+    # pinned in core (`routines:` — catalog carries size + command, no value).
+    _store = _rt.store_path(_rst)
+    _store.parent.mkdir(parents=True, exist_ok=True)
+    _store.write_text(_json.dumps({"routines": {"smoke-doc": {
+        "name": "smoke-doc", "note": "smoke",
+        "steps": [{"verb": "activate", "window": "Docs", "role": "Button",
+                   "name": "Open"}]}}}), encoding="utf-8")
+    _cat = _rt.catalog(_rst)
+    check("the store the CLI writes is what the card's module reads (size + "
+          "command, as a count not a step list)",
+          _cat["routines"] and _cat["routines"][0]["steps"] == 1
+          and _cat["routines"][0]["command"].endswith("--yes"),
+          str(_cat["routines"])[:160])
+    s, rts = get("/api/routines")
+    check("...and the route answers the same schema with a store on disk",
+          s == 200 and isinstance((rts or {}).get("routines"), list)
+          and isinstance((rts or {}).get("journal"), int), str(rts)[:160])
+    _blob = _json.dumps(rts)
+    check("...and the payload carries no value field and no keystroke",
+          '"value"' not in _blob and "SendKeys" not in _blob, _blob[:160])
+    for verb in ("POST", "PUT"):
+        req = urllib.request.Request(BASE + "/api/routines",
+                                     data=_json.dumps({"name": "smoke-doc"}).encode(),
+                                     method=verb)
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                code = r.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        check(f"there is no way to start a routine over HTTP: {verb} "
+              f"/api/routines answers 404/405/501", code in (404, 405, 501),
+              f"got {code}")
+
     # --- /api/say validation (all rejected before the rate budget) ---
     s, _ct, _b = post_raw("/api/say", {"text": ""})
     check("POST /api/say empty text -> 400", s == 400, f"got {s}")
@@ -756,6 +1048,38 @@ def mutating_suite(*, report=True) -> int:
         check("POST /api/chat done carries turn stats",
               isinstance(done.get("iterations"), int)
               and isinstance(done.get("tool_calls"), int))
+        # --- Car V-8: the turn's own receipt — what left this machine ------
+        # The fixture endpoint is a real loopback HTTP server, so the receipt
+        # must say LOCAL, name the body sizes the transport actually moved,
+        # and never carry the operator's words or a key.
+        tr = done.get("trust")
+        check("POST /api/chat done carries the turn's receipt",
+              isinstance(tr, dict), str(done)[:160])
+        if isinstance(tr, dict):
+            check("V8-1 the receipt counts the attempt", tr.get("calls") == 1,
+                  str(tr))
+            check("V8-2 a loopback endpoint is reported as local",
+                  tr.get("cloud") is False, str(tr))
+            check("V8-3 the local host is named, not a URL",
+                  tr.get("hosts") and all(":" not in h and "/" not in h
+                                          for h in tr["hosts"]), str(tr))
+            check("V8-4 sent bytes are a real measured body",
+                  isinstance(tr.get("sent_bytes"), int)
+                  and tr["sent_bytes"] > 0
+                  and tr.get("sent", "").endswith("B"), str(tr))
+            check("V8-5 received bytes are the body the endpoint answered",
+                  isinstance(tr.get("received_bytes"), int)
+                  and tr["received_bytes"] > 0
+                  and tr.get("received", "").endswith("B"), str(tr))
+            blob = json.dumps(tr)
+            check("V8-6 the receipt carries no prompt text and no key",
+                  "pong" not in blob.lower() and "bearer" not in blob.lower()
+                  and "sk-" not in blob.lower(), blob[:160])
+        s, ct, evs2 = post_sse("/api/chat", {"text": "hi again"}, token)
+        done2 = next((d for e, d in evs2 if e == "done"), {})
+        check("V8-7 a second turn gets its OWN receipt",
+              isinstance(done2.get("trust"), dict)
+              and done2["trust"].get("calls") == 1, str(done2)[:160])
         s, hist = get("/api/chat/history")
         roles = [m["role"] for m in hist.get("messages", [])]
         check("POST /api/chat turn persisted to the session",
@@ -774,12 +1098,20 @@ def mutating_suite(*, report=True) -> int:
               and "read_file" in ztext and "pong" not in ztext,
               str(done)[:140])
         s, hist = get("/api/chat/history")
+        # The read face clips one message at CHAT_HISTORY_CAP chars, and the
+        # roster grows with every car — so probe the answer's own opening
+        # sentence, not a tool name that may sort past the clip.
         zrows = [m for m in hist.get("messages", [])
-                 if "read_file" in str(m.get("content") or "")]
+                 if str(m.get("content") or "").startswith(
+                     ztext.split("\n")[0][:40])]
         check("POST /api/chat zero-token answer is persisted",
               s == 200 and len(zrows) == 1
               and zrows[0].get("role") == "assistant",
               str(hist.get("count")))
+        # Car V-8: that turn ran NO model call, so it must have NO receipt —
+        # "0 B" would be a claim about a request that never happened.
+        check("V8-8 a turn with no model call has NO receipt",
+              done.get("trust") is None, str(done)[:160])
         s, caps2 = get("/api/capabilities")
         econ = caps2.get("economy") if isinstance(caps2, dict) else None
         check("GET /api/capabilities reports the economy lane",
@@ -1213,6 +1545,22 @@ def mutating_suite(*, report=True) -> int:
           and bud.get("usd", {}).get("state") == "off"
           and bud.get("tokens", {}).get("state") == "off",
           str(bud)[:200])
+    # car OPS-2: the daily rings print a percent, so each half of the budget
+    # carries one — a NUMBER when it could be measured, and `null` when the
+    # limit is off (no denominator, no percentage; `None` is not `0`).
+    check("GET /api/control budget halves carry a percent or null, never 0 for off",
+          isinstance(bud, dict)
+          and "pct" in bud.get("usd", {}) and "pct" in bud.get("tokens", {})
+          and bud["usd"]["pct"] is None and bud["tokens"]["pct"] is None,
+          str(bud)[:200])
+    # ...and the early-warning vocabulary is the module's own, not invented by
+    # a surface: `near` exists because `mycore.leash.NEAR_RATIO` does.
+    from mycore import leash as _leash
+    _st, _pct = _leash._spent_state(7.4, 10)
+    check("a 74%-spent budget reads near, and a 69% one does not",
+          _st == "near" and _pct == 74
+          and _leash._spent_state(6.9, 10)[0] == "ok"
+          and _leash.NEAR_RATIO == 0.7, f"{_st} {_pct}")
     check("GET /api/control gate allows a fresh turn",
           isinstance(ctl, dict) and ctl.get("gate", {}).get("allowed") is True,
           str(ctl.get("gate")))
@@ -2059,8 +2407,8 @@ def mutating_suite(*, report=True) -> int:
               f"got {s} {body}")
         s, secs = get("/api/secrets")
         _rows = secs.get("slots") if isinstance(secs, dict) else None
-        check("GET /api/secrets catalog UNCHANGED (39 rows, no model slots)",
-              isinstance(_rows, list) and len(_rows) == 39
+        check("GET /api/secrets catalog UNCHANGED (40 rows, no model slots)",
+              isinstance(_rows, list) and len(_rows) == 40
               and not any(str(r.get("name", "")).startswith("MODEL_UP_K")
                           for r in _rows),
               f"rows={len(_rows) if isinstance(_rows, list) else _rows}")
@@ -2225,6 +2573,12 @@ def mutating_suite(*, report=True) -> int:
     check("GET settings always carries the desktop block (default layout)",
           s == 200 and isinstance(_dk, dict) and _dk.get("mode") == "presence",
           str(_dk)[:160])
+    # Car VOICE-1: the window's modality is remembered in the SAME block, and
+    # its default is text -- nobody's microphone opens because a key was
+    # absent.
+    check("GET settings carries the desktop input memory (default text)",
+          isinstance(_dk, dict) and _dk.get("input") == "text",
+          str(_dk)[:160])
     check("GET settings exposes the desktop channel in the reply matrix",
           isinstance((st.get("mycore") or {}).get("conversation"), dict)
           and (st["mycore"]["conversation"].get("desktop")
@@ -2239,17 +2593,75 @@ def mutating_suite(*, report=True) -> int:
         for part, needle in (
                 ({"desktop": "cockpit"}, "must be an object"),
                 ({"desktop": {"mode": "flying"}}, "must be one of"),
+                ({"desktop": {"input": "loud"}}, "must be one of"),
+                ({"desktop": {"input": True}}, "must be one of"),
                 ({"desktop": {"zz": 1}}, "unknown desktop key")):
             s, body = post("/api/settings", part, token)
             check(f"POST desktop refuses {part!r} -> 400",
                   s == 400 and needle in str(body), f"got {s} {body}")
+        # one modality at a time: the write names only `input`, and the layout
+        # it did not name must survive the partial write (deep merge)
+        s, body = post("/api/settings", {"desktop": {"input": "voice"}}, token)
+        s2, st2 = get("/api/settings")
+        _dk2 = st2.get("desktop") or {}
+        check("POST desktop.input round-trips (closed set)",
+              s == 200 and _dk2.get("input") == "voice",
+              f"got {s} {str(body)[:160]}")
+        check("a desktop.input write keeps the layout it did not name",
+              _dk2.get("mode") == "cockpit", str(_dk2)[:160])
         s, body = post("/api/settings", {"mycore": {"conversation": {
             "desktop": {"typed": "loud"}}}}, token)
         check("POST conversation refuses a bad desktop cell -> 400",
               s == 400 and "must be one of: text|voice|both" in str(body),
               f"got {s} {body}")
-        # the layout goes back to the shipped default for the rest of the run
-        post("/api/settings", {"desktop": {"mode": "presence"}}, token)
+        # the layout and the modality go back to the shipped default for the
+        # rest of the run
+        post("/api/settings", {"desktop": {"mode": "presence", "input": "text"}}, token)
+
+    # --- car ANNOUNCE-1: "do not show me this release again" ----------------
+    # The banner used to remember a dismissal in sessionStorage, which died
+    # with the tab — so the same release note came back on every restart. The
+    # memory is ONE version string in settings now: written once, honoured by
+    # every surface (console + window), and automatically out of date when the
+    # next release ships.
+    s, st = get("/api/settings")
+    _upd = st.get("update") if isinstance(st, dict) else None
+    check("GET settings always carries the update block (nothing dismissed)",
+          s == 200 and isinstance(_upd, dict) and _upd.get("dismissed") == "",
+          str(_upd)[:160])
+    # the shipped default document must survive its own validator: an
+    # allowlisted top-level block that the grammar refuses breaks BACKUP and
+    # RESTORE for everybody (the ckx round-trip lesson).
+    _clean, _errs = _srv.validate_settings_patch(_srv.DEFAULT_SETTINGS)
+    check("the default document round-trips through the settings grammar",
+          _errs == [] and (_clean.get("update") == {"dismissed": ""}),
+          str(_errs)[:200])
+    if token:
+        s, body = post("/api/settings", {"update": {"dismissed": "0.5.99"}}, token)
+        s2, st2 = get("/api/settings")
+        check("POST update.dismissed round-trips (one version string)",
+              s == 200 and (st2.get("update") or {}).get("dismissed") == "0.5.99",
+              f"got {s} {str(body)[:160]}")
+        # a partial write must not eat the blocks it did not name
+        check("a dismissed write keeps the desktop block it did not name",
+              (st2.get("desktop") or {}).get("mode") == "presence",
+              str(st2.get("desktop"))[:120])
+        for part, needle in (
+                ({"update": "0.5.99"}, "must be an object"),
+                ({"update": {"dismissed": 5}}, "must be a version string"),
+                ({"update": {"dismissed": "a whole sentence"}},
+                 "must be a version string"),
+                ({"update": {"dismissed": "x" * 60}}, "must be a version string"),
+                ({"update": {"zz": 1}}, "unknown update key")):
+            s, body = post("/api/settings", part, token)
+            check(f"POST update refuses {str(part)[:40]} -> 400",
+                  s == 400 and needle in str(body), f"got {s} {str(body)[:120]}")
+        # empty means "nothing dismissed" again — the banner comes back
+        s, body = post("/api/settings", {"update": {"dismissed": ""}}, token)
+        s2, st2 = get("/api/settings")
+        check("POST update.dismissed empty clears the memory",
+              s == 200 and (st2.get("update") or {}).get("dismissed") == "",
+              f"got {s} {str(body)[:160]}")
 
     # the app is served from the SAME loopback origin, so it shares the token,
     # the locale packs and every /api route with the console (the module's own
@@ -4244,6 +4656,11 @@ def mutating_suite(*, report=True) -> int:
                         if settings_path.exists() else b"")
         media_bad = (
             ({"media": {"stt_model": "huge"}}, "media.stt_model"),
+            ({"media": {"stt_engine": "telepathy"}}, "media.stt_engine"),
+            ({"media": {"stt_engine": ""}}, "media.stt_engine"),
+            ({"media": {"stt_language": "fr"}}, "media.stt_language"),
+            ({"media": {"stt_language": "zh-CN"}}, "media.stt_language"),
+            ({"media": {"stt_model": "smaller"}}, "media.stt_model"),
             ({"media": {"tts_engine": "free"}}, "media.tts_engine"),
             ({"media": {"image_base_url": "ftp://x"}}, "media.image_base_url"),
             ({"media": {"wake_phrases": ["a", "b", "c", "d"]}},
@@ -6272,6 +6689,51 @@ def mutating_suite(*, report=True) -> int:
           and isinstance(body.get("duration"), (int, float))
           and float(body.get("duration") or 0) > 0,
           f"got {s} {str(body)[:120]}")
+    # car VOICE-2: the response names the engine that heard the clip, so the
+    # console can show it instead of leaving "auto" ambiguous.
+    check("POST /api/stt names the engine + weight that heard it",
+          isinstance(body, dict)
+          and body.get("engine") in ("sensevoice", "whisper")
+          and isinstance(body.get("model"), str) and bool(body.get("model")),
+          f"{str(body)[:120]}")
+    # car VOICE-3: the ears' own verdict rides along, and it is arithmetic —
+    # no second model call, no copy of what was said (the caller has the text).
+    _q1 = (body or {}).get("quality") if isinstance(body, dict) else None
+    _FLAGS = {"empty", "thin", "fast", "short", "canned", "repeat", "weak"}
+    check("POST /api/stt carries the ears' own verdict",
+          isinstance(_q1, dict)
+          and set(_q1) == {"verdict", "flags", "units", "per_sec", "seconds",
+                           "engine", "model", "noise"}
+          and _q1.get("verdict") in ("ok", "doubtful", "empty")
+          and isinstance(_q1.get("flags"), list)
+          and set(_q1["flags"]) <= _FLAGS
+          and isinstance(_q1.get("units"), int)
+          and not isinstance(_q1.get("units"), bool)
+          and isinstance(_q1.get("noise"), bool)
+          and _q1["noise"] == ("canned" in _q1["flags"]),
+          str(_q1)[:180])
+    try:
+        from mycore import stt as _stt_mod
+        _want_units = _stt_mod.units(str((body or {}).get("text") or ""))
+    except Exception:  # noqa: BLE001 — the module is the thing under test
+        _want_units = None
+    check("POST /api/stt: the verdict counts what came back, and quotes none of it",
+          isinstance(_q1, dict) and "text" not in _q1
+          and (_want_units is None or _q1.get("units") == _want_units),
+          f"units={(_q1 or {}).get('units')} want={_want_units}")
+    # The previous transcript is kept in memory ONLY so a loop can be told
+    # from a repeat. Proven as an implication: identical text with enough
+    # units to be a sentence must come back flagged the second time. A silent
+    # clip yields no repeat because there is nothing to compare.
+    s2, body2 = post_audio("/api/stt", _wav_out.getvalue(), "audio/wav")
+    _q2 = (body2 or {}).get("quality") if isinstance(body2, dict) else None
+    _t1 = str((body or {}).get("text") or "").strip()
+    _t2 = str((body2 or {}).get("text") or "").strip()
+    check("POST /api/stt: the same sentence twice is readable as a repeat",
+          s2 == 200 and isinstance(_q2, dict)
+          and (not (_t1 and _t1 == _t2 and int((_q2 or {}).get("units") or 0) >= 4)
+               or "repeat" in (_q2 or {}).get("flags", [])),
+          f"t1={_t1!r} t2={_t2!r} q2={str(_q2)[:140]}")
 
     # 429: fill the window with cheap undecodable requests (each fails as
     # 422 in ~20ms) until the limiter refuses — must stay the LAST stt leg.
@@ -6340,10 +6802,10 @@ def mutating_suite(*, report=True) -> int:
         and isinstance(r.get("set"), bool)
         and isinstance(r.get("writable"), bool)
         for r in _rows)
-    check("GET /api/secrets shape (39 rows, name/group/set/length/writable)",
+    check("GET /api/secrets shape (40 rows, name/group/set/length/writable)",
           s == 200 and isinstance(secs, dict)
-          and isinstance(_rows, list) and len(_rows) == 39
-          and len(set(_row_names)) == 39 and _row_keys_ok
+          and isinstance(_rows, list) and len(_rows) == 40
+          and len(set(_row_names)) == 40 and _row_keys_ok
           and isinstance(secs.get("writable"), bool),
           f"s={s} rows={len(_rows) if isinstance(_rows, list) else _rows} "
           f"keys_ok={_row_keys_ok}")
@@ -6369,6 +6831,38 @@ def mutating_suite(*, report=True) -> int:
           and bool(_tok_row.get("set")) == ("WEB_TOKEN" in _present)
           and secs.get("writable") == ("WEB_TOKEN" in _present),
           f"row={_tok_row} writable={secs.get('writable') if isinstance(secs, dict) else None}")
+    # --- car SEC-1: the at-rest fact, measured, in the same payload --------
+    _store = secs.get("store") if isinstance(secs, dict) else None
+    _prot = _store.get("protection") if isinstance(_store, dict) else None
+    check("GET /api/secrets carries what protects the store at rest",
+          isinstance(_prot, dict) and set(_prot) == {"kind", "advice"}
+          and _prot.get("kind") in ("e2", "absent", "file-mode",
+                                    "world-readable", "os-acl", "unknown"),
+          f"protection={_prot}")
+    _st = (_store or {}).get("state") if isinstance(_store, dict) else ""
+    _kind = _prot.get("kind") if isinstance(_prot, dict) else None
+    # The kind is MEASURED, so it must agree with the store's own state: an
+    # encrypted file can only answer e2, a plain one can never answer e2.
+    if _st in ("locked", "unlocked"):
+        _kind_ok = _kind == "e2"
+    elif _st == "absent":
+        _kind_ok = _kind == "absent"
+    elif os.name == "nt":
+        _kind_ok = _kind == "os-acl"
+    else:
+        _kind_ok = _kind in ("file-mode", "world-readable", "unknown")
+    check("SEC-1 the protection kind agrees with the store's own state "
+          "(measured, never guessed)", _kind_ok,
+          f"state={_st} kind={_kind} os={os.name}")
+    check("SEC-1 an encrypted store needs no fix command, and the payload "
+          "carries no path and no value",
+          isinstance(_prot, dict)
+          and (_prot.get("advice") == ("" if _st in ("locked", "unlocked",
+                                                     "absent") else
+                                       _prot.get("advice")))
+          and "secrets.env" not in json.dumps(_prot)
+          and not any(v and v in json.dumps(_prot) for v in _leak_vals),
+          f"advice={_prot.get('advice') if isinstance(_prot, dict) else None}")
     check("GET /api/secrets writable=false rows are exactly WEB_TOKEN",
           isinstance(_rows, list)
           and [r.get("name") for r in _rows
@@ -6527,7 +7021,7 @@ def mutating_suite(*, report=True) -> int:
         _grows = _g[1].get("slots") if _g else None
         check("secrets GET (in-process, temp file) reports presence, no values",
               _g is not None and _g[0] == 200
-              and isinstance(_grows, list) and len(_grows) == 39
+              and isinstance(_grows, list) and len(_grows) == 40
               and all(r.get("length") is None for r in _grows)
               and _g[1].get("writable") is True
               and "p3-again" not in json.dumps(_g[1])
@@ -7071,9 +7565,10 @@ def mutating_suite(*, report=True) -> int:
     _kt = (caps2.get("mycore") or {}).get("known_tools") \
         if isinstance(caps2, dict) else None
     from mycore.tools import KNOWN_TOOL_NAMES as _KTN
-    check("GET capabilities mycore.known_tools == 32 sorted names",
-          isinstance(_kt, list) and len(_kt) == 32
-          and _kt == sorted(_KTN) and len(set(_kt)) == 32,
+    check("GET capabilities mycore.known_tools == 37 sorted names",
+          isinstance(_kt, list) and len(_kt) == 37
+          and "home" in _kt and "home_action" in _kt
+          and _kt == sorted(_KTN) and len(set(_kt)) == 37,
           f"n={len(_kt) if isinstance(_kt, list) else _kt}")
 
     # --- 1.4 GET /api/cron: read-only sanitized job list ---
@@ -7398,6 +7893,120 @@ def mutating_suite(*, report=True) -> int:
                 _stage_path.unlink(missing_ok=True)
             else:
                 _stage_path.write_text(_stage_keep, encoding="utf-8")
+
+        # --- car HUB-20: the download's progress is passed on as NUMBERS ---
+        # "how far along?" is a real question (a 20 MB stage took six minutes on
+        # a real Mac). The child writes bytes/total into the same file this read
+        # already polls; the route must hand on integers or NOTHING — a page
+        # that prints "12%" from the string "12" is inventing a measurement.
+        try:
+            _stage_path.parent.mkdir(parents=True, exist_ok=True)
+            _stage_path.write_text(json.dumps({
+                "state": "running", "version": "9.9.9",
+                "at": datetime.now(timezone.utc).isoformat(),
+                "bytes": 5242880, "total": 20971520}), encoding="utf-8")
+            s, vprog = get("/api/version?fresh=1")
+            st = (vprog or {}).get("staging") or {}
+            check("GET /api/version: a running stage carries its bytes and size",
+                  s == 200 and st.get("bytes") == 5242880
+                  and st.get("total") == 20971520
+                  and isinstance(st.get("bytes"), int)
+                  and isinstance(st.get("total"), int), str(st)[:120])
+            _stage_path.write_text(json.dumps({
+                "state": "running", "version": "9.9.9",
+                "at": datetime.now(timezone.utc).isoformat(),
+                "bytes": "5242880", "total": True}), encoding="utf-8")
+            s, vjunk = get("/api/version?fresh=1")
+            st2 = (vjunk or {}).get("staging") or {}
+            check("GET /api/version: a string and a bool are not a byte count",
+                  s == 200 and "bytes" not in st2 and "total" not in st2
+                  and st2.get("state") == "running", str(st2)[:120])
+            _stage_path.write_text(json.dumps({
+                "state": "running", "version": "9.9.9",
+                "at": datetime.now(timezone.utc).isoformat(),
+                "bytes": 5242880}), encoding="utf-8")
+            s, vnotot = get("/api/version?fresh=1")
+            st3 = (vnotot or {}).get("staging") or {}
+            check("GET /api/version: bytes without a size stays bytes (no invented denominator)",
+                  s == 200 and st3.get("bytes") == 5242880 and "total" not in st3,
+                  str(st3)[:120])
+        finally:
+            if _stage_keep is None:
+                _stage_path.unlink(missing_ok=True)
+            else:
+                _stage_path.write_text(_stage_keep, encoding="utf-8")
+
+        # --- car ANNOUNCE-1: the release note reaches the page, in BOTH -----
+        # languages. `release.json` may carry `notes_zh`; the version read is
+        # what every surface renders, so this is where the field has to
+        # arrive — and its ABSENCE has to stay absent, because an empty string
+        # reads as "nothing to read" while the English body sits right there.
+        #
+        # The live server cannot be told what to publish (its manifest comes
+        # from the network, which this fixture does not have), so the two live
+        # legs below hold the WIRE shape and the payload legs run against the
+        # in-process copy of the same module with a stand-in manifest — the
+        # route is a thin call to `_collect_version`, and that is what is read.
+        s, live = get("/api/version")
+        check("GET /api/version always names both note fields (a page never sees undefined)",
+              s == 200 and isinstance(live, dict)
+              and "notes" in live and "notes_zh" in live,
+              f"got {s} {sorted(live)[:12]}")
+
+        _manifest: dict = {}
+
+        class _NoteMod:
+            @staticmethod
+            def installed_version():
+                return "0.5.1"
+
+            @staticmethod
+            def has_git():
+                return True
+
+            @staticmethod
+            def fetch_manifest():
+                return dict(_manifest)
+
+            @staticmethod
+            def newer(a, b):
+                return True
+
+        _keep_loader = _srv._load_update_mod
+        _keep_vcache = dict(_srv._version_cache)
+        try:
+            _srv._load_update_mod = lambda *a, **k: _NoteMod()
+            _manifest.update({"version": "0.5.99", "date": "2026-12-13",
+                              "notes": "## EN heading\n\nbody\n",
+                              "notes_zh": "## \u4e2d\u6587 heading\n\n\u6b63\u6587\n"})
+            _srv._version_cache.update({"ts": 0.0, "data": None, "last_fresh": 0.0})
+            ver = _srv._collect_version(True, privileged=True)
+            check("the version read carries the release note in both languages",
+                  ver.get("notes") == "## EN heading\n\nbody\n"
+                  and ver.get("notes_zh")
+                  == "## \u4e2d\u6587 heading\n\n\u6b63\u6587\n",
+                  str(ver)[:220])
+            # a release published with no Chinese note: absent, not empty
+            _manifest.pop("notes_zh")
+            _srv._version_cache.update({"ts": 0.0, "data": None, "last_fresh": 0.0})
+            ver = _srv._collect_version(True, privileged=True)
+            check("a release with no Chinese note stays absent (never an empty string)",
+                  ver.get("notes_zh") is None
+                  and ver.get("notes") == "## EN heading\n\nbody\n",
+                  str(ver)[:220])
+            # both bodies are bounded, and a non-string is never handed on
+            _manifest["notes"] = "x" * (_srv.VERSION_NOTE_MAX + 500)
+            _manifest["notes_zh"] = {"not": "a string"}
+            _srv._version_cache.update({"ts": 0.0, "data": None, "last_fresh": 0.0})
+            ver = _srv._collect_version(True, privileged=True)
+            check("both notes are bounded and a non-string is refused",
+                  len(ver.get("notes") or "") == _srv.VERSION_NOTE_MAX
+                  and ver.get("notes_zh") is None,
+                  f"{len(ver.get('notes') or '')} {type(ver.get('notes_zh'))}")
+        finally:
+            _srv._load_update_mod = _keep_loader
+            _srv._version_cache.clear()
+            _srv._version_cache.update(_keep_vcache)
 
         if token:
             # --- §1.2 restart: 400 bad target (never reaches tmux) + ---
@@ -8450,9 +9059,9 @@ def mutating_suite(*, report=True) -> int:
             if isinstance(_rows_all, list) else []
         _live_levels = {x.get("name") for x in (_rows_all or [])
                         if isinstance(x, dict) and x.get("level") == "live"}
-        check("in-process verify all -> 39 rows (38 editable + WEB_TOKEN)",
-              _r is not None and _r[0] == 200 and len(_rows_all) == 39
-              and len(set(_all_names)) == 39, f"n={len(_rows_all or [])}")
+        check("in-process verify all -> 40 rows (39 editable + WEB_TOKEN)",
+              _r is not None and _r[0] == 200 and len(_rows_all) == 40
+              and len(set(_all_names)) == 40, f"n={len(_rows_all or [])}")
         check("in-process verify all -> only probe slots claim live",
               {"AIDOG_COMMUNITY_PAT", "AIDOG_GH_PAT", "MYCORE_TG_TOKEN",
                "MODEL_API_KEY"} <= _live_levels
@@ -8810,6 +9419,299 @@ def mutating_suite(*, report=True) -> int:
     after = get("/api/health")[1].get("language")
     check("hub10: a real switch shows up on the next poll of the same route",
           after == "zh", repr(after))
+    # ---- car V-4: away mode's two faces -------------------------------
+    # The console is the WITNESS half: a browser window beacons "I am here" /
+    # "I walked away", and the read face answers counts only. Nothing here
+    # pushes a message — the chat service owns every outbound TG leg — so the
+    # whole block runs offline against the live console.
+    s, away_doc = get("/api/away")
+    check("GET /api/away answers the read face",
+          s == 200 and isinstance(away_doc, dict)
+          and away_doc.get("audience") in ("present", "away")
+          and isinstance(away_doc.get("clients"), int), f"got {s} {away_doc}")
+    away_raw = json.dumps(away_doc)
+    check("GET /api/away never echoes a client id, an event key or a plan",
+          "win-" not in away_raw and not re.search(r"\\d{7,}", away_raw),
+          away_raw[:200])
+    s, body = post("/api/away", {"client": "win-smoke01", "state": "present"},
+                   None)
+    check("POST /api/away without the owner's token -> 401", s == 401,
+          f"got {s} {body}")
+    s, body = post("/api/away", {"client": "x", "state": "present"}, token)
+    check("POST /api/away refuses a client id it cannot name (400)",
+          s == 400 and "A-Za-z0-9_-" in json.dumps(body), f"got {s} {body}")
+    s, body = post("/api/away", {"client": "win-smoke01", "state": "sleeping"},
+                   token)
+    check("POST /api/away refuses an unknown state (400)",
+          s == 400 and "present|away" in json.dumps(body), f"got {s} {body}")
+    s, body = post("/api/away", {"client": "win-smoke01", "state": "present"},
+                   token)
+    check("POST /api/away accepts a window's word and answers the audience",
+          s == 200 and isinstance(body, dict) and body.get("ok") is True
+          and body.get("audience") in ("present", "away"), f"got {s} {body}")
+    s, away_doc = get("/api/away")
+    check("...and the read face now believes somebody is looking",
+          s == 200 and away_doc.get("audience") == "present"
+          and away_doc.get("clients") == 1, str(away_doc))
+    post("/api/away", {"client": "win-smoke01", "state": "away"}, token)
+    s, away_doc = get("/api/away")
+    check("a window that says it walked away makes the audience absent",
+          s == 200 and away_doc.get("audience") == "away"
+          and away_doc.get("clients") == 1, str(away_doc))
+    s, body = post("/api/settings", {"away": {"enabld": True}}, token)
+    check("a typo in the away block is a refusal, never a silent drop",
+          s == 400 and "unknown away key" in json.dumps(body),
+          f"got {s} {body}")
+    s, body = post("/api/settings", {"away": {"enabled": False}}, token)
+    check("the away switch can be turned off", s == 200, f"got {s} {body}")
+    s, away_doc = get("/api/away")
+    check("...and the read face says so", away_doc.get("enabled") is False,
+          str(away_doc))
+    post("/api/settings", {"away": {"enabled": True}}, token)
+    s, away_doc = get("/api/away")
+    check("...and back on", away_doc.get("enabled") is True, str(away_doc))
+
+    # The console's WRITING half, end to end through the real chat route: with
+    # nobody looking, a finished turn becomes exactly one event; with a window
+    # saying "I am here", the same turn becomes nothing at all (the console in
+    # front of them IS the delivery).
+    post("/api/away", {"client": "win-smoke01", "state": "away"}, token)
+    s, before_doc = get("/api/away")
+    events_before = before_doc.get("events") if isinstance(before_doc, dict) else 0
+    s, ct, evs = post_sse("/api/chat", {"text": "Reply with exactly: awaycheck"},
+                          token)
+    done = next((d for ev, d in evs if ev == "done"), {})
+    s, after_doc = get("/api/away")
+    check("a finished turn nobody watched becomes ONE away event",
+          isinstance(done, dict) and done.get("stop") == "final"
+          and isinstance(events_before, int)
+          and after_doc.get("events") == events_before + 1,
+          f"{events_before} -> {(after_doc or {}).get('events')} stop={done}")
+    post("/api/away", {"client": "win-smoke01", "state": "present"}, token)
+    s, watching = get("/api/away")
+    events_watched = watching.get("events") if isinstance(watching, dict) else 0
+    s, ct, evs2 = post_sse("/api/chat", {"text": "Reply with exactly: watched"},
+                           token)
+    done2 = next((d for ev, d in evs2 if ev == "done"), {})
+    s, after2 = get("/api/away")
+    check("...while a window that IS looking queues nothing at all",
+          isinstance(done2, dict) and done2.get("stop") == "final"
+          and isinstance(events_watched, int)
+          and after2.get("events") == events_watched,
+          f"{events_watched} -> {(after2 or {}).get('events')} stop={done2}")
+
+    # ---- car V-1: the action ladder's read face ------------------------
+    # The console is the READER of the ledger the agent's own `ladder` tool
+    # writes. So the read face must be tokenless (a status surface, like
+    # /api/status), must never accept a write, and must state every step this
+    # build cannot perform as BLOCKED with its own code — never as a 0% rate.
+    s, lad = get("/api/ladder")
+    check("GET /api/ladder answers the read face without a token",
+          s == 200 and isinstance(lad, dict)
+          and lad.get("enabled") is True, f"got {s} {str(lad)[:200]}")
+    tiers = lad.get("tiers") if isinstance(lad, dict) else None
+    check("...with the four steps in their order of assumption",
+          isinstance(tiers, list)
+          and [t.get("tier") for t in tiers]
+          == ["script", "shortcut", "ax", "click"], str(tiers)[:300])
+    check("...and only the script step is installed here",
+          [bool(t.get("installed")) for t in tiers] == [True, False, False,
+                                                       False],
+          str([(t.get("tier"), t.get("installed")) for t in tiers]))
+    blocked_codes = [t.get("blocked") for t in tiers if not t.get("installed")]
+    check("...each missing step names the missing piece, not a score",
+          blocked_codes == ["keys", "ax", "screen"]
+          and all(t.get("rate") is None for t in tiers
+                  if not t.get("installed")), str(blocked_codes))
+    check("...and a step nothing has tried reports null, never zero",
+          tiers[0].get("rate") is None or isinstance(tiers[0].get("rate"),
+                                                     float),
+          str(tiers[0]))
+    check("GET /api/ladder carries counts, not a log",
+          isinstance(lad.get("tasks"), int) and isinstance(lad.get("top"),
+                                                          list)
+          and all("last" not in row for row in lad.get("top") or []),
+          str(lad.get("top"))[:200])
+    s, body = post("/api/ladder", {"task": "make a click happen"}, token)
+    check("there is no write face: POST /api/ladder answers 404/405",
+          s in (404, 405), f"got {s} {body}")
+    s, body = post("/api/settings", {"ladder": {"enable": False}}, token)
+    check("a typo in the ladder block is a refusal, never a silent drop",
+          s == 400 and "unknown ladder key" in json.dumps(body),
+          f"got {s} {body}")
+    s, body = post("/api/settings", {"ladder": {"enabled": "off"}}, token)
+    check("a non-boolean ladder switch is refused",
+          s == 400 and "ladder.enabled must be true|false" in json.dumps(body),
+          f"got {s} {body}")
+    s, body = post("/api/settings", {"ladder": {"enabled": False}}, token)
+    check("the ladder switch can be turned off", s == 200, f"got {s} {body}")
+    s, lad = get("/api/ladder")
+    check("...and the read face says so", lad.get("enabled") is False,
+          str(lad)[:200])
+    post("/api/settings", {"ladder": {"enabled": True}}, token)
+    s, lad = get("/api/ladder")
+    check("...and back on", lad.get("enabled") is True, str(lad)[:200])
+
+    # ---- car V-2: the approval broker's read face ----------------------
+    # The console may ASK for a signature and may never GIVE one: the read
+    # face is tokenless (a status surface), there is no decide route at all,
+    # and every waiting row carries the exact command that signs it. The
+    # ledger is written by the CLI (a terminal) and by the chat command — so
+    # this block writes it through the module to prove the read face reports
+    # the truth, and proves no HTTP verb can approve.
+    from mycore import broker as _br
+    _bst = _srv.mycore_state_dir()
+    s, bk = get("/api/broker")
+    check("GET /api/broker answers the read face without a token",
+          s == 200 and isinstance(bk, dict) and bk.get("enabled") is True
+          and bk.get("gate") == "money", f"got {s} {str(bk)[:200]}")
+    check("...with counts and an empty queue, not a log",
+          isinstance(bk.get("counts"), dict)
+          and isinstance(bk.get("pending"), list)
+          and isinstance(bk.get("waiting"), int)
+          and all(k in bk["counts"] for k in ("rows", "valid", "invalid",
+                                              "pending", "consumed")),
+          str(bk.get("counts"))[:200])
+    def _verb(verb: str, path: str) -> int:
+        req = urllib.request.Request(BASE + path,
+                                     data=json.dumps({"action": "approve"}).encode(),
+                                     method=verb)
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    for verb, path in (("POST", "/api/broker"),
+                       ("PUT", "/api/broker"),
+                       ("POST", "/api/broker/br_000000000000/approve"),
+                       ("POST", "/api/broker/approve")):
+        code = _verb(verb, path)
+        # 501 is the honest third answer: the server implements no PUT at all
+        check(f"there is no approve route: {verb} {path} answers "
+              f"404/405/501", code in (404, 405, 501), f"got {code}")
+    _dg = _br.digest_of({"plan": "pl_smoke", "notional": 12.5})
+    _row = _br.request("exchange-plan", "pl_smoke", _dg,
+                       "OKX BUY BTC/USDT qty 0.0001", state_dir=_bst)
+    s, bk = get("/api/broker")
+    _rows = bk.get("pending") if isinstance(bk, dict) else []
+    check("a waiting request is listed with its id, ask and digest prefix",
+          s == 200 and len(_rows) == 1
+          and _rows[0].get("id") == _row["id"]
+          and _rows[0].get("ref") == "pl_smoke"
+          and len(str(_rows[0].get("digest"))) == 12
+          and "OKX" in str(_rows[0].get("summary")), str(_rows)[:300])
+    check("...and the page is given the ONE command that signs it",
+          _rows and _rows[0].get("command")
+          == f"aidog broker approve {_row['id']}", str(_rows)[:200])
+    check("...with a countdown, so a stale ask cannot look live",
+          isinstance(_rows[0].get("expires_in_sec"), int)
+          and _rows[0]["expires_in_sec"] > 0, str(_rows[0])[:200])
+    check("the read face never leaks the signature or the key",
+          all(term not in json.dumps(bk) for term in ("sig", "hmac",
+                                                      "key")), str(bk)[:200])
+    s, body = post("/api/settings", {"broker": {"enable": False}}, token)
+    check("a typo in the broker block is refused by name",
+          s == 400 and "unknown broker key" in json.dumps(body),
+          f"got {s} {body}")
+    s, body = post("/api/settings", {"broker": {"gate": "sometimes"}}, token)
+    check("a gate outside the closed set is refused",
+          s == 400 and "broker.gate" in json.dumps(body), f"got {s} {body}")
+    s, body = post("/api/settings", {"broker": {"enabled": False}}, token)
+    check("the broker can be switched off on purpose", s == 200,
+          f"got {s} {body}")
+    s, bk = get("/api/broker")
+    check("...and the read face says so", bk.get("enabled") is False,
+          str(bk)[:200])
+    post("/api/settings", {"broker": {"enabled": True}}, token)
+    _br.decide(_row["id"], "approve", state_dir=_bst, by_human=True)
+    s, bk = get("/api/broker")
+    check("a signature is no longer a waiting request",
+          bk.get("waiting") == 0 and (bk.get("pending") or []) == []
+          and bk.get("counts", {}).get("approved") == 1, str(bk)[:300])
+    # hand-edit the ledger the way a forged approval would: flip the status
+    # and leave the signature alone
+    _raw = json.loads(_br.store_path(_bst).read_text(encoding="utf-8"))
+    _raw["rows"][0]["status"] = "pending"
+    _br.store_path(_bst).write_text(json.dumps(_raw), encoding="utf-8")
+    s, bk = get("/api/broker")
+    check("an altered record is reported as altered, never as an approval",
+          bk.get("counts", {}).get("invalid") == 1
+          and bk.get("counts", {}).get("pending") == 0, str(bk.get("counts")))
+
+    # ---- car V-3: the routing slots' read face -------------------------
+    # The console is the READER of a ledger the TURN itself writes (the same
+    # split as V-1/V-2). So: a tokenless read face, three slots in cost order,
+    # an honest `unmeasured` money answer instead of a 0, and NO write route —
+    # a page can never route a turn or claim a saving it did not make.
+    from mycore import route as _rt
+    _rst = _srv.mycore_state_dir()
+    s, rt = get("/api/route")
+    check("GET /api/route answers the read face without a token",
+          s == 200 and isinstance(rt, dict), f"got {s} {str(rt)[:200]}")
+    check("...with the three slots in their order of cost",
+          [row.get("slot") for row in (rt.get("slots") or [])]
+          == ["instant", "standard", "deep"], str(rt.get("slots"))[:300])
+    check("...and a fresh install routes nothing, because no cheap model is "
+          "named", rt.get("armed") is False
+          and rt.get("why") == "no-cheaper-model"
+          and rt.get("cheap_model") == "", str(rt)[:300])
+    check("...the money answer is null with the reason `unmeasured` — never a "
+          "saving of zero",
+          rt.get("saved") == {"tokens": None, "money": None,
+                              "why": "unmeasured"}, str(rt.get("saved")))
+    check("...and an unused slot reports null, never a 0% failure rate",
+          all(row.get("rate") is None for row in rt.get("slots") or []),
+          str([row.get("rate") for row in rt.get("slots") or []]))
+    _doc = _rt.record(_rt.empty(), "s--f", "instant", tokens_in=400,
+                      tokens_out=40, now=1000.0)[0]
+    _doc = _rt.record(_doc, "s--f", "instant", escalated=True, now=1001.0)[0]
+    check("the ledger is written by a turn, not by the page",
+          _rt.save(_doc, _rst) is True)
+    s, rt = get("/api/route")
+    check("...a recorded turn shows up on the read face",
+          rt["slots"][0]["turns"] == 2 and rt.get("moved") == 2
+          and rt.get("moved_tokens") == {"in": 400, "out": 40}, str(rt)[:300])
+    _top = (rt.get("top") or [{}])[0]
+    check("...the shape is a four-character code and its facts, never the "
+          "words somebody typed",
+          _top.get("shape") == "s--f" and _top.get("len") == "short"
+          and _top.get("first") is True
+          and "text" not in json.dumps(rt), str(_top)[:200])
+    check("...and one comeback marks that shape as avoided",
+          _top.get("avoided") is True and rt.get("avoided") == 1, str(_top)[:200])
+    for verb in ("POST", "PUT", "DELETE"):
+        code = _verb(verb, "/api/route")
+        check(f"there is no write face: {verb} /api/route answers 404/405/501",
+              code in (404, 405, 501), f"got {code}")
+    s, body = post("/api/settings", {"route": {"cheap": "m-mini"}}, token)
+    check("a typo in the route block is refused by name",
+          s == 400 and "unknown route key" in json.dumps(body),
+          f"got {s} {body}")
+    s, body = post("/api/settings", {"route": {"enabled": "yes"}}, token)
+    check("a non-boolean route switch is refused",
+          s == 400 and "route.enabled must be true|false" in json.dumps(body),
+          f"got {s} {body}")
+    s, body = post("/api/settings", {"route": {"cheap_model": "not a model!"}},
+                   token)
+    check("a model id that is not a model id is refused",
+          s == 400 and "route.cheap_model" in json.dumps(body),
+          f"got {s} {body}")
+    s, body = post("/api/settings", {"route": {"cheap_model": "m-mini"}}, token)
+    check("naming a cheap model arms the router", s == 200, f"got {s} {body}")
+    s, rt = get("/api/route")
+    check("...and the read face says so, and names the model",
+          rt.get("armed") is True and rt.get("cheap_model") == "m-mini"
+          and rt.get("why") == "", str(rt)[:200])
+    post("/api/settings", {"route": {"cheap_model": ""}}, token)
+    s, rt = get("/api/route")
+    check("...and taking it away disarms it again (a fresh install is inert)",
+          rt.get("armed") is False
+          and rt.get("why") == "no-cheaper-model", str(rt)[:200])
+    _rt.save(_rt.empty(), _rst)
+
     check("hub10: the switch never echoes a key or a path",
           "secrets" not in json.dumps(health_doc), "answer names a file")
     post_raw("/api/settings", {"language": setting}, bearer=token)

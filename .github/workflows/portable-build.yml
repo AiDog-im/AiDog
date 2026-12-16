@@ -16,9 +16,11 @@ on:
         description: "Attach the built zips to this release tag (e.g. v0.5.132); empty = build only"
         required: false
         default: ""
-  push:
-    tags:
-      - "v*"
+  # Car OPS-1 (2026-12-14): NO tag trigger. Every v* push used to start seven
+  # matrix jobs across three OSes (macOS bills at 10x), which exhausted the
+  # account's included Actions minutes and left later jobs queued for hours and
+  # artifact uploads answering 401. Releases are built locally (see
+  # docs/features/portable_build.md); this workflow is now a manual safety net.
 permissions:
   contents: write
 concurrency:
@@ -100,7 +102,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist/portable/*/*.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   # The download a novice actually needs: the folder attached to the release.
   # The public release lives in a DIFFERENT repository (AiDog-im/AiDog), so the

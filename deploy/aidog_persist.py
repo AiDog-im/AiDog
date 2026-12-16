@@ -1024,6 +1024,114 @@ def cmd_secrets(args: argparse.Namespace) -> int:
     return subprocess.call(argv)
 
 
+def cmd_broker(args: argparse.Namespace) -> int:
+    """`aidog broker <status|list|show|approve|reject> [id]` — car V-2.
+
+    The ONE place a money approval can be signed. There is no HTTP route and
+    no tool behind this: a decision needs a person, so `approve`/`reject`
+    refuse (exit 3) unless stdin is a real terminal, print the exact ask and
+    the full digest, and only then write a record.
+
+    Exit codes: 0 decided/reported · 1 usage · 2 unknown or already decided ·
+    3 needs a terminal (the shell-env --bare convention) · 4 refused by the
+    ledger (expired or altered)."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from mycore import broker as B  # noqa: PLC0415 — repo root on sys.path now
+    verb = (getattr(args, "broker_cmd", None) or "status").strip()
+    rid = (getattr(args, "request_id", None) or "").strip()
+    block, err = B.live_settings()
+    if verb == "status":
+        counts = B.verify()
+        state = "armed" if B.gate_applies("exchange-plan", block) else "off"
+        print(f"broker: {state} (gate={block.get('gate')} "
+              f"ttl={block.get('ttl_sec')}s enabled={block.get('enabled')})")
+        print(f"ledger: {counts['rows']} record(s) — {counts['valid']} valid, "
+              f"{counts['invalid']} altered, {counts['pending']} waiting, "
+              f"{counts['approved']} signed, {counts['consumed']} used")
+        if err:
+            print(f"settings: {err}")
+        if counts["invalid"]:
+            print("warning: an altered record is never honoured — it needs "
+                  "re-asking from the console")
+        return 0
+    if verb == "list":
+        rows = B.pending()
+        if not rows:
+            print("no request is waiting for a signature")
+            return 0
+        for row in rows:
+            left = row.get("expires_in_sec")
+            print(f"{row['id']}  {row['kind']}  {row['ref']}  "
+                  f"digest {row['digest']}…  "
+                  f"expires in {left}s  — {row['summary']}")
+        print(f"sign one with: {B.command_for('<id>')}")
+        return 0
+    if verb == "show":
+        if not rid:
+            print("usage: aidog broker show <request id>", file=sys.stderr)
+            return 1
+        row = next((r for r in B.pending() if r["id"] == rid), None)
+        if row is None:
+            print(f"no request {rid} is waiting (aidog broker list)",
+                  file=sys.stderr)
+            return 2
+        print(f"request {row['id']}")
+        print(f"  family:  {row['kind']}")
+        print(f"  plan:    {row['ref']}")
+        print(f"  asks:    {row['summary']}")
+        print(f"  digest:  {row['digest']}…  (the plan's own fingerprint)")
+        print(f"  expires: in {row['expires_in_sec']}s")
+        return 0
+    if verb in ("approve", "reject"):
+        if not rid:
+            print(f"usage: aidog broker {verb} <request id>", file=sys.stderr)
+            return 1
+        try:
+            is_tty = bool(sys.stdin.isatty())
+        except Exception:  # noqa: BLE001 — a closed stdin is not a terminal
+            is_tty = False
+        if not is_tty:
+            print(f"`broker {verb}` asks a person to confirm, and this input "
+                  "is not a terminal — it looks like a script, a pipe or a "
+                  "capture. Approvals cannot be answered from one. Run it "
+                  "yourself in a terminal; nothing was decided.",
+                  file=sys.stderr)
+            return 3
+        rows = {r["id"]: r for r in B.pending()}
+        row = rows.get(rid)
+        if row is None:
+            print(f"no request {rid} is waiting (aidog broker list)",
+                  file=sys.stderr)
+            return 2
+        print(f"request {row['id']}  ({row['kind']} · {row['ref']})")
+        print(f"  asks:   {row['summary']}")
+        print(f"  digest: {row['digest']}…")
+        print(f"  expires in {row['expires_in_sec']}s")
+        prompt = ("Approve this exact request? [y/N] " if verb == "approve"
+                  else "Reject this request? [y/N] ")
+        try:
+            answer = input(prompt).strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("nothing was decided")
+            return 0
+        try:
+            out = B.decide(rid, verb, by_human=True)
+        except B.BrokerError as exc:
+            print(str(exc), file=sys.stderr)
+            return 4
+        if verb == "approve":
+            print(f"signed: {out['id']} is approved for {out['ref']}. "
+                  "Press approve once more on the plan itself to use it.")
+        else:
+            print(f"refused: {out['id']} for {out['ref']} is rejected.")
+        return 0
+    print(f"unknown broker verb: {verb}", file=sys.stderr)
+    return 1
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """`aidog doctor` — delegate to deploy/aidog_doctor.py (the health gate
     every release runs green on). Extra args forward untouched; the target's
@@ -1099,6 +1207,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-boot", action="store_true",
                    help="skip the boot/verify step (wizard: no final question; --yes: provision + report only)")
     s.set_defaults(func=cmd_setup)
+
+    br = sub.add_parser(
+        "broker",
+        help="car V-2 approval broker: status | list | show <id> | approve <id> "
+             "| reject <id> (a decision needs a real terminal)")
+    br.add_argument("broker_cmd", nargs="?", default="status",
+                    help="status (default) | list | show | approve | reject")
+    br.add_argument("request_id", nargs="?", default="",
+                    help="request id, e.g. br_4f2a9c1d0b3e")
+    br.set_defaults(func=cmd_broker)
 
     d = sub.add_parser(
         "doctor",

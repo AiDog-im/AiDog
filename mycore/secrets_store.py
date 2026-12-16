@@ -33,7 +33,9 @@ store).
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -76,6 +78,66 @@ def detect(path: str | Path) -> str:
     if head[:4] == MAGIC:
         return "encrypted"
     return "plain"
+
+
+# What actually protects the file at rest, as a measured FACT rather than a
+# promise. Four shapes, and each one is a different sentence because each one
+# means something different to a person reading it:
+#   e2             — the bytes are ciphertext; a copy of the file is useless
+#                    without the passphrase file
+#   file-mode      — POSIX permissions with no group/other bits
+#   world-readable — POSIX permissions that let another ACCOUNT read it
+#   os-acl         — Windows: no per-file narrowing, so the file is protected
+#                    only by the user account (chmod is a no-op there)
+PROTECT_KINDS = ("e2", "absent", "file-mode", "world-readable", "os-acl",
+                 "unknown")
+
+
+def _mode_bits(path: str | Path) -> int | None:
+    """The permission bits, or None when they cannot be measured (Windows
+    reports synthetic bits, so this is only consulted on POSIX)."""
+    try:
+        return stat.S_IMODE(Path(path).stat().st_mode)
+    except OSError:
+        return None
+
+
+def protection(path: str | Path, *, platform: str | None = None,
+               mode: int | None = None) -> dict:
+    """What protects this store on THIS machine — a fact, never a reassurance.
+
+    `platform` and `mode` are injectable so every branch is testable on any
+    host; the shipped answer is read from the machine at call time.
+
+    The Windows branch exists because the product used to write `chmod 0600`
+    everywhere and on Windows that call succeeds and changes nothing: the file
+    is protected only by the user account, and any program running as that user
+    can read it. Saying so is the whole point of this function — a store that
+    is plainly readable should not look the same as one that is not.
+    """
+    p = Path(path)
+    st = detect(p)
+    plat = (platform if platform is not None else sys.platform).lower()
+    out = {"kind": "unknown", "advice": ""}
+    if st == "encrypted":
+        out["kind"] = "e2"
+        return out
+    if st == "absent":
+        out["kind"] = "absent"
+        return out
+    if plat.startswith("win"):
+        out["kind"] = "os-acl"
+        out["advice"] = "python3 deploy/aidog_secrets.py enable"
+        return out
+    bits = _mode_bits(p) if mode is None else int(mode)
+    if bits is None:
+        return out                      # unmeasurable is its own answer
+    if bits & 0o077:
+        out["kind"] = "world-readable"
+        out["advice"] = f"chmod 600 {p.name}"
+        return out
+    out["kind"] = "file-mode"
+    return out
 
 
 def is_locked(path: str | Path) -> bool:

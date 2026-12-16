@@ -85,6 +85,9 @@ TOKEN = "UI-FIXTURE-TOKEN-2f7c9a41d5e0"
 STATIC = {
     "/": ("web/static/index.html", "text/html"),
     "/static/app.js": ("web/static/app.js", "text/javascript"),
+    # Car ANNOUNCE-1: the release-note renderer, shared by the console and the
+    # window's own page (both are served from this one origin).
+    "/static/notes.js": ("web/static/notes.js", "text/javascript"),
     "/static/style.css": ("web/static/style.css", "text/css"),
     "/static/i18n/en.json": ("overlay/locales/en.json", "application/json"),
     "/static/i18n/zh.json": ("overlay/locales/zh.json", "application/json"),
@@ -414,6 +417,39 @@ class Api:
         self.probe_posts: list[dict] = []       # recorded /api/voice/probe
         # Car HUB-6: what the window asked the transcriber for. A build with
         # no engine must never reach this list — no upload, no false apology.
+        # Car V-7a: the eyes' own read face. A machine that CAN look is the
+        # default fixture (the sentence under the switch must have something
+        # real to say); `None` keeps the historical empty face.
+        # Car V-5: GET /api/routines fixture — what a machine learned. Read
+        # face only: a POST is answered the way the real console answers an
+        # unknown path, and the leg asserts the page never tries.
+        self.routines_doc: dict | None = None
+        self.routines_writes: list[str] = []
+        self.eyes_doc: dict | None = {
+            "enabled": False, "platform": "windows", "backend": "uia",
+            "available": True, "why": "",
+            "max_elements": 200, "default_limit": 40}
+        self.eyes_gets = 0
+        self.eyes_writes: list[str] = []
+        # Car HOME-1: GET /api/home (the house read model, OFF by default) and
+        # the count of reads, so a leg can prove the page asks on purpose.
+        self.home_doc: dict | None = {
+            "enabled": False, "state": "off", "missing": [], "entities": [],
+            "count": None, "truncated": False, "max_entities": 60,
+            "reason": "", "base_url": "", "sense_urls": []}
+        self.home_gets = 0
+        self.home_writes: list[str] = []
+        # Car HOME-3: the queue + the decision route. `home_plan_rows` is what
+        # GET /api/home/plans answers; `home_decisions` records every POST the
+        # page makes so a leg can prove the page never decides on its own, and
+        # `home_decide_doc` is the answer the console would give.
+        self.home_plan_rows: list[dict] = []
+        self.home_plan_gets = 0
+        self.home_decisions: list[dict] = []
+        self.home_decide_doc: dict | None = None
+        # ...and the status the read face answers with, so a leg can drive the
+        # one state a page must admit instead of guess (an unreachable face).
+        self.home_fail = 0
         self.stt_posts: list[dict] = []
         self.stt_status = 503
         self.stt_doc: dict = {"error": "speech-to-text unavailable",
@@ -445,6 +481,28 @@ class Api:
         self.backup_exports: list[str] = []
         self.backup_posts: list[dict] = []
         self.backup_restore_doc: dict | None = None
+        # Car V-4: the away beacon. Every word a window says about itself is
+        # recorded ({client, state}), and the read face answers the counts —
+        # so a leg can prove the PAGE reports a hidden tab, not that a
+        # function exists.
+        self.away_posts: list[dict] = []
+        self.away_doc: dict | None = None
+        # Car V-1: the action ladder is READ-ONLY on the page (the agent's own
+        # `ladder` tool writes the ledger), so this fixture answers a document
+        # and records every write attempt a leg could have made.
+        self.ladder_doc: dict | None = None
+        self.ladder_writes: list[str] = []
+        # Car V-2: the approval broker is READ-ONLY on the page too — the
+        # signature is typed in a terminal or in the owner's own chat. The
+        # fixture answers the read model and records every write attempt, so a
+        # leg can prove the page never tries to approve anything.
+        self.broker_doc: dict | None = None
+        self.broker_writes: list[str] = []
+        # Car V-3: the routing slots are READ-ONLY on the page (the turn
+        # writes the ledger, and the only control is COPY), so the fixture
+        # answers the read model and records any write attempt.
+        self.route_doc: dict | None = None
+        self.route_writes: list[str] = []
 
     def _fed_write(self, route, doc):
         """The write side, shaped like `web/server.py`: every accepted action
@@ -732,6 +790,104 @@ class Api:
             return route.fulfill(
                 json=dict(self.voice_doc) if self.voice_doc is not None
                 else {})
+        if path == "/api/away":
+            # Car V-4: the witness face. POST records the window's word and
+            # answers the audience the real server would answer; GET is the
+            # counts-only read.
+            if method == "POST":
+                try:
+                    doc = json.loads(route.request.post_data or "{}")
+                except ValueError:
+                    doc = {}
+                self.away_posts.append(doc if isinstance(doc, dict) else {})
+                return route.fulfill(json={
+                    "ok": True, "audience": doc.get("state") or "away",
+                    "clients": 1})
+            return route.fulfill(json=dict(self.away_doc)
+                                 if self.away_doc is not None else {})
+        if path.startswith("/api/broker"):
+            # Car V-2: read face only. Any other verb — especially the
+            # /approve shape a tempting implementation would add — is
+            # recorded and refused exactly as the real server refuses it.
+            if method != "GET" or path != "/api/broker":
+                self.broker_writes.append(f"{method} {path}")
+                return route.fulfill(status=404, json={"error": "not found"})
+            return route.fulfill(json=dict(self.broker_doc)
+                                 if self.broker_doc is not None else {})
+        if path == "/api/ladder":
+            # Car V-1: the read face. There is no write route, so a POST here
+            # is recorded and answered the way the real console answers an
+            # unknown path — the leg asserts the page never tries.
+            if method != "GET":
+                self.ladder_writes.append(method)
+                return route.fulfill(status=404, json={"error": "not found"})
+            return route.fulfill(json=dict(self.ladder_doc)
+                                 if self.ladder_doc is not None else {})
+        if path == "/api/eyes":
+            # Car V-7a: capability only, and read face only — a page may ask
+            # what the eyes ARE, never what they saw (a POST is answered the
+            # way the real console answers an unknown path).
+            if method != "GET":
+                self.eyes_writes.append(method)
+                return route.fulfill(status=404, json={"error": "not found"})
+            self.eyes_gets += 1
+            return route.fulfill(json=dict(self.eyes_doc)
+                                 if self.eyes_doc is not None else {})
+        if path == "/api/home":
+            # Car HOME-1: read face only — the page may ask what the house is
+            # doing, never ask it to do anything (a POST is answered the way
+            # the real console answers an unknown path).
+            if method != "GET":
+                self.home_writes.append(method)
+                return route.fulfill(status=404, json={"error": "not found"})
+            self.home_gets += 1
+            if self.home_fail:
+                return route.fulfill(status=self.home_fail,
+                                     json={"error": "unreadable"})
+            return route.fulfill(json=dict(self.home_doc)
+                                 if self.home_doc is not None else {})
+        if path == "/api/home/plans":
+            # Car HOME-3: the queue is a READ (tokenless, like every GET).
+            if method != "GET":
+                self.home_writes.append(method)
+                return route.fulfill(status=404, json={"error": "not found"})
+            self.home_plan_gets += 1
+            return route.fulfill(json={"plans": list(self.home_plan_rows),
+                                       "ttl_sec": 180, "max_pending": 4,
+                                       "domains": ["light", "switch", "fan"],
+                                       "services": ["turn_on", "turn_off",
+                                                    "toggle"]})
+        if method == "POST" and path.startswith("/api/home/plans/"):
+            # Car HOME-3: THE approval route. The page may ask; the server
+            # decides and executes. Every body is kept for the leg below.
+            import json as _j
+            try:
+                body = _j.loads(route.request.post_data or "{}")
+            except ValueError:
+                body = {}
+            self.home_decisions.append({"id": path.rsplit("/", 1)[-1],
+                                        "body": body,
+                                        "auth": bool(
+                                            route.request.headers.get(
+                                                "authorization"))})
+            doc = self.home_decide_doc or {}
+            return route.fulfill(json=dict(doc) if doc else {})
+        if path == "/api/routines":
+            # Car V-5: read face only — a page may list what was learned,
+            # never start it.
+            if method != "GET":
+                self.routines_writes.append(method)
+                return route.fulfill(status=404, json={"error": "not found"})
+            return route.fulfill(json=dict(self.routines_doc)
+                                 if self.routines_doc is not None else {})
+        if path == "/api/route":
+            # Car V-3: read face only — a page cannot route a turn, and it
+            # cannot write the ledger the turn writes.
+            if method != "GET":
+                self.route_writes.append(method)
+                return route.fulfill(status=404, json={"error": "not found"})
+            return route.fulfill(json=dict(self.route_doc)
+                                 if self.route_doc is not None else {})
         if method == "POST" and path == "/api/voice/probe":
             self.probe_posts.append({})
             return route.fulfill(json={"ok": True, "voices": 7})
@@ -3627,13 +3783,15 @@ def test_write_banner_disclosure(browser, api: Api) -> list[str]:
 GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
                    "backupCard", "tgCard", "accessCard"]
 # The whole Settings wall (car F added the FRIENDS card: 26 -> 27; car B-7
-# added the MIGRATE card: 27 -> 28). Kept as a literal for the same reason: a
-# card silently vanishing must trip this leg instead of quietly shrinking it.
-SETTINGS_CARD_IDS = 28
+# added the MIGRATE card: 27 -> 28; car V-5 added the ROUTINES card: 32 -> 33;
+# car HOME-1 added the HOME card: 34 -> 35). Kept as a literal for the same
+# reason: a card silently vanishing must trip this leg instead of quietly
+# shrinking it.
+SETTINGS_CARD_IDS = 35
 
 
 def test_settings_tier(browser, api: Api) -> list[str]:
-    """Pass 2 of the novice-usability run: the Settings wall (28 cards).
+    """Pass 2 of the novice-usability run: the Settings wall (35 cards).
 
     A fresh browser must land on GUIDED — the six cards a newcomer touches,
     group chips folded away — never on the wall. ADVANCED is one click or
@@ -6278,8 +6436,12 @@ def test_conversation_card(browser) -> list[str]:
           sent.get("desktop") == {"typed": "text", "voice": "both"}
           and sent.get("tg") == {"typed": "both", "voice": "voice"},
           str(sent)[:240])
+    # One read, one verdict: asking the page twice meant the condition could be
+    # read before the note painted and the detail after it (a flake that read
+    # `[saved ✓]` next to a FAIL).
+    note_text = page.inner_text("#convMsg")
     check("CV11 the success note renders the saved copy",
-          "✓" in page.inner_text("#convMsg"), page.inner_text("#convMsg"))
+          "✓" in note_text, note_text)
 
     # CV12 a rejected write shows the server's detail verbatim
     page.evaluate("""() => {
@@ -7632,6 +7794,1045 @@ def test_chat_caps_card(browser) -> list[str]:
     return []
 
 
+def test_stt_ears(browser) -> list[str]:
+    """SE-1..SE-13 — the Ears rows of the Media card (car VOICE-2).
+
+    The owner's complaint was mis-heard speech. Before this car the console
+    offered ONE control ("Speech-to-text model") whose options were tiny /
+    base / small — and the server's default, `auto`, was not among them, so a
+    save silently pinned the worst weight on disk. Three honest rows fix that,
+    and the sentence under them answers the only question a beginner has:
+    "will it hear me, and what do I run if not?"
+    """
+    en, zh = _pack("en"), _pack("zh")
+    api = p2_api()
+    api.capabilities_doc = {"media": {"stt": {
+        "available": True, "engine": "sensevoice", "preferred": "auto",
+        "model": "auto", "model_resolved": "small",
+        "installed": {"sensevoice": True, "whisper": ["small", "base"]},
+        "command": "python3 -m mycore.stt install"}}}
+    api.settings_doc = dict(P2_SETTINGS, media={
+        "stt_engine": "auto", "stt_model": "auto", "stt_language": "auto"})
+    page, errors = open_console(browser, api, view="settings")
+    # The Media card is an ADVANCED-tier card: the tier is a real gate, so the
+    # legs open it the way a person does instead of forcing `hidden` off.
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    page.wait_for_selector("#sttEngine", state="visible")
+    page.wait_for_timeout(400)
+
+    def rows():
+        return page.evaluate("""() => {
+          const sel = (id) => {
+            const el = document.getElementById(id);
+            if (!el) return null;
+            return { value: el.value,
+                     options: [...el.options].map(o => [o.value, o.textContent.trim()]) };
+          };
+          const st = document.getElementById('sttState');
+          return { engine: sel('sttEngine'), model: sel('sttModel'),
+                   lang: sel('sttLanguage'),
+                   state: st ? st.textContent.trim() : '',
+                   err: st ? st.classList.contains('err') : null,
+                   label: (document.querySelector('label[data-i18n="ctl.sttEngine"]')
+                           || {}).textContent || '' };
+        }""")
+
+    # SE-1. Three rows, because there are three questions.
+    got = rows()
+    check("SE-1 the Media card asks three questions: engine, weight, language",
+          got["engine"] and got["model"] and got["lang"], str(got)[:200])
+    check("SE-2 the engine row offers auto and both engines, in that order",
+          [v for v, _t in got["engine"]["options"]]
+          == ["auto", "sensevoice", "whisper"],
+          str(got["engine"]["options"]))
+    # SE-3. The bug this car exists to fix: `auto` was the server default and
+    # not representable in the dropdown, so a save pinned tiny/base forever.
+    check("SE-3 the weight row can represent the server's own default (auto)",
+          [v for v, _t in got["model"]["options"]]
+          == ["auto", "tiny", "base", "small"],
+          str(got["model"]["options"]))
+    check("SE-4 the language row is the languages the engines actually hear",
+          [v for v, _t in got["lang"]["options"]]
+          == ["auto", "zh", "en", "ja", "ko", "yue"],
+          str(got["lang"]["options"]))
+    # SE-5. Pack strings, not wire values: an option says what it costs a
+    # person ("fast, Chinese-first"), not what the setting is called.
+    check("SE-5 every option is the pack's own words",
+          got["engine"]["options"][1][1] == en["media.stt.engine.sensevoice"]
+          and got["model"]["options"][0][1] == en["media.stt.model.auto"]
+          and got["lang"]["options"][3][1] == en["media.stt.lang.ja"],
+          str(got["engine"]["options"])[:160])
+    check("SE-6 the row label is the pack's word for it",
+          got["label"] == en["ctl.sttEngine"] == "Ears", got["label"])
+    # SE-7. A stored preference is what the rows show — the settings document
+    # is the one source, never a local guess.
+    check("SE-7 the rows show the stored preference",
+          got["engine"]["value"] == "auto" and got["model"]["value"] == "auto"
+          and got["lang"]["value"] == "auto", str(got)[:160])
+
+    # SE-8. The sentence says WHICH engine is listening, in the pack's words.
+    check("SE-8 the row under the selects says SenseVoice is listening",
+          got["state"] == en["media.stt.heard.sensevoice"]
+          and got["err"] is False, got["state"][:120])
+
+    # SE-9. The whisper fallback names the weight it will use, and the one
+    # command that installs the better engine (printed, never run).
+    api.capabilities_doc = {"media": {"stt": {
+        "available": True, "engine": "whisper", "preferred": "auto",
+        "model": "auto", "model_resolved": "small",
+        "installed": {"sensevoice": False, "whisper": ["small", "base"]},
+        "command": "python3 -m mycore.stt install"}}}
+    page.evaluate("() => refreshCaps()")
+    page.wait_for_timeout(400)
+    whisper_state = rows()
+    check("SE-9 the whisper fallback names its weight and the install command",
+          whisper_state["state"] == en["media.stt.heard.whisper"]
+            .replace("{m}", "small")
+            .replace("{c}", "python3 -m mycore.stt install")
+          and "small" in whisper_state["state"]
+          and "python3 -m mycore.stt install" in whisper_state["state"],
+          whisper_state["state"][:160])
+
+    # SE-10. A preference that is NOT installed is a different fact from a
+    # missing engine: the row says so in red instead of silently falling back.
+    api.capabilities_doc = {"media": {"stt": {
+        "available": True, "engine": "", "preferred": "sensevoice",
+        "model": "auto", "installed": {"sensevoice": False,
+                                       "whisper": ["small"]},
+        "command": "python3 -m mycore.stt install"}}}
+    page.evaluate("() => refreshCaps()")
+    page.wait_for_timeout(400)
+    absent = rows()
+    check("SE-10 a chosen-but-missing engine is named, with the command",
+          absent["err"] is True and "sensevoice" in absent["state"]
+          and "python3 -m mycore.stt install" in absent["state"],
+          absent["state"][:160])
+
+    # SE-11. Nothing installed at all: the row still tells a beginner what to
+    # run, instead of blaming their microphone.
+    api.capabilities_doc = {"media": {"stt": {
+        "available": False, "engine": "", "preferred": "auto", "model": "auto",
+        "installed": {"sensevoice": False, "whisper": []},
+        "command": "python3 -m mycore.stt install"}}}
+    page.evaluate("() => refreshCaps()")
+    page.wait_for_timeout(400)
+    missing = rows()
+    check("SE-11 nothing installed says what to run, in red",
+          missing["err"] is True
+          and missing["state"] == en["media.stt.missing"].replace(
+              "{c}", "python3 -m mycore.stt install"),
+          missing["state"][:160])
+
+    # SE-12. The three rows are WRITERS of one document: a save ships all
+    # three under `media` (a partial patch would reset the siblings).
+    api.settings_posts.clear()
+    page.select_option("#sttEngine", "whisper")
+    page.select_option("#sttModel", "small")
+    page.select_option("#sttLanguage", "zh")
+    page.click("#saveBtn")
+    page.wait_for_timeout(600)
+    posted = ((api.settings_posts[-1] if api.settings_posts else {})
+              .get("media") or {})
+    check("SE-12 a save ships all three ear settings under media",
+          posted.get("stt_engine") == "whisper"
+          and posted.get("stt_model") == "small"
+          and posted.get("stt_language") == "zh", str(posted)[:200])
+
+    # SE-13. The same rows in Chinese — the reader the owner actually is.
+    page2, errors2 = open_console(browser, api, view="settings", lang="zh")
+    errors += errors2
+    try:
+        page2.click('.set-tier-btn[data-tier="advanced"]')
+        page2.wait_for_selector("#sttEngine", state="visible")
+        page2.wait_for_timeout(400)
+        zh_rows = page2.evaluate("""() => ({
+          label: (document.querySelector('label[data-i18n="ctl.sttEngine"]')
+                  || {}).textContent || '',
+          engine: [...document.getElementById('sttEngine').options]
+                  .map(o => o.textContent.trim()),
+          lang: [...document.getElementById('sttLanguage').options]
+                .map(o => o.textContent.trim()),
+        })""")
+        check("SE-13 the Chinese pack names the same three rows",
+              zh_rows["label"] == zh["ctl.sttEngine"]
+              and zh_rows["engine"] == [zh["media.stt.engine.auto"],
+                                        zh["media.stt.engine.sensevoice"],
+                                        zh["media.stt.engine.whisper"]]
+              and zh_rows["lang"][1] == zh["media.stt.lang.zh"],
+              str(zh_rows)[:200])
+    finally:
+        page2.close()
+    return errors
+
+
+def test_eyes(browser) -> list[str]:
+    """EY-1..EY-13 — the eyes: a permission, not a feature (car V-7a).
+
+    Reading another program's text is the first thing in this product that
+    reaches outside its own folder, so the page has to answer three questions
+    before it can be switched on: is it on (default: no), what would it read
+    with on THIS machine, and what can it not do. The console also stays a
+    reader here: it may ask what the eyes ARE, never what they saw.
+    """
+    en, zh = _pack("en"), _pack("zh")
+
+    def box(page) -> dict:
+        return page.evaluate("""() => {
+          const on = document.getElementById('eyesOn');
+          const st = document.getElementById('eyesState');
+          const card = document.getElementById('eyesCard');
+          return {hidden: card ? !!card.hidden : null,
+                  checked: on ? on.checked === true : null,
+                  state: st ? st.textContent.trim() : null,
+                  err: st ? st.classList.contains('err') : null};
+        }""")
+
+    api = p2_api()
+    page, errors = open_console(browser, api, view="settings")
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    page.wait_for_timeout(500)
+    try:
+        # EY-1. The card is on the wall, and the switch ships OFF. A fresh
+        # install must never be able to read a screen by doing nothing.
+        first = box(page)
+        check("EY-1 the eyes ship switched off", first["checked"] is False
+              and first["hidden"] is False, str(first)[:160])
+        check("EY-2 off is a sentence, not silence",
+              first["state"] == en["eyes.state.off"]
+              and first["err"] is False, str(first["state"])[:160])
+
+        # EY-3. Turning it on says what it will read with AND what it cannot
+        # do — the words that make the switch a decision instead of a guess.
+        page.check("#eyesOn")
+        page.wait_for_timeout(300)
+        armed = box(page)
+        want_on = (en["eyes.state.on"]
+                   .replace("{b}", en["eyes.backend.uia"])
+                   .replace("{n}", "200"))
+        check("EY-3 on names the backend and the ceiling",
+              armed["state"].startswith(want_on)
+              and "200" in armed["state"], armed["state"][:200])
+        check("EY-4 a switched-on-but-unsaved eye says it is not saved yet",
+              en["eyes.unsaved"] in armed["state"], armed["state"][:220])
+
+        # EY-5. One save writes ONE block, and only after the person touched
+        # it — an untouched save must not re-assert a permission.
+        api.settings_posts.clear()
+        page.click("#saveBtn")
+        page.wait_for_timeout(700)
+        saved = (api.settings_posts[-1] if api.settings_posts else {})
+        check("EY-5 saving ships exactly {eyes:{enabled:true}}",
+              saved.get("eyes") == {"enabled": True},
+              str(saved.get("eyes"))[:120])
+
+        # EY-6. A machine with no reader says so and stays off — it never
+        # shows a lit switch over a capability that is not there.
+        api.eyes_doc = {"enabled": False, "platform": "linux", "backend": "",
+                        "available": False,
+                        "why": "no reader for this platform in this build "
+                               "yet \u2014 the eyes ship for Windows first",
+                        "max_elements": 200, "default_limit": 40}
+        page.evaluate("() => loadEyesStatus()")
+        page.wait_for_timeout(400)
+        blind = box(page)
+        check("EY-6 no reader on this platform is named, in red",
+              blind["err"] is True
+              and blind["state"] == en["eyes.state.missing"].replace(
+                  "{w}", api.eyes_doc["why"]),
+              blind["state"][:200])
+
+        # EY-7. The console cannot ask for a look: the read face is the only
+        # route it knows, and the page never posts to it.
+        check("EY-7 the page never writes to /api/eyes",
+              api.eyes_writes == [] and api.eyes_gets > 0,
+              f"writes={api.eyes_writes} gets={api.eyes_gets}")
+        check("EY-8 the read face never carries what was seen",
+              all(k not in (api.eyes_doc or {})
+                  for k in ("elements", "window", "seen")),
+              str(api.eyes_doc)[:140])
+
+        # EY-9. An unreachable read face is admitted, never guessed into a
+        # confident sentence.
+        api.eyes_doc = None
+        page.evaluate("() => loadEyesStatus()")
+        page.wait_for_timeout(400)
+        unknown = box(page)
+        check("EY-9 an unreadable status says so instead of pretending",
+              unknown["err"] is True and unknown["state"].strip() != "",
+              unknown["state"][:160])
+
+        # EY-10. The stored switch is what the page shows: a reload of an
+        # install that left it on must come back on, with its sentence.
+        api2 = p2_api()
+        api2.settings_doc = dict(P2_SETTINGS, eyes={"enabled": True})
+        # a real server reports the SAME fact from both faces; a probe that
+        # disagrees with the stored switch is exactly what the "not saved yet"
+        # line exists to say, so this leg must make them agree to test restore.
+        api2.eyes_doc = {"enabled": True, "platform": "windows",
+                         "backend": "uia", "available": True, "why": "",
+                         "max_elements": 200, "default_limit": 40}
+        page2, errors2 = open_console(browser, api2, view="settings")
+        errors += errors2
+        try:
+            page2.click('.set-tier-btn[data-tier="advanced"]')
+            page2.wait_for_timeout(500)
+            restored = box(page2)
+            check("EY-10 a stored ON comes back on, without the unsaved line",
+                  restored["checked"] is True
+                  and en["eyes.unsaved"] not in (restored["state"] or ""),
+                  str(restored)[:200])
+            check("EY-11 the eyes card raises zero page errors", not errors2,
+                  str(errors2[:2]))
+        finally:
+            page2.close()
+        check("EY-12 the eyes legs raise zero page errors", not errors,
+              str(errors[:2]))
+    finally:
+        page.close()
+
+    # EY-13. The owner's own language: the same three sentences.
+    api_zh = p2_api()
+    api_zh.eyes_doc = {"enabled": False, "platform": "windows",
+                       "backend": "uia", "available": True, "why": "",
+                       "max_elements": 200, "default_limit": 40}
+    page_zh, errors_zh = open_console(browser, api_zh, view="settings",
+                                      lang="zh")
+    try:
+        page_zh.click('.set-tier-btn[data-tier="advanced"]')
+        page_zh.wait_for_timeout(500)
+        zh_off = box(page_zh)
+        page_zh.check("#eyesOn")
+        page_zh.wait_for_timeout(300)
+        zh_on = box(page_zh)
+        check("EY-13 a Chinese console says all of it in Chinese",
+              zh_off["state"] == zh["eyes.state.off"]
+              and zh_on["state"].startswith(
+                  zh["eyes.state.on"].replace(
+                      "{b}", zh["eyes.backend.uia"]).replace("{n}", "200")),
+              f"{zh_off['state'][:70]!r} / {zh_on['state'][:70]!r}")
+        errors += errors_zh
+    finally:
+        page_zh.close()
+    return errors
+
+
+def test_home_card(browser) -> list[str]:
+    """HB-1..HB-14 — the house is read, never touched (car HOME-1).
+
+    The card answers three questions before anything is switched on: is it on
+    (default: no), what would it read with, and where does the token live.
+    The console stays a reader here: it may ask what the house IS doing, never
+    ask it to do anything — so the page must never write to the read face, and
+    every refusal it can meet is a sentence that names the door to fix, with
+    no address and no value echoed into the page.
+    """
+    en, zh = _pack("en"), _pack("zh")
+    ok_doc = {"enabled": True, "state": "ok", "missing": [],
+              "entities": [
+                  {"entity_id": "light.kitchen", "name": "Kitchen light",
+                   "state": "on", "unit": "",
+                   "changed": "2026-12-15T10:00:00+00:00"},
+                  {"entity_id": "sensor.temp", "name": "Hall",
+                   "state": "21.5", "unit": "C", "changed": ""}],
+              "count": 2, "truncated": False, "max_entities": 60,
+              "reason": "", "base_url": "http://ha.local:8123",
+              "sense_urls": ["http://ha.local:8123"]}
+
+    def box(page) -> dict:
+        return page.evaluate("""() => {
+          const card = document.getElementById('homeCard');
+          const st = document.getElementById('homeState');
+          const rows = [...document.querySelectorAll('#homeRows [data-home-entity]')];
+          const own = [...document.querySelectorAll('#homeRows .ladder-row')];
+          const on = document.getElementById('homeOn');
+          const url = document.getElementById('homeUrl');
+          const msg = document.getElementById('homeMsg');
+          const save = document.getElementById('saveState');
+          return {hidden: card ? card.classList.contains('is-filtered') : null,
+                  checked: on ? on.checked === true : null,
+                  url: url ? url.value : null,
+                  state: st ? st.textContent.trim() : null,
+                  err: st ? st.classList.contains('err') : null,
+                  rows: rows.length, allRows: own.length,
+                  first: rows.length ? rows[0].textContent.trim() : '',
+                  meta: own.map(r => (r.querySelector('.what') || {})
+                          .textContent || '').join(' | '),
+                  msg: msg ? msg.textContent.trim() : null,
+                  save: save ? save.textContent.trim() : null};
+        }""")
+
+    api = p2_api()
+    page, errors = open_console(browser, api, view="settings")
+    page.wait_for_timeout(400)
+    try:
+        # HB-1. The card exists, belongs to Services, and sits right before the
+        # Bot card — one place to look, not a second settings wall.
+        place = page.evaluate("""() => {
+          const card = document.getElementById('homeCard');
+          const grid = card.closest('.set-grid');
+          const kids = [...grid.children].filter(c => c.classList.contains('card'));
+          const i = kids.indexOf(card);
+          return {inGrid: !!grid, group: card.dataset.setgroup,
+                  next: i + 1 < kids.length ? kids[i + 1].id : '',
+                  h2: (card.querySelector('h2') || {}).textContent.trim(),
+                  guided: card.classList.contains('is-filtered')};
+        }""")
+        check("HB-1 the Home card sits in the settings grid, before the Bot card",
+              place["inGrid"] and place["group"] == "services"
+              and place["next"] == "tgCard" and bool(place["h2"]), str(place))
+        check("HB-2 it is not a Guided card (the six-card newcomer set is fixed)",
+              place["guided"] is True, str(place))
+
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_selector("#homeCard", state="visible")
+        page.wait_for_timeout(300)
+
+        # HB-3. A fresh install: off, with a sentence, and the page asked the
+        # read face exactly once to find that out.
+        first = box(page)
+        check("HB-3 the house ships switched off, with no rows drawn",
+              first["checked"] is False and first["rows"] == 0
+              and first["hidden"] is False, str(first)[:160])
+        check("HB-4 off is a sentence, not silence — and not an error",
+              first["state"] == en["home.state.off"]
+              and first["err"] is False, str(first["state"])[:160])
+        check("HB-5 the card read the face once while painting",
+              api.home_gets >= 1 and api.home_writes == [],
+              f"gets={api.home_gets} writes={api.home_writes}")
+
+        # HB-6. Turning it on is a decision with a next step, not a switch that
+        # silently reads: unsaved means "not yet", and READ AGAIN saves nothing.
+        page.check("#homeOn")
+        page.wait_for_timeout(250)
+        armed = box(page)
+        check("HB-6 a switched-on-but-unsaved house says it is not saved yet",
+              armed["state"] == en["home.unsaved"], armed["state"][:160])
+        api.settings_posts.clear()
+        before = api.home_gets
+        page.click("#homeRefresh")
+        page.wait_for_timeout(500)
+        check("HB-7 READ AGAIN re-reads, and writes nothing",
+              api.settings_posts == [] and api.home_gets > before,
+              f"posts={api.settings_posts} gets={api.home_gets}")
+
+        # HB-8. One save writes ONE block, and keeps the stored bound the
+        # person never touched (a shadow reset would silently re-clamp it).
+        api.home_doc = dict(ok_doc)
+        api.settings_posts.clear()
+        page.click("#saveBtn")
+        page.wait_for_timeout(800)
+        saved = (api.settings_posts[-1] if api.settings_posts else {})
+        check("HB-8 saving ships {enabled:true, base_url:'', max_entities:60}",
+              saved.get("home") == {"enabled": True, "base_url": "",
+                                    "max_entities": 60},
+              str(saved.get("home"))[:160])
+
+        # HB-9. A good answer draws one row per entity, and the sentence counts
+        # them as "x of y" — never as a slash fraction.
+        drawn = box(page)
+        want_ok = en["home.state.ok"].replace("{n}", "2").replace("{total}", "2")
+        check("HB-9 a good answer counts entities as 'x of y'",
+              drawn["state"] == want_ok and "/" not in drawn["state"],
+              drawn["state"][:160])
+        check("HB-10 one row per entity, name + state + unit only",
+              drawn["rows"] == 2 and "Kitchen light" in drawn["first"]
+              and "on" in drawn["first"], str(drawn)[:200])
+        check("HB-11 the SENSE drift row says 'the same house' when it is",
+              drawn["allRows"] == 3
+              and en["home.senseSame"] in drawn["meta"], drawn["meta"][:160])
+
+        # HB-12. A truncated answer says the rest are not hidden — the lie the
+        # card must never tell is that a short list is the whole house.
+        api.home_doc = dict(ok_doc, truncated=True, count=57)
+        page.click("#homeRefresh")
+        page.wait_for_timeout(500)
+        short = box(page)
+        check("HB-12 a truncated list says the rest do not fit, not that they "
+              "are gone",
+              short["state"].startswith("Read 2 of 57 entities.")
+              and en["home.state.okMore"][-40:] in short["state"]
+              and short["rows"] == 2, short["state"][:200])
+
+        # HB-13. Every refusal names the door to fix, in red, with no address
+        # echoed and no row invented.
+        api.home_doc = {"enabled": True, "state": "unreachable", "missing": [],
+                        "entities": [], "count": None, "truncated": False,
+                        "max_entities": 60, "reason": "URLError",
+                        "base_url": "http://ha.local:8123", "sense_urls": []}
+        page.click("#homeRefresh")
+        page.wait_for_timeout(400)
+        down = box(page)
+        check("HB-13 an unreachable hub is red, names the exception class and "
+              "says what to check",
+              down["err"] is True
+              and down["state"] == en["home.state.unreachable"].replace(
+                  "{r}", "URLError") and down["rows"] == 0,
+              down["state"][:200])
+
+        api.home_doc = {"enabled": True, "state": "unauth", "missing": [],
+                        "entities": [], "count": None, "truncated": False,
+                        "max_entities": 60, "reason": "HTTP 401",
+                        "base_url": "http://ha.local:8123", "sense_urls": []}
+        page.click("#homeRefresh")
+        page.wait_for_timeout(400)
+        refused = box(page)
+        check("HB-14 a refused token names the slot, never a value",
+              refused["err"] is True and "HA_TOKEN" in refused["state"]
+              and refused["state"] == en["home.state.unauth"],
+              refused["state"][:200])
+
+        api.home_doc = {"enabled": True, "state": "unconfigured",
+                        "missing": ["HA_TOKEN"], "entities": [], "count": None,
+                        "truncated": False, "max_entities": 60, "reason": "",
+                        "base_url": "http://ha.local:8123", "sense_urls": []}
+        page.click("#homeRefresh")
+        page.wait_for_timeout(400)
+        open_door = box(page)
+        check("HB-15 nothing set up yet points at the Connections card, and "
+              "names only the part it needs",
+              "HA_TOKEN" in open_door["state"]
+              and "Connections" in open_door["state"]
+              and "http://" not in open_door["state"].split("—")[-1],
+              open_door["state"][:220])
+
+        api.home_fail = 503      # the read face itself cannot answer
+        page.click("#homeRefresh")
+        page.wait_for_timeout(400)
+        unknown = box(page)
+        check("HB-16 an unreadable read face is admitted, never painted as an "
+              "empty house",
+              unknown["err"] is True and unknown["state"] == en["home.state.unknown"]
+              and unknown["rows"] == 0, unknown["state"][:200])
+        api.home_fail = 0
+
+        # HB-17. A URL shape a person can spot is caught before any request,
+        # and the sentence names the FIELD rather than the technical rule.
+        api.settings_posts.clear()
+        page.fill("#homeUrl", "ha.local:8123")
+        page.click("#saveBtn")
+        page.wait_for_timeout(400)
+        bad = box(page)
+        check("HB-17 a non-http address is refused on the page, before a "
+              "request, and the sentence names the field",
+              api.settings_posts == []
+              and en["save.badUrl"].split("{f}")[0].strip() in (bad["save"] or "")
+              and (en["home.urlLabel"] in (bad["save"] or "")),
+              str(bad["save"])[:160])
+        page.fill("#homeUrl", "")
+        check("HB-18 the HTML legs raise zero page errors", not errors,
+              str(errors[:2]))
+    finally:
+        page.close()
+
+    # HB-19. The owner's own language: the same sentences.
+    api_zh = p2_api()
+    api_zh.home_doc = {"enabled": False, "state": "off", "missing": [],
+                       "entities": [], "count": None, "truncated": False,
+                       "max_entities": 60, "reason": "", "base_url": "",
+                       "sense_urls": []}
+    page_zh, errors_zh = open_console(browser, api_zh, view="settings",
+                                      lang="zh")
+    try:
+        page_zh.click('.set-tier-btn[data-tier="advanced"]')
+        page_zh.wait_for_timeout(500)
+        zh_off = box(page_zh)
+        check("HB-19 a Chinese console says the off sentence in Chinese",
+              zh_off["state"] == zh["home.state.off"]
+              and any(ord(ch) > 0x2E80 for ch in zh_off["state"]),
+              zh_off["state"][:160])
+        errors += errors_zh
+    finally:
+        page_zh.close()
+
+    # ---- car HOME-3: the queue, and the two buttons --------------------
+    # The card may SHOW an ask and ANSWER it; it may never act by itself. These
+    # legs prove the page posts a DECISION (never a service call), that the
+    # token rides that request, that the page keeps no list of its own, and
+    # that the sentence under the queue is the SERVER's word rather than the
+    # page's optimism.
+    api2 = p2_api()
+    api2.home_doc = dict(ok_doc)
+    api2.home_plan_rows = []
+    page2, errors2 = open_console(browser, api2, view="settings")
+
+    def queue(p) -> dict:
+        return p.evaluate("""() => {
+          const q = document.getElementById('homePlans');
+          const said = document.getElementById('homeActState');
+          const btns = [...document.querySelectorAll('#homePlans button')];
+          return {rows: q ? q.querySelectorAll('[data-home-plan]').length : -1,
+                  text: q ? q.textContent.trim() : null,
+                  hint: btns.map(b => b.textContent.trim()),
+                  line: said ? said.textContent.trim() : null,
+                  err: said ? said.classList.contains('err') : null};
+        }""")
+
+    try:
+        page2.click('.set-tier-btn[data-tier="advanced"]')
+        page2.wait_for_timeout(500)
+        empty = queue(page2)
+        check("HD-1 an empty queue is a sentence, not a blank",
+              empty["rows"] == 0 and empty["text"] == en["home.plan.none"]
+              and empty["line"] == "", str(empty)[:200])
+        # ...and the page asked the queue face as part of painting the card.
+        check("HD-2 the queue was read from the server, not remembered",
+              api2.home_plan_gets >= 1, api2.home_plan_gets)
+        _soon = 4102444800  # a window that cannot expire mid-leg
+        api2.home_plan_rows = [{"id": "h-smoke-1", "ts": 1.0,
+                                "expires_at": _soon, "status": "pending",
+                                "entity_id": "light.kitchen",
+                                "domain": "light", "service": "turn_on",
+                                "from_state": "", "to_state": "",
+                                "result": "", "reason": ""}]
+        page2.click("#homeRefresh")
+        page2.wait_for_timeout(500)
+        shown = queue(page2)
+        check("HD-3 a waiting ask names the ENTITY the hub named, and the verb",
+              shown["rows"] == 1
+              and "Kitchen light" in (shown["text"] or "")
+              and en["home.plan.turn_on"] in (shown["text"] or ""),
+              str(shown)[:200])
+        check("HD-4 both buttons are there, in the reader's own words",
+              shown["hint"] == [en["home.plan.yes"], en["home.plan.no"]],
+              str(shown["hint"]))
+        page2.click("#homePlans [data-home-no]")
+        page2.wait_for_timeout(600)
+        _d = api2.home_decisions[-1] if api2.home_decisions else {}
+        check("HD-5 NO posts one decision, with the token, and no service call",
+              _d.get("id") == "h-smoke-1"
+              and _d.get("body") == {"action": "reject"}
+              and _d.get("auth") is True
+              and api2.home_writes == [],
+              f"{_d} writes={api2.home_writes}")
+        api2.home_decide_doc = {
+            "ok": False, "plan_id": "h-smoke-1", "status": "failed",
+            "plan": {"id": "h-smoke-1", "status": "failed"},
+            "result": {"id": "h-smoke-1", "state": "unreachable",
+                       "entity_id": "light.kitchen", "service": "turn_on",
+                       "from_state": "", "to_state": "",
+                       "reason": "URLError", "sentence": "whatever"}}
+        page2.click("#homeRefresh")
+        page2.wait_for_timeout(400)
+        page2.click("#homePlans [data-home-do]")
+        page2.wait_for_timeout(600)
+        _d2 = api2.home_decisions[-1] if api2.home_decisions else {}
+        done = queue(page2)
+        check("HD-6 DO IT posts an approve decision, never a service call",
+              _d2.get("body") == {"action": "approve"}
+              and _d2.get("auth") is True
+              and len(api2.home_decisions) == 2
+              and api2.home_writes == [],
+              f"{_d2} writes={api2.home_writes}")
+        check("HD-7 the result sentence is the SERVER's word, in red",
+              done["line"] == en["home.act.unreachable"].replace(
+                  "{why}", "URLError")
+              and done["err"] is True, str(done["line"])[:200])
+        check("HD-8 the queue legs raised zero page errors", not errors2,
+              str(errors2[:2]))
+    finally:
+        page2.close()
+    errors += errors2
+    return errors
+
+
+def test_stt_install(browser) -> list[str]:
+    """SI-1..SI-9 — the door the "run this once" sentence points at (VOICE-4).
+
+    VOICE-2 told a beginner which engine to install; VOICE-3 told them when the
+    ear doubted itself. Both sentences end in a command, and a beginner has no
+    idea what to do with a command. This car puts it in one box, with a copy
+    button, the size of the download BEFORE the click, and the console's own
+    rule intact: it copies, it never runs, it never downloads.
+    """
+    en, zh = _pack("en"), _pack("zh")
+    CMD = "python3 -m mycore.stt install"
+    listening = {"available": True, "engine": "sensevoice", "preferred": "auto",
+                 "model": "auto", "model_resolved": "small",
+                 "installed": {"sensevoice": True, "whisper": ["small"]},
+                 "command": CMD, "install_mb": 163}
+    whisper_only = {"available": True, "engine": "whisper", "preferred": "auto",
+                    "model": "auto", "model_resolved": "base",
+                    "installed": {"sensevoice": False, "whisper": ["base"]},
+                    "command": CMD, "install_mb": 163}
+    nothing = {"available": False, "engine": "", "preferred": "auto",
+               "model": "auto",
+               "installed": {"sensevoice": False, "whisper": []},
+               "command": CMD, "install_mb": 163}
+
+    def door(page) -> dict:
+        return page.evaluate("""() => {
+          const box = document.getElementById('sttInstall');
+          const msg = document.getElementById('sttCopyMsg');
+          const size = document.getElementById('sttSize');
+          const code = document.getElementById('sttCmd');
+          const btn = document.getElementById('sttCopy');
+          return {box: !!box, hidden: box ? !!box.hidden : null,
+                  code: code ? code.textContent.trim() : null,
+                  size: size ? size.textContent.trim() : null,
+                  msg: msg ? msg.textContent.trim() : null,
+                  msgErr: msg ? msg.classList.contains('err') : null,
+                  label: btn ? btn.textContent.trim() : null};
+        }""")
+
+    api = p2_api()
+    api.capabilities_doc = {"media": {"stt": dict(listening)}}
+    page, errors = open_console(browser, api, view="settings")
+    page.click('.set-tier-btn[data-tier="advanced"]')
+    page.wait_for_selector("#sttEngine", state="visible")
+    page.wait_for_timeout(400)
+    try:
+        # SI-1. Nothing to install = no door. A button that appears under a
+        # working ear is noise, and noise is how buttons stop being read.
+        quiet = door(page)
+        check("SI-1 a listening SenseVoice shows no install door",
+              quiet["box"] and quiet["hidden"] and quiet["msg"] == "",
+              str(quiet)[:160])
+
+        # SI-2/SI-3. The whisper fallback DOES need one: the command is the
+        # server's own, and the size is stated before the click.
+        api.capabilities_doc = {"media": {"stt": dict(whisper_only)}}
+        page.evaluate("() => refreshCaps()")
+        page.wait_for_timeout(400)
+        opened = door(page)
+        check("SI-2 the door opens when there is something to install, with "
+              "the server's own command",
+              opened["hidden"] is False and opened["code"] == CMD,
+              str(opened)[:200])
+        check("SI-3 the size is stated before the click, not after",
+              opened["size"] == en["media.stt.size"].replace("{m}", "163")
+              and opened["label"] == en["media.stt.copy"],
+              f"size={opened['size'][:90]!r} label={opened['label']!r}")
+
+        # SI-4. The button hands the clipboard EXACTLY that command, and says
+        # so in the pack's words. The clipboard is the test's own recorder: a
+        # headless page on a stub origin has no real one, and asserting on a
+        # permission we granted ourselves would prove nothing about the code.
+        page.evaluate("""() => {
+          window.__clip = null;
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {writeText: (t) => { window.__clip = t;
+                                       return Promise.resolve(); },
+                    readText: () => Promise.resolve(window.__clip || '')},
+          });
+        }""")
+        page.click("#sttCopy")
+        page.wait_for_timeout(300)
+        copied = door(page)
+        clip = page.evaluate("() => window.__clip")
+        check("SI-4 the button copies exactly that command, and says so",
+              (clip or "").strip() == CMD
+              and copied["msg"] == en["media.stt.copied"]
+              and copied["msgErr"] is False,
+              f"clip={str(clip)[:60]!r} msg={copied['msg'][:60]!r}")
+
+        # SI-5. A reader stays a reader: the click wrote nothing, anywhere.
+        check("SI-5 copying writes nothing to the server",
+              api.settings_posts == [] and api.posts == []
+              and api.stt_posts == [], f"{api.settings_posts} {api.posts}")
+
+        # SI-6. No clipboard permission (plain http, headless): the sentence
+        # must still be true — either it parked the text or it says to select
+        # it by hand. Never a silent nothing.
+        page.evaluate("""() => {
+          window.__clip = null;      // nothing new may arrive after this
+          try { Object.defineProperty(navigator, 'clipboard',
+                 {configurable: true, value: undefined}); } catch (e) {}
+        }""")
+        page.click("#sttCopy")
+        page.wait_for_timeout(300)
+        fallback = door(page)
+        check("SI-6 without a clipboard the answer is still one of the two "
+              "true sentences",
+              fallback["msg"] in (en["media.stt.copied"],
+                                  en["media.stt.copyFail"])
+              and fallback["msg"] != ""
+              and page.evaluate("() => window.__clip") is None,
+              f"msg={fallback['msg'][:90]!r} clip={page.evaluate('() => window.__clip')!r}")
+
+        # SI-7. Nothing installed at all: the door is the whole answer, so it
+        # is open — and an unmeasurable size is admitted, never drawn as 0.
+        api.capabilities_doc = {"media": {"stt": {**nothing, "install_mb": 0}}}
+        page.evaluate("() => refreshCaps()")
+        page.wait_for_timeout(400)
+        blind = door(page)
+        check("SI-7 a build that cannot measure the size says so instead of "
+              "printing 0 MB",
+              blind["hidden"] is False
+              and blind["size"] == en["media.stt.sizeUnknown"]
+              and "0 MB" not in blind["size"], blind["size"][:140])
+
+        # SI-8. And the door closes again when the ear comes back.
+        api.capabilities_doc = {"media": {"stt": dict(listening)}}
+        page.evaluate("() => refreshCaps()")
+        page.wait_for_timeout(400)
+        check("SI-8 the door closes once the ear is installed",
+              door(page)["hidden"] is True, str(door(page))[:120])
+        check("SI-9 the door legs raise zero page errors", not errors,
+              str(errors[:2]))
+    finally:
+        page.close()
+
+    # SI-10. The owner's own language, same door.
+    api_zh = p2_api()
+    api_zh.capabilities_doc = {"media": {"stt": dict(whisper_only)}}
+    page_zh, errors_zh = open_console(browser, api_zh, view="settings",
+                                      lang="zh")
+    try:
+        page_zh.click('.set-tier-btn[data-tier="advanced"]')
+        page_zh.wait_for_selector("#sttEngine", state="visible")
+        page_zh.wait_for_timeout(400)
+        zh_door = door(page_zh)
+        check("SI-10 a Chinese console opens the same door in Chinese",
+              zh_door["hidden"] is False
+              and zh_door["label"] == zh["media.stt.copy"]
+              and zh_door["size"] == zh["media.stt.size"].replace("{m}", "163"),
+              str(zh_door)[:200])
+        errors += errors_zh
+    finally:
+        page_zh.close()
+    return errors
+
+
+def test_stt_doubt(browser) -> list[str]:
+    """SD-1..SD-15 — the ears' own verdict on what they heard (car VOICE-3).
+
+    A mis-hearing that arrives as a confident sentence is the expensive kind:
+    the person does not know it heard wrong, so they act on it. Every signal
+    here is arithmetic the server already had (audio length, the words, which
+    engine answered) — no second model call, and no copy of what was said in
+    the verdict itself. The console turns those flags into ONE sentence and
+    drops only the case where the engine answered SILENCE with a canned line.
+    """
+    en, zh = _pack("en"), _pack("zh")
+    CMD = "python3 -m mycore.stt install"
+
+    def quality(**kw) -> dict:
+        base = {"verdict": "ok", "flags": [], "units": 5, "per_sec": 3.5,
+                "seconds": 1.6, "engine": "sensevoice", "model": "",
+                "noise": False}
+        base.update(kw)
+        return base
+
+    def say(page, text: str, q: dict, box=None) -> None:
+        """One clip through the console's own transcription path."""
+        box = box or api
+        box.stt_status = 200
+        box.stt_doc = {"text": text, "language": "en", "duration": 1.6,
+                       "engine": "sensevoice", "model": "small",
+                       "quality": q}
+        page.evaluate("""() => { vsOn = true; vsPhase = 'wake'; vsCmdText = '';
+                                 return vsTranscribe(new Blob(['x'],
+                                   {type: 'audio/webm'})); }""")
+        page.wait_for_timeout(250)
+
+    def doubt(page) -> dict:
+        return page.evaluate("""() => {
+          const el = document.getElementById('vsDoubt');
+          if (!el) return {missing: true};
+          return {hidden: !!el.hidden, text: el.textContent.trim(),
+                  err: el.classList.contains('err'),
+                  live: el.getAttribute('aria-live') || '',
+                  role: el.getAttribute('role') || ''};
+        }""")
+
+    api = p2_api()
+    api.capabilities_doc = {"media": {"stt": {
+        "available": True, "engine": "sensevoice", "preferred": "auto",
+        "model": "auto", "installed": {"sensevoice": True, "whisper": ["small"]},
+        "command": CMD}}}
+    page, errors = open_console(browser, api, view="chat")
+    page.wait_for_timeout(400)
+    try:
+        # SD-1. A clean clip is not an event: nothing to say, nothing drawn.
+        say(page, "open the settings page", quality())
+        clean = doubt(page)
+        check("SD-1 a clean clip draws no line at all",
+              clean and not clean.get("missing") and clean["hidden"]
+              and clean["text"] == "", str(clean))
+
+        # SD-2/SD-3. Canned: what these models say to silence. It must be
+        # named AND dropped — sending "thank you for watching" as a command is
+        # the exact failure this car exists to stop.
+        api.posts.clear()
+        api.stt_posts.clear()
+        say(page, "Thank you for watching",
+            quality(verdict="doubtful", flags=["canned"], units=4,
+                    noise=True))
+        canned = doubt(page)
+        check("SD-2 a canned answer is named in the pack's words, in red",
+              canned["hidden"] is False
+              and canned["text"] == en["voice.vs.doubt.canned"]
+              and canned["err"] is True, str(canned)[:200])
+        check("SD-3 that clip never becomes a command",
+              page.evaluate("() => (document.getElementById('vsLive')"
+                            ".textContent || '').trim()") == ""
+              and api.posts == [], str(api.posts)[:120])
+
+        # SD-4. Nothing in the clip at all.
+        say(page, "", quality(verdict="empty", flags=["empty"], units=0,
+                              per_sec=None))
+        empty = doubt(page)
+        check("SD-4 an empty clip says so, rather than blaming the person",
+              empty["text"] == en["voice.vs.doubt.empty"]
+              and empty["err"] is True, empty["text"][:120])
+
+        # SD-5..SD-7. The three rate shows, with the server's own numbers.
+        say(page, "yes", quality(verdict="doubtful", flags=["thin"], units=3,
+                                 per_sec=0.75, seconds=4))
+        thin = doubt(page)
+        want_thin = (en["voice.vs.doubt.thin"].replace("{u}", "3")
+                     .replace("{d}", "4"))
+        check("SD-5 'thin' carries the real word and second counts",
+              thin["text"] == want_thin and thin["err"] is False,
+              thin["text"][:160])
+
+        say(page, " ".join(["word"] * 20),
+            quality(verdict="doubtful", flags=["fast"], units=20,
+                    per_sec=16.7, seconds=1.2))
+        fast = doubt(page)
+        want_fast = (en["voice.vs.doubt.fast"].replace("{u}", "20")
+                     .replace("{d}", "1"))
+        check("SD-6 'fast' says the ear filled a silence",
+              fast["text"] == want_fast, fast["text"][:160])
+
+        say(page, "yes please",
+            quality(verdict="doubtful", flags=["short"], units=2,
+                    per_sec=0.3, seconds=6))
+        short = doubt(page)
+        want_short = (en["voice.vs.doubt.short"].replace("{u}", "2")
+                      .replace("{d}", "6"))
+        check("SD-7 'short' says how little came back, and how to fix it",
+              short["text"] == want_short, short["text"][:160])
+
+        # SD-8. Word-for-word the previous clip: a loop, not a sentence.
+        say(page, "open the settings page",
+            quality(verdict="doubtful", flags=["repeat"], units=4))
+        repeat = doubt(page)
+        check("SD-8 a repeat is named as one, without refusing the turn",
+              repeat["text"] == en["voice.vs.doubt.repeat"],
+              repeat["text"][:160])
+
+        # SD-9. The measured weak weight is a HINT, not a doubt: the sentence
+        # names the weight and the one command, and it is not red — a good
+        # answer from a weak ear is still a good answer.
+        say(page, "open the settings page",
+            quality(flags=["weak"], engine="whisper", model="base"))
+        weak = doubt(page)
+        want_weak = (en["voice.vs.doubt.weak"].replace("{m}", "base")
+                     .replace("{c}", CMD))
+        check("SD-9 whisper tiny/base adds its own sentence and the command",
+              weak["text"] == want_weak and weak["err"] is False,
+              weak["text"][:200])
+
+        # SD-10. The next clean clip clears the line — a warning that cannot
+        # go away teaches people to ignore warnings.
+        say(page, "open the settings page", quality())
+        cleared = doubt(page)
+        check("SD-10 the next clean clip clears the line",
+              cleared["hidden"] is True and cleared["text"] == "",
+              str(cleared))
+
+        # SD-11. A doubtful-but-real clip is still USED: the person can see
+        # what was heard and correct it, so the command advances.
+        api.stt_doc = {"text": "open the settings page", "language": "en",
+                       "duration": 1.6, "engine": "sensevoice",
+                       "model": "small",
+                       "quality": quality(verdict="doubtful",
+                                          flags=["repeat"], units=4)}
+        page.evaluate("""() => { vsOn = true; vsPhase = 'cmd'; vsCmdText = '';
+                                 return vsTranscribe(new Blob(['x'],
+                                   {type: 'audio/webm'})); }""")
+        page.wait_for_timeout(250)
+        advanced = page.evaluate(
+            "() => (document.getElementById('vsLive').textContent || '').trim()")
+        check("SD-11 doubtful text is still used (the person can correct it)",
+              "open the settings page" in advanced, repr(advanced[:120]))
+
+        # SD-12. It is an announcement, not a decoration: a screen reader has
+        # to hear the sentence that a sighted reader sees.
+        aria = doubt(page)
+        check("SD-12 the line is a polite status region",
+              aria["live"] == "polite" and aria["role"] == "status",
+              str(aria)[:120])
+        check("SD-13 the console legs raise zero page errors", not errors,
+              str(errors[:2]))
+    finally:
+        page.close()
+
+    # SD-14. The same sentence in the owner's own language.
+    api_zh = p2_api()
+    api_zh.capabilities_doc = api.capabilities_doc
+    page_zh, errors_zh = open_console(browser, api_zh, view="chat", lang="zh")
+    page_zh.wait_for_timeout(400)
+    try:
+        say(page_zh, "Thank you for watching",
+            quality(verdict="doubtful", flags=["canned"], units=4,
+                    noise=True), box=api_zh)
+        zh_line = doubt(page_zh)
+        check("SD-14 a Chinese console says it in Chinese",
+              zh_line["text"] == zh["voice.vs.doubt.canned"],
+              zh_line["text"][:160])
+        api_zh.stt_status = 200
+        api_zh.stt_doc = {"text": "yes", "language": "zh", "duration": 4,
+                          "engine": "whisper", "model": "base",
+                          "quality": quality(flags=["weak", "thin"],
+                                             engine="whisper", model="base",
+                                             units=1, seconds=4)}
+        page_zh.evaluate("""() => { vsOn = true; vsPhase = 'wake';
+                                    return vsTranscribe(new Blob(['x'],
+                                      {type: 'audio/webm'})); }""")
+        page_zh.wait_for_timeout(250)
+        both = doubt(page_zh)
+        check("SD-15 two facts in one line: what happened, then how to fix it",
+              both["text"].startswith(zh["voice.vs.doubt.thin"].split("{")[0])
+              and zh["voice.vs.doubt.weak"].split("{")[0] in both["text"],
+              both["text"][:200])
+        errors += errors_zh
+    finally:
+        page_zh.close()
+
+    # --- the WINDOW reads the same verdict (it has its own ears) ----------
+    api_w = Api()
+    api_w.voice_doc = {"available": True, "stt": True}
+    api_w.stt_status = 200
+    api_w.stt_doc = {"text": "Thank you for watching", "language": "en",
+                     "duration": 1.0, "engine": "whisper", "model": "base",
+                     "quality": quality(verdict="doubtful", flags=["canned"],
+                                        noise=True)}
+    page_w, errors_w = open_app(browser, api_w, "presence", mic=True)
+    _await_voice(page_w)
+    try:
+        api_w.posts.clear()
+        page_w.evaluate("() => transcribe(new Blob(['x'], {type: 'audio/webm'}))")
+        page_w.wait_for_timeout(400)
+        toast = page_w.evaluate(
+            "() => (document.getElementById('bToast')?.textContent || '').trim()")
+        check("SD-16 the window names a canned answer and sends nothing",
+              toast == en["hub.mic.noise"] and api_w.posts == [],
+              f"{toast[:100]} posts={api_w.posts}")
+
+        api_w.posts.clear()
+        api_w.stt_status = 200
+        api_w.stt_doc = {"text": "yes", "language": "en", "duration": 6,
+                         "engine": "sensevoice", "model": "",
+                         "quality": quality(verdict="doubtful",
+                                            flags=["short"], units=2,
+                                            seconds=6)}
+        page_w.evaluate("() => transcribe(new Blob(['x'], {type: 'audio/webm'}))")
+        page_w.wait_for_timeout(400)
+        toast2 = page_w.evaluate(
+            "() => (document.getElementById('bToast')?.textContent || '').trim()")
+        check("SD-17 the window says what it suspects, and still answers",
+              toast2 == en["hub.mic.thin"].replace("{u}", "2")
+                .replace("{d}", "6") and len(api_w.posts) == 1,
+              f"{toast2[:100]} posts={api_w.posts}")
+        errors += errors_w
+    finally:
+        page_w.close()
+    return errors
+
+
 def main() -> int:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -7698,11 +8899,33 @@ def main() -> int:
             errors += test_tool_frames(browser)
             errors += test_voice_mode(browser)
             errors += test_mic_honesty(browser)
+            errors += test_stt_ears(browser)
+            errors += test_stt_doubt(browser)
+            errors += test_stt_install(browser)
+            errors += test_eyes(browser)
+            errors += test_home_card(browser)
+            errors += test_trust_receipt(browser)
+            errors += test_action_ladder_card(browser)
+            errors += test_approval_broker_card(browser)
+            errors += test_route_slot_card(browser)
+            errors += test_away_beacon(browser)
+            errors += test_voice_handsfree(browser)
             errors += test_first_run_lang(browser)
             errors += test_window_body(browser)
             errors += test_lang_follow(browser)
+            errors += test_hud_dock(browser)
+            errors += test_hud_idle(browser)
+            errors += test_presence_words(browser)
+            errors += test_pointer_ask(browser)
+            errors += test_store_protection_card(browser)
+            errors += test_routine_card(browser)
+            errors += test_newest_first(browser)
+            errors += test_window_language(browser)
+            errors += test_layout_picker(browser)
             errors += test_window_chrome(browser)
             errors += test_install_screen(browser)
+            errors += test_desk_card(browser, Api())
+            errors += test_budget_near(browser, Api())
             errors += test_update_banner(browser)
         finally:
             browser.close()
@@ -9207,11 +10430,32 @@ def _run_turn(page) -> None:
     page.wait_for_selector("#aText, #bInput, #cTa, #dInput", state="attached")
     page.evaluate("() => activeInput().focus()")
     page.keyboard.type("look")
+    # `busy` is false BEFORE the turn starts too, so waiting for it alone can
+    # read a window that has not begun as a window that finished (the flaky
+    # empty-rows IndexError). The turn generation is bumped in the turn's own
+    # `finally`: a NEW generation plus an idle window is the only honest
+    # "this turn is over" signal.
+    gen = page.evaluate("() => state.turnGen")
     page.keyboard.press("Enter")
-    # wait for the turn itself to close, not for a fixed delay: a slow frame
-    # would otherwise be read as "the window drew nothing".
-    page.wait_for_function("() => state.busy === false", timeout=10_000)
+    page.wait_for_function(
+        "(g) => state.turnGen > g && state.busy === false", arg=gen,
+        timeout=10_000)
     page.wait_for_timeout(200)
+
+
+def _await_voice(page) -> None:
+    """Wait for the window to have APPLIED the console's hearing answer.
+
+    `open_app` returns as soon as the document is up; `/api/voice` lands after
+    it and `paintMics()` runs on that answer. Reading the microphones before it
+    arrives saw the shipped affordance (enabled, "Hold to speak") and called it
+    a broken build — a race, not a defect. `state.voice` is set immediately
+    before the paint, so this waits for the fact the paint is made from.
+    """
+    page.wait_for_function(
+        "() => state.voice !== null && state.voice !== undefined",
+        timeout=8000)
+    page.wait_for_timeout(60)
 
 
 # ------------- car HUB-8 (2026-12-11) · a lost key is not a dead end -----
@@ -9740,6 +10984,388 @@ def test_voice_mode(browser) -> list[str]:
     return errors
 
 
+TRUST_SSE = ('event: delta\ndata: {"text":"Here is the answer."}\n\n'
+             'event: done\ndata: {"text":"Here is the answer.","stop":"final",'
+             '"iterations":1,"tool_calls":0,"ids":{},"queued":0,'
+             '"trust":{"calls":2,"hosts":["api.anthropic.com"],"cloud":true,'
+             '"sent_bytes":12345,"received_bytes":6789,'
+             '"sent":"12.3 kB","received":"6.8 kB"}}\n\n')
+
+TRUST_LOCAL_SSE = ('event: done\ndata: {"text":"Local answer.","stop":"final",'
+                   '"iterations":1,"tool_calls":0,"ids":{},"queued":0,'
+                   '"trust":{"calls":1,"hosts":["127.0.0.1"],"cloud":false,'
+                   '"sent_bytes":900,"received_bytes":2400,'
+                   '"sent":"900 B","received":"2.4 kB"}}\n\n')
+
+TRUST_MISSING_SSE = ('event: done\ndata: {"text":"Old console.","stop":"final",'
+                    '"iterations":1,"tool_calls":0,"ids":{},"queued":0}\n\n')
+
+TRUST_NONE_SSE = ('event: done\ndata: {"text":"No model call.","stop":"final",'
+                  '"iterations":0,"tool_calls":0,"ids":{},"queued":0,'
+                  '"trust":null}\n\n')
+
+
+def test_trust_receipt(browser) -> list[str]:
+    """Car V-8: the turn's own receipt — what left this machine.
+
+    A receipt that is only described is marketing; the console must SHOW the
+    facts it was handed and invent nothing. Legs: a cloud turn names the host
+    and both sizes; a loopback turn says it stayed here and never uses the
+    cloud sentence; a turn with no model call hides the line entirely (an
+    empty receipt is not "0 B"); several calls and a read-back are spelled
+    out; and the operator's own words never ride the receipt.
+    """
+    api = Api()
+    api.chat_sse = TRUST_SSE
+    page, errors = open_console(browser, api, lang="en", view="chat")
+    try:
+        page.wait_for_selector("#chatInput")
+
+        def turn(sse: str, text: str = "hello") -> dict:
+            api.chat_sse = sse
+            page.fill("#chatInput", text)
+            page.click("#chatSend")
+            page.wait_for_function(
+                "() => document.getElementById('chatBadge').textContent.trim() "
+                "=== 'idle'", timeout=8000)
+            page.wait_for_timeout(250)
+            return page.evaluate("""() => {
+                const el = document.getElementById('chatTrust');
+                return {hidden: !el || el.hidden, text: el ? el.textContent : '',
+                        missing: !el};
+            }""")
+
+        cloud = turn(TRUST_SSE, "what is the meaning of this PROMPTSENTINEL")
+        check("TR1 the receipt line exists and is shown after a turn",
+              not cloud["missing"] and not cloud["hidden"], str(cloud))
+        check("TR2 a cloud turn names the host it spoke to",
+              "api.anthropic.com" in cloud["text"], cloud["text"])
+        check("TR3 a cloud turn names the bytes that left, as the server said",
+              "12.3 kB" in cloud["text"], cloud["text"])
+        check("TR4 a cloud turn names what came back",
+              "6.8 kB" in cloud["text"], cloud["text"])
+        check("TR5 several calls are spelled out, not hidden",
+              "2 calls" in cloud["text"], cloud["text"])
+        check("TR6 the operator's own words never ride the receipt",
+              "PROMPTSENTINEL" not in cloud["text"], cloud["text"])
+
+        local = turn(TRUST_LOCAL_SSE, "local please")
+        check("TR7 a loopback turn says it stayed on this machine",
+              "stayed on this machine" in local["text"], local["text"])
+        check("TR8 a loopback turn never uses the cloud sentence",
+              "left this machine" not in local["text"], local["text"])
+        check("TR9 a loopback turn still names its size",
+              "900 B" in local["text"], local["text"])
+
+        none = turn(TRUST_NONE_SSE, "no model needed")
+        check("TR10 a turn with no model call hides the receipt entirely",
+              none["hidden"] and not none["text"].strip(), str(none))
+
+        # An older console (or a non-streaming surface) hands no key at all —
+        # absent is not false, and a stale receipt must not survive the turn.
+        stale = turn(TRUST_MISSING_SSE)
+        check("TR11 a frame without a receipt clears the previous one",
+              stale["hidden"] and not stale["text"].strip(), str(stale))
+
+    finally:
+        page.close()
+    check("TR12 no page errors while painting receipts (en)", not errors,
+          str(errors[:3]))
+
+    # The same facts, spoken in the console's own language: a zh console must
+    # translate the sentence and keep the server's numbers verbatim.
+    zh_api = Api()
+    zh_api.chat_sse = TRUST_SSE
+    zh_page, zh_errors = open_console(browser, zh_api, lang="zh", view="chat")
+    try:
+        zh_page.wait_for_selector("#chatInput")
+        zh_page.fill("#chatInput", "zh please")
+        zh_page.click("#chatSend")
+        # The badge speaks the console's language too, so this leg waits on
+        # the receipt itself — the thing under test.
+        zh_page.wait_for_function(
+            "() => { const el = document.getElementById('chatTrust');"
+            " return el && !el.hidden && el.textContent.trim(); }",
+            timeout=8000)
+        zh_page.wait_for_timeout(120)
+        zh = zh_page.evaluate("""() => {
+            const el = document.getElementById('chatTrust');
+            return {hidden: !el || el.hidden, text: el ? el.textContent : ''};
+        }""")
+        check("TR13 a zh console shows the receipt",
+              not zh["hidden"] and bool(zh["text"]), str(zh))
+        check("TR14 the receipt is translated, not left in English",
+              "\u672c\u8f6e\u5916\u53d1" in zh["text"]
+              and "left this machine" not in zh["text"], zh["text"])
+        check("TR15 the translated receipt keeps the server's host and size",
+              "api.anthropic.com" in zh["text"] and "12.3 kB" in zh["text"],
+              zh["text"])
+    finally:
+        zh_page.close()
+    check("TR16 no page errors while painting receipts (zh)", not zh_errors,
+          str(zh_errors[:3]))
+    return errors + zh_errors
+
+
+def test_away_beacon(browser) -> list[str]:
+    """Car V-4: the page is the witness — it says when nobody is looking.
+
+    The server can only know that a person is at the screen if the SCREEN
+    tells it. These legs hold the page to that job in a real browser: the
+    first paint says "present", a hidden tab says "away", coming back says
+    "present" again, closing the page says "away" (so the phone is not kept
+    quiet by a tab that is gone), one tab speaks with ONE stable id that is
+    a name for a window and not for a person, and a page without the owner's
+    token says nothing at all.
+    """
+    api = Api()
+    page, errors = open_console(browser, api, lang="en", view="chat")
+    try:
+        page.wait_for_selector("#chatInput")
+        seen: list[dict] = []
+
+        def wait_for(count: int) -> list[dict]:
+            deadline = 40
+            while deadline > 0 and len(api.away_posts) < count:
+                page.wait_for_timeout(50)
+                deadline -= 1
+            return list(api.away_posts)
+
+        seen = wait_for(1)
+        check("AW1 the page reports itself on first paint", len(seen) >= 1,
+              str(seen))
+        check("AW2 ...as present, which is what a painted console is",
+              seen and seen[0].get("state") == "present", str(seen[:2]))
+        client = seen[0].get("client") if seen else ""
+        check("AW3 the beacon names the WINDOW, never the person",
+              bool(client) and len(client) <= 40 and client.startswith("w")
+              and all(c.isalnum() or c in "_-" for c in client), str(client))
+
+        # a hidden tab is nobody watching: the page has to say so itself
+        before = len(api.away_posts)
+        page.evaluate("""() => {
+            Object.defineProperty(document, 'hidden',
+              {get: () => true, configurable: true});
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        seen = wait_for(before + 1)
+        check("AW4 a hidden tab says away (that is the whole feature)",
+              len(seen) == before + 1 and seen[-1].get("state") == "away",
+              str(seen[-1:]))
+        check("AW5 ...with the same window id, so two tabs stay two windows",
+              seen[-1].get("client") == client, str(seen[-1:]))
+
+        # and back again
+        before = len(api.away_posts)
+        page.evaluate("""() => {
+            Object.defineProperty(document, 'hidden',
+              {get: () => false, configurable: true});
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        seen = wait_for(before + 1)
+        check("AW6 coming back to the tab says present again",
+              len(seen) == before + 1 and seen[-1].get("state") == "present",
+              str(seen[-1:]))
+
+        # a closed page leaves "away" behind (never a silence that reads as
+        # somebody still watching)
+        before = len(api.away_posts)
+        page.evaluate("() => window.dispatchEvent(new Event('pagehide'))")
+        seen = wait_for(before + 1)
+        check("AW7 closing the page says away on its way out",
+              len(seen) == before + 1 and seen[-1].get("state") == "away",
+              str(seen[-1:]))
+        check("AW8 the page never sent a key, a plan id or a message id",
+              all(set(v) == {"client", "state"} for v in seen), str(seen[:2]))
+    finally:
+        page.close()
+    check("AW9 no page errors while beaconing", not errors, str(errors[:3]))
+
+    # the WINDOW is the other surface the owner walks away from: the same
+    # beacon has to come from there, or away mode only covers half the day.
+    win_api = Api()
+    win, win_errors = open_app(browser, win_api, "presence")
+    try:
+        win.wait_for_timeout(600)
+        check("AW11 the desktop window beacons too (same word, same grammar)",
+              bool(win_api.away_posts)
+              and win_api.away_posts[0].get("state") == "present"
+              and set(win_api.away_posts[0]) == {"client", "state"},
+              str(win_api.away_posts[:2]))
+        before = len(win_api.away_posts)
+        win.evaluate("""() => {
+            Object.defineProperty(document, 'hidden',
+              {get: () => true, configurable: true});
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        win.wait_for_timeout(400)
+        check("AW12 ...and says away when the window is hidden behind work",
+              len(win_api.away_posts) == before + 1
+              and win_api.away_posts[-1].get("state") == "away",
+              str(win_api.away_posts[-1:]))
+    finally:
+        win.close()
+    errors += win_errors
+
+    # a console opened WITHOUT the owner's token must stay silent: an
+    # anonymous page cannot speak for the owner.
+    door = Api()
+    bare, bare_errors = open_console(browser, door, lang="en", view="chat",
+                                     token=None)
+    try:
+        bare.wait_for_selector("#chatInput")
+        bare.wait_for_timeout(600)
+        check("AW10 a page with no key says nothing at all",
+              door.away_posts == [], str(door.away_posts))
+    finally:
+        bare.close()
+    return errors + bare_errors
+
+
+def test_action_ladder_card(browser) -> list[str]:
+    """Car V-1: the action ladder card, in a real browser.
+
+    The page is the READER of a ledger the agent's own `ladder` tool writes,
+    so every leg here is about honest reading: the four steps in their order
+    of assumption, a step with no executor naming the missing piece instead of
+    showing a rate, a step nobody tried saying so instead of "0 of 0", the
+    reuse count on a task that has been handed over, and — the contract that
+    makes the ledger trustworthy — the page never writing a record of its own.
+    """
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.ladder_doc = {
+        "enabled": True, "config_error": None, "tasks": 2, "reused": 3,
+        "tiers": [
+            {"tier": "script", "installed": True, "tries": 4, "ok": 3,
+             "rate": 0.75, "blocked": None},
+            {"tier": "shortcut", "installed": True, "tries": 0, "ok": 0,
+             "rate": None, "blocked": None},
+            {"tier": "ax", "installed": False, "tries": 0, "ok": 0,
+             "rate": None, "blocked": "ax"},
+            {"tier": "click", "installed": False, "tries": 0, "ok": 0,
+             "rate": None, "blocked": "screen"},
+        ],
+        "top": [
+            {"task": "compress-a-video", "tier": "script", "tries": 3, "ok": 3,
+             "reused": 2},
+            {"task": "rename-files", "tier": "script", "tries": 1, "ok": 0,
+             "reused": 0},
+        ],
+    }
+    # The ladder is an ADVANCED card (Guided shows a fixed short list), so
+    # the page opens the way a returning operator's does.
+    page, errors = open_console(
+        browser, api, view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    try:
+        page.wait_for_selector("#ladderCard")
+        page.wait_for_selector('[data-ladder-tier="script"]')
+        rows = page.evaluate("""() => ({
+          card: document.getElementById('ladderCard').getBoundingClientRect()
+                  .width > 200,
+          head: document.querySelector('#ladderCard h2').textContent,
+          tiers: [...document.querySelectorAll('#ladderTiers .ladder-row')]
+                  .map((r) => [r.dataset.ladderTier, r.textContent]),
+          tasks: [...document.querySelectorAll('#ladderTasks .ladder-row')]
+                  .map((r) => [r.dataset.ladderTask, r.textContent]),
+          status: document.getElementById('ladderStatus').textContent,
+        })""")
+        check("V1-1 the card is on the page and named from the pack",
+              rows["card"] is True and rows["head"] == en["sec.ladder"],
+              str(rows["head"]))
+        check("V1-2 the four steps are in their order of assumption",
+              [t[0] for t in rows["tiers"]]
+              == ["script", "shortcut", "ax", "click"], str(rows["tiers"]))
+        script = rows["tiers"][0][1]
+        check("V1-3 an installed step says ready and its measured rate",
+              en["ladder.ready"] in script
+              and en["ladder.rate"].replace("{ok}", "3")
+                 .replace("{tries}", "4") in script, script)
+        untried = rows["tiers"][1][1]
+        check("V1-4 a step nobody tried says so, never '0 of 0 worked'",
+              en["ladder.untried"] in untried
+              and en["ladder.rate"].replace("{ok}", "0")
+                 .replace("{tries}", "0") not in untried, untried)
+        ax = rows["tiers"][2][1]
+        check("V1-5 a step with no executor names the missing piece",
+              en["ladder.missing"].replace("{why}", en["ladder.blocked.ax"])
+              in ax and "0" not in ax, ax)
+        click = rows["tiers"][3][1]
+        check("V1-6 ...and screen control says it waits for the approval "
+              "broker",
+              en["ladder.blocked.screen"] in click, click)
+        check("V1-7 the remembered tasks carry their reuse count",
+              [t[0] for t in rows["tasks"]]
+              == ["compress-a-video", "rename-files"]
+              and en["ladder.reused"].replace("{n}", "2")
+                  in rows["tasks"][0][1], str(rows["tasks"]))
+        check("V1-8 the card states where the record lives",
+              rows["status"] == en["ladder.on"], rows["status"])
+
+        # A step with no executor must not LOOK like a lit control: the gap
+        # statement is text, and the row carries no button at all.
+        controls = page.evaluate("""() => [...document.querySelectorAll(
+            '#ladderCard button, #ladderCard input, #ladderCard select, '
+            + '#ladderCard a')].length""")
+        check("V1-9 the card offers no control the build cannot honour",
+              controls == 0, str(controls))
+
+        # An empty ledger is a sentence, not an empty box.
+        api.ladder_doc = dict(api.ladder_doc, tasks=0, reused=0, top=[])
+        page.evaluate("() => window.loadLadderStatus()")
+        page.wait_for_function(
+            "() => document.getElementById('ladderTasks').textContent"
+            ".indexOf(%s) >= 0" % json.dumps(en["ladder.empty"][:30]),
+            timeout=8000)
+        empty = page.evaluate(
+            "() => document.getElementById('ladderTasks').textContent")
+        check("V1-10 an empty ledger is a sentence, not a blank box",
+              en["ladder.empty"] in empty, empty)
+
+        # Switched off: the card says what that means for every step.
+        api.ladder_doc = dict(api.ladder_doc, enabled=False)
+        page.evaluate("() => window.loadLadderStatus()")
+        page.wait_for_function(
+            "() => document.getElementById('ladderStatus').textContent"
+            ".indexOf(%s) >= 0" % json.dumps(en["ladder.off"][:30]),
+            timeout=8000)
+        off = page.evaluate(
+            "() => document.getElementById('ladderStatus').textContent")
+        check("V1-11 a switched-off ladder says every step is asked again",
+              off == en["ladder.off"], off)
+
+    finally:
+        page.close()
+
+    # ...and in Chinese, because the pack is where the words live: a fresh
+    # page in the other locale, so nothing is proven against a stale paint.
+    api.ladder_doc = dict(api.ladder_doc, enabled=False)
+    zh_page, zh_errors = open_console(
+        browser, api, lang="zh", view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    try:
+        zh_page.wait_for_selector('[data-ladder-tier="script"]')
+        zh_rows = zh_page.evaluate("""() => ({
+          head: document.querySelector('#ladderCard h2').textContent,
+          status: document.getElementById('ladderStatus').textContent,
+          ax: (document.querySelector('[data-ladder-tier=ax]') || {})
+              .textContent || '',
+        })""")
+        check("V1-12 the card speaks the pack's Chinese too",
+              zh_rows["head"] == zh["sec.ladder"]
+              and zh_rows["status"] == zh["ladder.off"]
+              and zh["ladder.blocked.ax"] in zh_rows["ax"], str(zh_rows))
+    finally:
+        zh_page.close()
+    errors += zh_errors
+    check("V1-13 no page errors while reading the ladder",
+          not errors, str(errors[:3]))
+    check("V1-14 reading the ledger never writes one", api.ladder_writes == [],
+          str(api.ladder_writes))
+    return errors
+
+
 def test_mic_honesty(browser) -> list[str]:
     """Car HUB-6: a build that cannot hear must not offer a microphone.
 
@@ -9759,6 +11385,7 @@ def test_mic_honesty(browser) -> list[str]:
     api = Api()
     api.voice_doc = {"available": True, "stt": False}
     page, errors = open_app(browser, api, "presence")
+    _await_voice(page)
     try:
         mics = page.evaluate("""() => ["aMic","bMic","cMic","dMic"].map(id => {
             const el = document.getElementById(id);
@@ -9794,6 +11421,7 @@ def test_mic_honesty(browser) -> list[str]:
     api = Api()
     api.voice_doc = {"available": True, "stt": True}
     page, errors2 = open_app(browser, api, "presence", mic=True)
+    _await_voice(page)
     try:
         mics = page.evaluate("""() => ["aMic","bMic","cMic","dMic"].map(id => {
             const el = document.getElementById(id);
@@ -9811,6 +11439,7 @@ def test_mic_honesty(browser) -> list[str]:
     api = Api()
     api.voice_doc = {}          # an older console: the key does not exist
     page, errors3 = open_app(browser, api, "presence", mic=True)
+    _await_voice(page)
     try:
         dis = page.evaluate(
             "() => ['aMic','bMic','cMic','dMic'].map(id => "
@@ -9826,6 +11455,7 @@ def test_mic_honesty(browser) -> list[str]:
     api.voice_doc = {"available": True, "stt": True}
     api.stt_doc = {"error": "speech-to-text unavailable", "class": "unavailable"}
     page, errors4 = open_app(browser, api, "presence", mic=True)
+    _await_voice(page)
     try:
         page.evaluate("""() => transcribe(new Blob(['x'], {type: 'audio/webm'}))""")
         page.wait_for_timeout(250)
@@ -9864,6 +11494,101 @@ def test_mic_honesty(browser) -> list[str]:
           not (errors or errors2 or errors3 or errors4),
           str((errors + errors2 + errors3 + errors4)[:3]))
     return []
+
+
+# --------- car VOICE-1 (2026-12-14) · one press, then hands off -----------
+# The owner's ask: click the microphone ONCE, say three things, and get the
+# keyboard back only by ASKING for it out loud. The timing itself is proven
+# without a browser (desktop/test/voice.test.mjs); these legs prove what the
+# window does with that timing: it remembers the modality across launches, a
+# phrase that means "give me the keyboard" never reaches the model, and an
+# ordinary sentence still does.
+def test_voice_handsfree(browser) -> list[str]:
+    errors: list[str] = []
+
+    # --- 1. the remembered mode opens the ears on the next launch --------
+    api = Api()
+    api.voice_doc = {"available": True, "stt": True}
+    api.settings_doc = dict(SETTINGS,
+                            desktop={"mode": "presence", "input": "voice"})
+    page, errs = open_app(browser, api, "presence", mic="record")
+    errors += errs
+    try:
+        page.wait_for_timeout(300)
+        boot = page.evaluate("""() => ({
+            voice: document.documentElement.dataset.voice,
+            pressed: document.getElementById('dOrbBtn').getAttribute('aria-pressed'),
+            mic: document.getElementById('aMic').getAttribute('aria-pressed'),
+            status: (document.getElementById('dStatus').textContent || '').trim(),
+        })""")
+        check("VH-1 a remembered voice mode opens the microphone on launch",
+              boot["voice"] == "on" and boot["pressed"] == "true"
+              and boot["mic"] == "true", str(boot))
+        check("VH-2 the reading itself writes nothing (no shadow setting)",
+              api.settings_posts == [], str(api.settings_posts))
+
+        # --- 2. a normal sentence reaches the model ----------------------
+        api.stt_status, api.stt_doc = 200, {"text": "what is on my screen",
+                                          "language": "en", "duration": 1.2}
+        page.evaluate("() => transcribe(new Blob(['x'], {type: 'audio/webm'}))")
+        page.wait_for_timeout(400)
+        sent = [p for p in api.posts if p.get("text")]
+        check("VH-3 a transcribed sentence becomes one turn, in the right modality",
+              len(sent) == 1 and sent[0].get("text") == "what is on my screen"
+              and sent[0].get("surface") == "desktop"
+              and sent[0].get("input") == "voice", str(sent)[:220])
+
+        # --- 3. "stop listening" leaves voice and never reaches the model --
+        api.posts.clear()
+        api.settings_posts.clear()
+        api.stt_doc = {"text": "\u505c\u6b62\u8046\u542c",
+                       "language": "zh", "duration": 1.0}
+        page.evaluate("() => transcribe(new Blob(['x'], {type: 'audio/webm'}))")
+        page.wait_for_timeout(400)
+        after = page.evaluate("""() => ({
+            voice: document.documentElement.dataset.voice,
+            pressed: document.getElementById('dOrbBtn').getAttribute('aria-pressed'),
+            toast: (document.getElementById('bToast')?.textContent || '').trim(),
+        })""")
+        check("VH-4 the phrase that asks for the keyboard leaves voice mode",
+              after["voice"] == "" and after["pressed"] == "false", str(after))
+        check("VH-5 that phrase is an instruction, not a prompt",
+              api.posts == [], str(api.posts)[:220])
+        check("VH-6 the window answers it in words, not silence",
+              after["toast"] != "", str(after))
+        check("VH-7 the new modality is written once, into the shared block",
+              len(api.settings_posts) == 1
+              and (api.settings_posts[0].get("desktop") or {}).get("input")
+              == "text", str(api.settings_posts))
+
+        # --- 4. an empty transcript is never sent ------------------------
+        api.posts.clear()
+        api.stt_doc = {"text": "", "language": "en", "duration": 0.4}
+        page.evaluate("() => transcribe(new Blob(['x'], {type: 'audio/webm'}))")
+        page.wait_for_timeout(300)
+        check("VH-8 nothing heard is not a prompt either", api.posts == [],
+              str(api.posts)[:160])
+        check("VH-9 the hands-free legs raise zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+
+    # --- 5. the shipped default is text: no microphone without a choice --
+    api = Api()
+    api.voice_doc = {"available": True, "stt": True}
+    page, errs = open_app(browser, api, "presence", mic="record")
+    errors += errs
+    try:
+        page.wait_for_timeout(300)
+        quiet = page.evaluate("""() => ({
+            voice: document.documentElement.dataset.voice,
+            mic: document.getElementById('aMic').getAttribute('aria-pressed'),
+        })""")
+        check("VH-10 with no remembered choice the window stays in text mode",
+              quiet["voice"] == "" and quiet["mic"] == "false", str(quiet))
+    finally:
+        page.close()
+    return errors
 
 
 # ------------- car HUB-9 (2026-12-12) · the first open speaks your language --
@@ -9925,8 +11650,11 @@ def test_first_run_lang(browser) -> list[str]:
               snap["lang"] == "zh", snap["lang"])
         check("FR-L2 the whole page reads Chinese, not one node",
               hits >= 30, f"{hits} nodes match the zh pack")
-        check("FR-L3 the language button offers the OTHER pack",
-              snap["btn"] == "EN", snap["btn"])
+        # Car I18N-1: the button names the language it switches TO, in that
+        # language's own script. It used to say "EN" — a language CODE, which
+        # is jargon to somebody who has never met one.
+        check("FR-L3 the language button offers the OTHER pack, under its own name",
+              snap["btn"] == "English", snap["btn"])
         check("FR-L4 a first read writes NOTHING (no shadow setting)",
               api.settings_posts == [], str(api.settings_posts))
     finally:
@@ -10275,7 +12003,13 @@ def test_window_body(browser) -> list[str]:
                   state.live = '';
                   paintAll();
                 }""", BODY_ANSWER)
-            page.wait_for_timeout(200)
+            # Wait for the RENDER, not for a duration: a 200ms sleep passed on
+            # an idle machine and read an empty pane under a loaded one (WB-5
+            # flaked exactly that way on 2026-12-14).
+            try:
+                page.wait_for_selector(sel, timeout=8000)
+            except Exception:
+                pass
             ok = page.evaluate(
                 """(sel) => {
                   const el = document.querySelector(sel);
@@ -10399,6 +12133,241 @@ def test_lang_follow(browser) -> list[str]:
     return errors
 
 
+# --------- car I18N-1 (2026-12-14) · every layout has one door ----------
+# The window could already switch its interface language (the settings sheet
+# has carried the two chips since the deck was drawn) — but only the DECK had
+# a gear to open that sheet with, and the DECK is not the layout a fresh
+# install lands on. A beginner in the one-orb window had to know ⌘, before
+# they could read the window in their own language, and the orb's announced
+# name (`data-i18n-aria`) was never translated at all, so a screen reader kept
+# saying "Talk by voice" under a Chinese interface.
+def test_window_language(browser) -> list[str]:
+    """WL-1..WL-8 — the window's own language door, in every layout."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+
+    api = Api()
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        page.wait_for_timeout(400)
+        # WL-1. The default first screen (a fresh install lands on `presence`)
+        # offers a VISIBLE door — no keyboard, no palette, no knowing a key.
+        door = page.evaluate("""() => {
+          const b = document.querySelector('[data-scene=presence] [data-settings]');
+          if (!b) return null;
+          const r = b.getBoundingClientRect();
+          const cs = getComputedStyle(b);
+          return {w: Math.round(r.width), h: Math.round(r.height),
+                  shown: cs.display !== 'none' && cs.visibility !== 'hidden',
+                  name: b.getAttribute('aria-label') || '',
+                  title: b.getAttribute('title') || ''};
+        }""")
+        check("WL-1 the default one-orb layout has a visible way into settings",
+              door is not None and door["shown"] and door["w"] >= 24
+              and door["h"] >= 24 and door["name"] == en["hub.b.set.tip"],
+              str(door))
+        # WL-2. ...and it opens the ONE sheet every layout shares.
+        page.click("[data-scene=presence] [data-settings]")
+        page.wait_for_timeout(250)
+        sheet = page.evaluate("""() => ({
+          on: document.getElementById('bSettings').classList.contains('on'),
+          veil: document.getElementById('bVeil').classList.contains('on'),
+          chips: [...document.querySelectorAll('#bLangs .b-lang')]
+                  .map((b) => [b.dataset.lang, b.textContent.trim(),
+                               b.getAttribute('aria-pressed')]),
+          titles: [...document.querySelectorAll('#bLangs .b-lang')]
+                  .map((b) => b.getAttribute('title') || ''),
+        })""")
+        check("WL-2 the gear opens the shared settings sheet",
+              sheet["on"] is True and sheet["veil"] is True, str(sheet)[:160])
+        # WL-3. The chips are the packs' own words, and the CURRENT one says so
+        # (aria-pressed is how a button states a choice — not colour alone).
+        # A language is named in its OWN language: a Chinese reader sitting in
+        # an English window must be able to find their language without
+        # reading English.
+        check("WL-3 each language is named in its own language, choice stated",
+              sheet["chips"] == [["en", "English", "true"],
+                                 ["zh", "\u4e2d\u6587", "false"]]
+              and sheet["titles"] == [en["hub.lang.en"], en["hub.lang.zh"]],
+              str(sheet["chips"]) + " " + str(sheet["titles"]))
+        page.click("#bLangs [data-lang=zh]")
+        page.wait_for_function(
+            "() => document.documentElement.lang === 'zh'", timeout=8000)
+        page.wait_for_timeout(300)
+        after = page.evaluate("""() => ({
+          lang: document.documentElement.lang,
+          title: document.querySelector('[data-scene=presence] .d-top b').textContent,
+          hist: document.getElementById('dHist').textContent,
+          ph: document.getElementById('dInput').placeholder,
+          status: document.getElementById('dStatus').textContent,
+          orb: document.getElementById('dOrbBtn').getAttribute('aria-label'),
+          orbTip: document.getElementById('dOrbBtn').getAttribute('title'),
+          head: document.querySelector('#bSettings .b-set-head b').textContent,
+          pressed: [...document.querySelectorAll('#bLangs .b-lang')]
+                   .map((b) => b.getAttribute('aria-pressed')),
+        })""")
+        # WL-4. One click, and the whole window is Chinese — the visible copy,
+        # the placeholder, the status sentence and the sheet it is standing in.
+        check("WL-4 pressing the Chinese chip repaints the whole window",
+              after["lang"] == "zh" and after["hist"] == zh["hub.d.hist"]
+              and after["ph"] == zh["hub.input.ph"]
+              and after["status"] == zh["hub.orb.idle"]
+              and after["head"] == zh["hub.settings"]
+              and after["pressed"] == ["false", "true"], str(after)[:260])
+        # WL-5. ...including the name a screen reader announces. This is the
+        # half of the window a person cannot see, and it was never translated.
+        check("WL-5 the announced names follow the language too (data-i18n-aria)",
+              after["orb"] == zh["hub.d.orb.aria"]
+              and after["orbTip"] == zh["hub.d.orb.tip"], str(after)[:200])
+        check("WL-6 the window writes ONE language, once, and nothing else",
+              [p.get("language") for p in api.settings_posts] == ["zh"],
+              str(api.settings_posts))
+        check("WL-7 the window's own switch raises zero page errors",
+              not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # WL-8. It is a stored fact, not a lucky DOM state: a window that opens
+    # onto `language: zh` shows Chinese AND paints the chips that way round.
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="zh")
+    page, errs = open_app(browser, api, "deck")
+    errors += errs
+    try:
+        page.wait_for_timeout(600)
+        page.click("#bSettings, #bSetBtn")
+        page.wait_for_timeout(250)
+        stored = page.evaluate("""() => ({
+          lang: document.documentElement.lang,
+          chips: [...document.querySelectorAll('#bLangs .b-lang')]
+                  .map((b) => [b.dataset.lang, b.getAttribute('aria-pressed')]),
+          orb: document.getElementById('dOrbBtn').getAttribute('aria-label'),
+        })""")
+        check("WL-8 a stored language is what the window opens in, chips included",
+              stored["lang"] == "zh"
+              and stored["chips"] == [["en", "false"], ["zh", "true"]]
+              and stored["orb"] == zh["hub.d.orb.aria"], str(stored))
+        check("WL-9 opening a window writes no language of its own",
+              api.settings_posts == [], str(api.settings_posts))
+        check("WL-10 the stored-language window raises zero page errors",
+              not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # WL-11/12. The two layouts that had no door at all now carry one, and the
+    # deck keeps its own (a layout must not lose a door the others gained).
+    for mode, sel in (("cockpit", "[data-scene=cockpit] [data-settings]"),
+                      ("studio", "[data-scene=studio] [data-settings]"),
+                      ("deck", "[data-scene=deck] [data-settings]")):
+        api = Api()
+        page, errs = open_app(browser, api, mode)
+        errors += errs
+        try:
+            page.wait_for_timeout(400)
+            got = page.evaluate("""(sel) => {
+              const b = document.querySelector(sel);
+              if (!b) return null;
+              const r = b.getBoundingClientRect();
+              return {w: Math.round(r.width), h: Math.round(r.height),
+                      name: b.getAttribute('aria-label') || ''};
+            }""", sel)
+            check(f"WL-11 the {mode} layout has its own settings door",
+                  got is not None and got["w"] >= 24 and got["h"] >= 24
+                  and got["name"] == en["hub.b.set.tip"], str(got))
+        finally:
+            page.close()
+
+    # WL-12. In the cockpit the door lives in the band's right corner, beside
+    # the clock — NOT in the rail's footer, which is 215px wide and already
+    # carries the console button, the version and the release chip.
+    api = Api()
+    api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                       "update_available": True, "self_update": False,
+                       "date": "2026-12-13"}
+    page, errs = open_app(browser, api, "cockpit")
+    errors += errs
+    try:
+        page.wait_for_timeout(500)
+        box = page.evaluate("""() => {
+          const band = document.querySelector('[data-scene=cockpit] .a-band');
+          const br = band.getBoundingClientRect();
+          const rt = document.querySelector('[data-scene=cockpit] .a-rt');
+          const g = rt.querySelector('[data-settings]').getBoundingClientRect();
+          const clock = document.getElementById('aTime').getBoundingClientRect();
+          const foot = document.querySelector('[data-scene=cockpit] .a-foot');
+          const fr = foot.getBoundingClientRect();
+          const chip = document.getElementById('aUpd');
+          return {bandRight: Math.round(br.right), gearRight: Math.round(g.right),
+                  gearW: Math.round(g.width), gearH: Math.round(g.height),
+                  sameRow: Math.abs(clock.top - g.top) < 8,
+                  inBand: band.contains(rt.querySelector('[data-settings]')),
+                  inFooter: foot.contains(rt.querySelector('[data-settings]')),
+                  footRight: Math.round(fr.right),
+                  chipRight: Math.round(chip.getBoundingClientRect().right),
+                  chipText: chip.textContent.trim(), chipTitle: chip.getAttribute('title') || '',
+                  overflow: foot.scrollWidth - foot.clientWidth};
+        }""")
+        check("WL-12 the cockpit door sits in the band's right corner, on the clock's row",
+              box["inBand"] and not box["inFooter"] and box["sameRow"]
+              and box["gearW"] >= 24 and box["gearH"] >= 24
+              and box["bandRight"] - box["gearRight"] <= 16, str(box))
+        # WL-12b. The rail footer is 215px wide and used to hang its release
+        # chip past the edge into the canvas — no gate noticed. It may not
+        # shrink (a squeezed chip showed only its arrow glyph) and may not
+        # overflow, so it keeps its whole sentence and takes its own line.
+        check("WL-12b a cramped footer wraps the release chip instead of spilling",
+              box["overflow"] <= 1 and box["chipRight"] <= box["footRight"]
+              and box["chipText"] == en["hub.upd.chip"].replace("{v}", "0.5.99")
+              and box["chipTitle"] == en["hub.upd.tip"], str(box))
+        check("WL-13 the cockpit door raises zero page errors",
+              not errors, str(errors[:3]))
+    finally:
+        page.close()
+
+    # WL-14/15. The CONSOLE's own toggle had the same problem in its own
+    # shape: it said "ZH" — a language code. The visible word is the target
+    # language's own name, and the accessible name says the whole action in
+    # the language you are reading.
+    for mode_lang, want_text, want_next_text in (
+            ("en", "\u4e2d\u6587", "English"),
+            ("zh", "English", "\u4e2d\u6587")):
+        api = Api()
+        page, errs = open_console(browser, api, lang=mode_lang)
+        errors += errs
+        try:
+            page.wait_for_timeout(300)
+            got = page.evaluate("""() => {
+              const b = document.getElementById('langBtn');
+              return {text: b.textContent.trim(), title: b.getAttribute('title') || '',
+                      name: b.getAttribute('aria-label') || '',
+                      lang: document.documentElement.lang};
+            }""")
+            pack = _pack(mode_lang)
+            check(f"WL-14 [{mode_lang}] the console's language button names its target language",
+                  got["text"] == want_text and got["lang"] == mode_lang
+                  and got["title"] == pack["ctl.langBtn"]
+                  and got["name"] == pack["ctl.langBtn"], str(got))
+            page.click("#langBtn")
+            page.wait_for_function(
+                "() => document.documentElement.lang === '%s'"
+                % ("zh" if mode_lang == "en" else "en"), timeout=6000)
+            page.wait_for_timeout(400)
+            after = page.evaluate("""() => {
+              const b = document.getElementById('langBtn');
+              return {text: b.textContent.trim(), title: b.getAttribute('title') || ''};
+            }""")
+            other = _pack("zh" if mode_lang == "en" else "en")
+            check(f"WL-15 [{mode_lang}] after the switch the button names the way back",
+                  after["text"] == want_next_text
+                  and after["title"] == other["ctl.langBtn"], str(after))
+            check(f"WL-16 [{mode_lang}] the console switch raises zero page errors",
+                  not errors, str(errors[:3]))
+        finally:
+            page.close()
+    return errors
+
+
 # ------------- car HUB-11 (2026-12-12) · one window, one frame ----------
 # Owner report on the real Mac: the window showed the system title bar AND the
 # page's own title row (two bars), and inside Windows' frame the page drew
@@ -10516,6 +12485,320 @@ def test_window_chrome(browser) -> list[str]:
     return []
 
 
+# Car ANNOUNCE-1: the two release notes this leg renders, in the exact shape
+# `release.json` publishes them. The English one carries markdown AND a hostile
+# tag on purpose — the panel must show both as characters, never as markup. The
+# Chinese one is what a zh release ships; a release without it is what the
+# "English only" legs read.
+RELEASE_NOTE = (
+    "## The button was working, and the page could not see it\n"
+    "\n"
+    "Two fixes, both found by running the new folder button on a real Mac "
+    "instead of a stub.\n"
+    "\n"
+    "**The progress read was frozen.** The console caches its version answer "
+    "for five minutes.\n"
+    "\n"
+    "- the verdict is a file\n"
+    "- the record is a file\n"
+    "\n"
+    "<script>alert(1)</script>\n"
+)
+RELEASE_NOTE_ZH = (                                   # i18n-allow: fixture
+    "## 按钮在工作，页面却看不到它\n"                  # i18n-allow
+    "\n"
+    "两处修复，都是把新按钮放到真机器上跑才发现的。\n"    # i18n-allow
+    "\n"
+    "- 结论是一个文件\n"                                # i18n-allow
+    "- 记录是一个文件\n"                                # i18n-allow
+)
+# The expectations are DERIVED from the fixture, so no Chinese literal has to
+# be repeated in the assertions below.
+ZH_HEAD = RELEASE_NOTE_ZH.split("\n")[0][3:]
+ZH_ITEMS = [ln[2:] for ln in RELEASE_NOTE_ZH.split("\n") if ln.startswith("- ")]
+
+
+def test_desk_card(browser, api: Api) -> list[str]:
+    """Car HUB-19: the window's layout, chosen from the console.
+
+    The four layouts were only choosable from INSIDE the window, so a person
+    setting up someone else's machine (or simply living in the console) had no
+    door. The console now writes the same `desktop.mode` the window writes; it
+    writes ONE key, it never keeps a word the server refused, and a stored word
+    this build does not know is not dressed up as a layout.
+    """
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    base = dict(SETTINGS, desktop={"mode": "deck", "input": "text"})
+
+    # --- DK-1/2: the card is in the settings wall and shows the stored choice --
+    api.settings_doc = base
+    api.settings_posts.clear()
+    # The card lives in the Settings wall, so the page must BE there — and in
+    # the ADVANCED tier, which is where the wall's own controls live (Guided
+    # hides whole cards; a hidden select is not a door).
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    errors += errs
+    try:
+        page.wait_for_function(
+            "() => { const el = document.getElementById('deskMode');"
+            " return !!el && el.value === 'deck'; }", timeout=10000)
+        seen = page.evaluate("""() => {
+          const card = document.getElementById('deskCard');
+          const sel = document.getElementById('deskMode');
+          return {
+            title: (card.querySelector('h2').textContent || '').trim(),
+            group: card.getAttribute('data-setgroup') || '',
+            values: [].map.call(sel.options, o => o.value),
+            labels: [].map.call(sel.options, o => (o.textContent || '').trim()),
+            value: sel.value,
+            aria: sel.getAttribute('aria-label') || '',
+          };
+        }""")
+        check("DK-1 the desktop card is a settings card named from the pack",
+              seen["title"] == en["desk.title"] and seen["group"] == "general"
+              and seen["aria"] == "desktop window layout", str(seen)[:120])
+        check("DK-2 all four layouts are offered, in the order the window's "
+              "own hotkeys use",
+              seen["values"] == ["presence", "cockpit", "deck", "studio"],
+              str(seen["values"]))
+        check("DK-3 the stored choice is what the select shows",
+              seen["value"] == "deck", seen["value"])
+        check("DK-4 every option is named in the pack, not by its wire value",
+              seen["labels"] == [en["desk.presence"], en["desk.cockpit"],
+                                 en["desk.deck"], en["desk.studio"]],
+              str(seen["labels"])[:160])
+
+        # --- DK-5: one pick writes exactly the one key the window reads -------
+        page.select_option("#deskMode", "studio")
+        page.wait_for_function(
+            "() => (document.getElementById('deskModeMsg').textContent || '')"
+            ".indexOf(" + repr(en["save.ok"]) + ") >= 0", timeout=8000)
+        posts = [b for b in api.settings_posts if "desktop" in b]
+        check("DK-5 picking a layout writes ONE key, and only that key",
+              len(posts) == 1 and posts[0] == {"desktop": {"mode": "studio"}},
+              str(api.settings_posts)[:200])
+        check("DK-6 the card says it saved without claiming the window moved",
+              page.evaluate(
+                  "() => (document.getElementById('deskModeMsg').textContent"
+                  "|| '').trim()") == en["save.ok"], "note")
+
+        # --- DK-7: a refused word never stays in the select -------------------
+        api.settings_status = 400
+        api.settings_fail_doc = {"error": "refused",
+                                 "details": ["desktop.mode must be one of: "
+                                             "presence|cockpit|deck|studio"]}
+        api.settings_posts.clear()
+        page.select_option("#deskMode", "presence")
+        page.wait_for_function(
+            "() => (document.getElementById('deskModeMsg').textContent || '')"
+            ".indexOf('desktop.mode must be one of') >= 0", timeout=8000)
+        after = page.evaluate("""() => ({
+          value: document.getElementById('deskMode').value,
+          note: (document.getElementById('deskModeMsg').textContent||'').trim(),
+          cls: document.getElementById('deskModeMsg').className,
+        })""")
+        check("DK-7 a refusal is repeated verbatim and the select goes back "
+              "to the stored word",
+              after["value"] == "studio" and "must be one of" in after["note"]
+              and "err" in after["cls"], str(after)[:180])
+        api.settings_status = 200
+        api.settings_fail_doc = None
+
+        # --- DK-8: an unknown stored word is not dressed up as a layout -------
+        # A fresh launch (the real path): a store carrying a word this build
+        # does not know must land on the shipped default, never on a blank
+        # select and never on the typo itself.
+        api3 = Api()
+        api3.settings_doc = dict(SETTINGS, desktop={"mode": "flying"})
+        page3, errs3 = open_console(
+            browser, api3, view="settings",
+            init="window.localStorage.setItem('aidog_settings_tier', "
+                 "'advanced');")
+        errors += errs3
+        try:
+            page3.wait_for_function(
+                "() => { const el = document.getElementById('deskMode');"
+                " return !!el && el.value !== ''; }", timeout=10000)
+            check("DK-8 a stored layout this build does not know falls back to "
+                  "the shipped default instead of showing a phantom",
+                  page3.evaluate(
+                      "() => document.getElementById('deskMode').value")
+                  == "presence", "flying -> presence")
+        finally:
+            page3.close()
+
+        # --- DK-9: a console with no key cannot write a layout ---------------
+        api.settings_doc = base
+        api.settings_posts.clear()
+        page_nk, errs_nk = open_console(
+            browser, api, view="settings", token=None,
+            init="window.localStorage.setItem('aidog_settings_tier', "
+                 "'advanced');")
+        errors += errs_nk
+        try:
+            page_nk.select_option("#deskMode", "cockpit")
+            page_nk.wait_for_function(
+                "() => (document.getElementById('deskModeMsg').textContent"
+                "|| '').length > 0", timeout=8000)
+            nk = page_nk.evaluate(
+                "() => (document.getElementById('deskModeMsg').textContent"
+                "|| '').trim()")
+            check("DK-9 with no token the card asks for the key and sends nothing",
+                  nk == en["save.needToken"] and api.settings_posts == [],
+                  f"{nk} posts={api.settings_posts}")
+        finally:
+            page_nk.close()
+
+        # --- DK-10: the same four in Chinese --------------------------------
+        api2 = Api()
+        api2.settings_doc = base
+        page2, errs2 = open_console(
+            browser, api2, view="settings", lang="zh",
+            init="window.localStorage.setItem('aidog_settings_tier', "
+                 "'advanced');")
+        errors += errs2
+        try:
+            page2.wait_for_function(
+                "() => { const el = document.getElementById('deskMode');"
+                " return !!el && el.value === 'deck'; }", timeout=10000)
+            zhseen = page2.evaluate("""() => ({
+              title: (document.querySelector('#deskCard h2').textContent||'').trim(),
+              labels: [].map.call(
+                document.getElementById('deskMode').options,
+                o => (o.textContent || '').trim()),
+            })""")
+            check("DK-10 a Chinese console names the card and the four layouts "
+                  "in Chinese",
+                  zhseen["title"] == zh["desk.title"]
+                  and zhseen["labels"] == [zh["desk.presence"],
+                                           zh["desk.cockpit"], zh["desk.deck"],
+                                           zh["desk.studio"]]
+                  and zh["desk.presence"] != en["desk.presence"],
+                  str(zhseen)[:160])
+        finally:
+            page2.close()
+    finally:
+        page.close()
+    return errors
+
+
+def test_budget_near(browser, api: Api) -> list[str]:
+    """Car OPS-2: a 70%-spent budget says NEAR, before it refuses anything.
+
+    The rings and the Guardrails row already printed OK/OVER/UNKNOWN, so a
+    person met the wall, not the warning. The state word is the module's own
+    (`mycore.leash.NEAR_RATIO`), the percent is the server's number (the page
+    never rounds its own), and an unmeasurable spend keeps UNKNOWN with no
+    percentage — `None` is not `0`.
+    """
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    near_doc = {
+        "tail_state": "idle", "paused": False,
+        "budget": {"limits": {"usd_day": 5.0, "token_day": 1000000},
+                   "usd": {"limit": 5.0, "used": 3.7, "state": "near",
+                           "pct": 74},
+                   "tokens": {"limit": 1000000, "used": 500000, "state": "ok",
+                              "pct": 50}},
+        "gate": {"allowed": True},
+    }
+
+    # --- OQ-1/2: the ring and the row both say NEAR, with the real percent ---
+    api.control_doc = near_doc
+    page, errs = open_console(browser, api)
+    errors += errs
+    try:
+        page.wait_for_function(
+            "() => (document.getElementById('grUsdStat').textContent || '')"
+            ".indexOf('NEAR') >= 0", timeout=10000)
+        seen = page.evaluate("""() => {
+          const ring = (document.getElementById('selfBudget').textContent || '')
+            .replace(/[\\s]+/g, ' ');
+          return {
+            row: document.getElementById('grUsdStat').textContent,
+            ring: ring,
+            ringHidden: document.getElementById('selfBudget').hidden,
+            tok: document.getElementById('grTokStat').textContent,
+          };
+        }""")
+        check("OQ-1 the Guardrails row says NEAR with both numbers",
+              seen["row"] == "NEAR USD 3.70 / USD 5.00", seen["row"])
+        check("OQ-2 the daily ring prints the SERVER's percent beside it",
+              "74%" in seen["ring"] and "NEAR" in seen["ring"]
+              and seen["ringHidden"] is False, seen["ring"][:120])
+        check("OQ-3 an ordinary day keeps saying OK (no warning creep)",
+              seen["tok"].startswith("OK"), seen["tok"])
+
+        # --- OQ-4: an unmeasurable spend is UNKNOWN and has no percentage ----
+        api.control_doc = {
+            "tail_state": "idle", "paused": False,
+            "budget": {"limits": {"usd_day": 5.0, "token_day": 0},
+                       "usd": {"limit": 5.0, "used": None,
+                               "state": "unknown", "pct": None},
+                       "tokens": {"limit": 0, "used": None, "state": "off",
+                                  "pct": None},
+                       "reason": "meter inactive"},
+            "gate": {"allowed": True},
+        }
+        page.evaluate("() => refreshControl()")
+        page.wait_for_function(
+            "() => (document.getElementById('grUsdStat').textContent || '')"
+            ".indexOf('UNKNOWN') >= 0", timeout=8000)
+        unk = page.evaluate("""() => ({
+          row: document.getElementById('grUsdStat').textContent,
+          ring: (document.getElementById('selfBudget').textContent || '')
+            .replace(/[\\s]+/g, ' '),
+          reason: document.getElementById('grStatus').textContent,
+        })""")
+        check("OQ-4 an unmeasured spend is UNKNOWN, not 0% and not NEAR",
+              unk["row"].startswith("UNKNOWN") and "%" not in unk["row"]
+              and "%" not in unk["ring"] and "NEAR" not in unk["ring"],
+              f"{unk['row']} | {unk['ring'][:80]}")
+        check("OQ-5 the reason for UNKNOWN stays on screen (never a silent pass)",
+              unk["reason"] == "meter inactive", unk["reason"])
+
+        # --- OQ-6: both limits off draws no ring at all ----------------------
+        api.control_doc = {
+            "tail_state": "idle", "paused": False,
+            "budget": {"limits": {"usd_day": 0, "token_day": 0},
+                       "usd": {"limit": 0, "used": None, "state": "off",
+                               "pct": None},
+                       "tokens": {"limit": 0, "used": None, "state": "off",
+                                  "pct": None}},
+            "gate": {"allowed": True},
+        }
+        page.evaluate("() => refreshControl()")
+        page.wait_for_function(
+            "() => document.getElementById('selfBudget').hidden === true",
+            timeout=8000)
+        check("OQ-6 with every limit off there is no ring (an honest absence)",
+              page.evaluate(
+                  "() => document.getElementById('selfBudget').hidden") is True, "")
+
+        # --- OQ-7: the same state in Chinese --------------------------------
+        api2 = Api()
+        api2.control_doc = near_doc
+        page2, errs2 = open_console(browser, api2, lang="zh")
+        errors += errs2
+        try:
+            page2.wait_for_function(
+                "() => (document.getElementById('grUsdStat').textContent || '')"
+                ".indexOf(" + repr(zh["gr.near"]) + ") >= 0", timeout=10000)
+            zhrow = page2.evaluate(
+                "() => document.getElementById('grUsdStat').textContent")
+            check("OQ-7 a Chinese console says it in Chinese, numbers untouched",
+                  zhrow == zh["gr.near"] + " USD 3.70 / USD 5.00"
+                  and zh["gr.near"] != en["gr.near"], zhrow)
+        finally:
+            page2.close()
+    finally:
+        page.close()
+    return errors
+
+
 def test_update_banner(browser) -> list[str]:
     """Car HUB-16: a folder install cannot update itself, and says so.
 
@@ -10528,7 +12811,7 @@ def test_update_banner(browser) -> list[str]:
     APPLY button; a git checkout keeps the APPLY it can actually use.
     """
     errors: list[str] = []
-    en = _pack("en")
+    en, zh = _pack("en"), _pack("zh")
 
     # 1. a folder install with an update out: sentence + link, no APPLY
     api = Api()
@@ -10596,6 +12879,63 @@ def test_update_banner(browser) -> list[str]:
         check("folder update: a slow download keeps waiting instead of failing",
               still["staging"] is True
               and en["upd.folderText"].replace("{v}", "0.5.99") in still["text"], still)
+        # --- car HUB-20: "how far along?" gets a true number ---------------
+        # The line under a running download used to be one sentence forever
+        # ("this can take a few minutes"), which a six-minute download makes a
+        # long time to be blind. The child now reports bytes (and the size when
+        # the release declares one), so the sentence becomes a percentage —
+        # and NOTHING else: no size means bytes, because a percentage with no
+        # denominator is an invented number, and no measurement at all keeps
+        # the original sentence rather than a fake 0%.
+        api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                           "update_available": True, "self_update": False,
+                           "staging": {"state": "running",
+                                       "bytes": 5 * 1048576,
+                                       "total": 20 * 1048576},
+                           "staged": None}
+        page.wait_for_function(
+            "() => (document.getElementById('updToast').textContent || '')"
+            ".indexOf('25%') >= 0", timeout=20000)
+        pct = page.evaluate(
+            "() => document.getElementById('updToast').textContent")
+        check("SG-1 a measured download states a percentage, not a promise",
+              pct == en["upd.stagePct"].replace("{done}", "5.0")
+              .replace("{total}", "20.0").replace("{pct}", "25"), pct)
+        api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                           "update_available": True, "self_update": False,
+                           "staging": {"state": "running", "bytes": 5 * 1048576},
+                           "staged": None}
+        page.wait_for_function(
+            "() => (document.getElementById('updToast').textContent || '')"
+            ".indexOf('5.0 MB') >= 0", timeout=20000)
+        nochunk = page.evaluate(
+            "() => document.getElementById('updToast').textContent")
+        check("SG-2 a download with no declared size reports BYTES and never a "
+              "percentage", nochunk == en["upd.stageBytes"].replace("{done}", "5.0")
+              and "%" not in nochunk, nochunk)
+        check("SG-3 the size-less sentence is the pack's own words",
+              en["upd.stageBytes"].startswith("downloading the new folder"),
+              en["upd.stageBytes"][:40])
+        # a payload with no numbers at all goes back to the honest original
+        api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                           "update_available": True, "self_update": False,
+                           "staging": {"state": "running"}, "staged": None}
+        page.wait_for_function(
+            "() => (document.getElementById('updToast').textContent || '')"
+            ".indexOf('this can take a few minutes') >= 0", timeout=20000)
+        plain = page.evaluate(
+            "() => document.getElementById('updToast').textContent")
+        check("SG-4 nothing measured keeps the original sentence, not 0%",
+              plain == en["upd.staging"], plain)
+        # the Chinese console says it in Chinese, numbers untouched
+        check("SG-5 the zh pack translates both sentences and keeps the "
+              "placeholders",
+              zh["upd.stagePct"] != en["upd.stagePct"]
+              and zh["upd.stageBytes"] != en["upd.stageBytes"]
+              and "{done}" in zh["upd.stagePct"]
+              and "{pct}" in zh["upd.stagePct"],
+              zh["upd.stagePct"])
+
         # ...and the verdict, when it comes, is the console's
         api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                            "update_available": True, "self_update": False,
@@ -10623,7 +12963,8 @@ def test_update_banner(browser) -> list[str]:
         api2 = Api()
         api2.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                             "update_available": True, "self_update": True,
-                            "date": "2026-12-13", "notes": "n"}
+                            "date": "2026-12-13",
+                            "notes": RELEASE_NOTE}
         page2, errs2 = open_console(browser, api2)
         errors += errs2
         page2.wait_for_function(
@@ -10642,13 +12983,187 @@ def test_update_banner(browser) -> list[str]:
               page2.evaluate(
                   "() => document.getElementById('updateStageBtn').hidden") is True, "")
 
-        # 3. dismissing hides it and remembers the version it hid
-        page2.click("#updateDismiss")
+        # --- car ANNOUNCE-1: "a new version" becomes "what changed" --------
+        # AN-1. The banner's one line used to be `notes.slice(0, 90)` — the
+        # first 90 characters of a markdown document, which is a heading cut
+        # mid-word ("## The button was working, and the page could not see").
+        # It is a whole sentence now, with no markdown syntax in it.
+        check("AN-1 the banner line is a complete sentence, not a chopped heading",
+              "The button was working, and the page could not see it"
+              in doc2["text"] and "##" not in doc2["text"]
+              and "**" not in doc2["text"], doc2["text"])
+
+        # AN-2/3. The note itself is readable: a dialog with real headings,
+        # paragraphs and list items, rendered as TEXT (a release manifest is
+        # somebody else's file, so nothing in it may become markup).
+        check("AN-2 WHAT'S NEW is offered when the release carries a note",
+              page2.evaluate(
+                  "() => !document.getElementById('updateNotesBtn').hidden") is True, "")
+        page2.click("#updateNotesBtn")
         page2.wait_for_timeout(200)
-        check("repo update: dismissing hides the banner",
+        note = page2.evaluate("""() => {
+          const dlg = document.getElementById('updNotes');
+          const body = document.getElementById('updNotesBody');
+          return {
+            open: dlg.open === true,
+            title: document.getElementById('updNotesTitle').textContent,
+            date: document.getElementById('updNotesDate').textContent,
+            heads: [...body.querySelectorAll('h3')].map((n) => n.textContent),
+            paras: body.querySelectorAll('p').length,
+            items: [...body.querySelectorAll('li')].map((n) => n.textContent),
+            text: body.textContent,
+            lang: document.getElementById('updNotesLang').hidden,
+            scripts: body.querySelectorAll('script').length,
+            imgs: body.querySelectorAll('img').length,
+          };
+        }""")
+        check("AN-3 the note is a readable document in the reader's language",
+              note["open"] is True
+              and note["title"] == en["upd.notesTitle"].replace("{v}", "0.5.99")
+              and note["date"] == en["upd.notesDate"].replace("{d}", "2026-12-13")
+              and note["heads"] == ["The button was working, and the page could not see it"]
+              and note["paras"] >= 2
+              and note["items"] == ["the verdict is a file", "the record is a file"]
+              and "**" not in note["text"] and "##" not in note["text"],
+              str(note)[:260])
+        check("AN-4 nothing in a release note becomes markup (it stays text)",
+              note["scripts"] == 0 and note["imgs"] == 0
+              and "<script>alert(1)</script>" in note["text"],
+              str(note)[:200])
+        check("AN-5 an English reader is never told a translation is missing",
+              note["lang"] is True, str(note.get("lang")))
+        page2.click("#updNotesClose")
+        page2.wait_for_timeout(150)
+
+        # AN-6/7/8. Closing the banner is a STORED choice — one version string
+        # in settings — not a tab's memory. The old gate was sessionStorage,
+        # so the same release note came back on every browser restart.
+        page2.click("#updateDismiss")
+        page2.wait_for_timeout(400)
+        check("AN-6 dismissing hides the banner",
               page2.evaluate(
                   "() => document.getElementById('updateBanner').hidden") is True, "")
+        check("AN-7 the choice is written down (settings.update.dismissed)",
+              any(p.get("update", {}).get("dismissed") == "0.5.99"
+                  for p in api2.settings_posts), api2.settings_posts)
+        check("AN-8 nothing is remembered by the tab any more",
+              page2.evaluate(
+                  "() => sessionStorage.getItem('aidog_upd_dismiss')") is None, "")
+        # ...and the stored word is what a LATER load honours: the same page
+        # with that setting in place opens quiet.
+        api2.settings_doc = dict(SETTINGS, update={"dismissed": "0.5.99"})
+        page2.reload()
+        page2.wait_for_timeout(1500)
+        check("AN-9 a dismissed release stays quiet on the next load",
+              page2.evaluate("""() => ({
+                banner: document.getElementById('updateBanner').hidden,
+                notes: document.getElementById('updateNotesBtn').hidden
+              })""" ) == {"banner": True, "notes": True},
+              str(page2.evaluate("() => document.getElementById('updateBanner').hidden")))
         page2.close()
+
+        # AN-10/11. Chinese asked and Chinese published -> Chinese, no notice;
+        # Chinese asked and NO Chinese published -> English AND a line that
+        # says so. "Silently hand them English" is the failure this pins.
+        api3 = Api()
+        api3.settings_doc = dict(SETTINGS, language="zh")
+        api3.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                            "update_available": True, "self_update": True,
+                            "date": "2026-12-13",
+                            "notes": RELEASE_NOTE, "notes_zh": RELEASE_NOTE_ZH}
+        page3, errs3 = open_console(browser, api3, lang="zh")
+        errors += errs3
+        try:
+            page3.wait_for_function(
+                "() => !document.getElementById('updateBanner').hidden", timeout=8000)
+            page3.click("#updateNotesBtn")
+            page3.wait_for_timeout(200)
+            zh_note = page3.evaluate("""() => {
+              const body = document.getElementById('updNotesBody');
+              return {text: body.textContent,
+                      heads: [...body.querySelectorAll('h3')].map((n) => n.textContent),
+                      langHidden: document.getElementById('updNotesLang').hidden,
+                      title: document.getElementById('updNotesTitle').textContent};
+            }""" )
+            check("AN-10 a release with Chinese notes is read in Chinese",
+                  zh_note["heads"] == [ZH_HEAD]
+                  and "English" not in zh_note["text"], str(zh_note)[:200])
+            check("AN-11 ...with no English-only notice in front of it",
+                  zh_note["langHidden"] is True, str(zh_note["langHidden"]))
+            page3.click("#updNotesClose")
+            # the same console, the same note, no Chinese version published
+            api3.version_doc = dict(api3.version_doc)
+            api3.version_doc.pop("notes_zh")
+            page3.evaluate("() => refreshVersion()")
+            page3.wait_for_timeout(400)
+            page3.click("#updateNotesBtn")
+            page3.wait_for_timeout(200)
+            bare_note = page3.evaluate("""() => {
+              const body = document.getElementById('updNotesBody');
+              const lang = document.getElementById('updNotesLang');
+              return {text: body.textContent, lang: lang.textContent,
+                      langHidden: lang.hidden};
+            }""" )
+            check("AN-12 Chinese asked, Chinese missing -> English AND a line saying so",
+                  bare_note["langHidden"] is False
+                  and bare_note["lang"] == _pack("zh")["upd.englishOnly"]
+                  and "The button was working" in bare_note["text"],
+                  str(bare_note)[:220])
+            check("AN-13 the zh legs raise zero page errors", not errs3, str(errs3[:3]))
+        finally:
+            page3.close()
+
+        # AN-14..16. The WINDOW sees a new release too — it used to exist only
+        # in the console, so somebody who lives in the window could run a
+        # months-old build and never be told.
+        api4 = Api()
+        api4.settings_doc = dict(SETTINGS, language="zh",
+                                 desktop={"mode": "cockpit", "input": "text"})
+        api4.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                            "update_available": True, "self_update": False,
+                            "date": "2026-12-13",
+                            "notes": RELEASE_NOTE, "notes_zh": RELEASE_NOTE_ZH}
+        page4, errs4 = open_app(browser, api4, "cockpit")
+        errors += errs4
+        try:
+            page4.wait_for_function(
+                "() => !document.getElementById('aUpd').hidden", timeout=8000)
+            chip = page4.evaluate("""() => ({
+              text: document.getElementById('aUpd').textContent.trim(),
+              title: document.getElementById('aUpd').title,
+              ver: document.getElementById('aVer').textContent.trim()
+            })""" )
+            # Car I18N-1: a cramped footer wraps this chip to its own line
+            # rather than clipping it — the sentence stays whole, in the
+            # reader's language, and the tooltip says what pressing it does.
+            check("AN-14 the window names the new release beside its own version",
+                  chip["text"] == _pack("zh")["hub.upd.chip"].replace("{v}", "0.5.99")
+                  and chip["title"] == _pack("zh")["hub.upd.tip"], str(chip))
+            page4.click("#aUpd")
+            page4.wait_for_timeout(250)
+            win_note = page4.evaluate("""() => {
+              const body = document.getElementById('updPanelBody');
+              return {open: !document.getElementById('updPanel').hidden,
+                      heads: [...body.querySelectorAll('h3')].map((n) => n.textContent),
+                      items: [...body.querySelectorAll('li')].map((n) => n.textContent),
+                      langHidden: document.getElementById('updPanelLang').hidden,
+                      got: document.getElementById('updPanelGot').textContent.trim()};
+            }""" )
+            check("AN-15 the window opens the same note, in the same language",
+                  win_note["open"] is True
+                  and win_note["heads"] == [ZH_HEAD]
+                  and win_note["items"] == ZH_ITEMS
+                  and win_note["langHidden"] is True, str(win_note)[:220])
+            page4.click("#updPanelGot")
+            page4.wait_for_timeout(500)
+            check("AN-16 the window writes the same stored choice and steps aside",
+                  any(p.get("update", {}).get("dismissed") == "0.5.99"
+                      for p in api4.settings_posts)
+                  and page4.evaluate(
+                      "() => document.getElementById('aUpd').hidden") is True,
+                  str(api4.settings_posts))
+        finally:
+            page4.close()
     finally:
         page.close()
     return errors
@@ -10834,6 +13349,1659 @@ def test_install_screen(browser) -> list[str]:
     finally:
         page.close()
     return []
+
+
+def test_approval_broker_card(browser) -> list[str]:
+    """Car V-2: the approval broker card, in a real browser.
+
+    The whole point of the broker is that the page CANNOT decide. So the legs
+    are about a page that only reads and tells the truth about who can act:
+    what is waiting, for which plan, with a digest PREFIX (not the whole
+    digest), a countdown, and the ONE command that signs it — plus the copy
+    button that saves typing a br_ id by hand, and the honest limits line that
+    says what a signature does not protect against. The card offers no approve
+    control, and the page never posts to the broker route.
+    """
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.broker_doc = {
+        "enabled": True, "gate": "money", "ttl_sec": 900, "waiting": 1,
+        "counts": {"rows": 1, "valid": 1, "invalid": 0, "pending": 1,
+                   "approved": 0, "consumed": 0},
+        "pending": [
+            {"id": "br_4f2a9c1d0b3e", "kind": "exchange-plan",
+             "ref": "pl_ab12cd", "digest": "5daf547f65e3",
+             "summary": "OKX BUY BTC/USDT qty 0.01 ~$950.50",
+             "status": "pending", "age_sec": 12, "expires_in_sec": 888,
+             "command": "aidog broker approve br_4f2a9c1d0b3e"},
+        ],
+        "config_error": None,
+    }
+    page, errors = open_console(
+        browser, api, view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    try:
+        page.wait_for_selector("#brokerCard")
+        page.wait_for_selector('[data-broker-request="br_4f2a9c1d0b3e"]')
+        rows = page.evaluate("""() => ({
+          card: document.getElementById('brokerCard').getBoundingClientRect()
+                  .width > 200,
+          head: document.querySelector('#brokerCard h2').textContent,
+          rows: [...document.querySelectorAll('#brokerRows .ladder-row')]
+                  .map((r) => r.textContent),
+          cmds: [...document.querySelectorAll('#brokerRows code')]
+                  .map((c) => c.textContent),
+          status: document.getElementById('brokerStatus').textContent,
+        })""")
+        check("V2-1 the card is on the page and named from the pack",
+              rows["card"] is True and rows["head"] == en["sec.broker"],
+              str(rows["head"]))
+        check("V2-2 a waiting request shows the ask, not just an id",
+              len(rows["rows"]) == 1
+              and "OKX BUY BTC/USDT" in rows["rows"][0], str(rows["rows"]))
+        check("V2-3 ...and a digest PREFIX, so the number is checkable but "
+              "never a secret to copy",
+              "5daf547f65e3" in rows["rows"][0]
+              and len("5daf547f65e3") == 12, rows["rows"][0])
+        check("V2-4 ...and a countdown, so a stale ask cannot look live",
+              en["broker.left"].replace("{n}", "888") in rows["rows"][0],
+              rows["rows"][0])
+        check("V2-5 the one command that signs it is shown verbatim",
+              rows["cmds"] == ["aidog broker approve br_4f2a9c1d0b3e"],
+              str(rows["cmds"]))
+        check("V2-6 the state line says what a signature is for",
+              rows["status"] == en["broker.armed"].replace("{gate}", "money"),
+              rows["status"])
+        hint = page.evaluate(
+            "() => document.querySelector('#brokerCard .stat-note')"
+            ".textContent")
+        check("V2-7 the card says this window can ask but never give",
+              hint.strip() == en["broker.hint"], hint[:80])
+
+        # No approve control anywhere on the card: the only button is COPY.
+        controls = page.evaluate("""() => ({
+          total: document.querySelectorAll('#brokerCard button').length,
+          copies: [...document.querySelectorAll('#brokerCard button')]
+                    .filter((b) => (b.dataset.copy || '').indexOf(
+                      'aidog broker approve') === 0).length,
+          forms: document.querySelectorAll('#brokerCard input, '
+                 + '#brokerCard select, #brokerCard form').length,
+        })""")
+        check("V2-8 the card's only control copies the command — nothing "
+              "decides",
+              controls["total"] == 1 and controls["copies"] == 1
+              and controls["forms"] == 0, str(controls))
+
+        # An empty queue is a sentence, not a blank box.
+        api.broker_doc = dict(api.broker_doc, pending=[], waiting=0,
+                              counts=dict(api.broker_doc["counts"],
+                                          pending=0))
+        page.evaluate("() => window.loadBrokerStatus()")
+        page.wait_for_function(
+            "() => document.getElementById('brokerRows').textContent"
+            ".indexOf(%s) >= 0" % json.dumps(en["broker.empty"][:30]),
+            timeout=8000)
+        empty = page.evaluate(
+            "() => document.getElementById('brokerRows').textContent")
+        check("V2-9 an empty queue is a sentence, not a blank box",
+              en["broker.empty"] in empty, empty)
+
+        # Switched off: the card says who decides then.
+        api.broker_doc = dict(api.broker_doc, enabled=False, gate="off")
+        page.evaluate("() => window.loadBrokerStatus()")
+        page.wait_for_function(
+            "() => document.getElementById('brokerStatus').textContent"
+            ".indexOf(%s) >= 0" % json.dumps(en["broker.off"][:30]),
+            timeout=8000)
+        off = page.evaluate(
+            "() => document.getElementById('brokerStatus').textContent")
+        check("V2-10 a switched-off broker says this window decides alone",
+              off == en["broker.off"], off)
+
+        # An altered record is surfaced, not swallowed.
+        api.broker_doc = dict(api.broker_doc, enabled=True, gate="money",
+                              counts=dict(api.broker_doc["counts"],
+                                          invalid=2))
+        page.evaluate("() => window.loadBrokerStatus()")
+        page.wait_for_function(
+            "() => !document.getElementById('brokerAltered').hidden",
+            timeout=8000)
+        altered = page.evaluate("""() => ({
+          text: document.getElementById('brokerAltered').textContent,
+          hidden: document.getElementById('brokerAltered').hidden,
+        })""")
+        check("V2-11 an altered record is stated, never silently ignored",
+              altered["hidden"] is False
+              and en["broker.altered"].replace("{n}", "2") in altered["text"],
+              str(altered))
+    finally:
+        page.close()
+
+    # ...and in Chinese, on a fresh page so nothing is proven against a stale
+    # paint.
+    api.broker_doc = dict(api.broker_doc, enabled=False, gate="off",
+                          counts={"rows": 1, "valid": 1, "invalid": 0,
+                                  "pending": 0, "approved": 0, "consumed": 0},
+                          pending=[], waiting=0)
+    zh_page, zh_errors = open_console(
+        browser, api, lang="zh", view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    try:
+        zh_page.wait_for_selector("#brokerCard")
+        zh_rows = zh_page.evaluate("""() => ({
+          head: document.querySelector('#brokerCard h2').textContent,
+          status: document.getElementById('brokerStatus').textContent,
+          hint: document.querySelector('#brokerCard .stat-note').textContent,
+        })""")
+        check("V2-12 the card speaks the pack's Chinese too",
+              zh_rows["head"] == zh["sec.broker"]
+              and zh_rows["status"] == zh["broker.off"]
+              and zh_rows["hint"].strip() == zh["broker.hint"],
+              str(zh_rows)[:160])
+    finally:
+        zh_page.close()
+    errors += zh_errors
+    check("V2-13 no page errors while reading the broker",
+          not errors, str(errors[:3]))
+    check("V2-14 the page never posts to the broker route",
+          api.broker_writes == [], str(api.broker_writes))
+    return errors
+
+
+# --------- car HUB-21 · the bar that docks to the edge ----------
+# The owner's report (2026-12-14): "when the window folds into the bar, the two
+# bottom corners are fine but the two TOP corners are square". That was a real
+# defect, not taste: the page asked for 74px (a 64px bar plus room under it for
+# its own shadow), the shell answered 64px, and the window's top edge cut the
+# rounded top corners flat. The fix is a contract (`the page says how big it
+# needs to be, the shell only clamps`) plus the shape the owner asked for: a tab
+# docked to the right edge -- square right corners, rounded left ones, resting
+# narrow and open wide when asked.
+#
+# These legs run the SHIPPED page with a stub shell, because the contract that
+# broke is "what does the page tell the shell", and that is visible without
+# Electron.
+HUD_SHELL_STUB = """
+window.__shell = {need: [], expanded: 0, why: "", shots: 0, console: 0};
+window.aidogShell = {
+  hudResize: (need) => { window.__shell.need.push(need); },
+  hudNote: () => {},
+  expandFromHud: (why) => {
+    window.__shell.expanded += 1;
+    window.__shell.why = why || "";
+  },
+  captureWindow: () => { window.__shell.shots += 1; },
+  openConsole: () => { window.__shell.console += 1; },
+};
+"""
+
+
+def _hud_page(browser, api: "Api", lang: str = "en"):
+    """The real HUD page, with a recording stub shell and no Electron."""
+    page = browser.new_page(viewport={"width": 460, "height": 64})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(HUD_SHELL_STUB)
+    page.add_init_script(
+        "window.localStorage.setItem('aidog_token', 'hud-test');")
+    page.route("**/*", api.route)
+    page.goto(f"{ORIGIN}/app/hud.html")
+    page.wait_for_function(
+        "() => (document.getElementById('dHudState')||{}).textContent"
+        " && document.getElementById('dHudState').textContent !== '\u2014'",
+        timeout=15_000)
+    page.wait_for_timeout(200)          # the measurement rides one rAF
+    return page, errors
+
+
+def _hud_shape(page) -> dict:
+    return page.evaluate("""() => {
+      const bar = document.getElementById('dHud');
+      const r = bar.getBoundingClientRect();
+      const cs = getComputedStyle(bar);
+      const show = (id) => {
+        const el = document.getElementById(id);
+        return el ? getComputedStyle(el).display !== 'none' : null;
+      };
+      return {
+        width: Math.round(r.width), height: Math.round(r.height),
+        right: Math.round(r.right), viewport: Math.round(innerWidth),
+        radius: cs.borderTopLeftRadius + ' ' + cs.borderTopRightRadius + ' '
+              + cs.borderBottomRightRadius + ' ' + cs.borderBottomLeftRadius,
+        open: document.body.classList.contains('is-open'),
+        ball: show('dHudMic'), more: show('dHudMore'),
+        shot: show('dHudShot'), expand: show('dHudExpand'),
+        cost: show('dHudCost'), hide: show('dHudHide'),
+        dot: show('dHudDotBtn'), barHidden: bar.hidden === true,
+        dotLabel: (document.getElementById('dHudDotBtn') || {}).getAttribute
+                  ? document.getElementById('dHudDotBtn').getAttribute('aria-label')
+                  : null,
+        need: window.__shell.need.slice(-1)[0] || null,
+      };
+    }""")
+
+
+def test_route_slot_card(browser) -> list[str]:
+    """Car V-3: the routing slots card, in a real browser.
+
+    The card is the READER of a ledger the TURN writes, so every leg is about
+    honest reading and about the one thing the page must never do: claim a
+    saving. Three states matter — never routed (a sentence, not "0 of 0"), an
+    unconfigured cheap model (said in words, with the reason `unmeasured`
+    where money would be), and a configured one (armed, named, with its real
+    counts). The only control is COPY.
+    """
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.route_doc = {
+        "enabled": True, "armed": True, "why": "", "config_error": None,
+        "cheap_model": "m-mini", "deep_thinking": "high",
+        "shapes": 2, "avoided": 1, "moved": 3,
+        "moved_tokens": {"in": 1200, "out": 140},
+        "saved": {"tokens": None, "money": None, "why": "unmeasured"},
+        "slots": [
+            {"slot": "instant", "model": "cheap", "needs": "route.cheap_model",
+             "turns": 3, "tokens_in": 1200, "tokens_out": 140,
+             "escalations": 1, "rate": 0.33},
+            {"slot": "standard", "model": "main", "needs": "", "turns": 5,
+             "tokens_in": 0, "tokens_out": 0, "escalations": 0, "rate": 0.0},
+            {"slot": "deep", "model": "main",
+             "needs": "a model that accepts a reasoning setting", "turns": 0,
+             "tokens_in": 0, "tokens_out": 0, "escalations": 0, "rate": None},
+        ],
+        "top": [
+            {"shape": "s--f", "turns": 3, "escalations": 1, "clean": 0,
+             "len": "short", "attachments": False, "code": False,
+             "first": True, "avoided": True},
+            {"shape": "mar-", "turns": 0, "escalations": 0, "clean": 0,
+             "len": "medium", "attachments": True, "code": False,
+             "first": False, "avoided": False},
+        ],
+    }
+    # The slots card is ADVANCED (Guided shows a fixed short list), so the
+    # page opens the way a returning operator's does.
+    page, errors = open_console(
+        browser, api, view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    try:
+        page.wait_for_selector("#routeCard")
+        page.wait_for_selector('[data-route-slot="instant"]')
+        rows = page.evaluate("""() => ({
+          card: document.getElementById('routeCard').getBoundingClientRect()
+                  .width > 200,
+          head: document.querySelector('#routeCard h2').textContent,
+          slots: [...document.querySelectorAll('#routeSlots .ladder-row')]
+                  .map((r) => [r.dataset.routeSlot, r.textContent]),
+          saved: document.getElementById('routeSaved').textContent,
+          shapes: [...document.querySelectorAll('#routeShapes .ladder-row')]
+                   .map((r) => [r.dataset.routeShape, r.textContent]),
+          status: document.getElementById('routeStatus').textContent,
+          snippet: document.getElementById('routeSnippet').textContent,
+        })""")
+        check("V3-1 the card is on the page and named from the pack",
+              rows["card"] is True and rows["head"] == en["sec.route"],
+              str(rows["head"]))
+        check("V3-2 the three slots are in their order of cost",
+              [t[0] for t in rows["slots"]]
+              == ["instant", "standard", "deep"], str(rows["slots"]))
+        instant = rows["slots"][0][1]
+        check("V3-3 a used slot says how many turns it answered AND that some "
+              "came back",
+              en["route.turns"].replace("{n}", "3") in instant
+              and en["route.escalations"].replace("{n}", "1") in instant,
+              instant)
+        unused = rows["slots"][2][1]
+        check("V3-4 a slot nobody used says so, never '0 turns'",
+              en["route.untried"] in unused, unused)
+        check("V3-5 the cheap slot is named as the cheap model, not as an id "
+              "the page invented",
+              en["route.model.cheap"] in instant, instant)
+        check("V3-6 what the cheap slot really answered is reported with its "
+              "real tokens",
+              en["route.moved"].replace("{n}", "3") in rows["saved"]
+              and en["route.movedTokens"].replace("{in}", "1200")
+                  .replace("{out}", "140") in rows["saved"], rows["saved"])
+        check("V3-7 the money answer is a sentence about not knowing, never a "
+              "saving of 0", en["route.savedUnknown"] in rows["saved"]
+              and "$0" not in rows["saved"], rows["saved"])
+        check("V3-8 a routed shape is described in words and marked when it "
+              "goes straight to the main model",
+              rows["shapes"][0][0] == "s--f"
+              and en["route.shape.len.short"] in rows["shapes"][0][1]
+              and en["route.avoidedRow"] in rows["shapes"][0][1],
+              str(rows["shapes"][0]))
+        check("V3-9 an unattached, uncoded, later shape reads as one",
+              en["route.shape.later"] in rows["shapes"][1][1]
+              and en["route.shape.attach"] in rows["shapes"][1][1],
+              str(rows["shapes"][1]))
+        check("V3-10 the card states that routing is on",
+              rows["status"] == en["route.status.armed"], rows["status"])
+        check("V3-11 the snippet names the model that is armed, so the copy "
+              "button copies something true",
+              "m-mini" in rows["snippet"], rows["snippet"])
+
+        # The contract that makes the whole car trustworthy: the page writes
+        # NOTHING. Its only control is copy.
+        controls = page.evaluate("""() => [...document.querySelectorAll(
+            '#routeCard button, #routeCard input, #routeCard select')]
+            .map((el) => el.className + '|' + (el.dataset.copy || ''))""")
+        check("V3-12 the card's only control is copy (the product never "
+              "guesses which model you want)",
+              len(controls) == 1 and "route-copy" in controls[0]
+              and api.route_writes == [], str(controls))
+        copied = page.evaluate("""() => {
+          const b = document.querySelector('#routeCard .route-copy');
+          b.click();
+          return b.textContent;
+        }""")
+        check("V3-13 copying says so, and still writes nothing",
+              copied == en["route.copied"] and api.route_writes == [],
+              f"{copied} {api.route_writes}")
+
+        # An unconfigured cheap model: the page must not show a saving, and
+        # must say in words what every turn costs instead.
+        api.route_doc = dict(api.route_doc, armed=False,
+                             why="no-cheaper-model", cheap_model="", moved=0,
+                             moved_tokens={"in": 0, "out": 0})
+        page.evaluate("() => window.loadRouteStatus()")
+        page.wait_for_function(
+            "() => document.getElementById('routeStatus').textContent"
+            ".indexOf(%s) >= 0" % json.dumps(en["route.status.no-cheaper-model"][:30]),
+            timeout=8000)
+        idle = page.evaluate("""() => ({
+          status: document.getElementById('routeStatus').textContent,
+          snippet: document.getElementById('routeSnippet').textContent,
+          saved: document.getElementById('routeSaved').textContent,
+        })""")
+        check("V3-14 with no cheap model the card says what every turn costs",
+              idle["status"] == en["route.status.no-cheaper-model"],
+              idle["status"])
+        check("V3-15 ...and the copy button offers the settings line to name "
+              "one, in the owner's own words",
+              "route" in idle["snippet"] and "cheap_model" in idle["snippet"],
+              idle["snippet"])
+        check("V3-16 ...and still refuses to put a number on the saving",
+              en["route.savedUnknown"] in idle["saved"], idle["saved"])
+
+        # A ledger nobody has written: a sentence, not an empty box.
+        api.route_doc = dict(api.route_doc, top=[], shapes=0, avoided=0)
+        page.evaluate("() => window.loadRouteStatus()")
+        page.wait_for_function(
+            "() => document.getElementById('routeShapes').textContent"
+            ".indexOf(%s) >= 0" % json.dumps(en["route.empty"][:30]),
+            timeout=8000)
+        empty = page.evaluate(
+            "() => document.getElementById('routeShapes').textContent")
+        check("V3-17 an untouched ledger is a sentence, not a blank box",
+              en["route.empty"] in empty, empty)
+
+    finally:
+        page.close()
+
+    # ...and in Chinese, because the pack is where the words live.
+    api.route_doc = dict(api.route_doc, armed=False, why="no-cheaper-model",
+                         cheap_model="")
+    zh_page, zh_errors = open_console(
+        browser, api, lang="zh", view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    try:
+        zh_page.wait_for_selector("#routeCard")
+        zh_page.wait_for_selector('[data-route-slot="standard"]')
+        zh_rows = zh_page.evaluate("""() => ({
+          head: document.querySelector('#routeCard h2').textContent,
+          status: document.getElementById('routeStatus').textContent,
+          standard: document.querySelector('[data-route-slot=standard]')
+                      .textContent || '',
+          saved: document.getElementById('routeSaved').textContent,
+        })""")
+        check("V3-18 the card speaks the pack's Chinese too",
+              zh_rows["head"] == zh["sec.route"]
+              and zh_rows["status"] == zh["route.status.no-cheaper-model"]
+              and zh["route.savedUnknown"] in zh_rows["saved"], str(zh_rows))
+    finally:
+        zh_page.close()
+    errors += zh_errors
+    return errors
+
+
+def test_hud_dock(browser) -> list[str]:
+    """HD-1..HD-14 — the docked bar: its shape, its two widths, its own report."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+
+    api = Api()
+    api.usage_doc = {"today": {"cost": 7.0},
+                     "display": {"symbol": "$", "rate_cny_per_unit": 7.0}}
+    page, errs = _hud_page(browser, api)
+    try:
+        rest = _hud_shape(page)
+        # HD-1. Docked, not floating: the bar's right edge IS the edge it lives
+        # on, and the resting width is the narrow one.
+        check("HD-1 resting, the bar hugs the edge it is docked to",
+              rest["right"] == rest["viewport"] and rest["width"] == 252,
+              str(rest))
+        # HD-2. The owner's complaint, as a number: rounded on the left, square
+        # on the right. A card with 16px everywhere is a floating card.
+        check("HD-2 rounded left corners, square right ones",
+              rest["radius"] == "16px 0px 0px 16px", str(rest["radius"]))
+        # HD-3. Ambient means fewer things: the ball, one line, one chevron.
+        check("HD-3 the resting bar keeps the ball and the chevron, and holds "
+              "back the rest",
+              rest["ball"] is True and rest["more"] is True
+              and rest["shot"] is False and rest["expand"] is False
+              and rest["cost"] is False, str(rest))
+        # HD-4. The ball is the microphone, exactly as the window's orb is.
+        check("HD-4 the ball is a real button that starts a voice turn",
+              page.evaluate("""() => {
+                const b = document.getElementById('dHudMic');
+                return b.tagName === 'BUTTON'
+                  && b.getAttribute('aria-label') === %s;
+              }""" % json.dumps(en["hub.mic"])),
+              page.evaluate("""() => document.getElementById('dHudMic')
+                .getAttribute('aria-label')"""))
+        page.click("#dHudMic")
+        page.wait_for_timeout(100)
+        check("HD-5 clicking the ball asks for the window with the microphone",
+              page.evaluate("() => window.__shell.expanded") == 1
+              and page.evaluate("() => window.__shell.why") == "mic",
+              page.evaluate("() => JSON.stringify(window.__shell)"))
+        # HD-6. One click opens it, and the page tells the shell BOTH numbers --
+        # a bare number is what the old contract asked for, and it is what let
+        # the shell guess a height wrong.
+        page.click("#dHudMore")
+        page.wait_for_timeout(200)
+        wide = _hud_shape(page)
+        check("HD-6 the chevron opens the bar to its working width",
+              wide["open"] is True and wide["width"] == 460
+              and wide["right"] == wide["viewport"],
+              str(wide))
+        check("HD-7 ...and the page reports the size it needs, both axes",
+              wide["need"] == {"width": 460, "height": 64},
+              str(wide["need"]))
+        check("HD-8 open, the cost line, the screenshot and the console door "
+              "are there",
+              wide["shot"] is True and wide["expand"] is True
+              and wide["cost"] is True, str(wide))
+        check("HD-9 the chevron states which way it goes, in the pack's words",
+              page.evaluate("""() => {
+                const b = document.getElementById('dHudMore');
+                return {exp: b.getAttribute('aria-expanded'),
+                        label: b.getAttribute('aria-label'),
+                        title: b.title};
+              }""") == {"exp": "true", "label": en["hub.hud.less"],
+                        "title": en["hub.hud.less"]},
+              page.evaluate("""() => document.getElementById('dHudMore')
+                .getAttribute('aria-label')"""))
+        # HD-10. Back to ambient, with no state left behind.
+        page.click("#dHudMore")
+        page.wait_for_timeout(200)
+        back = _hud_shape(page)
+        check("HD-10 the same control closes it, and the shell is told so",
+              back["open"] is False and back["width"] == 252
+              and back["need"] == {"width": 252, "height": 64}, str(back["need"]))
+        # HD-11. The state line is the other half of the target: a 28px chevron
+        # alone is a puzzle, "Not busy" next to it is an invitation.
+        page.click("#dHudState")
+        page.wait_for_timeout(200)
+        check("HD-11 clicking the state line opens the bar too",
+              _hud_shape(page)["open"] is True, "")
+        # HD-12. Something that wants a nod earns the room by itself, and says
+        # so above the bar -- then steps back down when it is answered. The
+        # second half waits for one poll (10s): the bar's own clock, unforced.
+        api.control_doc = {"gate": {"allowed": False}, "running": False}
+        page.reload()
+        page.wait_for_selector("#dNoteCard:not([hidden])", timeout=15_000)
+        page.wait_for_timeout(300)
+        noted = _hud_shape(page)
+        check("HD-12 a waiting note opens the bar and asks for the height it "
+              "needs",
+              noted["open"] is True and noted["width"] == 460
+              and (noted["need"] or {}).get("height", 0) > 64,
+              str(noted["need"]))
+        page.wait_for_selector("#dNoteCard", state="attached")
+        api.control_doc = {"gate": {"allowed": True}, "running": False}
+        page.wait_for_function(
+            "() => !document.body.classList.contains('is-open')",
+            timeout=20_000)
+        page.wait_for_timeout(300)
+        calmed = _hud_shape(page)
+        check("HD-13 the bar the note opened returns to resting size on its own",
+              calmed["width"] == 252 and calmed["need"] ==
+              {"width": 252, "height": 64}, str(calmed["need"]))
+        # HD-14. Reading never writes: the bar is a witness, not a control.
+        check("HD-14 the bar never posted anything while all of that happened",
+              api.posts == [], str(api.posts[:3]))
+    finally:
+        page.close()
+
+    # HD-15. The same tab, in Chinese: the announced names follow the pack too
+    # (a Chinese bar whose screen reader says "Speak" is the I18N-1 defect).
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="zh")
+    api.health_doc = {"status": "ok", "version": "0.0.0-test", "language": "zh"}
+    page, errs2 = _hud_page(browser, api)
+    try:
+        names = page.evaluate("""() => {
+          const b = document.getElementById('dHudMic');
+          const m = document.getElementById('dHudMore');
+          return {ball: b.getAttribute('aria-label'), more: m.getAttribute('aria-label'),
+                  lang: document.documentElement.lang};
+        }""")
+        check("HD-15 a Chinese bar names its ball and its chevron in Chinese",
+              names["ball"] == zh["hub.mic"]
+              and names["more"] == zh["hub.hud.more"]
+              and names["lang"] == "zh", str(names))
+        errors += errs2
+    finally:
+        page.close()
+    check("HD-16 zero page errors on the docked bar", not errors, str(errors[:3]))
+    return errors
+
+
+# ----------------- car HUB-22 · the bar puts itself away ------------------
+def _hud_page_clock(browser, api: "Api"):
+    """The HUD page with a FAKE clock, so 30 seconds cost 30 milliseconds."""
+    page = browser.new_page(viewport={"width": 460, "height": 64})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.clock.install()
+    page.add_init_script(HUD_SHELL_STUB)
+    page.add_init_script(
+        "window.localStorage.setItem('aidog_token', 'hud-test');")
+    page.route("**/*", api.route)
+    page.goto(f"{ORIGIN}/app/hud.html")
+    page.wait_for_function(
+        "() => (document.getElementById('dHudState')||{}).textContent"
+        " && document.getElementById('dHudState').textContent !== '\u2014'",
+        timeout=15_000)
+    page.wait_for_timeout(200)
+    return page, errors
+
+
+def test_hud_idle(browser) -> list[str]:
+    """HD-17..HD-25 — the bar puts itself away, and the way back is a dot.
+
+    Owner, 2026-12-14: "after the bar folds into the corner, can it shrink by
+    itself after a while — say 30 seconds — and open again on a click? And can
+    it hide completely, with a handle in the corner?"
+
+    Two rules decide everything here, and both are about not lying to a person:
+    an ASK is never hidden (that is the one thing the bar exists for), and
+    hiding is never a one-way door (the dot IS the way back).
+    """
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    page, errs = _hud_page_clock(browser, api)
+    try:
+        rest = _hud_shape(page)
+        check("HD-17 resting: no hide control, no dot -- the ambient bar is "
+              "just the bar",
+              rest["hide"] is False and rest["dot"] is False
+              and rest["barHidden"] is False, str(rest))
+        page.click("#dHudMore")
+        page.wait_for_timeout(200)
+        wide = _hud_shape(page)
+        check("HD-18 open: the hide switch appears, off, in the pack's words",
+              wide["hide"] is True and page.evaluate("""() => {
+                const b = document.getElementById('dHudHide');
+                return {pressed: b.getAttribute('aria-pressed'),
+                        label: b.getAttribute('aria-label'),
+                        tag: b.tagName};
+              }""") == {"pressed": "false", "label": en["hub.hud.autohide"],
+                        "tag": "BUTTON"}, str(wide))
+        check("HD-19 the open bar still fits its own width with the new control",
+              page.evaluate("""() => {
+                const bar = document.getElementById('dHud');
+                return bar.scrollWidth <= bar.clientWidth + 1;
+              }""") is True, "")
+        # 30 seconds of nobody touching it: the open bar folds back by itself.
+        page.clock.fast_forward(31_000)
+        page.wait_for_timeout(200)
+        folded = _hud_shape(page)
+        check("HD-20 thirty seconds of nobody using it folds the open bar back "
+              "to resting",
+              folded["open"] is False and folded["width"] == 252
+              and folded["need"] == {"width": 252, "height": 64}, str(folded))
+        # The clock is not restarted by the poll: a bar that re-arms on every
+        # paint would never fold, and that is a silent death, not a feature.
+        page.click("#dHudMore")
+        page.wait_for_timeout(200)
+        page.clock.fast_forward(21_000)     # two polls have happened by now
+        page.clock.fast_forward(11_000)
+        page.wait_for_timeout(200)
+        check("HD-21 ...and the ten-second poll does not restart that clock",
+              _hud_shape(page)["open"] is False, str(_hud_shape(page)))
+        # Turning hiding ON: remembered, and after the same 30s the resting bar
+        # becomes a dot in the corner.
+        page.click("#dHudMore")
+        page.wait_for_timeout(150)
+        page.click("#dHudHide")
+        page.wait_for_timeout(150)
+        armed = page.evaluate("""() => ({
+          pressed: document.getElementById('dHudHide').getAttribute('aria-pressed'),
+          stored: localStorage.getItem('aidog_hud_autohide'),
+        })""")
+        check("HD-22 the switch is a state, not a one-shot: pressed + remembered",
+              armed == {"pressed": "true", "stored": "1"}, str(armed))
+        page.clock.fast_forward(31_000)     # open -> resting
+        page.clock.fast_forward(31_000)     # resting -> dot
+        page.wait_for_timeout(250)
+        dot = _hud_shape(page)
+        check("HD-23 ...and then the bar becomes a 44px dot, still on its edge",
+              dot["dot"] is True and dot["barHidden"] is True
+              and dot["open"] is False and dot["need"] == {"width": 44,
+                                                           "height": 44},
+              str(dot))
+        check("HD-24 the dot is NOT the ball: its own element, its own name",
+              page.evaluate("""() => {
+                const d = document.getElementById('dHudDotBtn');
+                return {tag: d.tagName, label: d.getAttribute('aria-label'),
+                        mic: d.id !== 'dHudMic'};
+              }""") == {"tag": "BUTTON", "label": en["hub.hud.dot"], "mic": True},
+              str(dot["dotLabel"]))
+        page.click("#dHudDotBtn")
+        page.wait_for_timeout(200)
+        back = _hud_shape(page)
+        check("HD-25 clicking the dot brings the whole bar back",
+              back["open"] is True and back["width"] == 460
+              and back["dot"] is False and back["barHidden"] is False,
+              str(back))
+        # Off is off: the resting bar stays a bar.
+        page.click("#dHudHide")
+        page.wait_for_timeout(120)
+        page.clock.fast_forward(90_000)
+        page.wait_for_timeout(250)
+        off = _hud_shape(page)
+        check("HD-26 switched off, the resting bar never hides",
+              off["dot"] is False and off["barHidden"] is False
+              and off["width"] == 252, str(off))
+        # An ASK outranks the clock: nothing hides a question.
+        api.control_doc = {"gate": {"allowed": False}, "running": False}
+        page.evaluate("() => localStorage.setItem('aidog_hud_autohide', '1')")
+        page.reload()
+        page.wait_for_selector("#dNoteCard:not([hidden])", timeout=15_000)
+        page.clock.fast_forward(120_000)
+        page.wait_for_timeout(250)
+        asked = _hud_shape(page)
+        check("HD-27 something waiting is never hidden, however long it waits",
+              asked["open"] is True and asked["dot"] is False
+              and asked["width"] == 460, str(asked))
+        check("HD-28 the bar still never posted anything",
+              api.posts == [], str(api.posts[:3]))
+        errors += errs
+    finally:
+        page.close()
+
+    # The switch says what it does in Chinese too, and the dot does not invent
+    # an English name in a Chinese bar.
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="zh")
+    api.health_doc = {"status": "ok", "version": "0.0.0-test", "language": "zh"}
+    page, errs2 = _hud_page_clock(browser, api)
+    try:
+        page.click("#dHudMore")
+        page.wait_for_timeout(200)
+        words = page.evaluate("""() => ({
+          hide: document.getElementById('dHudHide').getAttribute('aria-label'),
+          dot: document.getElementById('dHudDotBtn').getAttribute('aria-label'),
+        })""")
+        check("HD-29 a Chinese bar names the hide switch and the dot in Chinese",
+              words == {"hide": zh["hub.hud.autohide"], "dot": zh["hub.hud.dot"]},
+              str(words))
+        errors += errs2
+    finally:
+        page.close()
+    check("HD-30 zero page errors while the bar put itself away", not errors,
+          str(errors[:3]))
+    return errors
+
+
+# ----------------- car HUB-22 · the answer, as something to read ----------
+LONG_ANSWER = (
+    "## What I found\n\n"
+    "The first paragraph is a **summary** of the thing you asked about, and it "
+    "keeps its line breaks because that is how a person reads.\n\n"
+    "The second paragraph is longer than forty-two characters by a wide "
+    "margin, which is the whole point of this car: the old window cut the "
+    "answer at `flat.slice(0, 42)` and offered no way to see the rest.\n\n"
+    "```js\nconst answer = 42;\n```\n\n"
+    + ("The rest of this answer exists so the block has a bottom to scroll "
+       "to, which is the behaviour the owner asked for: a reply longer than "
+       "the box is read by scrolling, not by leaving the window. " * 12)
+    + "\n\nA closing line so the block has a bottom to scroll to.\n"
+)
+
+
+def test_presence_words(browser) -> list[str]:
+    """PW-1..PW-9 — the answer in the one-orb window is readable.
+
+    Owner, 2026-12-14: "in the words-on state the reply is very limited — it
+    should show more text, and I should be able to scroll up and down for
+    more." The old line was `flat.slice(0, 42)`: forty-two characters of a
+    whole answer. These legs hold the block to the whole thing, to paragraphs,
+    to its own scrollbar, and to never moving while it is being read.
+    """
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.hist_doc = {"messages": [
+        {"role": "user", "content": "what did you find"},
+        {"role": "assistant", "content": LONG_ANSWER},
+    ], "count": 2, "has_more": False}
+    page, errs = open_app(browser, api, "presence")
+    try:
+        page.wait_for_selector("#dAnswer:not([hidden])", timeout=10_000)
+        read = page.evaluate("""() => {
+          const box = document.getElementById('dAnswer');
+          const cs = getComputedStyle(box);
+          return {
+            text: box.textContent || '',
+            caption: (document.getElementById('dLast').textContent || '').trim(),
+            aria: box.getAttribute('aria-label'),
+            tab: box.getAttribute('tabindex'),
+            overflow: cs.overflowY,
+            sh: box.scrollHeight, ch: box.clientHeight,
+            top: box.scrollTop,
+            more: box.classList.contains('more'),
+            above: box.classList.contains('above'),
+            html: box.innerHTML,
+          };
+        }""")
+        check("PW-1 the whole answer is in the block, not forty-two characters",
+              "A closing line so the block has a bottom" in read["text"]
+              and len(read["text"]) > 400, str(len(read["text"])))
+        check("PW-2 markdown noise never reaches it, paragraphs survive",
+              "**" not in read["text"] and "```" not in read["text"]
+              and "## " not in read["text"] and "\n\n" in read["text"]
+              and "const answer = 42;" in read["text"], read["text"][:120])
+        check("PW-3 it scrolls on its own: taller than the box, overflow auto",
+              read["sh"] > read["ch"] + 10 and read["overflow"] == "auto",
+              f"{read['sh']} vs {read['ch']} ({read['overflow']})")
+        # Car HUB-24 (owner report, 2026-12-15): the block used to open at its
+        # FIRST word, so a long answer looked like a conversation that had
+        # already moved on and the newest part was a scroll away. An answer is
+        # written top-down: the part that just arrived is the part to show.
+        check("PW-4 it opens at the NEWEST words, and says so with a top fade",
+              read["top"] > 0 and read["above"] is True
+              and read["sh"] - read["top"] - read["ch"] <= 2,
+              str({k: read[k] for k in ("top", "sh", "ch", "above", "more")}))
+        page.evaluate("""() => {
+          const box = document.getElementById('dAnswer');
+          box.scrollTop = 0;
+        }""")
+        page.wait_for_timeout(120)
+        at_top = page.evaluate("""() => ({
+          more: document.getElementById('dAnswer').classList.contains('more'),
+          above: document.getElementById('dAnswer').classList.contains('above'),
+          top: document.getElementById('dAnswer').scrollTop,
+        })""")
+        check("PW-5 scrolled up, the fade moves to the bottom edge (it answers "
+              "'is there more THAT way?')",
+              at_top["more"] is True and at_top["above"] is False
+              and at_top["top"] == 0, str(at_top))
+        # A repaint must not throw the reader back to the top: the poll runs
+        # every ten seconds and paintPresence() runs on every paint.
+        page.evaluate("""() => {
+          document.getElementById('dAnswer').scrollTop = 60;
+          paintAll();
+        }""")
+        page.wait_for_timeout(120)
+        kept = page.evaluate(
+            "() => document.getElementById('dAnswer').scrollTop")
+        check("PW-6 a repaint leaves the reader where they were", kept == 60,
+              str(kept))
+        check("PW-7 it is reachable by keyboard and named by the pack",
+              read["tab"] == "0" and read["aria"] == en["hub.d.answer.aria"]
+              and read["caption"] != "", str(read["aria"]))
+        check("PW-8 the caption says WHEN, in the pack's words",
+              read["caption"] in (en["hub.d.last.just"],
+                                  en["hub.d.lastAgo.when"].replace("{ago}", "")
+                                  + read["caption"].replace(
+                                      en["hub.d.lastAgo.when"].split("{ago}")[0],
+                                      "")) or read["caption"].startswith(
+                                          "Last answer"),
+              read["caption"])
+        # "Listen only" hides the words, not the answer: it stays in the DOM.
+        # Voice mode without a microphone (this runner has no device): the
+        # mode is the fact, the recording is not. `listen:false` keeps the
+        # window from asking for audio it cannot have.
+        page.evaluate("() => setVoiceMode(true, {listen: false, persist: false})")
+        page.wait_for_timeout(200)
+        page.click("#dVoiceText")
+        page.wait_for_timeout(200)
+        muted = page.evaluate("""() => ({
+          words: document.getElementById('dWords').classList.contains('mute'),
+          text: (document.getElementById('dAnswer').textContent || '').length,
+          clip: getComputedStyle(document.getElementById('dWords')).clipPath,
+        })""")
+        check("PW-9 listen-only hides the words, and the answer is still there",
+              muted["words"] is True and muted["text"] > 400
+              and muted["clip"] != "none", str(muted))
+        errors += errs
+    finally:
+        page.close()
+
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="zh")
+    api.hist_doc = {"messages": [
+        {"role": "assistant", "content": LONG_ANSWER}], "count": 1,
+        "has_more": False}
+    page, errs2 = open_app(browser, api, "presence", lang="zh")
+    try:
+        page.wait_for_selector("#dAnswer:not([hidden])", timeout=10_000)
+        zhread = page.evaluate("""() => ({
+          aria: document.getElementById('dAnswer').getAttribute('aria-label'),
+          lang: document.documentElement.lang,
+        })""")
+        check("PW-10 a Chinese window names the reading block in Chinese",
+              zhread["aria"] == zh["hub.d.answer.aria"]
+              and zhread["lang"] == "zh", str(zhread))
+        errors += errs2
+    finally:
+        page.close()
+    check("PW-11 zero page errors on the reading block", not errors,
+          str(errors[:3]))
+    return errors
+
+
+# ---------------- car SEC-1 · what protects the store, said out loud -----
+def test_routine_card(browser) -> list[str]:
+    """RC1..RC10 — the Routines card: what was learned, and the one line that
+    runs it.
+
+    The car is "do it once by hand, then say it in one command", so the legs
+    are about the card being a READER with a copy button: a learned routine is
+    listed with its size and its exact command, a machine with nothing learned
+    says how to learn something, and the page never sends a byte that could
+    start one. The payload it draws from holds no value at all (a routine
+    presses controls and never types), so a field that would have to exist for
+    a typed secret has nowhere to live.
+    """
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+
+    def card(browser_page) -> dict:
+        return browser_page.evaluate("""() => {
+          const box = document.getElementById('routineRows');
+          const st = document.getElementById('routineStatus');
+          return {
+            rows: Array.from(box.querySelectorAll('.ladder-row')).map(r => ({
+              text: (r.textContent || ''),
+              cmd: (r.querySelector('.broker-cmd') || {}).textContent || '',
+              copy: !!r.querySelector('.rt-copy'),
+            })),
+            status: (st.textContent || ''),
+          };
+        }""")
+
+    doc = {"routines": [
+        {"name": "import-doc", "steps": 3, "note": "weekly",
+         "command": "python3 -m mycore.routine run import-doc --yes",
+         "preview": ["press Button: Open in 'Docs'",
+                     "press Button: Import in 'Docs'"]},
+    ], "journal": 7, "max_steps": 20, "read_only": True}
+
+    # --- 1..4. a learned routine is listed with its command ---------------
+    api = Api()
+    api.routines_doc = doc
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    errors += errs
+    try:
+        page.wait_for_selector("#routineCard")
+        page.wait_for_timeout(700)
+        got = card(page)
+        check("RC-1 a learned routine appears with its name and its size",
+              len(got["rows"]) == 1
+              and "import-doc" in got["rows"][0]["text"]
+              and en["rt.steps"].replace("{n}", "3") in got["rows"][0]["text"],
+              str(got["rows"])[:120])
+        check("RC-2 the row carries the exact line that runs it, copyable",
+              got["rows"][0]["cmd"].strip()
+              == "python3 -m mycore.routine run import-doc --yes"
+              and got["rows"][0]["copy"] is True, got["rows"][0]["cmd"][:60])
+        check("RC-3 the card counts the presses it could learn from",
+              got["status"].strip() == en["rt.journal"].replace("{n}", "7"),
+              got["status"][:60])
+        check("RC-4 the hint says a routine presses and never types (the "
+              "reason a typed secret cannot be stored)",
+              "never types" in en["rt.hint"]
+              and "\u6253\u5b57" in zh["rt.hint"]
+              and "never types" in page.inner_text("#routineCard"),
+              zh["rt.hint"][:40])
+
+        # --- 5..6. copy is the only action, and it writes nothing ---------
+        page.evaluate("""() => {
+          window.__clip = null;
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {writeText: (t) => { window.__clip = t;
+                                       return Promise.resolve(); }},
+          });
+        }""")
+        page.click(".rt-copy")
+        page.wait_for_timeout(300)
+        clip = page.evaluate("() => window.__clip")
+        check("RC-5 the button copies the command, nothing else",
+              (clip or "").strip()
+              == "python3 -m mycore.routine run import-doc --yes",
+              str(clip)[:60])
+        check("RC-6 the page never sends anything that could start a routine",
+              api.routines_writes == []
+              and not any("/api/routines" in str(p) for p in api.posts),
+              f"{api.routines_writes} {api.posts}")
+    finally:
+        page.close()
+
+    # --- 7..8. nothing learned: say how to learn something ----------------
+    api = Api()
+    api.routines_doc = {"routines": [], "journal": 0, "max_steps": 20,
+                        "read_only": True}
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    errors += errs
+    try:
+        page.wait_for_selector("#routineCard")
+        page.wait_for_timeout(600)
+        got = card(page)
+        check("RC-7 an empty card teaches the one command that learns one",
+              "mycore.routine learn" in en["rt.empty"]
+              and len(got["rows"]) == 1
+              and "mycore.routine learn" in got["rows"][0]["text"],
+              got["rows"][0]["text"][:80] if got["rows"] else "no row")
+        check("RC-8 and it does not invent a count of nothing",
+              got["status"].strip() == "", repr(got["status"][:30]))
+    finally:
+        page.close()
+
+    # --- 9. the sentence about what a page cannot do is on the card -------
+    api = Api()
+    api.routines_doc = doc
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    errors += errs
+    try:
+        page.wait_for_selector("#routineCard")
+        page.wait_for_timeout(500)
+        text = page.inner_text("#routineCard")
+        check("RC-9 the card says it can list and copy, never run",
+              en["rt.limit"].split(":")[0][:28] in text, text[:80])
+    finally:
+        page.close()
+
+    # --- 10. Chinese console, Chinese card -------------------------------
+    api = Api()
+    api.routines_doc = doc
+    page, errsz = open_console(
+        browser, api, view="settings", lang="zh",
+        init="window.localStorage.setItem('aidog_settings_tier', 'advanced');")
+    errors += errsz
+    try:
+        page.wait_for_selector("#routineCard")
+        page.wait_for_timeout(700)
+        got = card(page)
+        check("RC-10 the Chinese console writes the Chinese sentence and the "
+              "Chinese count",
+              zh["rt.steps"].replace("{n}", "3") in got["rows"][0]["text"]
+              and zh["rt.journal"].replace("{n}", "7") in got["status"],
+              (got["rows"][0]["text"][:40], got["status"][:40]))
+    finally:
+        page.close()
+    return errors
+
+
+def test_store_protection_card(browser) -> list[str]:
+    """SP1..SP10 — the Access card says what actually protects secrets.env.
+
+    The whole car is one sentence, so the legs are about the sentence being
+    TRUE for the machine it is printed on: `os-acl` on Windows is a WARNING
+    (a 0600 chmod there changes nothing), a world-readable POSIX file is a
+    warning with the command that fixes it, an encrypted store claims no
+    warning at all and shows no door, and a payload with no fact draws NOTHING
+    rather than an invented reassurance. The fix is a command this page COPIES
+    and never runs.
+    """
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+
+    def card(b) -> dict:
+        return b.evaluate("""() => {
+          const note = document.getElementById('accessProtect');
+          const door = document.getElementById('protectDoor');
+          const msg = document.getElementById('protectMsg');
+          return {
+            note: (note.textContent || ''), hidden: note.hidden,
+            err: note.classList.contains('err'),
+            doorHidden: door.hidden,
+            cmd: (document.getElementById('protectCmd').textContent || ''),
+            msg: (msg.textContent || ''),
+          };
+        }""")
+
+    def with_store(**store) -> "Api":
+        api = Api()
+        base = dict(SECRETS_FIXTURE)
+        base["store"] = dict(SECRETS_FIXTURE["store"], **store)
+        api.secrets_doc = base
+        return api
+
+    # --- 1..3. Windows: a warning, and the one command that helps ---------
+    api = with_store(protection={"kind": "os-acl",
+                                 "advice": "python3 deploy/aidog_secrets.py enable"})
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    try:
+        page.wait_for_selector("#accessCard")
+        page.wait_for_timeout(700)
+        got = card(page)
+        check("SP-1 a Windows store says the user account is the only guard",
+              got["note"].strip() == en["store.why.osAcl"] and got["hidden"] is False,
+              got["note"][:60])
+        check("SP-2 it is drawn as a WARNING, not as reassurance",
+              got["err"] is True, str(got["err"]))
+        check("SP-3 the fix is one copyable command, not advice",
+              got["doorHidden"] is False
+              and got["cmd"].strip() == "python3 deploy/aidog_secrets.py enable",
+              (got["doorHidden"], got["cmd"]))
+
+        # --- 4. copy writes the clipboard and nothing else -----------------
+        page.evaluate("""() => {
+          window.__clip = null;
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: {writeText: (t) => { window.__clip = t;
+                                       return Promise.resolve(); }},
+          });
+        }""")
+        page.click("#protectCopy")
+        page.wait_for_timeout(300)
+        after = card(page)
+        clip = page.evaluate("() => window.__clip")
+        check("SP-4 the button copies exactly that command and says so",
+              (clip or "").strip() == "python3 deploy/aidog_secrets.py enable"
+              and after["msg"] == en["media.stt.copied"],
+              f"clip={str(clip)[:40]!r} msg={after['msg'][:40]!r}")
+        check("SP-5 copying writes nothing to the server (a reader stays a "
+              "reader)", api.settings_posts == [] and api.posts == [],
+              f"{api.settings_posts} {api.posts}")
+    finally:
+        page.close()
+
+    # --- 6..7. an encrypted store claims no warning, and no door ----------
+    api = with_store(state="unlocked", encrypted=True,
+                     protection={"kind": "e2", "advice": ""})
+    page, errs2 = open_console(browser, api, view="settings")
+    errors += errs2
+    try:
+        page.wait_for_selector("#accessCard")
+        page.wait_for_timeout(700)
+        got = card(page)
+        check("SP-6 an encrypted store says so, with no warning and no door",
+              got["note"].strip() == en["store.why.e2"]
+              and got["err"] is False and got["doorHidden"] is True,
+              (got["note"][:40], got["err"], got["doorHidden"]))
+    finally:
+        page.close()
+
+    # --- 7..8. the other two shapes, and the honest blank ---------------
+    api = with_store(protection={"kind": "world-readable",
+                                 "advice": "chmod 600 secrets.env"})
+    page, errs3 = open_console(browser, api, view="settings")
+    errors += errs3
+    try:
+        page.wait_for_selector("#accessCard")
+        page.wait_for_timeout(700)
+        got = card(page)
+        check("SP-7 other accounts can read it: a warning, and `chmod 600` "
+              "as the command", got["note"].strip() == en["store.why.world"]
+              and got["err"] is True
+              and got["cmd"].strip() == "chmod 600 secrets.env",
+              (got["note"][:40], got["cmd"]))
+    finally:
+        page.close()
+
+    api = Api()
+    api.secrets_doc = dict(SECRETS_FIXTURE)      # no protection fact at all
+    page, errs4 = open_console(browser, api, view="settings")
+    errors += errs4
+    try:
+        page.wait_for_selector("#accessCard")
+        page.wait_for_timeout(700)
+        got = card(page)
+        check("SP-8 a payload with no fact draws NOTHING rather than an "
+              "invented reassurance",
+              got["hidden"] is True and got["doorHidden"] is True,
+              str(got["hidden"]) + str(got["doorHidden"]))
+    finally:
+        page.close()
+
+    # --- 9..10. Chinese, and no page errors -----------------------------
+    api = with_store(protection={"kind": "os-acl",
+                                 "advice": "python3 deploy/aidog_secrets.py enable"})
+    api.settings_doc = dict(SETTINGS, language="zh")
+    page, errs5 = open_console(browser, api, view="settings", lang="zh")
+    errors += errs5
+    try:
+        page.wait_for_selector("#accessCard")
+        page.wait_for_timeout(700)
+        got = card(page)
+        check("SP-9 a Chinese console says it in Chinese",
+              got["note"].strip() == zh["store.why.osAcl"], got["note"][:60])
+        check("SP-10 zero page errors on the store-protection car",
+              not errors, str(errors[:3]))
+    finally:
+        page.close()
+    return errors
+
+
+# ---------------- car V-6 · point at it instead of describing it ---------
+def test_pointer_ask(browser) -> list[str]:
+    """PT-1..PT-10 — the palette offers the pointer exactly when it can answer.
+
+    The feature is one keystroke instead of a description: a person points at
+    something with the mouse they were already using and asks in one press. Two
+    halves are proven here — the row is ABSENT when a look could only answer
+    "the eyes are off" (a dead click dressed as a feature teaches a beginner to
+    blame the product), and pressing it FILLS the box without sending, because a
+    sentence that types and sends on its own is an action nobody reviewed.
+    """
+    errors: list[str] = []
+
+    # --- 1..3. no reader, no row -----------------------------------------
+    api = Api()
+    api.eyes_doc = {"enabled": False, "platform": "windows", "backend": "uia",
+                    "available": True, "why": "", "max_elements": 200,
+                    "default_limit": 40}
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        page.wait_for_timeout(600)
+        page.keyboard.press("Meta+k")
+        page.wait_for_timeout(250)
+        names = page.evaluate(
+            "() => [...document.querySelectorAll('#bPalList .b-row')]"
+            ".map((r) => (r.textContent || '').trim())")
+        check("PT-1 with the switch off the palette offers no pointer row",
+              not any("pointer" in n.lower() for n in names), str(names)[:200])
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
+        check("PT-2 nothing was filled while the row was absent",
+              page.evaluate("() => document.getElementById('dInput').value")
+              == "", "input not empty")
+    finally:
+        page.close()
+
+    # --- 4..7. a machine that can look gets the row, and it FILLS ---------
+    api = Api()
+    api.eyes_doc = {"enabled": True, "platform": "windows", "backend": "uia",
+                    "available": True, "why": "", "max_elements": 200,
+                    "default_limit": 40}
+    page, errs2 = open_app(browser, api, "presence")
+    errors += errs2
+    try:
+        page.wait_for_timeout(700)
+        page.keyboard.press("Meta+k")
+        page.wait_for_timeout(250)
+        row = page.evaluate("""() => {
+          const r = [...document.querySelectorAll('#bPalList .b-row')]
+            .find((x) => x.dataset.act === 'pointer');
+          if (!r) return null;
+          const grp = r.previousElementSibling;
+          return {name: (r.textContent || '').trim(),
+                  grp: grp ? (grp.textContent || '').trim() : ''};
+        }""")
+        words = page.evaluate("() => t('hub.cmd.pointer')")
+        check("PT-3 an eyes-on machine offers the row, named in the pack",
+              row is not None and words in row["name"], str(row))
+        check("PT-4 the row sits in its own group, not among the layout "
+              "switches",
+              row is not None and row["grp"] ==
+              page.evaluate("() => t('hub.pal.look')"), str(row))
+        page.click('#bPalList .b-row[data-act="pointer"]')
+        page.wait_for_timeout(250)
+        filled = page.evaluate("""() => {
+          const el = document.getElementById('dInput');
+          return {v: el.value, focused: document.activeElement === el,
+                  palette: document.getElementById('bPalette').classList
+                    .contains('on')};
+        }""")
+        check("PT-5 pressing it fills the box the person types in, and focuses "
+              "it", filled["v"] == words and filled["focused"] is True,
+              str(filled)[:160])
+        check("PT-6 the palette closed and NOTHING was sent",
+              filled["palette"] is False and not api.posts,
+              str(filled["palette"]) + " posts=" + str(len(api.posts)))
+    finally:
+        page.close()
+
+    # --- 8..9. it fills whichever box the layout shows --------------------
+    for mode, sel, num in (("deck", "#bInput", 7), ("studio", "#cTa", 8)):
+        api = Api()
+        api.eyes_doc = {"enabled": True, "platform": "windows",
+                        "backend": "uia", "available": True, "why": "",
+                        "max_elements": 200, "default_limit": 40}
+        page, errs3 = open_app(browser, api, mode)
+        errors += errs3
+        try:
+            page.wait_for_timeout(700)
+            page.evaluate("() => askAboutPointer()")
+            page.wait_for_timeout(150)
+            got = page.evaluate(
+                """(sel) => { const el = document.querySelector(sel);
+                     return {v: el.value, focused: document.activeElement === el}; }""",
+                sel)
+            check(f"PT-{num} in the {mode} layout it fills that layout's own "
+                  f"box", got["v"] != "" and got["focused"] is True, str(got))
+        finally:
+            page.close()
+
+    # --- 10..11. a Chinese window asks in Chinese ------------------------
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="zh")
+    api.eyes_doc = {"enabled": True, "platform": "windows", "backend": "uia",
+                    "available": True, "why": "", "max_elements": 200,
+                    "default_limit": 40}
+    page, errs4 = open_app(browser, api, "presence", lang="zh")
+    errors += errs4
+    try:
+        page.wait_for_timeout(700)
+        page.evaluate("() => askAboutPointer()")
+        page.wait_for_timeout(150)
+        text = page.evaluate("() => document.getElementById('dInput').value")
+        check("PT-9 a Chinese window asks in Chinese",
+              text == _pack("zh")["hub.cmd.pointer"], text)
+        check("PT-10 zero page errors on the pointer car", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return errors
+
+
+# ----------------- car HUB-24 · the newest thing first -------------------
+# Three surfaces, one rule: a conversation opens on the message that just
+# arrived. Owner report (2026-12-15): "in every place with a conversation it
+# always jumps to the very top, and I have to drag it down to the latest".
+TURNS = [
+    {"role": "user", "content": "turn one: what is on my screen?"},
+    {"role": "assistant", "content": "Turn one answer. " + ("Reading the "
+     "focused window gives me the control names, so I can tell you what a "
+     "person could press. " * 6)},
+    {"role": "user", "content": "turn two: and the buttons?"},
+    {"role": "assistant", "content": "Turn two answer. " + ("Every control is "
+     "one row: its role and its name, capped so a stranger's window cannot "
+     "flood the prompt. " * 6)},
+    {"role": "user", "content": "turn three: good"},
+    {"role": "assistant", "content": "TURN-THREE-ANSWER " + ("and this is the "
+     "newest words in the conversation, the ones a person opens the window to "
+     "read. " * 6)},
+    {"role": "user", "content": "turn four: thanks"},
+    {"role": "assistant", "content": "TURN-FOUR-ANSWER " + ("the last one for "
+     "now; the newest message is the one the window must show. " * 6)},
+]
+
+PARAGRAPHS = ("## What I found\n\n"
+              + "\n\n".join(f"PARA-{i:02d} " + ("a paragraph of the answer, "
+                             "long enough to be a paragraph. " * 3)
+                            for i in range(1, 31)))
+
+
+def _tail_of(page, selector: str) -> dict:
+    return page.evaluate(
+        """(sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return {missing: true};
+          return {
+            top: el.scrollTop, sh: el.scrollHeight, ch: el.clientHeight,
+            atEnd: el.scrollHeight - el.scrollTop - el.clientHeight <= 2,
+            last: (el.textContent || '').slice(-40),
+          };
+        }""", selector)
+
+
+def test_newest_first(browser) -> list[str]:
+    """NF-1..NF-14 — a conversation opens on the newest message, and the
+    preview behind the drawer is readable.
+
+    Two owner reports, one car, because both are the same defect seen from two
+    sides: the window was showing an ARCHIVE of a conversation instead of the
+    conversation. `scrollTail` kept the tail only while the reader was already
+    near it -- never true on a first paint, where `scrollTop` is 0 and the
+    content is taller than the box -- and the preview pane wrote real sentences
+    into a 6px LOADING BAR, which is why the lines sat on top of each other.
+    """
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+
+    # --- 1..3. the three transcripts open at the newest turn ---------------
+    for mode, sel in (("cockpit", "#aThread"), ("deck", "#bLog"),
+                      ("studio", "#cStream")):
+        api = Api()
+        api.hist_doc = {"messages": list(TURNS), "count": len(TURNS),
+                        "has_more": False}
+        page, errs = open_app(browser, api, mode)
+        try:
+            page.wait_for_selector(sel, state="attached", timeout=10_000)
+            page.wait_for_timeout(350)
+            seen = _tail_of(page, sel)
+            seen["newest"] = page.evaluate(
+                "(sel) => (document.querySelector(sel).textContent || '')"
+                ".includes('TURN-FOUR-ANSWER')", sel)
+            check(f"NF-{1 + ('cockpit', 'deck', 'studio').index(mode)} the "
+                  f"{mode} transcript opens on the newest turn, not the first",
+                  not seen.get("missing") and seen["top"] > 0
+                  and seen["atEnd"] is True and seen["newest"] is True,
+                  str(seen)[:200])
+            errors += errs
+        finally:
+            page.close()
+
+    # --- 4..5. a reader who scrolled UP is never yanked back --------------
+    api = Api()
+    api.hist_doc = {"messages": list(TURNS), "count": len(TURNS),
+                    "has_more": False}
+    page, errs = open_app(browser, api, "cockpit")
+    errors += errs
+    try:
+        page.wait_for_selector("#aThread", state="attached", timeout=10_000)
+        page.wait_for_timeout(350)
+        page.evaluate(
+            "() => { document.getElementById('aThread').scrollTop = 40; }")
+        page.evaluate("() => paintThreads()")
+        page.wait_for_timeout(150)
+        kept = _tail_of(page, "#aThread")
+        check("NF-4 a repaint leaves a reader who scrolled up where they were",
+              kept["top"] == 40, str(kept["top"]))
+
+        # --- 5. switching conversations lands on THAT conversation's newest
+        api.hist_doc = {"messages": [
+            {"role": "user", "content": "other conversation"},
+            {"role": "assistant", "content": "OTHER-ANSWER\n\n" + PARAGRAPHS},
+        ], "count": 2, "has_more": False}
+        page.evaluate("() => loadHistory()")
+        page.wait_for_timeout(600)
+        switched = _tail_of(page, "#aThread")
+        switched["other"] = page.evaluate(
+            "() => (document.getElementById('aThread').textContent || '')"
+            ".includes('OTHER-ANSWER')")
+        check("NF-5 switching to another conversation opens on ITS newest "
+              "message",
+              switched["atEnd"] is True and switched["top"] > 0
+              and switched["other"] is True, str(switched)[:200])
+    finally:
+        page.close()
+
+    # --- 6..10. the preview behind the drawer is a paragraph, not a bar ---
+    api = Api()
+    api.hist_doc = {"messages": [
+        {"role": "user", "content": "what did you find"},
+        {"role": "assistant", "content": PARAGRAPHS},
+    ], "count": 2, "has_more": False}
+    page, errs2 = open_app(browser, api, "cockpit")
+    errors += errs2
+    try:
+        page.wait_for_selector("#aPrev", state="attached", timeout=10_000)
+        page.wait_for_timeout(350)
+        page.click('.a-tab[data-tab="prev"]')
+        page.wait_for_timeout(200)
+        snap = page.evaluate("""() => {
+          const box = document.getElementById('aPrev');
+          const paras = [...box.querySelectorAll('.a-pv-body p')];
+          const rects = paras.map((p) => {
+            const r = p.getBoundingClientRect();
+            const cs = getComputedStyle(p);
+            return {top: r.top, bottom: r.bottom, h: r.height,
+                    lh: parseFloat(cs.lineHeight),
+                    fs: parseFloat(cs.fontSize),
+                    text: (p.textContent || '').slice(0, 20)};
+          });
+          return {
+            bars: box.querySelectorAll('.a-pv-l').length,
+            skeleton: box.querySelectorAll('.a-pv-t, .a-pv-s').length,
+            paras: rects,
+            more: (box.querySelector('.a-pv-more') || {}).textContent || '',
+            cap: (document.getElementById('aPvCap').textContent || ''),
+            all: (box.textContent || ''),
+          };
+        }""")
+        check("NF-6 the preview is the answer's own text, not loading bars",
+              snap["bars"] == 0 and snap["skeleton"] == 0
+              and len(snap["paras"]) >= 20
+              and snap["paras"][0]["text"].startswith("What I found"),
+              f"bars={snap['bars']} paras={len(snap['paras'])}")
+        check("NF-6b markdown noise never reaches the preview either",
+              "##" not in snap["all"] and "**" not in snap["all"],
+              snap["all"][:80])
+        first = snap["paras"][0] if snap["paras"] else {"lh": 0, "fs": 13}
+        check("NF-7 the lines have real leading (1.7, not a 6px box)",
+              first["lh"] >= first["fs"] * 1.5,
+              f"{first['lh']}px line-height on {first['fs']}px text")
+        # The bug itself: two lines drawn on top of each other. Every paragraph
+        # must START at or below the previous paragraph's END.
+        overlaps = [(a["text"], b["text"])
+                    for a, b in zip(snap["paras"], snap["paras"][1:])
+                    if b["top"] < a["bottom"] - 0.5]
+        check("NF-8 no paragraph is drawn on top of the one before it",
+              not overlaps, str(overlaps[:3]))
+        check("NF-9 the rest is NAMED, not silently cut",
+              en["hub.a.pvMore"] in snap["more"], snap["more"][:80])
+        check("NF-10 the drawer still describes THIS turn only",
+              snap["cap"].strip() == en["hub.a.previewCap"], snap["cap"][:80])
+    finally:
+        page.close()
+
+    # --- 11..12. the bars are still the right shape for "on its way" ------
+    api = Api()
+    page, errs3 = open_app(browser, api, "cockpit")
+    errors += errs3
+    try:
+        page.wait_for_selector("#aPrev", state="attached", timeout=10_000)
+        page.wait_for_timeout(300)
+        busy = page.evaluate("""() => {
+          state.busy = true;
+          state.live = '';
+          state.history = [];
+          paintDrawer();
+          const box = document.getElementById('aPrev');
+          return {bars: box.querySelectorAll('.a-pv-l').length,
+                  skeleton: box.querySelectorAll('.a-pv-t, .a-pv-s').length};
+        }""")
+        check("NF-11 with an answer on its way the bars ARE drawn (the one "
+              "case they belong)",
+              busy["bars"] == 4 and busy["skeleton"] == 2, str(busy))
+        idle = page.evaluate("""() => {
+          state.busy = false;
+          state.live = '';
+          state.history = [];
+          paintDrawer();
+          const box = document.getElementById('aPrev');
+          return {bars: box.querySelectorAll('.a-pv-l').length,
+                  empty: ((box.querySelector('.a-pv-empty') || {})
+                    .textContent || '')};
+        }""")
+        check("NF-12 with nothing at all it is one sentence, and no bars",
+              idle["bars"] == 0
+              and idle["empty"].strip() == en["hub.a.noPreview"],
+              str(idle)[:120])
+    finally:
+        page.close()
+
+    # --- 13..14. a Chinese window says it in Chinese ---------------------
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="zh")
+    api.hist_doc = {"messages": [
+        {"role": "assistant", "content": PARAGRAPHS}], "count": 1,
+        "has_more": False}
+    page, errs4 = open_app(browser, api, "cockpit", lang="zh")
+    errors += errs4
+    try:
+        page.wait_for_selector("#aPrev", state="attached", timeout=10_000)
+        page.wait_for_timeout(350)
+        page.click('.a-tab[data-tab="prev"]')
+        page.wait_for_timeout(200)
+        zh_more = page.evaluate(
+            "() => (document.querySelector('#aPrev .a-pv-more') || {})"
+            ".textContent || ''")
+        check("NF-13 a Chinese window names the rest in Chinese",
+              zh["hub.a.pvMore"] in zh_more, zh_more[:80])
+        check("NF-14 zero page errors on the newest-first car", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return errors
+
+
+# ----------------- car HUB-23 · four layouts, one door --------------------
+def _lays(page) -> dict:
+    return page.evaluate("""() => ({
+      chips: [...document.querySelectorAll('#bLays .b-lay')].map((b) => ({
+        mode: b.dataset.mode, label: b.textContent.trim(),
+        pressed: b.getAttribute('aria-pressed'),
+        aria: b.getAttribute('aria-label') || '',
+        svg: b.querySelectorAll('svg.b-lay-i').length,
+        h: Math.round(b.getBoundingClientRect().height),
+      })),
+      key: document.getElementById('bLays')?.closest('.b-set-row')
+             ?.querySelector('.b-set-k b')?.textContent.trim() || '',
+      sub: document.getElementById('bLays')?.closest('.b-set-row')
+             ?.querySelector('.b-set-k span')?.textContent.trim() || '',
+      hint: (document.getElementById('bLays')?.closest('.b-set-row')
+             ?.nextElementSibling?.textContent || '').trim(),
+      sheet: document.getElementById('bSettings').classList.contains('on'),
+      mode: document.documentElement.dataset.mode,
+    })""")
+
+
+def test_layout_picker(browser) -> list[str]:
+    """LP-1..LP-12 — the four layouts get a door a beginner can find.
+
+    Owner, 2026-12-14: "you say A/B/C/D all exist — so how do I switch between
+    them from D?". The honest answer was bad: ⌘1–⌘4 (a shortcut nobody is told
+    about), one "switch to the deck" button inside C, and a row in the
+    console's CONVERSATION card. Four layouts nobody can reach from the window
+    are four layouts nobody has. So the settings sheet — the door car I18N-1
+    made visible in every layout — gained the picker.
+    """
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    # MODES in app.js: what ⌘1..⌘4 press, and the order the picker shows
+    # (the everyday face first, then the busier ones).
+    modes = ["presence", "cockpit", "deck", "studio"]
+
+    api = Api()
+    page, errs = open_app(browser, api, "presence")
+    errors += errs
+    try:
+        page.wait_for_timeout(300)
+        page.click("[data-scene=presence] [data-settings]")
+        page.wait_for_timeout(250)
+        first = _lays(page)
+        check("LP-1 the settings sheet offers all four layouts, in the same "
+              "order the digit keys use",
+              [c["mode"] for c in first["chips"]] == modes, str(first["chips"]))
+        check("LP-2 each layout is a name from the pack, not a letter",
+              [c["label"] for c in first["chips"]]
+              == [en["hub.mode." + m] for m in modes], str(first["chips"])[:200])
+        check("LP-3 the one you are in says so; the other three do not",
+              [c["pressed"] for c in first["chips"]] == ["true", "false",
+                                                         "false", "false"],
+              str([(c["mode"], c["pressed"]) for c in first["chips"]]))
+        check("LP-4 every layout is a picture and a spoken sentence",
+              all(c["svg"] == 1 for c in first["chips"])
+              and all(en["hub.mode." + m + ".d"] in c["aria"]
+                      for m, c in zip(modes, first["chips"])),
+              str([c["aria"] for c in first["chips"]])[:200])
+        check("LP-5 the row names itself and tells you what happens next",
+              first["key"] == en["hub.b.set.layout"]
+              and first["sub"] == en["hub.b.set.layout.sub"]
+              and first["hint"] == en["hub.b.set.layout.hint"], str(first)[:220])
+        check("LP-6 each shape is a 34px target, not a 12px glyph",
+              all(c["h"] >= 32 for c in first["chips"]),
+              str([c["h"] for c in first["chips"]]))
+
+        api.settings_posts.clear()
+        page.click('#bLays .b-lay[data-mode="deck"]')
+        page.wait_for_timeout(350)
+        after = _lays(page)
+        check("LP-7 clicking one (the deck, ⌘3) switches THIS window at once",
+              after["mode"] == "deck"
+              and [c["pressed"] for c in after["chips"]]
+              == ["false", "false", "true", "false"], str(after)[:200])
+        check("LP-8 ...and the sheet stays open, so the window behind it is the "
+              "preview",
+              after["sheet"] is True, str(after["sheet"]))
+        sent = [p for p in api.settings_posts
+                if (p.get("desktop") or {}).get("mode") == "deck"]
+        check("LP-9 the choice is written once, as the one key that owns it",
+              len(sent) == 1 and len(api.settings_posts) == 1,
+              str(api.settings_posts)[:200])
+        scenes = page.evaluate("""() => [...document.querySelectorAll('.scene')]
+          .map((s) => [s.dataset.scene,
+                       getComputedStyle(s).display !== 'none'])""")
+        check("LP-10 the chart really shows the deck and nothing else",
+              dict(scenes) == {"cockpit": False, "deck": True,
+                               "studio": False, "presence": False},
+              str(scenes))
+
+        # A person who cannot use a mouse: the picker is ordinary buttons.
+        page.evaluate("() => document.querySelector('#bLays .b-lay[data-mode]"
+                      ".b-lay[data-mode=studio]')?.focus()")
+        page.evaluate("() => document.getElementById('bLays')"
+                      ".querySelector('[data-mode=studio]').focus()")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        keys = page.evaluate(
+            "() => document.documentElement.dataset.mode")
+        check("LP-11 Enter on a focused shape switches too", keys == "studio",
+              keys)
+        errors += errs
+    finally:
+        page.close()
+
+    # Stored, not remembered: the console's settings block is the truth.
+    # The settings block is the truth: the window opens in the layout the
+    # server holds, so this page is opened AS studio (a `presence` request here
+    # would be waiting for a mode the settings override on the first paint).
+    api = Api()
+    api.settings_doc = dict(SETTINGS, desktop={"mode": "studio"})
+    page, errs2 = open_app(browser, api, "studio")
+    try:
+        page.wait_for_timeout(400)
+        page.click("[data-scene=studio] [data-settings]")
+        page.wait_for_timeout(250)
+        stored = _lays(page)
+        check("LP-12 the layout the settings block holds is the one this window "
+              "opens in, and the picker says so",
+              stored["mode"] == "studio"
+              and [c["pressed"] for c in stored["chips"]]
+              == ["false", "false", "false", "true"], str(stored)[:200])
+        errors += errs2
+    finally:
+        page.close()
+
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="zh")
+    page, errs3 = open_app(browser, api, "presence", lang="zh")
+    try:
+        page.wait_for_timeout(400)
+        page.click("[data-scene=presence] [data-settings]")
+        page.wait_for_timeout(250)
+        zh_lays = _lays(page)
+        check("LP-13 a Chinese window offers the four layouts in Chinese",
+              [c["label"] for c in zh_lays["chips"]]
+              == [zh["hub.mode." + m] for m in modes]
+              and zh_lays["key"] == zh["hub.b.set.layout"]
+              and zh_lays["hint"] == zh["hub.b.set.layout.hint"],
+              str([c["label"] for c in zh_lays["chips"]]))
+        errors += errs3
+    finally:
+        page.close()
+    check("LP-14 zero page errors on the layout picker", not errors,
+          str(errors[:3]))
+    return errors
 
 
 if __name__ == "__main__":

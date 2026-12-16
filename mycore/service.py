@@ -232,6 +232,7 @@ AUTO_UPDATE_CHECK_SEC = 600.0          # G2 auto-apply leg throttle (seconds)
 TYPING_INTERVAL_SEC = 4.0               # TG typing heartbeat (5s Telegram TTL)
 TYPING_FAIL_MAX = 5                     # consecutive failed beats before the beat gives up (owner 2026-11-13)
 CHANNEL_POLL_SEC = 30                   # channel inbound leg cadence (seconds)
+AWAY_CHECK_SEC = 2.0                    # car V-4: away spool drain cadence
 FLEET_SWEEP_SEC = 300                   # dead-owner fleet rows swept this often
 VOICE_MAX_SECONDS = 60                  # TG voice/audio cap before STT (car 4c)
 VOICE_MAX_BYTES = 5_000_000             # download cap before STT (5MB, car 4c)
@@ -268,7 +269,8 @@ BOT_COMMAND_MAX_NAME = 32             # Telegram's own per-name cap
 # lock test pins this difference as a closed set, so a new command can
 # never quietly go unpublished.
 BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind",
-                                   "budget", "peer", "pick")
+                                   "budget", "peer", "pick",
+                                   "approve", "reject")
 
 # Car N-B (docs/design/adaptive_menu_design.md 2.3): the CLOSED set of command
 # names the usage counter may record. It is the two tuples above — published
@@ -1033,6 +1035,7 @@ class ChatService:
         self._mission_check = 0.0       # last mission tick evaluation (clock)
         self._chan_check = 0.0          # last channel inbound poll (clock)
         self._sniff_check = 0.0         # last SENSE sweep/delivery evaluation
+        self._away_check = 0.0          # car V-4: last away spool drain (clock)
         self._checkin_check = 0.0       # last daily check-in leg evaluation
         self._checkin_reason = ""       # last check-in hold reason (log dedupe)
         self._profiling_check = 0.0     # last owner-profiling leg evaluation
@@ -1180,8 +1183,20 @@ class ChatService:
     def _gate(self, turns: bool = True) -> tuple[bool, str, dict]:
         """The car-7 gate over the LIVE settings doc. `turns=True` = pause +
         today's budget (new-turn entries); `turns=False` = pause only (the
-        pure automatic legs — sniff/reflect spend no model tokens)."""
-        return leash.gate(self._settings_doc(), turns=turns)
+        pure automatic legs — sniff/reflect spend no model tokens).
+
+        Car OPS-2 rides along: an admitted turn is the moment a 70%-spent
+        budget becomes worth saying, so the quota check runs here (throttled
+        in-process, one finding per band per UTC day, fail-soft — an alert can
+        never refuse or fail a turn)."""
+        ok, code, ctx = leash.gate(self._settings_doc(), turns=turns)
+        if turns:
+            try:
+                from . import quota
+                quota.maybe_alert(self._settings_doc())
+            except Exception:  # noqa: BLE001 — an alert never breaks a turn
+                pass
+        return ok, code, ctx
 
     def _chat_gate(self, chat_key: str) -> tuple[bool, str, dict]:
         """Car B-3: the per-chat spend cap over the LIVE settings doc. The
@@ -1317,6 +1332,7 @@ class ChatService:
                 self._maybe_release_check(once=once)  # car G: daily release notice (skipped in --once tooling)
                 self._maybe_auto_update(once=once)  # G2: daily auto-apply (off by default, skipped in --once)
                 self._maybe_poll_channels()    # channel leg (throttled, fail-soft)
+                self._maybe_away()            # car V-4: away spool -> the phone
                 self._maybe_sweep_fleets()     # car A-2: dead-owner run rows
                 if once and not updates:
                     break                          # nothing pending: exit 0
@@ -1722,6 +1738,12 @@ class ChatService:
             # Car B-4: a /pick button. Its own grammar (pk:...), the SAME
             # allowlist gate above; it never repaints a menu page.
             self._handle_pick_callback(cq_id, cid, mid, msg, data)
+            return
+        if isinstance(data, str) and data.startswith("aw:"):
+            # Car V-4: an approve/reject press on an AWAY message. Its own
+            # grammar (aw:...), the SAME allowlist gate above; the approval
+            # itself happens in the console (this is the remote finger).
+            self._handle_away_callback(cq_id, cid, mid, msg, data)
             return
         parsed = parse_menu_callback(data)
         if parsed is None:
@@ -2382,13 +2404,18 @@ class ChatService:
 
     def _send(self, chat_id: int, text: str,
               thread_id: int | None = None,
-              reply_markup: dict | None = None) -> bool:
+              reply_markup: dict | None = None,
+              receipt: list | None = None) -> bool:
         """The single Telegram outbound point (dry-run stops here; channel
         replies go through _channel_send with the same dry-run contract).
         `thread_id` threads the reply back into its forum topic (None =
         plain chat reply, unchanged payload).
         `reply_markup` (0.5.122) attaches the inline menu — None omits the
         field, so every pre-menu send stays byte-identical.
+        `receipt` (car V-4), when a caller passes a list, collects the far
+        side's own evidence: the `message_id` Telegram assigned. Away mode
+        needs it to edit its own message when a button is pressed; every
+        pre-V-4 caller passes nothing and is byte-identical.
 
         C3 L1: the mask happens HERE, on the outbound side, so no secret
         shape can leave through Telegram even if it was read from disk.
@@ -2404,15 +2431,271 @@ class ChatService:
                   f"chars={len(text)} preview={preview!r}")
             return False
         try:
-            self.tg.send_message(chat_id, text, thread_id=thread_id,
-                                 reply_markup=reply_markup)
+            doc = self.tg.send_message(chat_id, text, thread_id=thread_id,
+                                       reply_markup=reply_markup)
             self.log.write("SEND_OK", f"chat={redact_chat(chat_id)}",
                            f"chars={len(text)}")
+            if isinstance(receipt, list) and isinstance(doc, dict):
+                res = doc.get("result") if isinstance(doc.get("result"), dict) else {}
+                mid = res.get("message_id")
+                if isinstance(mid, int) and not isinstance(mid, bool):
+                    receipt.append(mid)
             return True
         except TgError as e:
             self.log.write("SEND_FAIL", f"chat={redact_chat(chat_id)}",
                            f"err={str(e)[:120]}")
             return False
+
+    # ------------------------------------------- car V-4: away mode --------
+    def _away_cfg(self) -> dict:
+        """The `away` settings block over the LIVE document (module grammar)."""
+        from . import away as away_mod
+        doc = self._settings_doc()
+        raw = doc.get("away") if isinstance(doc, dict) else None
+        return away_mod.settings_block(raw)[0]
+
+    def _away_text(self, event: dict, plans: list[dict]) -> str:
+        """One event -> the words the phone shows (packs, never raw paths).
+
+        `needs` leads with the decision (that is what the buttons are for),
+        `done` leads with the fact that the turn finished. The answer itself
+        is quoted up to `DONE_CHARS`, and an answer that did not fit says so
+        instead of ending mid-sentence with no explanation."""
+        from . import away as away_mod
+        body = str(event.get("text") or "").strip()
+        try:
+            total = int(event.get("chars") or 0)
+        except (TypeError, ValueError):
+            total = len(body)
+        lines: list[str] = []
+        if plans:
+            lines.append(self._t("away.needs.head",
+                                 "Waiting for your decision: {n}",
+                                 n=len(plans)))
+            for i, plan in enumerate(plans, 1):
+                title = str(plan.get("title") or "").strip()
+                if title:
+                    lines.append(self._t("away.needs.line", "{n}. {title}",
+                                         n=i, title=title))
+                else:
+                    lines.append(self._t("away.needs.plain",
+                                         "{n}. a change with no title", n=i))
+            if body:
+                lines.append("")
+                lines.append(body[:away_mod.DONE_CHARS])
+        else:
+            head = (self._t("away.done.failed",
+                            "That run stopped with an error while you were "
+                            "away.")
+                    if event.get("stop") == "model_error"
+                    else self._t("away.done.head",
+                                 "Finished while you were away"))
+            lines.append(head)
+            if body:
+                lines.append("")
+                lines.append(body[:away_mod.DONE_CHARS])
+        if total > away_mod.DONE_CHARS:
+            lines.append(self._t("away.done.more",
+                                 "…the rest is in the console."))
+        return "\n".join(lines)
+
+    def _away_keyboard(self, plans: list[dict]) -> dict | None:
+        """One row per waiting plan: [approve][reject]. A numbered label is
+        only added when there is more than one plan (a single decision needs
+        no index to disambiguate)."""
+        from . import away as away_mod
+        rows: list[list[dict]] = []
+        many = len(plans) > 1
+        approve = self._t("away.btn.approve", "Approve")
+        reject = self._t("away.btn.reject", "Reject")
+        for i, plan in enumerate(plans, 1):
+            kind = plan.get("kind")
+            pid = plan.get("id")
+            if kind not in away_mod.KINDS or not isinstance(pid, str):
+                continue
+            suffix = f" {i}" if many else ""
+            rows.append([
+                {"text": approve + suffix,
+                 "callback_data": away_mod.press_data(kind, pid, "a")},
+                {"text": reject + suffix,
+                 "callback_data": away_mod.press_data(kind, pid, "r")},
+            ])
+        return {"inline_keyboard": rows} if rows else None
+
+    def _maybe_away(self) -> None:
+        """Car V-4: drain the console's away spool into the owner's phone.
+
+        One event = one turn. The console wrote it because no client was
+        present; this leg re-checks the audience (the owner may be back by
+        now), applies the pure policy, and speaks through the same `_send`
+        as every other Telegram leg. A decision row in the out file is the
+        dedupe: a restart, a second tick or a re-drained event can never
+        send the same turn twice."""
+        from . import away as away_mod
+        nowt = self._now()
+        if nowt - self._away_check < AWAY_CHECK_SEC:
+            return
+        self._away_check = nowt
+        if not self._away_cfg().get("enabled"):
+            return
+        try:
+            events = away_mod.load_events()
+        except Exception as e:  # noqa: BLE001 — a spool read never kills the loop
+            self.log.write("AWAY_ERR", "phase=read", f"err={type(e).__name__}")
+            return
+        if not events:
+            return
+        out_doc = away_mod.load_out()
+        try:
+            audience_now = away_mod.audience(away_mod.load_presence(), nowt)
+        except Exception:  # noqa: BLE001 — unknown presence reads as away
+            audience_now = "away"
+        for event in events:
+            key = str(event.get("key") or "")
+            try:
+                at = float(event.get("at") or 0)
+            except (TypeError, ValueError):
+                at = 0.0
+            facts = {"enabled": True, "key": key,
+                     "already": away_mod.already(out_doc, key),
+                     "audience": audience_now,
+                     "stop": event.get("stop"),
+                     "text_chars": event.get("chars"),
+                     "plans": event.get("plans") or [],
+                     "sent_hour": away_mod.sent_last_hour(out_doc, nowt),
+                     "cap": away_mod.PUSH_CAP_HOUR,
+                     "age_s": nowt - at}
+            verdict = away_mod.decide(facts)
+            if not verdict.get("push"):
+                if verdict.get("reason") == "duplicate":
+                    continue                  # already delivered: silent
+                self.log.write("AWAY_SKIP", f"key={key[:16]}",
+                               f"reason={verdict.get('reason')}")
+                away_mod.mark_row(key, {"at": at, "status": "skipped",
+                                        "reason": verdict.get("reason")})
+                out_doc = away_mod.load_out()
+                continue
+            plans = verdict.get("plans") or []
+            target = self._wd_chat_target()
+            row = {"at": at, "status": "skipped", "reason": "no_target"}
+            if isinstance(target, int):
+                got: list[int] = []
+                sent = self._send(target, self._away_text(event, plans),
+                                  reply_markup=self._away_keyboard(plans),
+                                  receipt=got)
+                if sent and got:
+                    row = {"at": at, "status": "sent", "kind": verdict["kind"],
+                           "chat": target, "message_id": got[0],
+                           "plans": plans, "decisions": {}}
+                elif sent:
+                    # Dry-run or a platform answer without an id: the turn
+                    # was spoken, so it is not spoken again — buttons just
+                    # cannot be pressed (there is no message to attach to).
+                    row = {"at": at, "status": "sent", "kind": verdict["kind"],
+                           "chat": target, "message_id": None,
+                           "plans": plans, "decisions": {}}
+                else:
+                    row = {"at": at, "status": "skipped", "reason": "send"}
+                    if self.dry_run:
+                        row["reason"] = "dry_run"
+            self.log.write("AWAY_PUSH", f"key={key[:16]}",
+                           f"kind={verdict['kind']}", f"plans={len(plans)}",
+                           f"result={row['status']}")
+            away_mod.mark_row(key, row)
+            out_doc = away_mod.load_out()
+
+    def _handle_away_callback(self, cq_id: str, cid: int, mid: int,
+                              msg: dict, data: str) -> None:
+        """One APPROVE/REJECT press on an away message -> the console's own
+        approval route, then the message says what happened.
+
+        The press is allowed only when the out file holds a row for THIS
+        chat and THIS message: a callback that carries a plan id from
+        somewhere else has no row and is refused as stale. The approval
+        itself is never performed here — it is the same Bearer `POST` the
+        console's card makes, so both surfaces obey one validator."""
+        from . import away as away_mod
+        parsed = away_mod.parse_press(data)
+        nowt = self._now()
+        out_doc = away_mod.load_out()
+        row = away_mod.find_row(out_doc, cid, mid, now=nowt) if parsed else None
+        if parsed is None or row is None:
+            self.log.write("AWAY_PRESS", f"chat={redact_chat(cid)}",
+                           "result=unknown_row")
+            self._answer(cq_id, self._t("away.apply.norow",
+                                        "This button belongs to a message this "
+                                        "service no longer tracks."))
+            return
+        kind, plan_id, action = parsed
+        base, token = "", ""
+        try:
+            from . import ckxbackup
+            base = ckxbackup.console_base()
+            token = (os.environ.get("WEB_TOKEN", "").strip()
+                     or envslots.slot_value("WEB_TOKEN").strip())
+        except Exception as e:  # noqa: BLE001 — a missing port/token is unreachable
+            self.log.write("AWAY_PRESS", f"chat={redact_chat(cid)}",
+                           f"result=no_console err={type(e).__name__}")
+            base, token = "", ""
+        result = away_mod.apply_press(parsed, base=base, token=token)
+        reason = str(result.get("reason") or "error")
+        if reason == "ok":
+            key = "away.apply.approved" if action == "a" else "away.apply.rejected"
+            fallback = ("Approved — the console applied it." if action == "a"
+                        else "Rejected — nothing was applied.")
+            answer = self._t(key, fallback)
+        else:
+            fallbacks = {
+                "stale": "That one was already decided.",
+                "unknown": "No such request any more.",
+                "denied": "The console refused this window's key — open the "
+                          "console and try there.",
+                "invalid": "The console refused this request — see the console "
+                           "for the reason.",
+                "unreachable": "Could not reach the console — is it running?",
+            }
+            answer = self._t("away.apply." + reason,
+                             fallbacks.get(reason, "The console could not "
+                                                   "finish this — try there."))
+        self._answer(cq_id, answer)
+        self.log.write("AWAY_PRESS", f"chat={redact_chat(cid)}",
+                       f"result={reason}", f"kind={kind}")
+        # Record the decision on the row (one dict per plan, so three plans
+        # on one message stay three independent decisions).
+        try:
+            decisions = row.get("decisions")
+            decisions = decisions if isinstance(decisions, dict) else {}
+            decisions[plan_id] = {"action": action, "result": reason,
+                                  "at": nowt}
+            away_mod.patch_row(row.get("key", ""), {"decisions": decisions})
+        except Exception as e:  # noqa: BLE001 — bookkeeping only
+            self.log.write("AWAY_ERR", "phase=press", f"err={type(e).__name__}")
+        # Repaint the message: the outcome line plus whatever decisions are
+        # still open (a decided plan loses its two buttons).
+        try:
+            plans = row.get("plans") if isinstance(row.get("plans"), list) else []
+            decided = decisions if isinstance(decisions, dict) else {}
+            open_plans = [p for p in plans
+                          if isinstance(p, dict)
+                          and str(p.get("id")) not in decided]
+            titles = {str(p.get("id")): str(p.get("title") or "").strip()
+                      for p in plans if isinstance(p, dict)}
+            label = titles.get(plan_id) or plan_id
+            # The original body is not re-read here (it belongs to the console's
+            # event): the message gains ONE honest outcome line plus whatever
+            # decisions are still open — never a rewritten history.
+            mark = "\u2713" if reason == "ok" and action == "a" else (
+                "\u2715" if reason == "ok" else "!")
+            line = f"{mark} {label}: {answer}"
+            if self.dry_run:
+                self.log.write("DRYRUN_SEND", "phase=away_edit")
+            else:
+                self.tg.edit_message(cid, mid, line,
+                                     reply_markup=self._away_keyboard(open_plans))
+        except TgError as e:
+            self.log.write("AWAY_ERR", "phase=edit", f"err={str(e)[:80]}")
+        except Exception as e:  # noqa: BLE001 — a repaint never breaks the press
+            self.log.write("AWAY_ERR", "phase=edit", f"err={type(e).__name__}")
 
     def _conversation_cfg(self) -> tuple[dict, str]:
         """The reply matrix (`mycore.conversation`) over the LIVE settings
@@ -3055,6 +3338,16 @@ class ChatService:
                     lines.append(self._t("cmd.budget.exempt",
                                          keys=", ".join(caps["exempt"])))
             return "\n".join(lines)
+        # Car V-2: the second signature, typed by the OWNER in their own chat.
+        # These two branches are reachable only through handle_update, which
+        # drops every sender outside the allowlist BEFORE dispatch — so a model
+        # that can send itself messages still cannot produce this update. A
+        # chat has no second click, so the signature and the decision it
+        # authorizes are applied together inside _broker_command.
+        if name == "approve":
+            return self._broker_command("approve", arg)
+        if name == "reject":
+            return self._broker_command("reject", arg)
         if name == "peer":
             # Car F (F3): the typed face of the FRIENDS card — `list` (read
             # only), `add <invitation>` (one pasted line -> one peer row) and
@@ -3450,6 +3743,75 @@ class ChatService:
         prev = msg.get("text") if isinstance(msg.get("text"), str) else ""
         self._menu_edit(cid, mid, (prev + "\n\n" if prev else "") + receipt,
                         None, remove_markup=True)
+
+    def _broker_command(self, verb: str, arg: str) -> str:
+        """/approve <id> · /reject <id> — the chat-side signature (car V-2).
+
+        The provenance is Telegram: `handle_update` refuses a non-allowlisted
+        sender before `_command` runs, and a message the owner typed cannot be
+        forged by the model (it has no way to post through the bot AS the
+        owner). `broker.decide(by_human=True)` writes the signed row; the plan
+        itself is then decided in this process, because a chat has no second
+        click. Order matters and is deliberate: the signature is consumed
+        FIRST (single use), so a decision that fails afterwards leaves nothing
+        reusable behind.
+
+        Nothing here echoes a credential; the id, the plan name and the
+        module's own reason word are the whole vocabulary."""
+        from . import broker as broker_mod
+        rid = (arg or "").strip().split()[0] if (arg or "").strip() else ""
+        if not rid:
+            return self._t("cmd.broker.usage")
+        # the ledger lives beside the rest of this install's state, so a
+        # second profile signs its own requests and never sees these. This is
+        # the INTERNAL row (full digest, signature verified): `pending()`
+        # hands out a prefix for display, and a prefix cannot be spent.
+        row = broker_mod.waiting_row(rid, state_dir=self.state)
+        if row is None:
+            return self._t("cmd.broker.unknown", id=rid)
+        try:
+            broker_mod.decide(rid, verb, state_dir=self.state, by_human=True)
+        except broker_mod.BrokerError as exc:
+            return self._t("cmd.broker.refused", reason=str(exc))
+        state = "skipped"
+        if verb == "approve":
+            try:
+                broker_mod.consume(row["kind"], row["ref"], row["digest"],
+                                   state_dir=self.state)
+            except broker_mod.BrokerError as exc:
+                return self._t("cmd.broker.refused", reason=str(exc))
+        try:
+            state = self._broker_apply(verb, row)
+        except Exception as e:  # noqa: BLE001 — one bad row, one honest line
+            self.log.write("BROKER_ERR", f"kind={row.get('kind')}",
+                           f"err={type(e).__name__}")
+            state = "failed"
+        key = ("cmd.broker.approved" if verb == "approve"
+               else "cmd.broker.rejected")
+        return self._t(key, ref=row["ref"], state=self._t("broker.state." + state))
+
+    def _broker_apply(self, verb: str, row: dict) -> str:
+        """Hand the owner's answer to the store that owns the plan. Returns a
+        closed-vocabulary state word (done | pending | expired | unknown)."""
+        kind = str(row.get("kind") or "")
+        ref = str(row.get("ref") or "")
+        if kind == "exchange-plan":
+            from . import exchanges as exmod
+            try:
+                exmod.plan_decide(ref, verb, decided_by="owner-chat")
+            except exmod.ExchangeError as exc:
+                return ("unknown" if str(exc).startswith("unknown plan_id")
+                        else "pending")
+            return "done"
+        if kind == "fleet-plan":
+            from . import fleetplan as fmod
+            plan, err = fmod.decide(ref, verb, str(row.get("digest") or ""))
+            if plan is not None:
+                return "done"
+            if err == "unknown plan id":
+                return "unknown"
+            return "expired" if "expired" in (err or "") else "pending"
+        return "unknown"
 
     def _peer_command(self, chat_id: int | str, arg: str,
                       thread_id: int | None = None) -> str:

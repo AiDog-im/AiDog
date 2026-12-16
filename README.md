@@ -16,8 +16,8 @@
 <p align="center">
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="latest release"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
-  <img src="https://img.shields.io/badge/core_tests-5099%2F5099-brightgreen?style=flat-square" alt="core tests 5099/5099">
-  <img src="https://img.shields.io/badge/console_smoke-1073%2F1073-brightgreen?style=flat-square" alt="console smoke 1071/1071">
+  <img src="https://img.shields.io/badge/core_tests-5835%2F5835-brightgreen?style=flat-square" alt="core tests 5835/5835">
+  <img src="https://img.shields.io/badge/console_smoke-1233%2F1233-brightgreen?style=flat-square" alt="console smoke 1233/1233">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="permanently free">
 </p>
 
@@ -58,7 +58,7 @@ run locally, and its console listens on `127.0.0.1` only.) It is built around th
   No vector store you cannot read or audit.
 - **A self-developed core.** The runtime kernel (`mycore`) is written from
   scratch in this repository — an honest function-calling loop with explicit
-  stop reasons, **81 modules ≈ 52.1k LOC, 5,099 tests**, and zero upstream
+  stop reasons, **92 modules ≈ 58.9k LOC, 5,835 tests**, and zero upstream
   dependencies after the core swap. Swap the kernel, never swap "me".
 
 It talks to you over **Telegram**, a **loopback web console**, a
@@ -108,7 +108,7 @@ model key (or use the zero-key trial path) and the whole product activates.
 
 |  | Capability | What it provides |
 |---|---|---|
-| 🧬 | **Self-developed core** | `mycore`: FC loop with honest stop reasons, fail-closed service, watchdog, doctor health gate — 81 modules, 5,099 tests, zero upstream |
+| 🧬 | **Self-developed core** | `mycore`: FC loop with honest stop reasons, fail-closed service, watchdog, doctor health gate — 92 modules, 5,835 tests, zero upstream |
 | 🎭 | **Constitution persona** | `SOUL.md` first in the system stack; red lines and tone enforced every reply, not sampled from a persona prompt |
 | 🧠 | **Curated memory** | Bounded Markdown budgets + archive tiers + digital-memory protocol; `memory` suite 58/58 |
 | 🧩 | **Skills + deterministic router** | `SKILL.md` frontmatter (industry-standard fields), route pre-filter picks TOP3 *before* any body loads — 38/38 |
@@ -246,8 +246,8 @@ Every release is cut only after these run green on a clean tree:
 
 | Suite | Result |
 |---|---|
-| `mycore` core suite | **5099/5099** |
-| Console smoke (live HTTP) | **1071/1071** (disposable offline console with local model and speech fixtures) |
+| `mycore` core suite | **5835/5835** |
+| Console smoke (live HTTP) | **1233/1233** (disposable offline console with local model and speech fixtures) |
 | Skill router | **37/37** |
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |
@@ -257,16 +257,16 @@ Every release is cut only after these run green on a clean tree:
 | Publish gate (deny-by-default manifest) | **READY** |
 | Real-machine E2E | profiles **18/18** · channels **12/12** · domestic channels **46/46** · pipeline **39/39** · web3 read-only **33/33** · web3 approval **61/61** · frontend coverage **62/62** · frontend UI **45/45** · activation **81/81** · activation UI **50/50** · settings matrix **63/63** + UI **20/20** · missions **65/65** · mission-orch **63/63** · mission-pause **73/73** · skills catalog (schema green, render legs need Chromium) · skills remote **58/58** · skills install API **65/65** · skills UI **23/23** · skills parity **124/124** · gateway UI **26/26** · ckx round-trip **39/39** · console UI probes **21/21** + **22/22** · region API **28/28** · region UI **20/20** |
 
-Catalog scope: **32 registered tools** · **9 exchange venues** · **28
+Catalog scope: **37 registered tools** · **9 exchange venues** · **28
 real-machine E2E suites** — all green.
 
-Locale packs: `en` (default) + `zh`, **2914 keys** each, parity lint in CI;
+Locale packs: `en` (default) + `zh`, **3159 keys** each, parity lint in CI;
 the marketing site ships its own **424-key** bilingual pack.
 
 ## Documentation
 
 - [`docs/installation.md`](docs/installation.md) — install, slots, wizard
-- [`docs/features/`](docs/features/) — **76 capability documents**, one per
+- [`docs/features/`](docs/features/) — **87 capability documents**, one per
   feature (channels, memory, cron, subagents, MCP, voice, desktop,
   profiles, tool toggles, …), each with its honest boundaries
 - [`docs/manual_verification.md`](docs/manual_verification.md) — manual

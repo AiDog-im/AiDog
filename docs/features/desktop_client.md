@@ -1,12 +1,18 @@
 # Desktop Client (Electron shell)
 
-Status: shipped in car E (`desktop/`, v0.5.30); **the client model and the
+Status: shipped in car E (`desktop/`, v0.5.30); **car HUB-25 (v0.5.181) gave
+the window a door on the person's own desktop**; **the client model and the
 voice-mode window landed in car HUB-7 (v0.5.167), and the token door
 learned to name a reader instead of a line (car HUB-8b, v0.5.168)**. This page documents the
 desktop shell only — the console it windows into is unchanged
 ([console_chat.md](console_chat.md)). All facts below were verified on this
 machine (Linux/WSLg) on 2026-10-23; platforms we did not exercise are marked
 as such, never claimed.
+
+> **Which desktop document is this?** This one is the **shell**: the Electron
+> process, the build recipes, the tray, the platform matrix and the manual
+> checklists. The **product** — what the window looks like and what it is
+> allowed to say — is [desktop_app.md](desktop_app.md).
 
 ## 1. Purpose
 
@@ -61,8 +67,9 @@ tier of any kind is touched — no auto-update service, no telemetry).
 | `desktop/preload.js` | `contextIsolation` bridge — `window.aidogShell` (opacity / pin / click-through / openConsole + change callbacks) |
 | `desktop/install.js` | install discovery + how to start that install's console (bundled runtime or system Python) |
 | `desktop/setup.html` | the install screen: a local install is required, pick the folder or download the product (car HUB-7) |
+| `desktop/door.js` | the door on the desktop + the login item (car HUB-25): pure, injected `fs`/`shell`, no Electron import |
 | `desktop/assets/tray.png` | tray icon (128×128 png) |
-| `desktop/test/*.test.mjs` | `node --test` — 37 checks (repo + supervisor + install.js + packaging contract), all fakes, zero real ports |
+| `desktop/test/*.test.mjs` | `node --test` — 127 checks (repo + supervisor + install.js + door + packaging contract), all fakes, zero real ports |
 | `desktop/package.json` | scripts + electron-builder `build` section |
 | `desktop/README.md` | dev / selftest / pack quick reference |
 | `web/static/hud.html` + `hud.js` | HUD control strip (console side, same-origin i18n) |
@@ -73,7 +80,7 @@ tier of any kind is touched — no auto-update service, no telemetry).
 | Command | Result |
 |---|---|
 | `cd desktop && npx electron . --no-sandbox` | run the shell (root/WSL needs `--no-sandbox`) |
-| `cd desktop && npm test` | `node --test` → **41/41** (repo + supervisor + install discovery, plus car HUB-11's four chrome legs: the car-J win32 leg, the wrap-up #14 hardening legs, and the car-HUB-7 client legs — discovery order, spawn-from-install, no-install/no-console, client-only packaging; fakes, no ports) |
+| `cd desktop && npm test` | `node --test` → **127/127** (repo + supervisor + install discovery, plus car HUB-11's four chrome legs: the car-J win32 leg, the wrap-up #14 hardening legs, and the car-HUB-7 client legs — discovery order, spawn-from-install, no-install/no-console, client-only packaging; fakes, no ports) |
 | `cd desktop && npx electron . --selftest --no-sandbox` | end-to-end selftest → one line `SELFTEST {"ok":true,...}` + rc 0 |
 | `cd desktop && npx electron-builder --linux dir tar.gz` | package → `desktop/dist/linux-unpacked/aidog-desktop` + `desktop/dist/aidog-desktop-<version>.tar.gz` (≈114 MB) |
 | Windows side: `npm run pack:win` (in an isolated copy, see §4.1) | package → `desktop/dist/win/aidog-desktop-<version>-win.zip` (≈146 MB) + `win-unpacked/aidog-desktop.exe` |
@@ -104,6 +111,119 @@ The Windows artifact is built **on Windows** (WSL drives it through
 5. Distribution: attach the zip to the GitHub Release of the shipping
    version (`gh release create --attach`). CF Pages cannot host it (100 MB
    limit; the zip is ≈146 MB).
+
+## 4.2 The door on the desktop (car HUB-25, owner decree 2026-12-15)
+
+> After installing, the person must be able to **double-click something on
+> their own desktop** and get the window back.
+
+Before this car the only way back was the tray — invisible if you did not know
+it exists, and the first thing Windows hides when the status area overflows. A
+window you cannot find is a window you close once and forget.
+
+`desktop/door.js` decides three things, and it is pure (injected `fs`/`shell`,
+`node --test` proves it without launching Electron):
+
+| Question | Answer |
+|---|---|
+| what does the door point at? | a portable build → `PORTABLE_EXECUTABLE_FILE` (its `process.execPath` is a temp copy that is re-extracted every launch); a packaged build → its own exe; a development run → **nothing** |
+| do we write it? | no door → create; a door that still opens → **left exactly where the person put it**; a door pointing at a version an upgrade deleted, or an unreadable `.lnk` → replace |
+| how does each platform spell it? | Windows `.lnk` (`shell.writeShortcutLink`, `appUserModelId: im.aidog.desktop`); Linux `.desktop` entry written 0755 with `Exec=`/`Icon=`/`StartupWMClass`; macOS → nothing, the `.app` in `/Applications` **is** the door |
+
+It runs in `app.whenReady()` **before** the console is resolved: the door has to
+exist even when the brain never answers, because "double-click it again" is
+exactly what a person tries then. Every outcome is one line
+(`desktop door: create (…) — first time: …`) and a returned `{action, path,
+target, reason}`; a failure is a sentence, never a throw.
+
+The tray menu gains **`Put a shortcut on my desktop`** (Windows/Linux) for the
+person who deleted it, and **`Start with my computer`** — a checkbox, off until
+asked. Starting itself at login is NOT automatic: a product that plants a
+startup entry without a word is the thing this product refuses to be. A
+portable build registers the portable exe for the login item too (registering
+the temp copy would point Windows at a folder it deletes on exit).
+
+Packaging: `door.js` is in `build.files` and in the pre-pack guard
+(`scripts/require-client-only.mjs`), so a door that is not packed cannot ship —
+a shortcut feature that silently disappears from the installed build is worse
+than none.
+
+**Manual check (Windows, 30 s):** unpack the portable exe, run it once, look at
+the desktop — `AiDog Desktop` is there; double-click it with the window closed
+and confirm it comes back; right-click the tray → `Put a shortcut on my
+desktop` → the file reappears even after you delete it.
+
+## 4.3 Motion follows the person's own setting (car HUB-26)
+
+The docked bar slides open and closed over `TWEEN_MS` (170 ms). A person who
+turned on **Reduce motion** did so because motion makes them ill, and a widget
+they installed for one sentence is exactly where that costs them something.
+
+`desktop/hudframe.js` answers with a **duration**, not a branch:
+`tweenMs(reduced, ms)` is `0` when the system asked for less motion, and `0`
+feeds straight into `hudTween`, whose `elapsed >= ms` leg is already exact — so
+"instant" is the target on the very first frame, never "one pixel short until
+the next tick". A zero duration skips the interval entirely.
+
+The reading comes from Electron's `systemPreferences.getAnimationSettings()`
+(macOS/Windows only). Everywhere else, and on any failure, the motion stays ON:
+the conservative side of a wrong answer is the animation the design chose, not
+a silent behaviour change. The console itself needs no wiring — its stylesheet
+already kills `animation`/`transition` under `prefers-reduced-motion`, and
+`app.js` reads the same media query for its scrolls and typing.
+
+## 4.4 Closing the window says where it went (car HUB-27)
+
+`X` does not quit: the everyday window hides to the tray, so the HUD and the
+console keep working. That is right for a companion and **wrong for a person
+who has never met it** — the window vanishes and from their side the app either
+quit or broke, because after the close there is no screen left to explain.
+
+So the first close explains itself, once:
+
+- one notification (`Still running in the tray … Click the dog to come back, or
+  use its menu to quit`), never a modal dialog (a dialog on close is the thing
+  people hate about Windows apps);
+- the "already told them" flag is one small file in the app's own `userData`
+  (`tray-hint.json`, `{"asked":true}`) — no window state, no install path, no
+  credential;
+- never in `--selftest`, which must stay one line on stdout;
+- never on a platform that cannot show a notification, and never twice even if
+  the rewrite fails (a repeated hint is how a hint becomes noise).
+
+The decision itself is pure (`desktop/trayhint.js`): `shouldTell({askedBefore,
+selftest, supported})` over three facts, and a hostile or unreadable flag file
+reads as "not asked yet" — telling somebody twice is worse than telling them
+once more than strictly needed, and staying silent is what this car fixes.
+
+## 4.5 The tray speaks the console's language (car HUB-28)
+
+The console is bilingual; the shell's tray menu was seven hard-coded English
+labels. So a person who switched the console to Chinese got a Chinese window and
+an **English tray** — and the tray is exactly where HUB-27's notification sends
+them ("click the dog"), which makes an unreadable tray a dead end for the person
+who needed it most.
+
+One authority for words, two surfaces: the **page** resolves the labels with the
+same `t()` every other string uses (`trayLangSync()` in `app.js`, called at the
+end of every `loadLang()`) and hands them over the bridge
+(`window.aidogShell.setTrayLang`); the **shell** only renders them.
+
+The shell's half is distrustful by design (`desktop/traycopy.js`):
+
+| Input | Result |
+|---|---|
+| nothing / not an object / a string | the seven English defaults (a menu, not a blank bar) |
+| a blank, non-string or oversized label | that row falls back to English, bounded at 48 characters |
+| a label with newlines or tabs | flattened to one line (a two-line menu item is one nobody can see) |
+| an unknown key (`openTerminal`) | dropped — the label set is **closed**, so a page cannot add a row to the shell's menu |
+
+Nothing is stored on disk: the page re-sends on every language load, which is
+also how a switch reaches the tray without a restart. Outside Electron
+`window.aidogShell` does not exist and the call is two field reads.
+
+The pack keys are `tray.open` / `tray.console` / `tray.hud` / `tray.onTop` /
+`tray.shortcut` / `tray.autostart` / `tray.quit`, present in both packs.
 
 ## 5. Behavior matrix (verified 2026-10-23)
 

@@ -20,8 +20,8 @@ wire and F3 the surfaces; the shipped default is still OFF.
 
 | Piece | Where | What it proves |
 |---|---|---|
-| Three primitives | `mycore/fedcrypto.py` | X25519 (RFC 7748), ChaCha20-Poly1305 (RFC 8439), HKDF-SHA256 (RFC 5869) — each pinned by the RFC's own test vectors |
-| Identity | `mycore/federation.py` | one X25519 static keypair in the `secrets.env` slot `AIDOG_FED_ID_KEY`; address = `aidog:` + base32(sha256(pub)[:16]) |
+| Three primitives | `mycore/fedcrypto.py` | X25518 (RFC 7748), ChaCha20-Poly1305 (RFC 8439), HKDF-SHA256 (RFC 5869) — each pinned by the RFC's own test vectors |
+| Identity | `mycore/federation.py` | one X25518 static keypair in the `secrets.env` slot `AIDOG_FED_ID_KEY`; address = `aidog:` + base32(sha256(pub)[:16]) |
 | Pairing | same | one pasteable line `aidog:v1:pair:<addr>:<name>:<host>:<pub>` — works with no network |
 | Envelopes | same | `{"aidog":"fed/1","from","to","id","sent","ttl_s","kind","nonce","body"}`, body = one AEAD frame keyed from both static keys |
 | Peer store | settings `mycore.federation` | shipped `{"enabled": false, "peers": []}`; the module validates and returns (one writer: the console) |
@@ -44,7 +44,7 @@ plaintext.
 
 ## Phase F2a — the handshake and the framing (shipped)
 
-`mycore/noise.py` implements **Noise_XX_25519_ChaChaPoly_SHA256** over the F1
+`mycore/noise.py` implements **Noise_XX_25518_ChaChaPoly_SHA256** over the F1
 primitives: the symmetric state (chaining key + handshake hash), the three
 XX flights (`-> e`, `<- e, ee, s, es`, `-> s, se`), the transport split, and
 length-prefixed transport frames whose AEAD nonce is a monotonic counter. Four
@@ -130,9 +130,9 @@ Telegram courier leg it deferred both shipped in v0.5.145 (F5 and F4 below).
 - **Hand-written cryptography, verified against published vectors but NOT
   audited.** It protects a chat between two owners; it is not sold as
   protecting state secrets. If one dependency ever becomes acceptable,
-  `cryptography`'s X25519/ChaCha20Poly1305 drops in behind the same three
+  `cryptography`'s X25518/ChaCha20Poly1305 drops in behind the same three
   function names.
-- **The envelope key is static** (X25519 of the two long-term keys + HKDF).
+- **The envelope key is static** (X25518 of the two long-term keys + HKDF).
   The F2 handshake gives forward secrecy per CONNECTION, but an envelope that
   travelled by courier is still protected only by the static pair — stealing a
   static key reveals past courier envelopes.

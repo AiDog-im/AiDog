@@ -566,7 +566,7 @@ test('HUB-7: the package ships no console and no extraResources', () => {
     require('node:fs').readFileSync(path.join(repoRoot, 'desktop', 'package.json'), 'utf8')
   );
   assert.equal(pkg.build.win.extraResources, undefined);
-  for (const f of ['install.js', 'setup.html']) {
+  for (const f of ['install.js', 'setup.html', 'door.js', 'trayhint.js', 'traycopy.js']) {
     assert.ok(pkg.build.files.includes(f), `${f} must ship with the client`);
   }
   assert.equal(require('node:fs').existsSync(path.join(repoRoot, 'desktop', 'console-win')), false);

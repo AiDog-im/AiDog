@@ -33,7 +33,7 @@
 
 <header class="nav" id="nav">
   <a class="brand" href="#home">
-    <img src="assets/logo.jpg" alt="I'm AiDog logo" width="30" height="30" data-i18n-alt="brand.logoAlt">
+    <img src="assets/logo-64.jpg" alt="I'm AiDog logo" width="30" height="30" data-i18n-alt="brand.logoAlt">
     <span class="brand-name">AIDOG<span class="brand-dot">.IM</span></span>
   </a>
   <button class="burger" id="burger" aria-label="menu" aria-expanded="false"><span></span><span></span><span></span></button>
@@ -41,11 +41,11 @@
     <a href="#home" class="nav-link active" data-i18n="nav.home">Home</a>
     <a href="#start" class="nav-link" data-i18n="nav.start">Start</a>
     <a href="download.html" class="nav-link" data-i18n="nav.download">Download</a>
-    <a href="#skills" class="nav-link" data-i18n="nav.skills">Skills</a>
-    <a href="#capabilities" class="nav-link" data-i18n="nav.capabilities">Capabilities</a>
     <a href="#desktop" class="nav-link" data-i18n="nav.desktop">Desktop</a>
-    <a href="#sniff" class="nav-link" data-i18n="nav.sniff">Sniff</a>
+    <a href="#capabilities" class="nav-link" data-i18n="nav.capabilities">Capabilities</a>
+    <a href="#skills" class="nav-link" data-i18n="nav.skills">Skills</a>
     <a href="#console" class="nav-link" data-i18n="nav.console">Console</a>
+    <a href="#sniff" class="nav-link" data-i18n="nav.sniff">Sniff</a>
     <a href="#models" class="nav-link" data-i18n="nav.models">Models</a>
     <a href="#security" class="nav-link" data-i18n="nav.security">Security</a>
     <a href="#architecture" class="nav-link" data-i18n="nav.architecture">Architecture</a>
@@ -57,6 +57,7 @@
   </div>
 </header>
 
+<main>
 <main>
 
 <!-- ============================================ HERO -->
@@ -75,11 +76,15 @@
       <a class="btn btn-primary" href="#start" data-i18n="hero.ctaStart">Get Started</a>
       <a class="btn btn-ghost" href="https://github.com/AiDog-im/AiDog" target="_blank" rel="noopener" data-i18n="hero.ctaGithub">View on GitHub</a>
     </div>
-    <div class="hero-badges reveal">
-      <span class="badge badge-free"><span class="pulse-dot" aria-hidden="true"></span><span data-i18n="hero.badgeFree">PERMANENTLY FREE — forever, no exceptions</span></span>
-      <span class="badge badge-core" data-i18n="hero.badgeCore">Self-developed core · 81 modules · 5099/5099 tests</span>
-      <span class="badge badge-local" data-i18n="hero.badgeLocal">Runs on your machine · loopback by default</span>
-    </div>
+    <!-- car SITE-10: three bordered pills stacked like error banners became
+         one line. The module and test counts moved to the facts strip, which
+         already prints them -- repeating a number in two places is how the two
+         places disagree. -->
+    <p class="hero-facts reveal">
+      <span class="pulse-dot" aria-hidden="true"></span>
+      <b data-i18n="hero.badgeFree">Permanently free — forever, no exceptions</b>
+      <span data-i18n="hero.badgeLocal">Runs on your machine · loopback by default</span>
+    </p>
     </div><!-- /hero-copy -->
 
     <div class="plate-wrap reveal">
@@ -89,7 +94,18 @@
         <svg class="corner c2" viewBox="0 0 40 40" aria-hidden="true"><path d="M1 39V13C1 6 6 1 13 1h26" fill="none" stroke="currentColor"/><path d="M7 33c0-14 12-26 26-26" fill="none" stroke="currentColor"/><circle cx="13" cy="13" r="3" fill="none" stroke="currentColor"/></svg>
         <svg class="corner c3" viewBox="0 0 40 40" aria-hidden="true"><path d="M1 39V13C1 6 6 1 13 1h26" fill="none" stroke="currentColor"/><path d="M7 33c0-14 12-26 26-26" fill="none" stroke="currentColor"/><circle cx="13" cy="13" r="3" fill="none" stroke="currentColor"/></svg>
         <svg class="corner c4" viewBox="0 0 40 40" aria-hidden="true"><path d="M1 39V13C1 6 6 1 13 1h26" fill="none" stroke="currentColor"/><path d="M7 33c0-14 12-26 26-26" fill="none" stroke="currentColor"/><circle cx="13" cy="13" r="3" fill="none" stroke="currentColor"/></svg>
-        <img src="assets/logo.jpg" alt="I'm AiDog logo" class="orb-img" width="1192" height="1167" data-i18n-alt="brand.logoAlt">
+        <!-- car SITE-2: one hero, three weights. The 363 KB 1192px JPEG used to be
+             downloaded for a plate that is 408 CSS px wide; the <picture> hands a
+             retina display 816px and everything else 408px, and the JPEG stays as
+             the fallback so no browser gets an empty box. -->
+          <picture>
+            <source type="image/webp"
+                    srcset="assets/logo-408.webp 408w, assets/logo-816.webp 816w"
+                    sizes="(max-width: 720px) 92vw, 408px">
+            <img src="assets/logo-408.jpg" alt="I'm AiDog logo" class="orb-img"
+                 width="408" height="399" decoding="async"
+                 fetchpriority="high" data-i18n-alt="brand.logoAlt">
+          </picture>
       </div>
       <span class="orb-drop od-1" aria-hidden="true"></span>
       <span class="orb-drop od-2" aria-hidden="true"></span>
@@ -99,73 +115,31 @@
   </div>
   <div class="fact-strip" aria-label="verified facts">
     <div class="fact-strip-track" id="factTrack">
-      <span class="fact"><b>5099/5099</b> <span data-i18n="facts.core">core tests</span></span>
-      <span class="fact"><b>81</b> <span data-i18n="facts.modules">self-developed modules</span></span>
-      <span class="fact"><b>1073/1073</b> <span data-i18n="facts.smoke">console smoke</span></span>
+      <span class="fact"><b>5835/5835</b> <span data-i18n="facts.core">core tests</span></span>
+      <span class="fact"><b>92</b> <span data-i18n="facts.modules">self-developed modules</span></span>
+      <span class="fact"><b>1233/1233</b> <span data-i18n="facts.smoke">console smoke</span></span>
       <span class="fact"><b>37/37</b> <span data-i18n="facts.router">skill router</span></span>
       <span class="fact"><b>58/58</b> <span data-i18n="facts.memory">memory suite</span></span>
       <span class="fact"><b>0F/0W</b> <span data-i18n="facts.doctor">doctor check</span></span>
       <span class="fact"><b>28</b> <span data-i18n="facts.e2e">real-machine E2E suites</span></span>
       <span class="fact"><b>130/130</b> <span data-i18n="facts.setup">setup wizard</span></span>
       <span class="fact"><b>63/63</b> <span data-i18n="facts.profiles">profile isolation</span></span>
-      <span class="fact"><b>68/68</b> <span data-i18n="facts.desktop">desktop shell</span></span>
-      <span class="fact"><b>32</b> <span data-i18n="facts.tools">registered tools</span></span>
-      <span class="fact"><a href="docs.html"><b>76</b> <span data-i18n="facts.docs">capability docs</span></a></span>
-      <span class="fact"><b>≈52.1k</b> <span data-i18n="facts.loc">lines of core code</span></span>
-      <span class="fact"><b>2914</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
-    </div>
-  </div>
-</section>
-
-<div class="engrave-rule" aria-hidden="true"><svg class="guilloche" id="band1" viewBox="0 0 1440 34" preserveAspectRatio="none"></svg></div>
-
-<!-- ============================================ THE WATCH (engraved spine) -->
-<section class="section" id="watch">
-  <div class="section-head watch-head">
-    <span class="watch-eyebrow" data-i18n="watch.eyebrow">The engraved watch</span>
-    <h2 data-i18n="watch.title">Four marks on one continuous line.</h2>
-    <p class="section-slogan" data-i18n="hero.slogan">Your loyal AI companion</p>
-    <p class="section-sub" data-i18n="watch.sub">Most assistants begin when you speak. AiDog begins by holding context — then noticing, weighing, preparing, and stopping where your authority starts.</p>
-  </div>
-
-  <div class="spine" id="spine">
-    <svg class="rail" id="rail" viewBox="0 0 150 900" preserveAspectRatio="none" aria-hidden="true"></svg>
-    <div class="beat beat-left">
-      <div class="beat-card">
-        <span class="beat-num" data-i18n="watch.b1n">01 / SENSE</span>
-        <h3 data-i18n="watch.b1t">Read the room</h3>
-        <p data-i18n="watch.b1b">Heartbeats, memory, releases, cost — the signals that belong to your world, gathered without you asking.</p>
-      </div>
-      <i class="node" aria-hidden="true"></i>
-    </div>
-    <div class="beat beat-right">
-      <div class="beat-card">
-        <span class="beat-num" data-i18n="watch.b2n">02 / COUNSEL</span>
-        <h3 data-i18n="watch.b2t">Know which changes matter</h3>
-        <p data-i18n="watch.b2b">Most drift is noise. The rare ones arrive with a reason, a severity, and a sentence you can act on.</p>
-      </div>
-      <i class="node" aria-hidden="true"></i>
-    </div>
-    <div class="beat beat-left">
-      <div class="beat-card">
-        <span class="beat-num" data-i18n="watch.b3n">03 / PROTOCOL</span>
-        <h3 data-i18n="watch.b3t">Prepare a reversible move</h3>
-        <p data-i18n="watch.b3b">A diff, a plan, a way back. Prepared in full, executed by no one until you say so.</p>
-      </div>
-      <i class="node" aria-hidden="true"></i>
-    </div>
-    <div class="beat beat-right">
-      <div class="beat-card">
-        <span class="beat-num" data-i18n="watch.b4n">04 / RECOVER</span>
-        <h3 data-i18n="watch.b4t">Stay yourself, anywhere</h3>
-        <p data-i18n="watch.b4b">Constitution, memory and skills travel with you. No single machine gets to hold your dog hostage.</p>
-      </div>
-      <i class="node" aria-hidden="true"></i>
+      <span class="fact"><b>140/140</b> <span data-i18n="facts.desktop">desktop shell</span></span>
+      <span class="fact"><b>36</b> <span data-i18n="facts.tools">registered tools</span></span>
+      <span class="fact"><a href="docs.html"><b>87</b> <span data-i18n="facts.docs">capability docs</span></a></span>
+      <span class="fact"><b>≈58.9k</b> <span data-i18n="facts.loc">lines of core code</span></span>
+      <span class="fact"><b>3159</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
     </div>
   </div>
 </section>
 
 <!-- ============================================ GET STARTED -->
+<div class="engrave-rule" aria-hidden="true"><svg class="guilloche" id="band1" viewBox="0 0 1440 34" preserveAspectRatio="none"></svg></div>
+
+  <div class="group-band reveal" id="group-start">
+    <span class="gb-k" data-i18n="grp.g1">Get it running</span>
+    <span class="gb-s" data-i18n="grp.g1S">From a download to a console you can talk to.</span>
+  </div>
 <section class="section" id="start">
   <div class="section-head reveal">
     <span class="section-index">01</span>
@@ -254,7 +228,7 @@
      (prefill only — the site never pretends to run anything). -->
 <section class="section" id="scenes">
   <div class="section-head reveal">
-    <span class="section-index">01b</span>
+    <span class="section-index">02</span>
     <h2 data-i18n="scenes.title">What you can do right after installing</h2>
     <p class="section-sub" data-i18n="scenes.sub">The console opens on a short journey card with one next step, and three starter scenes you can begin with. Nothing runs on its own — you choose, it drafts, you approve.</p>
   </div>
@@ -278,7 +252,7 @@
 <!-- ============================================ PLATFORMS (car G, #5) -->
 <section class="section" id="platforms">
   <div class="section-head reveal">
-    <span class="section-index">02</span>
+    <span class="section-index">03</span>
     <h2 data-i18n="plat.title">Run it on the system you already own</h2>
     <p class="section-sub" data-i18n="plat.sub">The console runs on a machine you control — here is the honest platform matrix: what is tested, what is expected, and what each system actually gets.</p>
   </div>
@@ -303,10 +277,120 @@
   <p class="section-sub reveal"><a class="btn btn-ghost" href="https://github.com/AiDog-im/AiDog/blob/main/docs/installation.md" target="_blank" rel="noopener" data-i18n="plat.docs">Read the installation guide on GitHub</a></p>
 </section>
 
+<!-- ============================================ DESKTOP HUD (0.5.87) -->
+<section class="section" id="desktop">
+  <div class="section-head reveal">
+    <span class="section-index">04</span>
+    <h2 data-i18n="desk.title">The desktop app — one file, and a door on your desktop</h2>
+    <p class="section-sub" data-i18n="desk.sub">Download one file and run it. On first launch the window fetches the product into ~/AiDog and opens it — nothing to unzip by hand, nothing to type. After that there is an AiDog Desktop shortcut on your desktop, so coming back is one double-click.</p>
+  </div>
+  <div class="feature-grid reveal">
+    <div class="feature">
+      <h4 data-i18n="desk.f1T">It installs the product for you</h4>
+      <p data-i18n="desk.f1B">The first launch downloads this machine's build into ~/AiDog and starts it. What lands is the same portable folder you could unzip by hand — one brain, not two.</p>
+    </div>
+    <div class="feature">
+      <h4 data-i18n="desk.f2T">A door on your desktop</h4>
+      <p data-i18n="desk.f2B">After the first run there is a shortcut named AiDog Desktop. Delete it and the tray menu puts it back. Closing the window keeps it running in the tray — and the first time, it tells you so.</p>
+    </div>
+    <div class="feature">
+      <h4 data-i18n="desk.f3T">A bar that folds to the edge</h4>
+      <p data-i18n="desk.f3B">The window docks to a slim bar against your screen edge, shows what is waiting, and folds away to a dot. It follows your system's Reduce motion setting.</p>
+    </div>
+    <div class="feature">
+      <h4 data-i18n="desk.f4T">Speaks your language</h4>
+      <p data-i18n="desk.f4B">The window and its tray menu follow the console's language — English or Chinese — from the same locale pack the page uses.</p>
+    </div>
+  </div>
+  <figure class="shot reveal">
+    <img src="assets/shot-window.webp" width="1200" height="750" loading="lazy" decoding="async"
+         alt="The everyday window: one sphere, one composer, a history button and “fold into HUD”."
+         data-i18n-alt="console.windowAlt">
+    <figcaption data-i18n="console.windowCap">The same product as a window: one sphere you type to, and the console behind it.</figcaption>
+  </figure>
+
+  <p class="arch-note" data-i18n="desk.honest">Honest status: Windows and Linux builds are selftest-verified; the macOS build exists but is unsigned, so its first open is right-click → Open. There is no code-signing certificate yet, so Windows shows an unknown-publisher prompt.</p>
+  <p class="section-sub reveal">
+    <a class="btn btn-ghost" href="download.html#window-files" data-i18n="desk.dl">Get the desktop app</a>
+    <a class="btn btn-ghost" href="https://github.com/AiDog-im/AiDog/blob/main/docs/features/desktop_client.md" target="_blank" rel="noopener" data-i18n="desk.doc">Read the technical notes</a>
+  </p>
+</section>
+
+<!-- ============================================ CAPABILITIES -->
+  <div class="group-band reveal" id="group-capabilities">
+    <span class="gb-k" data-i18n="grp.g2">What it does</span>
+    <span class="gb-s" data-i18n="grp.g2S">The capabilities, the skills, and the four marks it works by.</span>
+  </div>
+<section class="section" id="capabilities">
+  <div class="section-head reveal in">
+    <span class="section-index">05</span>
+    <h2 data-i18n="caps.title">Capabilities</h2>
+    <p class="section-sub" data-i18n="caps.sub">What the product actually does, card by card — every line comes from the release gates and the capability docs, 87 of them in the repository today, nothing invented.</p>
+  </div>
+
+  <div class="feature-grid caps-grid reveal in" id="capsGrid">
+    <div class="feature"><h4 data-i18n="caps.c1T">Streaming chat everywhere</h4><p data-i18n="caps.c1B">Console chat streams by SSE and Telegram replies stream behind a typing heartbeat, so an answer reaches you as it is written.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c2T">Voice sessions & media BYOK</h4><p data-i18n="caps.c2B">Local speech-to-text sessions with fuzzy wake phrases, TTS announcements through your own engine key, BYOK image generation and Telegram photo send.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c3T">Skill workshop</h4><p data-i18n="caps.c3B">Skills ship as SKILL.md with industry-standard frontmatter; the deterministic router picks the TOP3 candidates before any body loads — 37/37.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c4T">Two-layer memory</h4><p data-i18n="caps.c4B">Curated long-term memory in bounded Markdown budgets with archive tiers, plus a user-profile layer — memory suite 58/58, no vector store you cannot read.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c5T">Natural-language cron & self-evolution</h4><p data-i18n="caps.c5B">Schedule in plain language — /cron ship the report tomorrow 9am parses into a job that stays fail-closed until you enable it — while /learn and /reflect grow the loop behind lint-gated writes. Automatic evolution ships off; you switch it on.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c6T">9-route channel gateway</h4><p data-i18n="caps.c6B">Telegram stands equal with nine adapters — Discord / Slack / Email / Webhook / DingTalk / Feishu / WeChat / WhatsApp / Signal — each reports an honest status and stays silent while unconfigured.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c7T">Desktop app — window, tray, shortcut</h4><p data-i18n="caps.c7B">One file: on first launch it fetches the product into ~/AiDog, puts an AiDog Desktop shortcut on your desktop, keeps running in the tray and docks to an edge bar; it follows the console's language and the system's Reduce-motion setting; desktop suite 140/140.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c8T">Multi-profile isolation</h4><p data-i18n="caps.c8B">AIDOG_PROFILE selects fully isolated profiles — settings, secrets, state and body kept apart — proven by a 63/63 isolation gate and an 18-leg real-machine E2E.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c9T">Terminal backends & code runs</h4><p data-i18n="caps.c9B">The shell backend is grammar-checked local, Docker or SSH; execute_code folds into at most 8 steps with checkpointed file writes you can restore.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c10T">Subagents & MCP</h4><p data-i18n="caps.c10B">Up to three isolated parallel delegates with fresh context, plus an MCP client for stdio and HTTP servers with tool allow/deny filtering.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c11T">Hooks & context files</h4><p data-i18n="caps.c11B">Seven lifecycle events can run your own command on a timeout — the child gets only PATH and HOME, never a credential — and context dirs pull shared files into a turn.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c12T">OpenAI-compatible gateway</h4><p data-i18n="caps.c12B">The loopback console exposes GET /v1/models and POST /v1/chat/completions — streaming and non-streaming — behind a Bearer token for OpenAI-style tooling.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c13T">Doesn't stop at the first failure</h4><p data-i18n="caps.c13B">Multi-upstream failover with per-endpoint tests and rate caps, web fetch that can route through a relay you run yourself, and a model tier that moves on when an endpoint goes quiet — a dead endpoint costs a retry, not the night.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c14T">Runs while you sleep</h4><p data-i18n="caps.c14B">Plain-language cron, missions with milestones and red lines, and a watchdog that keeps a 24/7 escalation journal — reaching you on Telegram once you give it a chat id. The schedule reads as a rhythm: every job shows its next-due time.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c15T">Always under your hand</h4><p data-i18n="caps.c15B">A tail you can read — IDLE, WORKING, PAUSED, BUDGET HOLD — plus STOP and PAUSE on the Overview, daily budget guardrails, and rules and forbidden zones the constitution has to honour.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c16T">It keeps a memory of you</h4><p data-i18n="caps.c16B">Beyond the tasks it keeps a profile of you — what you prefer, what you said matters — written and updated by the model itself and shown as a gauge in the console. A local analysis of your own session history breaks the same profile into four axes (trait, topic, tier, coverage) with the evidence attached. The curated memory files themselves can now be browsed read-only in the console; editing them is not here yet.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c17T">Eyes and hands — with your yes</h4><p data-i18n="caps.c17B">On Windows it can read the controls of a window and press one by name, or type into a field — never by screen coordinates and never as a synthesised keystroke. Reading and acting are two separate permissions; a run without --yes prints the plan instead of doing it, and the shell refuses the acting verb outright, so no model can press a button by itself. Every control it can name is one a screen reader could also name.</p></div>
+    <div class="feature"><h4 data-i18n="caps.c18T">Routines — teach it by doing</h4><p data-i18n="caps.c18B">Do a task once by hand and the act journal records which controls you pressed (never what you typed). learn turns that sequence into a named routine; running it is one step at a time, and a refusal stops it at that step and names it. A routine presses controls; it does not type values.</p></div>
+  </div>
+  <div class="caps-more">
+    <button class="btn btn-ghost" id="capsMore" type="button" aria-expanded="false" aria-controls="capsGrid"
+            data-i18n="caps.more">Show all 18 capabilities</button>
+  </div>
+  <span class="caps-more-note" data-i18n="caps.moreNote">Six cards is what fits on a screen; the rest are one click away.</span>
+
+  <!-- Round C (owner instruction, 2026-10-31): the Web3 single-feature block
+       is replaced by the Extensions panel the product actually ships
+       (Exchange -> Extensions, three tabs). Web3 keeps its two safety
+       claims — human approval gate, and no fund-movement path in the core —
+       folded into the note below instead of owning the section. The three
+       pnodes are the three tabs; the gate structure (3 pnodes + approval
+       wording) is deliberately unchanged so no site gate had to loosen. -->
+  <div class="empty-card reveal in">
+    <h3 class="empty-title" data-i18n="caps.extTitle">Extensions — one panel, three tabs</h3>
+    <p class="empty-body" data-i18n="caps.extSub">The console's Extensions panel opens three doors: keyless market quotes, your smart home, and your vehicle — the last two are thin paths into Sniff, observed read-only and never driven.</p>
+    <div class="pipeline">
+      <div class="pnode">
+        <span class="pnode-ic" aria-hidden="true">◇</span>
+        <h4 data-i18n="caps.ext1T">Finance — quotes without a key</h4>
+        <p data-i18n="caps.ext1B">A-share and US quotes fetch with no credential at all, and the trading cockpit links out as an external tool. Orders keep the gate they have always had: prepare, approve, execute — nothing moves without your approval.</p>
+      </div>
+      <div class="parrow" aria-hidden="true">▸</div>
+      <div class="pnode">
+        <span class="pnode-ic" aria-hidden="true">◈</span>
+        <h4 data-i18n="caps.ext2T">Smart home — observed, not driven</h4>
+        <p data-i18n="caps.ext2B">Home Assistant states and your own bridges are read through declared, read-only senses — GET only, never a service call. This tab is a door into the Sniff board.</p>
+      </div>
+      <div class="parrow" aria-hidden="true">▸</div>
+      <div class="pnode">
+        <span class="pnode-ic" aria-hidden="true">◉</span>
+        <h4 data-i18n="caps.ext3T">Smart vehicle — the same nose</h4>
+        <p data-i18n="caps.ext3B">Vehicle signals ride the same read-only senses and land in the same findings log: again a path into Sniff, not a remote control.</p>
+      </div>
+    </div>
+    <p class="arch-note" data-i18n="caps.extNote">Market data needs no credential, and with no slot configured the order tool never registers at all. Orders stay behind the human gate — prepare, approve, execute — while withdrawals, on-chain transfers and transaction signing do not exist in the core at all; the core suite asserts that absence against the source.</p>
+  </div>
+</section>
+
 <!-- ============================================ SKILLS -->
 <section class="section" id="skills">
   <div class="section-head reveal">
-    <span class="section-index">03</span>
+    <span class="section-index">06</span>
     <h2 data-i18n="skills.title">Skills</h2>
     <p class="section-sub" data-i18n="skills.sub">A small, curated capability layer. Skills are screened deterministically before they ever reach the model, and only trusted, reviewed entries are recommended — no open marketplace, no supply-chain surprises.</p>
   </div>
@@ -355,138 +439,54 @@
   </div>
 </section>
 
-<!-- ============================================ CAPABILITIES -->
-<section class="section" id="capabilities">
-  <div class="section-head reveal in">
-    <span class="section-index">04</span>
-    <h2 data-i18n="caps.title">Capabilities</h2>
-    <p class="section-sub" data-i18n="caps.sub">What the product actually does, card by card — every line comes from the release gates and the capability docs, 76 of them in the repository today, nothing invented.</p>
+
+<!-- ============================================ THE WATCH (engraved spine) -->
+  <div class="group-band reveal" id="group-watch">
+    <span class="gb-k" data-i18n="grp.g3">What you see</span>
+    <span class="gb-s" data-i18n="grp.g3S">The console, the nose that speaks first, and the models behind it.</span>
+  </div>
+<section class="section" id="watch">
+  <div class="section-head watch-head">
+    <span class="watch-eyebrow" data-i18n="watch.eyebrow">The engraved watch</span>
+    <h2 data-i18n="watch.title">Four marks on one continuous line.</h2>
+    <p class="section-slogan" data-i18n="hero.slogan">Your loyal AI companion</p>
+    <p class="section-sub" data-i18n="watch.sub">Most assistants begin when you speak. AiDog begins by holding context — then noticing, weighing, preparing, and stopping where your authority starts.</p>
   </div>
 
-  <div class="feature-grid reveal in">
-    <div class="feature"><h4 data-i18n="caps.c1T">Streaming chat everywhere</h4><p data-i18n="caps.c1B">Console chat streams by SSE and Telegram replies stream behind a typing heartbeat, so an answer reaches you as it is written.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c2T">Voice sessions & media BYOK</h4><p data-i18n="caps.c2B">Local speech-to-text sessions with fuzzy wake phrases, TTS announcements through your own engine key, BYOK image generation and Telegram photo send.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c3T">Skill workshop</h4><p data-i18n="caps.c3B">Skills ship as SKILL.md with industry-standard frontmatter; the deterministic router picks the TOP3 candidates before any body loads — 37/37.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c4T">Two-layer memory</h4><p data-i18n="caps.c4B">Curated long-term memory in bounded Markdown budgets with archive tiers, plus a user-profile layer — memory suite 58/58, no vector store you cannot read.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c5T">Natural-language cron & self-evolution</h4><p data-i18n="caps.c5B">Schedule in plain language — /cron ship the report tomorrow 9am parses into a job that stays fail-closed until you enable it — while /learn and /reflect grow the loop behind lint-gated writes. Automatic evolution ships off; you switch it on.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c6T">9-route channel gateway</h4><p data-i18n="caps.c6B">Telegram stands equal with nine adapters — Discord / Slack / Email / Webhook / DingTalk / Feishu / WeChat / WhatsApp / Signal — each reports an honest status and stays silent while unconfigured.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c7T">Desktop HUD shell</h4><p data-i18n="caps.c7B">An Electron frameless shell with transparency slider, always-on-top and tray — Linux, Windows and macOS packaging verified; the Windows build carries its own console, so the window starts one itself on a bare machine; desktop suite 37/37.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c8T">Multi-profile isolation</h4><p data-i18n="caps.c8B">AIDOG_PROFILE selects fully isolated profiles — settings, secrets, state and body kept apart — proven by a 63/63 isolation gate and an 18-leg real-machine E2E.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c9T">Terminal backends & code runs</h4><p data-i18n="caps.c9B">The shell backend is grammar-checked local, Docker or SSH; execute_code folds into at most 8 steps with checkpointed file writes you can restore.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c10T">Subagents & MCP</h4><p data-i18n="caps.c10B">Up to three isolated parallel delegates with fresh context, plus an MCP client for stdio and HTTP servers with tool allow/deny filtering.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c11T">Hooks & context files</h4><p data-i18n="caps.c11B">Seven lifecycle events can run your own command on a timeout — the child gets only PATH and HOME, never a credential — and context dirs pull shared files into a turn.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c12T">OpenAI-compatible gateway</h4><p data-i18n="caps.c12B">The loopback console exposes GET /v1/models and POST /v1/chat/completions — streaming and non-streaming — behind a Bearer token for OpenAI-style tooling.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c13T">Doesn't stop at the first failure</h4><p data-i18n="caps.c13B">Multi-upstream failover with per-endpoint tests and rate caps, web fetch that can route through a relay you run yourself, and a model tier that moves on when an endpoint goes quiet — a dead endpoint costs a retry, not the night.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c14T">Runs while you sleep</h4><p data-i18n="caps.c14B">Plain-language cron, missions with milestones and red lines, and a watchdog that keeps a 24/7 escalation journal — reaching you on Telegram once you give it a chat id. The schedule reads as a rhythm: every job shows its next-due time.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c15T">Always under your hand</h4><p data-i18n="caps.c15B">A tail you can read — IDLE, WORKING, PAUSED, BUDGET HOLD — plus STOP and PAUSE on the Overview, daily budget guardrails, and rules and forbidden zones the constitution has to honour.</p></div>
-    <div class="feature"><h4 data-i18n="caps.c16T">It keeps a memory of you</h4><p data-i18n="caps.c16B">Beyond the tasks it keeps a profile of you — what you prefer, what you said matters — written and updated by the model itself and shown as a gauge in the console. A local analysis of your own session history breaks the same profile into four axes (trait, topic, tier, coverage) with the evidence attached. The curated memory files themselves can now be browsed read-only in the console; editing them is not here yet.</p></div>
-  </div>
-
-  <!-- Round C (owner instruction, 2026-10-31): the Web3 single-feature block
-       is replaced by the Extensions panel the product actually ships
-       (Exchange -> Extensions, three tabs). Web3 keeps its two safety
-       claims — human approval gate, and no fund-movement path in the core —
-       folded into the note below instead of owning the section. The three
-       pnodes are the three tabs; the gate structure (3 pnodes + approval
-       wording) is deliberately unchanged so no site gate had to loosen. -->
-  <div class="empty-card reveal in">
-    <h3 class="empty-title" data-i18n="caps.extTitle">Extensions — one panel, three tabs</h3>
-    <p class="empty-body" data-i18n="caps.extSub">The console's Extensions panel opens three doors: keyless market quotes, your smart home, and your vehicle — the last two are thin paths into Sniff, observed read-only and never driven.</p>
-    <div class="pipeline">
-      <div class="pnode">
-        <span class="pnode-ic" aria-hidden="true">◇</span>
-        <h4 data-i18n="caps.ext1T">Finance — quotes without a key</h4>
-        <p data-i18n="caps.ext1B">A-share and US quotes fetch with no credential at all, and the trading cockpit links out as an external tool. Orders keep the gate they have always had: prepare, approve, execute — nothing moves without your approval.</p>
+  <div class="spine" id="spine">
+    <svg class="rail" id="rail" viewBox="0 0 150 900" preserveAspectRatio="none" aria-hidden="true"></svg>
+    <div class="beat beat-left">
+      <div class="beat-card">
+        <span class="beat-num" data-i18n="watch.b1n">01 / SENSE</span>
+        <h3 data-i18n="watch.b1t">Read the room</h3>
+        <p data-i18n="watch.b1b">Heartbeats, memory, releases, cost — the signals that belong to your world, gathered without you asking.</p>
       </div>
-      <div class="parrow" aria-hidden="true">▸</div>
-      <div class="pnode">
-        <span class="pnode-ic" aria-hidden="true">◈</span>
-        <h4 data-i18n="caps.ext2T">Smart home — observed, not driven</h4>
-        <p data-i18n="caps.ext2B">Home Assistant states and your own bridges are read through declared, read-only senses — GET only, never a service call. This tab is a door into the Sniff board.</p>
+      <i class="node" aria-hidden="true"></i>
+    </div>
+    <div class="beat beat-right">
+      <div class="beat-card">
+        <span class="beat-num" data-i18n="watch.b2n">02 / COUNSEL</span>
+        <h3 data-i18n="watch.b2t">Know which changes matter</h3>
+        <p data-i18n="watch.b2b">Most drift is noise. The rare ones arrive with a reason, a severity, and a sentence you can act on.</p>
       </div>
-      <div class="parrow" aria-hidden="true">▸</div>
-      <div class="pnode">
-        <span class="pnode-ic" aria-hidden="true">◉</span>
-        <h4 data-i18n="caps.ext3T">Smart vehicle — the same nose</h4>
-        <p data-i18n="caps.ext3B">Vehicle signals ride the same read-only senses and land in the same findings log: again a path into Sniff, not a remote control.</p>
+      <i class="node" aria-hidden="true"></i>
+    </div>
+    <div class="beat beat-left">
+      <div class="beat-card">
+        <span class="beat-num" data-i18n="watch.b3n">03 / PROTOCOL</span>
+        <h3 data-i18n="watch.b3t">Prepare a reversible move</h3>
+        <p data-i18n="watch.b3b">A diff, a plan, a way back. Prepared in full, executed by no one until you say so.</p>
       </div>
+      <i class="node" aria-hidden="true"></i>
     </div>
-    <p class="arch-note" data-i18n="caps.extNote">Market data needs no credential, and with no slot configured the order tool never registers at all. Orders stay behind the human gate — prepare, approve, execute — while withdrawals, on-chain transfers and transaction signing do not exist in the core at all; the core suite asserts that absence against the source.</p>
-  </div>
-</section>
-
-<!-- ============================================ DESKTOP HUD (0.5.87) -->
-<section class="section" id="desktop">
-  <div class="section-head reveal">
-    <span class="section-index">05</span>
-    <h2 data-i18n="desk.title">Desktop HUD — the console as a floating overlay</h2>
-    <p class="section-sub" data-i18n="desk.sub">A frameless Electron shell that lifts the console onto your desktop: transparency slider, always-on-top, tray. It ships as a portable archive — no installer, no registry, no auto-update, no telemetry — and it attaches to the console you already run instead of spawning a second one.</p>
-  </div>
-  <div class="feature-grid reveal">
-    <div class="feature">
-      <h4 data-i18n="desk.f1T">Attaches, never spawns</h4>
-      <p data-i18n="desk.f1B">The shell probes 127.0.0.1:19167 and attaches to your running console (set AIDOG_REPO when it cannot find the install). It never starts a second Python stack of its own.</p>
+    <div class="beat beat-right">
+      <div class="beat-card">
+        <span class="beat-num" data-i18n="watch.b4n">04 / RECOVER</span>
+        <h3 data-i18n="watch.b4t">Stay yourself, anywhere</h3>
+        <p data-i18n="watch.b4b">Constitution, memory and skills travel with you. No single machine gets to hold your dog hostage.</p>
+      </div>
+      <i class="node" aria-hidden="true"></i>
     </div>
-    <div class="feature">
-      <h4 data-i18n="desk.f2T">Linux</h4>
-      <p data-i18n="desk.f2B">Built (dir + tar.gz) and verified — the unpacked and the tar-extracted binary both run the shell's own --selftest green.</p>
-    </div>
-    <div class="feature">
-      <h4 data-i18n="desk.f3T">Windows</h4>
-      <p data-i18n="desk.f3B">Built by the “Desktop shells” workflow (unsigned) or from source: extract and run, then it attaches to your WSL2 console over localhost. Selftest-verified on Windows; unsigned by design.</p>
-    </div>
-    <div class="feature">
-      <h4 data-i18n="desk.f4T">macOS</h4>
-      <p data-i18n="desk.f4B">The product itself runs on macOS (verified 2026-11-12); the macOS shell is not built yet — stated plainly rather than implied.</p>
-    </div>
-  </div>
-  <p class="section-sub reveal">
-    <a class="btn btn-ghost" href="https://github.com/AiDog-im/AiDog/releases" target="_blank" rel="noopener" data-i18n="desk.dl">Download the portable shell</a>
-    <a class="btn btn-ghost" href="https://github.com/AiDog-im/AiDog/blob/main/docs/features/desktop_client.md" target="_blank" rel="noopener" data-i18n="desk.doc">Read the technical notes</a>
-  </p>
-</section>
-
-<!-- ============================================ SNIFF -->
-<section class="section" id="sniff">
-  <div class="section-head reveal">
-    <span class="section-index">06</span>
-    <h2 data-i18n="sniff.title">Sniff — the nose that speaks first</h2>
-    <p class="section-sub" data-i18n="sniff.sub">A read-only sweep smells health, home, vehicle and web signals, turns them into findings with provenance, and speaks first only when one earns it.</p>
-    <p class="smell-line" data-i18n="sniff.smellLine">Sniffing the room — the part of a dog that notices before you do.</p>
-  </div>
-
-  <div class="pipeline reveal">
-    <div class="pnode">
-      <span class="pnode-ic" aria-hidden="true">◎</span>
-      <h4 data-i18n="sniff.b1T">1 · Senses</h4>
-      <p data-i18n="sniff.b1B">A sweep reads only what it may read: Home Assistant states behind a bearer slot, one web page, or a declared bridge's configuration and session status. Never-configured stays silent; a source we did not reach is never called reachable.</p>
-    </div>
-    <div class="parrow" aria-hidden="true">▸</div>
-    <div class="pnode">
-      <span class="pnode-ic" aria-hidden="true">◇</span>
-      <h4 data-i18n="sniff.b2T">2 · Sweeps</h4>
-      <p data-i18n="sniff.b2B">Bounded rules — no eval, a closed operator set, a sustain window — evaluate the readings the sweep just produced. A match becomes a durable, deduplicated finding in a local log your machine owns.</p>
-    </div>
-    <div class="parrow" aria-hidden="true">▸</div>
-    <div class="pnode">
-      <span class="pnode-ic" aria-hidden="true">◉</span>
-      <h4 data-i18n="sniff.b3T">3 · Speaks first</h4>
-      <p data-i18n="sniff.b3B">Quiet hours, a digest cap, the global PAUSE and a per-rule speak flag decide whether a batch earns a message — delivered oldest-first through the same chain the cron lane uses.</p>
-    </div>
-  </div>
-
-  <div class="feature-grid reveal">
-    <div class="feature"><h4 data-i18n="sniff.s1T">home — Home Assistant</h4><p data-i18n="sniff.s1B">Entity states filtered by globs, the hub route for health sensors, locks and devices — GET only, never a service call.</p></div>
-    <div class="feature"><h4 data-i18n="sniff.s2T">web — one URL</h4><p data-i18n="sniff.s2B">A page hash plus an optional regex field, so a changed page or a crossed threshold becomes a reading instead of a guess.</p></div>
-    <div class="feature"><h4 data-i18n="sniff.s3T">mcp — borrowed bridges</h4><p data-i18n="sniff.s3B">Configuration and connection status of a bridge you run yourself — observed, never driven: no tool call, no spawned process, no connection of its own.</p></div>
-  </div>
-
-  <div class="empty-card reveal">
-    <h3 class="empty-title" data-i18n="sniff.howtoTitle">Use it in three steps</h3>
-    <p class="empty-body" data-i18n="sniff.howto1">After install, open the Console → SENSE: add a source (a Home Assistant url + token slot, a URL + extract regex, or a bridge name from mycore.mcp), then add a rule like sensor.temp > 30 for 10m.</p>
-    <p class="empty-body" data-i18n="sniff.howto2">Hit SWEEP NOW (or wait out the interval): hits land in the FINDINGS timeline and stay on your machine — rules marked speak reach you first, with quiet hours, the digest cap and PAUSE deciding when.</p>
-    <p class="arch-note" data-i18n="sniff.boundary">Read-only by construction — no actuation path exists in the engine at all, and the suite asserts that absence. Personal signals stay on your machine, unconfigured sources never speak, and no paid tier ever touches them.</p>
-    <p class="arch-note"><a class="btn btn-primary" href="#start" data-i18n="sniff.cta">Get started</a></p>
   </div>
 </section>
 
@@ -498,6 +498,13 @@
     <p class="section-sub" data-i18n="console.sub">Local Web Console Preview — see the panel you get after installing, before you download anything.</p>
   </div>
 
+  <figure class="shot reveal">
+    <img src="assets/shot-console.webp" width="1200" height="366" loading="lazy" decoding="async"
+         alt="The console on a fresh install: a welcome card and a three-step checklist that reads its own status."
+         data-i18n-alt="console.shotAlt">
+    <figcaption data-i18n="console.shotCap">A real capture, not a drawing: this is the console on a machine where nothing is configured yet. Every tick and every “not yet” is read from the running system.</figcaption>
+  </figure>
+
   <div class="mock-frame reveal">
     <div class="mock-tag"><span class="pulse-dot" aria-hidden="true"></span><span data-i18n="console.tag">STATIC PREVIEW — live values render locally on your machine after install</span></div>
 
@@ -505,7 +512,7 @@
     <div class="mock" aria-label="console preview">
       <div class="mock-topbar">
         <div class="mock-brand">
-          <img src="assets/logo.jpg" alt="" width="26" height="26">
+          <img src="assets/logo-64.jpg" alt="" width="26" height="26">
           <div class="mock-brand-text">
             <b>I'M AIDOG</b><span class="mock-sub" data-i18n="console.brandSub">situational console</span>
           </div>
@@ -644,10 +651,54 @@
   </div>
 </section>
 
+<!-- ============================================ SNIFF -->
+<section class="section" id="sniff">
+  <div class="section-head reveal">
+    <span class="section-index">08</span>
+    <h2 data-i18n="sniff.title">Sniff — the nose that speaks first</h2>
+    <p class="section-sub" data-i18n="sniff.sub">A read-only sweep smells health, home, vehicle and web signals, turns them into findings with provenance, and speaks first only when one earns it.</p>
+    <p class="smell-line" data-i18n="sniff.smellLine">Sniffing the room — the part of a dog that notices before you do.</p>
+  </div>
+
+  <div class="pipeline reveal">
+    <div class="pnode">
+      <span class="pnode-ic" aria-hidden="true">◎</span>
+      <h4 data-i18n="sniff.b1T">1 · Senses</h4>
+      <p data-i18n="sniff.b1B">A sweep reads only what it may read: Home Assistant states behind a bearer slot, one web page, or a declared bridge's configuration and session status. Never-configured stays silent; a source we did not reach is never called reachable.</p>
+    </div>
+    <div class="parrow" aria-hidden="true">▸</div>
+    <div class="pnode">
+      <span class="pnode-ic" aria-hidden="true">◇</span>
+      <h4 data-i18n="sniff.b2T">2 · Sweeps</h4>
+      <p data-i18n="sniff.b2B">Bounded rules — no eval, a closed operator set, a sustain window — evaluate the readings the sweep just produced. A match becomes a durable, deduplicated finding in a local log your machine owns.</p>
+    </div>
+    <div class="parrow" aria-hidden="true">▸</div>
+    <div class="pnode">
+      <span class="pnode-ic" aria-hidden="true">◉</span>
+      <h4 data-i18n="sniff.b3T">3 · Speaks first</h4>
+      <p data-i18n="sniff.b3B">Quiet hours, a digest cap, the global PAUSE and a per-rule speak flag decide whether a batch earns a message — delivered oldest-first through the same chain the cron lane uses.</p>
+    </div>
+  </div>
+
+  <div class="feature-grid reveal">
+    <div class="feature"><h4 data-i18n="sniff.s1T">home — Home Assistant</h4><p data-i18n="sniff.s1B">Entity states filtered by globs, the hub route for health sensors, locks and devices — GET only, never a service call.</p></div>
+    <div class="feature"><h4 data-i18n="sniff.s2T">web — one URL</h4><p data-i18n="sniff.s2B">A page hash plus an optional regex field, so a changed page or a crossed threshold becomes a reading instead of a guess.</p></div>
+    <div class="feature"><h4 data-i18n="sniff.s3T">mcp — borrowed bridges</h4><p data-i18n="sniff.s3B">Configuration and connection status of a bridge you run yourself — observed, never driven: no tool call, no spawned process, no connection of its own.</p></div>
+  </div>
+
+  <div class="empty-card reveal">
+    <h3 class="empty-title" data-i18n="sniff.howtoTitle">Use it in three steps</h3>
+    <p class="empty-body" data-i18n="sniff.howto1">After install, open the Console → SENSE: add a source (a Home Assistant url + token slot, a URL + extract regex, or a bridge name from mycore.mcp), then add a rule like sensor.temp > 30 for 10m.</p>
+    <p class="empty-body" data-i18n="sniff.howto2">Hit SWEEP NOW (or wait out the interval): hits land in the FINDINGS timeline and stay on your machine — rules marked speak reach you first, with quiet hours, the digest cap and PAUSE deciding when.</p>
+    <p class="arch-note" data-i18n="sniff.boundary">Read-only by construction — no actuation path exists in the engine at all, and the suite asserts that absence. Personal signals stay on your machine, unconfigured sources never speak, and no paid tier ever touches them.</p>
+    <p class="arch-note"><a class="btn btn-primary" href="#start" data-i18n="sniff.cta">Get started</a></p>
+  </div>
+</section>
+
 <!-- ============================================ MODELS -->
 <section class="section" id="models">
   <div class="section-head reveal">
-    <span class="section-index">08</span>
+    <span class="section-index">09</span>
     <h2 data-i18n="models.title">Models &amp; Transparency</h2>
     <p class="section-sub" data-i18n="models.sub">We will publish how this product actually runs — which models serve it and how much compute it consumes. No estimates, no marketing charts: only what the software itself reports.</p>
   </div>
@@ -707,9 +758,13 @@
 </section>
 
 <!-- ============================================ SECURITY -->
+  <div class="group-band reveal" id="group-security">
+    <span class="gb-k" data-i18n="grp.g4">Why you can trust it</span>
+    <span class="gb-s" data-i18n="grp.g4S">Local-first guarantees, and the repository the claims come from.</span>
+  </div>
 <section class="section" id="security">
   <div class="section-head reveal">
-    <span class="section-index">09</span>
+    <span class="section-index">10</span>
     <h2 data-i18n="security.title">Security &amp; Trust</h2>
     <p class="section-sub" data-i18n="security.sub">Local-first by construction — the quiet guarantees, stated plainly.</p>
   </div>
@@ -789,7 +844,7 @@
   <div class="arch-flow reveal">
     <div class="arch-band">
       <div class="arch-tag"><span class="arch-drop" aria-hidden="true"></span><h4 data-i18n="arch.kT">Kernel</h4></div>
-      <p data-i18n="arch.kB">The self-developed core runs today — 81 modules, ~52.1k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.</p>
+      <p data-i18n="arch.kB">The self-developed core runs today — 92 modules, ~58.9k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.</p>
     </div>
     <div class="arch-arrow" aria-hidden="true">▾</div>
     <div class="arch-band">
@@ -810,7 +865,7 @@
 <!-- ============================================ GITHUB PULSE (car G, #7) -->
 <section class="section" id="pulse">
   <div class="section-head reveal">
-    <span class="section-index">10</span>
+    <span class="section-index">11</span>
     <h2 data-i18n="gh.title">GitHub pulse</h2>
     <p class="section-sub" data-i18n="gh.sub">The repository behind the product — release, stars, forks, watchers and discussions, from a dated snapshot taken when this site was deployed. A missing snapshot hides this card; it never shows a made-up number.</p>
   </div>
@@ -832,7 +887,7 @@
     <div class="footer-top">
       <p class="footer-big"><span data-i18n="footer.taglineA">Not a platform.</span><br><span data-i18n="footer.taglineB">A dog that knows you.</span></p>
       <div class="footer-brand">
-        <img src="assets/logo.jpg" alt="" width="28" height="28">
+        <img src="assets/logo-64.jpg" alt="" width="28" height="28" loading="lazy" decoding="async">
         <span>© <span id="year">2026</span> I'm AiDog</span>
       </div>
     </div>

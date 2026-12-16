@@ -91,6 +91,29 @@ function renderHelpCmds() {
   });
 }
 
+function paintTrust(trust) {
+  const el = document.getElementById("chatTrust");
+  if (!el) return;
+  if (!trust || !trust.calls) { el.hidden = true; el.textContent = ""; return; }
+  const hosts = Array.isArray(trust.hosts) ? trust.hosts.filter(Boolean) : [];
+  const host = hosts.join(", ");
+  let line = trust.cloud
+    ? t("chat.trust.cloud", "left this machine: {sent} to {host}")
+        .replace("{sent}", trust.sent || "0 B").replace("{host}", host || "?")
+    : t("chat.trust.local", "stayed on this machine: {sent}")
+        .replace("{sent}", trust.sent || "0 B");
+  if (trust.calls > 1) {
+    line += " \u00b7 " + t("chat.trust.calls", "{n} calls")
+      .replace("{n}", String(trust.calls));
+  }
+  if (trust.received) {
+    line += " \u00b7 " + t("chat.trust.back", "{received} back")
+      .replace("{received}", trust.received);
+  }
+  el.textContent = line;
+  el.hidden = false;
+}
+
 /* ------------------------------------------------------------------ i18n -- */
 async function loadLang(lang) {
   try {
@@ -98,8 +121,21 @@ async function loadLang(lang) {
     dict = await res.json();
   } catch (e) { dict = {}; }
   document.documentElement.lang = lang;
+  // Car I18N-1: the console's language toggle used to say "ZH" — a language
+  // CODE, which is jargon to anyone who has not met one before. A button that
+  // switches a language must be readable by somebody who cannot read the
+  // current one, so it shows the TARGET language's own autonym (see AUTONYM)
+  // and states the whole action in the current language as its accessible name
+  // and tooltip (both packs already carry that sentence).
   const btn = document.getElementById("langBtn");
-  if (btn) btn.textContent = t("ctl.langBtn", lang === "en" ? "ZH" : "EN");
+  if (btn) {
+    const target = lang === "en" ? "zh" : "en";
+    const AUTONYM = { en: "English", zh: "\u4e2d\u6587" };
+    btn.textContent = AUTONYM[target] || target.toUpperCase();
+    const label = t("ctl.langBtn", target === "zh" ? "Chinese" : "English");
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
   document.querySelectorAll("[data-i18n]").forEach(el => {
     el.textContent = t(el.dataset.i18n, el.textContent);
   });
@@ -151,6 +187,27 @@ async function loadLang(lang) {
   paintSaveBar();              // round C (P6): bar state follows the pack
   applyRegion();               // car I: region tier (dim notes / TG row / exchange gate)
   setView(currentView, false);    // re-resolve the view title in the new language
+  trayLangSync();              // car HUB-28: the shell's tray speaks this language too
+}
+
+/* Car HUB-28: one authority for words, two surfaces. The desktop shell owns no
+   locale pack -- its tray menu is seven labels -- so the PAGE resolves them
+   here (the same `t()` every other string uses) and hands them over. Outside
+   Electron `window.aidogShell` does not exist and this is two field reads. */
+function trayLangSync() {
+  try {
+    const shell = window.aidogShell;
+    if (!shell || typeof shell.setTrayLang !== "function") return;
+    shell.setTrayLang({
+      app: t("tray.open", "Open AiDog Desktop"),
+      console: t("tray.console", "Open the console"),
+      hud: t("tray.hud", "HUD controls"),
+      onTop: t("tray.onTop", "Always on top"),
+      shortcut: t("tray.shortcut", "Put a shortcut on my desktop"),
+      autostart: t("tray.autostart", "Start with my computer"),
+      quit: t("tray.quit", "Quit"),
+    });
+  } catch (e) { /* a browser, or a shell older than this car: stay quiet */ }
 }
 
 function applyStaticText() {
@@ -396,6 +453,7 @@ async function refreshCaps() {
   } catch (e) { capsData = null; }
   capsSeen = true;
   imgCapHint();
+  sttCapHint();                // car VOICE-2: the ear row's honest sentence
   renderExchange();            // exchange block rides the same capability fetch
   renderToolsOff();            // B1: tools_off grid + env-override note ride along
   renderEnvOverride();
@@ -406,6 +464,7 @@ async function refreshCaps() {
 
 function mediaLangRefresh() {
   vsUi();
+  sttCapHint();
   if (!vsOn) vsState(t("voice.vs.idle", "mic off — tap MIC to listen"), false);
   imgCapHint();
 }
@@ -592,7 +651,7 @@ async function vsStart() {
   }
   vsStream = stream; vsRec = rec; vsMime = mime;
   vsOn = true; vsPhase = "wake"; vsCmdText = "";
-  vsUi(); vsLive("");
+  vsUi(); vsLive(""); vsDoubt(null);
   vsState(t("voice.vs.wake", "listening for the wake phrase…"), false);
   vsCycle();
 }
@@ -612,7 +671,7 @@ function vsStop() {
     vsStream = null;
   }
   vsPhase = "wake"; vsCmdText = "";
-  vsUi(); vsLive("");
+  vsUi(); vsLive(""); vsDoubt(null);
   vsState(t("voice.vs.idle", "mic off — tap MIC to listen"), false);
 }
 
@@ -668,10 +727,83 @@ async function vsTranscribe(blob) {
       }
       return;
     }
+    // Car VOICE-3: the ears' own verdict on what they just heard. A canned
+    // line is what these models say to SILENCE — feeding it to the turn is
+    // how "thank you for watching" becomes a command. Doubtful text is still
+    // used: the person sees what was heard and can correct it.
+    const q = (body && body.quality) || null;
+    vsDoubt(q);
+    if (q && q.noise) {
+      vsStep("");       // nothing was said; the line above says why
+      return;
+    }
     vsStep(String(body.text || "").trim());
   } finally {
     vsPending = false;
   }
+}
+
+/* car VOICE-3: one line that says what the ears think of what they heard.
+   Silent when there is nothing to say (a clean clip is not an event). The
+   order is "what happened" > "why" > "what to do":
+     noise / canned   -> the engines' silence answer was ignored
+     empty            -> nothing was in the clip
+     thin / fast      -> the rate does not match a person talking
+     short            -> a long clip with two words in it
+     repeat           -> word-for-word the previous clip
+     weak             -> whisper tiny/base is the measured mis-hearer */
+function vsDoubt(q) {
+  const el = document.getElementById("vsDoubt");
+  if (!el) return;
+  if (!q || !q.flags || (!q.flags.length)) { el.hidden = true; el.textContent = "";
+    el.classList.remove("err"); return; }
+  const has = f => q.flags.indexOf(f) >= 0;
+  const secs = Math.max(1, Math.round(Number(q.seconds) || 0));
+  const cmd = (capsData && capsData.media && capsData.media.stt
+               && capsData.media.stt.command) || "python3 -m mycore.stt install";
+  let line = "", red = false;
+  if (has("canned")) {
+    line = t("voice.vs.doubt.canned",
+      "That clip was silence, and these models answer silence with a canned "
+      + "phrase \u2014 I ignored it. Say it again.");
+    red = true;
+  } else if (has("empty")) {
+    line = t("voice.vs.doubt.empty",
+      "Nothing was in that clip \u2014 no words, just room noise. Say it again, "
+      + "a little closer to the mic.");
+    red = true;
+  } else if (has("thin")) {
+    line = t("voice.vs.doubt.thin",
+      "That is {u} words from {d}s of audio \u2014 it sounds like the room, not a "
+      + "sentence. Say it again.")
+      .replace("{u}", String(q.units || 0)).replace("{d}", String(secs));
+  } else if (has("fast")) {
+    line = t("voice.vs.doubt.fast",
+      "{u} words out of {d}s is faster than anyone talks \u2014 the ear probably "
+      + "filled a silence. Say it again.")
+      .replace("{u}", String(q.units || 0)).replace("{d}", String(secs));
+  } else if (has("short")) {
+    line = t("voice.vs.doubt.short",
+      "Only {u} words came back from {d}s \u2014 too little to act on. Say it "
+      + "again, a little longer.")
+      .replace("{u}", String(q.units || 0)).replace("{d}", String(secs));
+  } else if (has("repeat")) {
+    line = t("voice.vs.doubt.repeat",
+      "That is word-for-word what I heard last time \u2014 if you said something "
+      + "new, the ears missed it. Say it again.");
+  }
+  if (has("weak")) {
+    const soft = t("voice.vs.doubt.weak",
+      "whisper {m} is the weight that mis-hears short Chinese \u2014 SenseVoice "
+      + "fixes it: {c}")
+      .replace("{m}", (q.model || "base")).replace("{c}", cmd);
+    line = line ? line + " " + soft : soft;
+  }
+  if (!line) { el.hidden = true; el.textContent = "";
+    el.classList.remove("err"); return; }
+  el.textContent = line;
+  el.hidden = false;
+  el.classList.toggle("err", red);
 }
 
 function vsStep(text) {
@@ -785,6 +917,114 @@ function imgCapHint() {
     imgState(img.reason || t("img.notConfigured",
       "image generation not configured — set an endpoint in Settings → Media"), true);
   }
+}
+
+/* car VOICE-2: the one line under the ear rows that answers "will it hear me?".
+   Four honest states, in the order a person hits them: nothing installed /
+   the engine you picked is missing / whisper is the fallback / SenseVoice is
+   listening. The command is printed, never run — the console is a reader. */
+function sttInstallDoor(stt) {
+  /* car VOICE-4: the sentence above says "run this once" — this is the door.
+     It appears only when there IS something to install, it copies the command
+     (the console never runs it, never downloads), and it says how big the step
+     is before the click. A person deciding whether to spend 163 MB deserves
+     the number first; a wall of progress bars after the fact does not. */
+  const box = document.getElementById("sttInstall");
+  if (!box) return;
+  const cmd = (stt && stt.command) || "python3 -m mycore.stt install";
+  const need = !!(stt && (!stt.available || !stt.engine
+                          || !((stt.installed || {}).sensevoice)));
+  box.hidden = !need;
+  if (!need) {
+    const msg = document.getElementById("sttCopyMsg");
+    if (msg) { msg.textContent = ""; msg.classList.remove("err"); }
+    return;
+  }
+  const code = document.getElementById("sttCmd");
+  if (code) code.textContent = cmd;
+  const size = document.getElementById("sttSize");
+  if (size) {
+    const mb = Number((stt && stt.install_mb) || 0);
+    size.textContent = mb > 0
+      ? t("media.stt.size", "The better engine downloads once — {m} MB — and "
+        + "then it is yours offline.").replace("{m}", String(mb))
+      : t("media.stt.sizeUnknown", "The better engine downloads once, then it "
+        + "is yours offline; this build could not measure how big it is.");
+    size.classList.remove("err");
+  }
+}
+
+async function sttCopy() {
+  /* One clipboard write, then a sentence that says what happened. The fallback
+     is the same one the federation card uses: park the text, select it, let the
+     browser copy it — a headless or plain-http page has no clipboard. */
+  const code = document.getElementById("sttCmd");
+  const text = code ? String(code.textContent || "").trim() : "";
+  const msg = document.getElementById("sttCopyMsg");
+  if (!msg) return;
+  msg.classList.remove("err");
+  if (!text) return;
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch (e) { ok = false; }
+  if (!ok) {
+    try {
+      const box = document.createElement("textarea");
+      box.value = text;
+      box.setAttribute("readonly", "");
+      box.style.position = "fixed";
+      box.style.left = "-9999px";
+      document.body.appendChild(box);
+      box.select();
+      ok = document.execCommand ? document.execCommand("copy") : false;
+      box.remove();
+    } catch (e) { ok = false; }
+  }
+  msg.textContent = ok
+    ? t("media.stt.copied", "Copied — paste it into a terminal and press Enter.")
+    : t("media.stt.copyFail", "Copy failed — the command is right there; "
+        + "select it and copy it yourself.");
+  msg.classList.toggle("err", !ok);
+}
+
+function sttCapHint() {
+  const el = document.getElementById("sttState");
+  if (!el) return;
+  const stt = capsData && capsData.media ? capsData.media.stt : null;
+  const cmd = (stt && stt.command) || "python3 -m mycore.stt install";
+  el.classList.remove("err");
+  if (!stt) { el.textContent = ""; sttInstallDoor(null); return; }
+  sttInstallDoor(stt);
+  if (!stt.available) {
+    el.textContent = t("media.stt.missing",
+      "Nothing can hear you yet — run this once, then the mic works: {c}")
+      .replace("{c}", cmd);
+    el.classList.add("err");
+    return;
+  }
+  if (!stt.engine) {
+    el.textContent = t("media.stt.absent",
+      "You picked {e}, but it is not installed — run this once: {c}")
+      .replace("{e}", stt.preferred || "?")
+      .replace("{c}", cmd);
+    el.classList.add("err");
+    return;
+  }
+  if (stt.engine === "sensevoice") {
+    el.textContent = t("media.stt.heard.sensevoice",
+      "SenseVoice is listening — Chinese comes back fast, in Simplified "
+      + "characters, with punctuation.");
+    return;
+  }
+  el.textContent = t("media.stt.heard.whisper",
+    "whisper {m} is listening. SenseVoice is more accurate on Chinese and "
+    + "installs with one command: {c}")
+    .replace("{m}", stt.model_resolved || "base")
+    .replace("{c}", cmd);
 }
 
 async function imgGenerate() {
@@ -1381,6 +1621,21 @@ async function exDecide(id, action) {
       exPlans = list;
       exPlanMsg = null;
       refreshCaps();              // pending/approved/spent counts follow
+    } else if (res.status === 409 && body && body.needs_signature
+               && body.request) {
+      // Car V-2: the click asked the broker for a signature instead of
+      // approving. The row must say WHO can give it and HOW — a 409 with no
+      // road is the dead end the update car spent a release removing.
+      const req = body.request || {};
+      const cmd = String(req.command || "");
+      exPlanMsg = {
+        id: id,
+        raw: t("ex.needsSig", "a signature is needed: run this in a terminal")
+          + " — " + cmd + (req.expires_in_sec
+            ? "  (" + t("broker.left", "{n}s left")
+                .replace("{n}", String(req.expires_in_sec)) + ")" : ""),
+      };
+      loadBrokerStatus();        // the broker card lists it right away
     } else {
       exPlanMsg = { id: id, raw: exErrText(res, body) };  // 401 et al., verbatim
     }
@@ -3445,27 +3700,35 @@ function renderSelfBudget() {
              && typeof controlData.budget === "object") ? controlData.budget : null;
   const lim = (b && b.limits && typeof b.limits === "object") ? b.limits : {};
   const items = [];
-  const ring = (money, st, used, limit, key, fb) => {
+  const ring = (money, st, used, limit, key, fb, serverPct) => {
     const cap = Number(limit);
     if (!Number.isFinite(cap) || cap <= 0) return;   // 0 = off: no ring
     const label = t(key, fb);
-    const state = t(st === "over" ? "gr.over"
+    const state = t(st === "over" ? "gr.over" : st === "near" ? "gr.near"
       : st === "unknown" ? "gr.unknown" : st === "off" ? "gr.off" : "gr.ok",
-      st === "over" ? "OVER" : st === "unknown" ? "UNKNOWN"
-        : st === "off" ? "OFF" : "OK");
+      st === "over" ? "OVER" : st === "near" ? "NEAR" : st === "unknown"
+        ? "UNKNOWN" : st === "off" ? "OFF" : "OK");
     const num = v => money ? "USD " + Number(v || 0).toFixed(2)
                            : Number(v || 0).toLocaleString("en-US");
     const has = used != null && Number.isFinite(Number(used));
+    // Car OPS-2: a 70%-spent budget is NEAR, and the number the server
+    // measured is printed beside it — the ring never does its own rounding,
+    // so the sentence and the arc cannot disagree. No percent when there is
+    // nothing to divide (an unmeasured spend is not 0%).
+    const shownPct = Number.isFinite(Number(serverPct)) ? Number(serverPct)
+      : (has ? Math.round(Number(used) * 100 / cap) : null);
     const val = has ? `${state} ${num(used)} / ${num(cap)}`
+                       + (shownPct == null ? "" : ` (${shownPct}%)`)
                     : `${state} / ${num(cap)}`;
     const pct = has ? Math.max(0, Math.min(1, Number(used) / cap)) : null;
     const C = 2 * Math.PI * 16;
     const color = st === "over" ? "var(--urgent, #c0392b)"
+      : st === "near" ? "var(--amber, #a05a04)"
       : st === "unknown" ? "var(--muted, #8a97a5)" : "var(--blue, #2892ff)";
     const dash = pct === null ? `0 ${C.toFixed(2)}`
                               : `${(pct * C).toFixed(2)} ${C.toFixed(2)}`;
     items.push(
-      `<div class="bud-item" title="${escapeHtml(label)}">` +
+      `<div class="bud-item" title="${escapeHtml(label + (st === "near" ? " — " + t("gr.nearHint", "70% spent — still allowed; the limit refuses a turn at 100% (reset 00:00 UTC).") : ""))}">` +
       `<svg viewBox="0 0 42 42" width="40" height="40" aria-hidden="true" ` +
       `focusable="false"><circle class="bud-track" cx="21" cy="21" r="16"></circle>` +
       `<circle class="bud-fill" cx="21" cy="21" r="16" stroke="${color}" ` +
@@ -3477,10 +3740,10 @@ function renderSelfBudget() {
   const tok = (b && b.tokens && typeof b.tokens === "object") ? b.tokens : {};
   ring(true, usd.state || "off", usd.used,
        lim.usd_day != null ? lim.usd_day : usd.limit,
-       "gr.usdDay", "SPEND PER DAY (USD)");
+       "gr.usdDay", "SPEND PER DAY (USD)", usd.pct);
   ring(false, tok.state || "off", tok.used,
        lim.token_day != null ? lim.token_day : tok.limit,
-       "gr.tokenDay", "Tokens per day");
+       "gr.tokenDay", "Tokens per day", tok.pct);
   if (!items.length) { box.hidden = true; box.innerHTML = ""; return; }
   box.innerHTML = items.join("");
   box.hidden = false;
@@ -5342,6 +5605,10 @@ async function chatTurn(text) {
       document.getElementById("chatMeta").textContent =
         t("chat.meta", "{i} iterations · {t} tool calls")
           .replace("{i}", meta.iterations).replace("{t}", meta.tool_calls);
+      // Car V-8: the turn's receipt. A turn with NO model call has none and
+      // the line stays hidden — "0 B" would be a claim about a request that
+      // never happened. The hosts are named, never a path, a key or a prompt.
+      paintTrust(meta.trust);
       // car U-1: the server named the CAUSE — offer the one jump that fixes
       // it. The button is a plain view jump (nothing is written); a kind the
       // console has no advice for renders no button, never a dead one.
@@ -5628,6 +5895,38 @@ function refreshTools() {
 /* --------------------------------------------------------------- version -- */
 let versionData = null;
 let updApplying = false, updToastTimer = null;
+/* Car ANNOUNCE-1: "I read this release note" is a STORED fact, not a tab's
+   memory. It lives in `settings.update.dismissed` (one version string), so
+   closing the browser does not bring the same note back, and the next
+   release speaks up by itself because the stored word no longer matches.
+   `updDismissedNow` is only the in-session copy for a write that failed or
+   an install with no token yet — never a second source of truth. */
+let updDismissedNow = null;
+
+function updDismissed(latest) {
+  if (!latest) return false;
+  const saved = (settings && settings.update && settings.update.dismissed) || "";
+  return saved === String(latest) || updDismissedNow === String(latest);
+}
+
+/* The release note as this reader should receive it: the shared picker owns
+   "Chinese asked, Chinese missing" — this surface only has to say it out
+   loud (see openUpdateNotes). */
+function updPicked() {
+  const lang = String((settings && settings.language) || localStorage.getItem(LANG_KEY) || "en");
+  const lib = window.AidogNotes;
+  if (!lib) {
+    return { text: (versionData && versionData.notes) || "", englishOnly: false };
+  }
+  return lib.pick(versionData, lang);
+}
+
+function updHasNotes() {
+  if (!versionData) return false;
+  return !!(String(versionData.notes || "").trim() ||
+    String(versionData.notes_zh || "").trim());
+}
+
 function renderVersion() {
   const banner = document.getElementById("updateBanner");
   const applyBtn = document.getElementById("updateApplyBtn");
@@ -5647,15 +5946,26 @@ function renderVersion() {
   // folder for you — that is the only road it has, so it is the button it gets.
   const stageBtn = document.getElementById("updateStageBtn");
   if (stageBtn) stageBtn.hidden = !folderOnly || updStaging || updApplying;
+  // Car ANNOUNCE-1: reading the note is offered wherever there IS one —
+  // including nothing at all once this release has been dismissed, because
+  // "do not show me this one" covers the banner AND its door.
+  const live = !!(versionData && versionData.update_available === true
+    && !updDismissed(versionData.latest));
+  const notesBtn = document.getElementById("updateNotesBtn");
+  if (notesBtn) notesBtn.hidden = !(live && updHasNotes());
   if (!versionData) { banner.hidden = true; return; }
-  if (versionData.update_available &&
-      sessionStorage.getItem("aidog_upd_dismiss") !== versionData.latest) {
+  if (live) {
     banner.hidden = false;
+    // Car ANNOUNCE-1: the banner's one line is a COMPLETE sentence now (the
+    // first block of the note), not the first 90 characters of a markdown
+    // document — which used to be a heading lopped off mid-word.
+    const headline = window.AidogNotes
+      ? window.AidogNotes.headline(updPicked().text, 90) : "";
     document.getElementById("updateText").textContent = folderOnly
       ? t("upd.folderText", "v{v} is out — this folder cannot update itself")
         .replace("{v}", String(versionData.latest))
       : t("upd.text", "UPDATE v{v} AVAILABLE").replace("{v}", versionData.latest) +
-        (versionData.notes ? " — " + versionData.notes.slice(0, 90) : "");
+        (headline ? " — " + headline : "");
     if (folderOnly && versionData.staged &&
         versionData.staged.version === versionData.latest) {
       // The folder is already prepared: lead with the path, because that is
@@ -5672,6 +5982,99 @@ function renderVersion() {
         : "";
     }
   } else banner.hidden = true;
+}
+
+/* ------------------------------------------------ what changed (ANNOUNCE-1)
+   The release note, readable. The banner is one line by design; a note is a
+   document — headings, paragraphs, the two things that were broken. Two
+   things this surface must never do: render markdown as HTML (a manifest is
+   somebody else's file), and hand a Chinese reader English while calling it
+   Chinese. So every character goes in as a text node, and a release without
+   `notes_zh` says "English only" in its own line instead. */
+function openUpdateNotes() {
+  const dlg = document.getElementById("updNotes");
+  if (!dlg || !versionData) return;
+  const picked = updPicked();
+  document.getElementById("updNotesTitle").textContent =
+    t("upd.notesTitle", "what changed in v{v}")
+      .replace("{v}", String(versionData.latest || ""));
+  const dateEl = document.getElementById("updNotesDate");
+  dateEl.textContent = versionData.date
+    ? t("upd.notesDate", "released {d}").replace("{d}", String(versionData.date)) : "";
+  const langEl = document.getElementById("updNotesLang");
+  langEl.hidden = !picked.englishOnly;
+  langEl.textContent = picked.englishOnly
+    ? t("upd.englishOnly", "English only — this release was published without Chinese notes.")
+    : "";
+  const body = document.getElementById("updNotesBody");
+  body.textContent = "";
+  const blocks = window.AidogNotes ? window.AidogNotes.toBlocks(picked.text) : [];
+  if (!blocks.length) {
+    const p = document.createElement("p");
+    p.textContent = t("upd.notesEmpty", "this release carries no notes");
+    body.appendChild(p);
+  }
+  let list = null;
+  for (const b of blocks) {
+    if (b.kind === "h") {
+      const h = document.createElement("h3");
+      h.textContent = b.text;
+      body.appendChild(h);
+      list = null;
+    } else if (b.kind === "li") {
+      if (!list) { list = document.createElement("ul"); body.appendChild(list); }
+      const li = document.createElement("li");
+      li.textContent = b.text;
+      list.appendChild(li);
+    } else {
+      const p = document.createElement("p");
+      p.textContent = b.text;
+      body.appendChild(p);
+      list = null;
+    }
+  }
+  if (typeof dlg.showModal === "function") dlg.showModal();
+  else dlg.setAttribute("open", "");
+}
+
+function closeUpdateNotes() {
+  const dlg = document.getElementById("updNotes");
+  if (!dlg) return;
+  if (typeof dlg.close === "function" && dlg.open) dlg.close();
+  else dlg.removeAttribute("open");
+}
+
+/* Closing the banner means "do not show me THIS release again" — so it is
+   written down (one version string in settings), not remembered by a tab.
+   A refused or keyless write still hides it for this session and says why it
+   will be back: silence would look like it worked. */
+async function updDismiss() {
+  const latest = versionData && versionData.latest ? String(versionData.latest) : "";
+  closeUpdateNotes();
+  if (!latest) { const b = document.getElementById("updateBanner"); if (b) b.hidden = true; return; }
+  updDismissedNow = latest;
+  renderVersion();
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) return;
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ update: { dismissed: latest } }) });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      const why = (body.details || [body.error || "HTTP " + res.status])
+        .map(x => String(x)).join("; ");
+      updToast(t("upd.dismissFail", "hidden for now — this console could not save the choice, so it will show again next time: {e}")
+        .replace("{e}", why.slice(0, 120)), true);
+      return;
+    }
+    settings.update = Object.assign({}, settings.update || {}, { dismissed: latest });
+  } catch (e) {
+    updToast(t("upd.dismissFail", "hidden for now — this console could not save the choice, so it will show again next time: {e}")
+      .replace("{e}", String(e).slice(0, 120)), true);
+  }
 }
 
 /* ------------------------------------------- update check / apply (0.5.40) --
@@ -5727,6 +6130,25 @@ async function updateCheck() {
 let updStaging = false;
 let updStageTimer = null;
 
+// Car HUB-20: how far along the download is, when the download says so.
+// Three sentences and never a fourth: a known size gets a percentage, an
+// unknown size gets the BYTES (a percentage with no denominator would be an
+// invented number), and nothing measured keeps the original "this can take a
+// few minutes" sentence instead of a fake 0%.
+function stageMb(n) { return (n / 1048576).toFixed(1); }
+function stageSentence(st) {
+  const done = st && typeof st.bytes === "number" ? st.bytes : null;
+  const total = st && typeof st.total === "number" && st.total > 0 ? st.total : null;
+  if (done === null) {
+    return t("upd.staging", "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open.");
+  }
+  if (total === null) {
+    return t("upd.stageBytes", "downloading the new folder — {done} MB so far; this release does not say how big it is.").replace("{done}", stageMb(done));
+  }
+  const p = Math.min(100, Math.round(done * 100 / total));
+  return t("upd.stagePct", "downloading the new folder — {done} of {total} MB ({pct}%)").replace("{done}", stageMb(done)).replace("{total}", stageMb(total)).replace("{pct}", String(p));
+}
+
 async function updateStage() {
   if (updStaging || updApplying) return;
   if (!versionData || versionData.update_available !== true) return;
@@ -5759,6 +6181,7 @@ async function updateStage() {
     try {
       const doc = await fetch("/api/version").then(r => r.json());
       versionData = doc;
+      if (doc.staging) updToast(stageSentence(doc.staging), false);
       const done = doc.staged && doc.staged.version === want &&
         doc.staged.state !== "failed";
       if (done) {
@@ -5868,6 +6291,10 @@ async function loadSettings() {
   try {
     const s = await fetch("/api/settings").then(r => r.json());
     settings = Object.assign(settings, s);
+    // Car ANNOUNCE-1: the banner's gate (settings.update.dismissed) can land
+    // AFTER the version read, so the decision is re-made once the stored word
+    // is known — otherwise a dismissed release flashes on every load.
+    if (versionData) renderVersion();
     // The pipeline's nav entry follows its switch wherever the settings
     // were loaded from (boot, save, another view) — one rule, one place.
     if (settings.pipeline && typeof settings.pipeline === "object") {
@@ -5887,8 +6314,15 @@ async function loadSettings() {
     const mycUrl = document.getElementById("mycUrl");
     if (mycUrl) mycUrl.value = myc.base_url || "";
     const med = settings.media || {};
+    // car VOICE-2: three ear settings. `auto` is a real option now (it was the
+    // server default all along, but the dropdown could not represent it, so a
+    // save silently pinned tiny/base).
+    const sttEng = document.getElementById("sttEngine");
+    if (sttEng) sttEng.value = med.stt_engine || "auto";
     const sttSel = document.getElementById("sttModel");
-    if (sttSel) sttSel.value = med.stt_model || "base";
+    if (sttSel) sttSel.value = med.stt_model || "auto";
+    const sttLang = document.getElementById("sttLanguage");
+    if (sttLang) sttLang.value = med.stt_language || "auto";
     const engSel = document.getElementById("ttsEngine");
     if (engSel) engSel.value = med.tts_engine || "edge";
     const setField = (id, val) => {
@@ -5957,7 +6391,9 @@ const FIELD_ERROR_KEYS = [
   ["mycore.upstreams", "mycUpstreams"],
   ["mycore.mcp", "mycMcp"],
   ["mycore.model", "mycModel"],
+  ["media.stt_engine", "sttEngine"],
   ["media.stt_model", "sttModel"],
+  ["media.stt_language", "sttLanguage"],
   ["media.tts_engine", "ttsEngine"],
   ["media.image_base_url", "imgBaseUrl"],
   ["media.image_model", "imgModelName"],
@@ -6041,7 +6477,7 @@ async function saveSettings() {
   // shapes a human can spot without a request: a non-http(s) URL in a
   // URL field.
   const urlBad = ["mycUrl", "imgBaseUrl", "ttsBaseUrl", "usageMetricsUrl",
-                  "decUrl"].find(id => {
+                  "decUrl", "homeUrl"].find(id => {
     const el = document.getElementById(id);
     const v = el ? String(el.value || "").trim() : "";
     return v !== "" && !/^https?:\/\/\S+$/i.test(v);
@@ -6095,7 +6531,9 @@ async function saveSettings() {
       base_url: ((document.getElementById("mycUrl") || {}).value || "").trim() || "http://127.0.0.1:3460/v1",
     },
     media: {
-      stt_model: (document.getElementById("sttModel") || {}).value || "base",
+      stt_engine: (document.getElementById("sttEngine") || {}).value || "auto",
+      stt_model: (document.getElementById("sttModel") || {}).value || "auto",
+      stt_language: (document.getElementById("sttLanguage") || {}).value || "auto",
       tts_engine: (document.getElementById("ttsEngine") || {}).value || "edge",
       image_base_url: ((document.getElementById("imgBaseUrl") || {}).value || "").trim(),
       image_model: ((document.getElementById("imgModelName") || {}).value || "").trim(),
@@ -6194,6 +6632,25 @@ async function saveSettings() {
   if (ledDirty) {
     const ledTog = document.getElementById("ledToggle");
     payload.ledger = { enabled: !!(ledTog && ledTog.checked) };
+  }
+  // Car V-7a: one boolean, and only when the person touched it — an untouched
+  // save must not re-assert a permission it never asked about.
+  if (eyesDirty) {
+    const eyTog = document.getElementById("eyesOn");
+    payload.eyes = { enabled: !!(eyTog && eyTog.checked) };
+  }
+  // Car HOME-1: the address and the switch travel as the WHOLE block. The
+  // bound (`max_entities`) has no control on this card, and a save that sent
+  // only the two visible fields would silently reset a stored bound to the
+  // default — the same shadow-write shape the HUB-2 card was fixed for.
+  if (homeDirty) {
+    const hTog = document.getElementById("homeOn");
+    const hUrl = document.getElementById("homeUrl");
+    payload.home = {
+      enabled: !!(hTog && hTog.checked),
+      base_url: String((hUrl && hUrl.value) || "").trim(),
+      max_entities: Number(homeMaxEntities) || 60,
+    };
   }
   // Car I (owner #16): feature-visibility region — one enum, never detected
   if (regionDirty) {
@@ -6299,6 +6756,14 @@ async function saveSettings() {
           bmMsg.textContent = bmErrs.join("; ");
         }
       }
+      const homeMsg = document.getElementById("homeMsg");
+      if (homeMsg) {
+        const hErrs = details.filter(d => /\bhome\b/.test(String(d)));
+        if (hErrs.length) {
+          homeMsg.className = "save-state err";
+          homeMsg.textContent = hErrs.join("; ");
+        }
+      }
       if (obMsg && obErrs.length) {
         obMsg.className = "save-state err";
         obMsg.textContent = obErrs.join("; ");
@@ -6343,6 +6808,13 @@ async function saveSettings() {
     regionDirty = false;
     bmDirty = false;
     if (payload.ledger) loadLedgerStatus();
+    if (payload.home) {
+      homeDirty = false;
+      const hm = document.getElementById("homeMsg");
+      if (hm) { hm.className = "save-state"; hm.textContent = ""; }
+      loadHomeStatus();              // the address just changed: read again
+      loadHomePlans();               // and the queue belongs to that house
+    }
     if (payload.region) {
       const rm = document.getElementById("regionMsg");
       if (rm) { rm.className = "save-state"; rm.textContent = ""; }
@@ -6482,6 +6954,81 @@ function credStatusText(slot) {
   return name + " · " + t("cred.st.empty", "empty");
 }
 
+/* Car SEC-1: what protects secrets.env at rest, in the pack's words.
+
+   The server sends a MEASURED kind (it is the only side that can stat the file
+   or know the platform), and the console owns the sentence, because a sentence
+   belongs to a language and a machine does not. Two of the five kinds are
+   warnings — `os-acl` (Windows: the user account alone) and `world-readable` —
+   and the warning is the whole point: a store that any program running as you
+   can read must not look like one that nobody can.
+
+   The fix is a COMMAND and this page is a READER: it copies, it never runs. */
+const PROTECT_WORDS = {
+  e2: ["store.why.e2", "Encrypted at rest — a copy of this file is useless without the passphrase file."],
+  absent: ["store.why.absent", "There is no secrets.env yet; it appears the first time a key is saved."],
+  "file-mode": ["store.why.fileMode", "Only your account can read this file (its permissions allow nobody else)."],
+  "world-readable": ["store.why.world", "WARNING: other accounts on this machine can read this file."],
+  "os-acl": ["store.why.osAcl", "WARNING: on Windows this file is protected only by your user account — any program running as you can read it, and file permissions cannot narrow that."],
+  unknown: ["store.why.unknown", "This build could not measure what protects this file."],
+};
+
+function paintAccessProtect() {
+  const box = document.getElementById("accessProtect");
+  const door = document.getElementById("protectDoor");
+  if (!box || !door) return;
+  const store = (credsData && credsData.store) || null;
+  const prot = (store && store.protection) || null;
+  if (!prot || !prot.kind) { box.hidden = true; door.hidden = true; return; }
+  const spec = PROTECT_WORDS[prot.kind] || PROTECT_WORDS.unknown;
+  box.textContent = t(spec[0], spec[1]);
+  box.hidden = false;
+  box.classList.toggle("err", prot.kind === "os-acl"
+    || prot.kind === "world-readable");
+  const cmd = String(prot.advice || "");
+  door.hidden = !cmd;
+  const code = document.getElementById("protectCmd");
+  if (code && cmd && code.textContent !== cmd) code.textContent = cmd;
+  const msg = document.getElementById("protectMsg");
+  if (msg && door.hidden) { msg.textContent = ""; msg.classList.remove("err"); }
+}
+
+async function protectCopy() {
+  /* Same contract as the ears' door: one clipboard write, then a sentence that
+     says what happened, with the select-and-copy fallback for a page that has
+     no clipboard at all. */
+  const code = document.getElementById("protectCmd");
+  const text = code ? String(code.textContent || "").trim() : "";
+  const msg = document.getElementById("protectMsg");
+  if (!msg || !text) return;
+  msg.classList.remove("err");
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch (e) { ok = false; }
+  if (!ok) {
+    try {
+      const box = document.createElement("textarea");
+      box.value = text;
+      box.setAttribute("readonly", "");
+      box.style.position = "fixed";
+      box.style.left = "-9999px";
+      document.body.appendChild(box);
+      box.select();
+      ok = document.execCommand ? document.execCommand("copy") : false;
+      box.remove();
+    } catch (e) { ok = false; }
+  }
+  msg.textContent = ok
+    ? t("media.stt.copied", "Copied — paste it into a terminal and press Enter.")
+    : t("media.stt.copyFail", "Copy failed — the command is right there; "
+        + "select it and copy it yourself.");
+  msg.classList.toggle("err", !ok);
+}
+
 function paintCredHint() {
   const hint = document.getElementById("credTokenHint");
   if (!hint) return;
@@ -6496,6 +7043,7 @@ function paintCredHint() {
    need an explicit repaint. Rows carrying an error keep their detail. Both
    credential containers are covered (Credentials card + the Telegram card). */
 function repaintCredStatuses() {
+  paintAccessProtect();       // SEC-1: the sentence is language, so it repaints
   if (!credsData || !Array.isArray(credsData.slots)) return;
   credsData.slots.forEach(slot => {
     if (!slot || !slot.name) return;
@@ -8216,6 +8764,7 @@ async function loadCreds() {
     credHintReason = "unavailable";
   }
   paintCredHint();
+  paintAccessProtect();          // SEC-1: what protects the store, measured
   renderOrch();                 // Lane I: slot count rides this fetch
 }
 
@@ -9725,7 +10274,6 @@ function wireLedger() {
 }
 
 let ledgerStatusData = null;
-
 async function loadLedgerStatus() {
   try {
     ledgerStatusData = await fetch("/api/ledger").then(r => r.json());
@@ -9748,6 +10296,789 @@ function paintLedgerStatus() {
     status.textContent = doc.enabled
       ? t("led.on", "reporting ON — one anonymous report per day")
       : t("led.off", "reporting OFF — nothing leaves this machine");
+  }
+}
+
+/* car V-1: the action ladder. The console is the READER of the ledger the
+   agent's own `ladder` tool writes, so nothing on this page can invent a
+   measurement it never observed. Two honest shapes matter here: a step this
+   build has no executor for names the MISSING piece (never a 0% rate), and a
+   step nobody has tried says "not tried yet" rather than "0 of 0 worked".
+   The status line states where the file lives, in one sentence. */
+/* car V-7a: the eyes. The console can turn the permission on and say what the
+   machine would read with — it can NEVER ask for a look from here (the read
+   face returns capability only), so no page can pull another program's text
+   into a browser tab. Four honest states, in this order: no reader on this
+   platform > switched off > on but unsaved > on. */
+let eyesData = null;
+let eyesDirty = false;
+
+async function loadEyesStatus() {
+  try {
+    eyesData = await fetch("/api/eyes", { cache: "no-store" })
+      .then(r => (r.ok ? r.json() : null));
+  } catch (e) { /* keep the last paint: an offline console still shows the
+                  stored switch, which is the fact that matters */ }
+  paintEyesState();
+}
+
+function eyesBackendName(code) {
+  return t("eyes.backend." + String(code || "none"),
+           t("eyes.backend.none", "no reader"));
+}
+
+function paintEyesState() {
+  const el = document.getElementById("eyesState");
+  if (!el) return;
+  const tog = document.getElementById("eyesOn");
+  const boxed = tog ? tog.checked === true : false;
+  el.classList.remove("err");
+  const d = eyesData;
+  if (!d) {
+    el.textContent = t("eyes.state.unknown",
+      "The eyes could not report their own state \u2014 the settings page "
+      + "still works, but nothing here can be trusted until the next reload.");
+    el.classList.add("err");
+    return;
+  }
+  if (!d.available) {
+    el.textContent = t("eyes.state.missing",
+      "This machine cannot look yet: {w} The switch stays off, and the rest of "
+      + "the product does not depend on it.").replace("{w}", String(d.why || ""));
+    el.classList.add("err");
+    return;
+  }
+  if (!boxed) {
+    el.textContent = t("eyes.state.off",
+      "Off. Nothing is read until you turn this on, and turning it on is the "
+      + "only thing that lets the dog see another window.");
+    return;
+  }
+  const live = t("eyes.state.on",
+    "On \u2014 reading with {b}. It can look (labels only, {n} controls at "
+    + "most) and cannot touch: no click, no key, no screenshot.")
+    .replace("{b}", eyesBackendName(d.backend))
+    .replace("{n}", String(d.max_elements || 200));
+  el.textContent = d.enabled === true ? live
+    : live + " " + t("eyes.unsaved",
+                     "Not saved yet \u2014 press Save to let it read.");
+}
+
+function wireEyes() {
+  const tog = document.getElementById("eyesOn");
+  if (!tog || tog.dataset.wired) return;
+  tog.dataset.wired = "1";
+  tog.addEventListener("change", () => { eyesDirty = true; paintEyesState(); });
+}
+
+/* car HOME-1: the house. The console can turn the permission on, name the
+   address and READ the list — and it can never act, because no route exists
+   that turns anything on. Six honest states, in this order: nothing answered
+   > switched off > an edit that is not saved > missing parts > a refused
+   token > an unreachable hub > a list. The rows show five fields and no
+   attributes: a Home Assistant attribute bag can carry a camera address with
+   a token inside it, and a console that prints "everything the hub said" is
+   a console that leaks what it prints. */
+let homeData = null;
+let homeDirty = false;
+let homeMaxEntities = null;   // remembered: a save must keep the stored bound
+
+async function loadHomeStatus() {
+  try {
+    homeData = await fetch("/api/home", { cache: "no-store" })
+      .then(r => (r.ok ? r.json() : null));
+  } catch (e) { /* keep the last paint: an offline console still says what it
+                  last knew, which is the fact that matters */ }
+  paintHomeState();
+  loadHomePlans();               // the queue is painted with the same read
+}
+
+function homeEntityRow(row) {
+  const unit = row.unit ? " " + String(row.unit) : "";
+  const changed = row.changed ? String(row.changed) : "";
+  return '<div class="ladder-row" data-home-entity="' +
+    escapeHtml(String(row.entity_id || "")) + '"><span>' +
+    escapeHtml(String(row.name || row.entity_id || "")) + '</span>' +
+    '<span class="what">' + escapeHtml(String(row.entity_id || "")) +
+    '</span><span>' + escapeHtml(String(row.state || "") + unit) +
+    '</span>' + (changed
+      ? '<span class="what" title="' + escapeHtml(changed) + '">' +
+        escapeHtml(t("home.changed", "changed {t}").replace("{t}",
+          changed.slice(0, 16).replace("T", " "))) + '</span>'
+      : "") + '</div>';
+}
+
+function paintHomeState() {
+  const el = document.getElementById("homeState");
+  const rowsBox = document.getElementById("homeRows");
+  if (!el || !rowsBox) return;
+  el.classList.remove("err");
+  const tog = document.getElementById("homeOn");
+  const boxed = tog ? tog.checked === true : false;
+  const d = homeData;
+  rowsBox.innerHTML = "";
+  if (!d) {
+    el.textContent = t("home.state.unknown",
+      "The house could not report its own state — this page still works, but "
+      + "nothing here can be trusted until the next read.");
+    el.classList.add("err");
+    return;
+  }
+  if (!boxed) {
+    el.textContent = t("home.state.off",
+      "Off. Nothing is read until you turn this on, and the rest of the "
+      + "product does not depend on it.");
+    return;
+  }
+  if (homeDirty) {
+    el.textContent = t("home.unsaved",
+      "Not saved yet — press Save, then READ AGAIN to look at the house.");
+    return;
+  }
+  const state = String(d.state || "unknown");
+  if (state === "unconfigured") {
+    const missing = Array.isArray(d.missing) ? d.missing : [];
+    const parts = [];
+    if (missing.indexOf("base_url") >= 0) {
+      parts.push(t("home.needUrl",
+        "type your Home Assistant address above (for example "
+        + "http://homeassistant.local:8123)"));
+    }
+    if (missing.indexOf("HA_TOKEN") >= 0) {
+      parts.push(t("home.needToken",
+        "add HA_TOKEN in the Connections card — in Home Assistant open your "
+        + "profile, Security, and create a long-lived access token"));
+    }
+    el.textContent = t("home.state.unconfigured",
+      "Not set up yet — {m}.").replace("{m}", parts.join("; "));
+    return;
+  }
+  if (state === "unauth") {
+    el.textContent = t("home.state.unauth",
+      "The hub answered but refused the token: HA_TOKEN is wrong or was "
+      + "revoked. Create a new long-lived token and paste it in Connections.");
+    el.classList.add("err");
+    return;
+  }
+  if (state === "unreachable") {
+    el.textContent = t("home.state.unreachable",
+      "Could not reach the hub ({r}). Check the address above, that Home "
+      + "Assistant is running, and that this computer is on the same "
+      + "network.").replace("{r}", String(d.reason || ""));
+    el.classList.add("err");
+    return;
+  }
+  if (state !== "ok") {
+    el.textContent = t("home.state.odd",
+      "The hub answered, but not with a state list ({r}) — the address may "
+      + "point at something else.").replace("{r}", String(d.reason || ""));
+    el.classList.add("err");
+    return;
+  }
+  const rows = Array.isArray(d.entities) ? d.entities : [];
+  const total = typeof d.count === "number" ? d.count : rows.length;
+  el.textContent = d.truncated
+    ? t("home.state.okMore",
+        "Read {n} of {total} entities. The rest are not hidden — they do not "
+        + "fit on one page.")
+        .replace("{n}", String(rows.length)).replace("{total}", String(total))
+    : t("home.state.ok", "Read {n} of {total} entities.")
+        .replace("{n}", String(rows.length)).replace("{total}", String(total));
+  rowsBox.innerHTML = rows.map(homeEntityRow).join("");
+  const sense = Array.isArray(d.sense_urls) ? d.sense_urls : [];
+  if (sense.length && d.base_url) {
+    const same = sense.some(u => String(u) === String(d.base_url));
+    rowsBox.innerHTML += '<div class="ladder-row"><span class="what">' +
+      escapeHtml(same
+        ? t("home.senseSame", "the SENSE board reads the same house")
+        : t("home.senseDrift", "the SENSE board reads a different house: {u}")
+            .replace("{u}", String(sense[0]))) + '</span></div>';
+  }
+}
+
+function wireHome() {
+  const tog = document.getElementById("homeOn");
+  if (tog && !tog.dataset.wired) {
+    tog.dataset.wired = "1";
+    tog.addEventListener("change", () => { homeDirty = true; paintHomeState(); });
+  }
+  const urlEl = document.getElementById("homeUrl");
+  if (urlEl && !urlEl.dataset.wired) {
+    urlEl.dataset.wired = "1";
+    urlEl.addEventListener("input", () => { homeDirty = true; paintHomeState(); });
+  }
+  const btn = document.getElementById("homeRefresh");
+  if (btn && !btn.dataset.wired) {
+    btn.dataset.wired = "1";
+    btn.addEventListener("click", () => {
+      const msg = document.getElementById("homeMsg");
+      if (msg) { msg.className = "save-state"; msg.textContent = ""; }
+      loadHomeStatus();
+      loadHomePlans();
+    });
+  }
+}
+
+/* car HOME-3: the door. The console can ANSWER the dog's ask; it never sends
+   a service call itself — that is `mycore.homeact` on the server, fail-closed,
+   behind this page's Bearer token, and the model has neither. Three honest
+   shapes matter: an empty queue is a sentence rather than a blank, a row
+   names the ENTITY (the friendly name from the list above, the id when that
+   row is not loaded — the hub is the only party that can name its own
+   things), and the answer to a press is the server's own word plus its own
+   state pair. The card offers only what the module allows: the verbs and the
+   window come from the payload, never from this file. */
+let homePlans = null;      // {plans, ttl_sec, max_pending} | null (never loaded)
+let homePlanBusy = {};     // id -> action while its POST is in flight
+let homeActResult = null;  // {state, entity_id, service, from, to, why} | null
+
+function homePlanVerb(service) {
+  return t("home.plan." + String(service || ""),
+           t("home.plan.unknown", "switch"));
+}
+
+function homePlanName(entityId) {
+  const id = String(entityId || "");
+  const rows = (homeData && Array.isArray(homeData.entities))
+    ? homeData.entities : [];
+  const hit = rows.find(r => String(r.entity_id || "") === id);
+  return hit && hit.name ? String(hit.name) : id;
+}
+
+async function loadHomePlans() {
+  try {
+    const res = await fetch("/api/home/plans", { cache: "no-store" });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body && Array.isArray(body.plans)) {
+      homePlans = body;
+    } else {
+      homePlans = null;   // keep the last result sentence, drop the stale queue
+    }
+  } catch (e) { /* an offline console keeps the last paint */ }
+  paintHomePlans();
+}
+
+function homePlanLeft(p) {
+  const exp = Number(p && p.expires_at);
+  if (!isFinite(exp)) return "";
+  const left = Math.max(0, Math.floor(exp - Date.now() / 1000));
+  return left > 0
+    ? t("home.plan.left", "{n}s left").replace("{n}", String(left))
+    : t("home.plan.expiredWord", "expired");
+}
+
+function homePlanRow(p) {
+  const id = String(p.id || "");
+  const verb = homePlanVerb(p.service);
+  const name = homePlanName(p.entity_id);
+  const busy = homePlanBusy[id];
+  const yes = t("home.plan.yes", "DO IT");
+  const no = t("home.plan.no", "NO");
+  const said = t("home.plan.ask", "{verb} {name}")
+    .replace("{verb}", verb).replace("{name}", name);
+  return '<div class="ladder-row" data-home-plan="' + escapeHtml(id) + '">' +
+    '<span>' + escapeHtml(said) + '</span>' +
+    '<span class="what">' + escapeHtml(homePlanLeft(p)) + '</span>' +
+    '<button class="btn" type="button" data-home-do="' + escapeHtml(id) +
+    '" aria-label="' +
+    escapeHtml(t("home.plan.yesAria", "do it: {said}").replace("{said}", said)) +
+    '"' + (busy ? " disabled" : "") + '>' + escapeHtml(yes) + '</button>' +
+    '<button class="btn" type="button" data-home-no="' + escapeHtml(id) +
+    '" aria-label="' +
+    escapeHtml(t("home.plan.noAria", "no: {said}").replace("{said}", said)) +
+    '"' + (busy ? " disabled" : "") + '>' + escapeHtml(no) + '</button>' +
+    '</div>';
+}
+
+function homeActSentence(r) {
+  if (!r || typeof r !== "object") return "";
+  const state = String(r.state || "refused");
+  const verb = homePlanVerb(r.service);
+  const name = homePlanName(r.entity_id);
+  const from = String(r.from_state || "");
+  const to = String(r.to_state || "");
+  const why = String(r.reason || "");
+  if (state === "ok") {
+    const key = to ? "home.act.ok" : "home.act.okUnknown";
+    const fallback = to
+      ? "Done \u2014 {verb} {name}: was {from}, now {to}."
+      : "Done \u2014 the hub accepted it; it read {from} before, and the new "
+        + "state could not be read back.";
+    return t(key, fallback).replace("{verb}", verb).replace("{name}", name)
+      .replace("{from}", from || "\u2014").replace("{to}", to);
+  }
+  const falls = {
+    off: "Not done \u2014 the house is switched off in Settings, Home. "
+         + "Nothing was sent.",
+    unconfigured: "Not done \u2014 the house has no address or no HA_TOKEN "
+                  + "yet. Nothing was sent.",
+    unauth: "Not done \u2014 the hub refused the token: HA_TOKEN is wrong or "
+            + "was revoked. Nothing was sent.",
+    unreachable: "Not done \u2014 the hub could not be reached ({why}). "
+                 + "Nothing was sent.",
+    refused: "Not done \u2014 {why}.",
+    expired: "Not done \u2014 this request expired; ask again for a fresh one. "
+             + "The house was not touched.",
+    stale: "Not done \u2014 {why}. Nothing was sent.",
+  };
+  return t("home.act." + state, falls[state] || "Not done \u2014 {why}.")
+    .replace("{why}", why || t("home.act.why", "it was refused"));
+}
+
+function paintHomePlans() {
+  const box = document.getElementById("homePlans");
+  const said = document.getElementById("homeActState");
+  if (!box) return;
+  const rows = (homePlans && Array.isArray(homePlans.plans)) ? homePlans.plans
+    : [];
+  const pending = rows.filter(p => p && p.status === "pending");
+  box.innerHTML = pending.length
+    ? pending.map(homePlanRow).join("")
+    : '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("home.plan.none",
+        "Nothing is waiting \u2014 the dog has not asked to switch anything.")) +
+      '</span></div>';
+  if (said) {
+    const line = homeActResult ? homeActSentence(homeActResult) : "";
+    said.textContent = line;
+    said.className = "stat-note" +
+      (homeActResult && homeActResult.state !== "ok" ? " err" : "");
+  }
+}
+
+async function homeDecide(id, action) {
+  id = String(id || "");
+  if (!id || homePlanBusy[id]) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {                  // same honest token rule as every write op
+    homeActResult = { state: "refused", entity_id: "", service: "",
+                      reason: t("save.needToken", "token required") };
+    paintHomePlans();
+    return;
+  }
+  homePlanBusy[id] = action;
+  paintHomePlans();             // both buttons go inert while the POST flies
+  try {
+    const res = await fetch("/api/home/plans/" + encodeURIComponent(id), {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ action: action }) });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body && body.result && typeof body.result === "object") {
+      homeActResult = body.result;      // the house's own word and states
+    } else if (res.ok && body && body.status === "rejected") {
+      homeActResult = { state: "refused", entity_id: "", service: "",
+                        reason: t("home.plan.refusedByYou",
+                                  "you said no \u2014 nothing was sent") };
+    } else {
+      homeActResult = { state: "refused", entity_id: "", service: "",
+                        reason: exErrText(res, body) };
+    }
+  } catch (e) {
+    homeActResult = { state: "refused", entity_id: "", service: "",
+                      reason: String(e).slice(0, 200) };
+  } finally {
+    delete homePlanBusy[id];
+    loadHomeStatus();   // re-reads the queue AND the list the act changed; the
+                        // answer the queue shows is the server's, never ours
+  }
+}
+
+function wireHomePlans() {
+  const box = document.getElementById("homePlans");
+  if (!box || box.dataset.wired) return;
+  box.dataset.wired = "1";
+  box.addEventListener("click", ev => {
+    const doIt = ev.target.closest("[data-home-do]");
+    if (doIt) { homeDecide(doIt.getAttribute("data-home-do"), "approve"); return; }
+    const no = ev.target.closest("[data-home-no]");
+    if (no) homeDecide(no.getAttribute("data-home-no"), "reject");
+  });
+}
+
+let ladderData = null;
+
+async function loadLadderStatus() {
+  try {
+    ladderData = await fetch("/api/ladder").then(r => r.json());
+  } catch (e) { /* keep the last paint */ }
+  paintLadderStatus();
+}
+
+function ladderTierName(tier) {
+  return t("ladder.tier." + tier, String(tier));
+}
+
+function ladderBlocked(code) {
+  return t("ladder.blocked." + code,
+           t("ladder.blocked.unknown", "no executor in this build"));
+}
+
+function ladderRate(row) {
+  const tries = Number((row || {}).tries || 0);
+  if (!tries) return t("ladder.untried", "not tried yet");
+  return t("ladder.rate", "{ok} of {tries} worked")
+    .replace("{ok}", String(Number((row || {}).ok || 0)))
+    .replace("{tries}", String(tries));
+}
+
+function paintLadderStatus() {
+  const doc = ladderData;
+  const tiersBox = document.getElementById("ladderTiers");
+  const tasksBox = document.getElementById("ladderTasks");
+  const statusEl = document.getElementById("ladderStatus");
+  if (!doc || typeof doc !== "object" || !tiersBox || !tasksBox) return;
+  const tiers = Array.isArray(doc.tiers) ? doc.tiers : [];
+  tiersBox.innerHTML = tiers.map(row => {
+    const tier = String(row.tier || "");
+    const name = '<span class="chip">' + escapeHtml(ladderTierName(tier)) +
+      '</span>';
+    if (row.installed === false) {
+      const why = ladderBlocked(String(row.blocked || ""));
+      const said = t("ladder.missing", "not installed — {why}")
+        .replace("{why}", why);
+      return '<div class="ladder-row" data-ladder-tier="' +
+        escapeHtml(tier) + '">' + name +
+        '<span class="gap">' + escapeHtml(said) + '</span></div>';
+    }
+    return '<div class="ladder-row" data-ladder-tier="' + escapeHtml(tier) +
+      '">' + name + '<span class="what">' +
+      escapeHtml(t("ladder.ready", "ready")) + '</span><span>' +
+      escapeHtml(ladderRate(row)) + '</span></div>';
+  }).join("");
+
+  const tasks = Array.isArray(doc.top) ? doc.top : [];
+  if (!tasks.length) {
+    tasksBox.innerHTML = '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("ladder.empty", "no task recorded yet — the agent writes " +
+                   "one here the first time a task works")) +
+      '</span></div>';
+  } else {
+    tasksBox.innerHTML = tasks.map(row => {
+      const reused = Number(row.reused || 0);
+      const reuse = reused
+        ? '<span class="what">' + escapeHtml(t(
+            "ladder.reused",
+            "handed over {n} times without asking the model")
+            .replace("{n}", String(reused))) + '</span>'
+        : "";
+      const tier = row.tier
+        ? '<span class="chip">' +
+          escapeHtml(ladderTierName(String(row.tier))) + '</span>'
+        : "";
+      return '<div class="ladder-row" data-ladder-task="' +
+        escapeHtml(String(row.task || "")) + '"><span>' +
+        escapeHtml(String(row.task || "")) + '</span>' + tier +
+        '<span>' + escapeHtml(ladderRate(row)) + '</span>' + reuse +
+        '</div>';
+    }).join("");
+  }
+  if (statusEl) {
+    statusEl.textContent = doc.enabled === false
+      ? t("ladder.off", "the ladder is switched off — every step is asked " +
+                        "again")
+      : t("ladder.on", "recorded on this machine only");
+  }
+}
+
+/* car V-3: the routing slots. The console is the READER of a ledger the
+   console's own turns write, so nothing here can invent a saving. Three
+   honest shapes matter: a slot nobody has used says "nothing routed here
+   yet" rather than a 0 rate; the money answer is "not known yet" with the
+   reason, because what the capable model WOULD have spent on the same words
+   is not measurable from here; and an unconfigured cheap model is stated in
+   words instead of showing a saving of zero. The card's only control is COPY
+   — the settings line that names a cheap model, which the product never
+   guesses on the owner's behalf. */
+let routeData = null;
+
+async function loadRouteStatus() {
+  try {
+    routeData = await fetch("/api/route").then(r => r.json());
+  } catch (e) { /* keep the last paint */ }
+  paintRouteStatus();
+}
+
+function routeSlotName(slot) {
+  return t("route.slot." + slot, String(slot));
+}
+
+function routeModelName(model) {
+  return t("route.model." + model, String(model));
+}
+
+function routeShapeName(row) {
+  const parts = [];
+  const len = String((row || {}).len || "");
+  if (len) parts.push(t("route.shape.len." + len, len));
+  if ((row || {}).attachments) {
+    parts.push(t("route.shape.attach", "with an attachment"));
+  }
+  if ((row || {}).code) parts.push(t("route.shape.code", "with code"));
+  parts.push((row || {}).first
+    ? t("route.shape.first", "first turn")
+    : t("route.shape.later", "later turn"));
+  return parts.join(" · ");
+}
+
+function routeSettingsSnippet() {
+  const doc = routeData || {};
+  const cheap = String(doc.cheap_model || "");
+  return '"route": {"enabled": true, "cheap_model": "' +
+    (cheap || "<model-id>") + '", "deep_thinking": "' +
+    String(doc.deep_thinking || "high") + '"}';
+}
+
+function paintRouteStatus() {
+  const doc = routeData;
+  const slotsBox = document.getElementById("routeSlots");
+  const savedBox = document.getElementById("routeSaved");
+  const shapesBox = document.getElementById("routeShapes");
+  const statusEl = document.getElementById("routeStatus");
+  const snippetBox = document.getElementById("routeSnippet");
+  if (!doc || typeof doc !== "object" || !slotsBox || !savedBox) return;
+
+  const slots = Array.isArray(doc.slots) ? doc.slots : [];
+  slotsBox.innerHTML = slots.map(row => {
+    const slot = String(row.slot || "");
+    const turns = Number(row.turns || 0);
+    const rate = Number(row.escalations || 0);
+    const name = '<span class="chip">' + escapeHtml(routeSlotName(slot)) +
+      '</span>';
+    const model = '<span class="what">' +
+      escapeHtml(routeModelName(String(row.model || ""))) + '</span>';
+    const used = turns
+      ? escapeHtml(t("route.turns", "{n} turns")
+                   .replace("{n}", String(turns)))
+      : escapeHtml(t("route.untried", "nothing routed here yet"));
+    const back = rate
+      ? '<span class="gap">' + escapeHtml(t("route.escalations",
+          "{n} came back").replace("{n}", String(rate))) + '</span>'
+      : "";
+    return '<div class="ladder-row" data-route-slot="' + escapeHtml(slot) +
+      '">' + name + model + '<span>' + used + '</span>' + back + '</div>';
+  }).join("");
+
+  const moved = Number(doc.moved || 0);
+  const spent = doc.moved_tokens && typeof doc.moved_tokens === "object"
+    ? doc.moved_tokens : {};
+  const savedRows = [];
+  savedRows.push('<div class="ladder-row"><span>' + escapeHtml(
+    t("route.moved", "{n} turns answered by the cheap slot")
+      .replace("{n}", String(moved))) + '</span></div>');
+  if (moved) {
+    savedRows.push('<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("route.movedTokens",
+                   "{in} in, {out} out tokens spent there")
+        .replace("{in}", String(Number(spent.in || 0)))
+        .replace("{out}", String(Number(spent.out || 0)))) +
+      '</span></div>');
+  }
+  const saved = doc.saved && typeof doc.saved === "object" ? doc.saved : {};
+  const money = saved.money;
+  savedRows.push('<div class="ladder-row"><span class="gap">' +
+    escapeHtml(money === null || money === undefined
+      ? t("route.savedUnknown", "not known yet — what the capable model " +
+          "would have spent on the same words cannot be measured here")
+      : String(money)) + '</span></div>');
+  savedBox.innerHTML = savedRows.join("");
+
+  const shapes = Array.isArray(doc.top) ? doc.top : [];
+  if (shapesBox) {
+    shapesBox.innerHTML = shapes.length
+      ? shapes.map(row => {
+          const turns = Number(row.turns || 0);
+          const back = Number(row.escalations || 0);
+          const mark = row.avoided
+            ? '<span class="gap">' + escapeHtml(
+                t("route.avoidedRow", "goes straight to the main model")) +
+              '</span>'
+            : "";
+          return '<div class="ladder-row" data-route-shape="' +
+            escapeHtml(String(row.shape || "")) + '"><span>' +
+            escapeHtml(routeShapeName(row)) + '</span><span class="what">' +
+            escapeHtml(t("route.turns", "{n} turns")
+                       .replace("{n}", String(turns))) + '</span>' +
+            (back ? '<span class="what">' + escapeHtml(
+              t("route.escalations", "{n} came back")
+                .replace("{n}", String(back))) + '</span>' : "") + mark +
+            '</div>';
+        }).join("")
+      : '<div class="ladder-row"><span class="what">' + escapeHtml(
+          t("route.empty", "no question has been routed yet")) +
+        '</span></div>';
+  }
+
+  if (snippetBox) {
+    const line = routeSettingsSnippet();
+    const shown = doc.armed
+      ? escapeHtml(t("route.armedLine",
+                     "the cheap slot is {model}")
+          .replace("{model}", String(doc.cheap_model || "")))
+      : escapeHtml(line);
+    snippetBox.innerHTML = '<div class="ladder-row"><code class="broker-cmd">' +
+      shown + '</code><button type="button" class="btn route-copy" ' +
+      'data-copy="' + escapeHtml(line) + '">' +
+      escapeHtml(t("route.copy", "copy")) + '</button></div>';
+    snippetBox.querySelectorAll(".route-copy").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const text = btn.dataset.copy || "";
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+        btn.textContent = t("route.copied", "copied");
+      });
+    });
+  }
+
+  if (statusEl) {
+    const why = String(doc.why || "");
+    statusEl.textContent = doc.armed
+      ? t("route.status.armed", "routing is on — a short question goes to " +
+          "the cheap slot first")
+      : t("route.status." + (why || "no-cheaper-model"),
+          "no cheap model is configured — every turn uses the model you set");
+  }
+}
+
+/* car V-5 (routines): a routine is what a person did once, remembered as a
+   sequence of presses. This card is READ-ONLY on purpose — it lists what was
+   learned and copies the one line that runs it, and there is no route on this
+   server that can start one. A routine holds no values either (it presses
+   controls, it never types), so nothing typed once can leak out of a file. */
+let routineData = null;
+
+async function loadRoutineStatus() {
+  try {
+    routineData = await fetch("/api/routines", { cache: "no-store" })
+      .then(r => (r.ok ? r.json() : null));
+  } catch (e) { /* keep the last paint */ }
+  paintRoutineStatus();
+}
+
+function paintRoutineStatus() {
+  const box = document.getElementById("routineRows");
+  const statusEl = document.getElementById("routineStatus");
+  if (!box) return;
+  const doc = routineData;
+  if (!doc || typeof doc !== "object") {
+    box.innerHTML = '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("rt.empty",
+        "No routine yet. Confirm a few presses on a screen, then learn them: " +
+        "python3 -m mycore.routine learn <name> --last 3")) + '</span></div>';
+    if (statusEl) statusEl.textContent = "";
+    return;
+  }
+  const rows = Array.isArray(doc.routines) ? doc.routines : [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("rt.empty",
+        "No routine yet. Confirm a few presses on a screen, then learn them: " +
+        "python3 -m mycore.routine learn <name> --last 3")) + '</span></div>';
+  } else {
+    box.innerHTML = rows.map(row => {
+      const n = Number(row.steps) || 0;
+      const cmd = String(row.command || "");
+      const preview = (Array.isArray(row.preview) ? row.preview : [])
+        .join(" \u2192 ");
+      return '<div class="ladder-row"><span><strong>' +
+        escapeHtml(String(row.name || "")) + '</strong></span>' +
+        '<span class="chip">' +
+        escapeHtml(t("rt.steps", "{n} presses").replace("{n}", String(n))) +
+        '</span><span class="what">' + escapeHtml(preview) + '</span>' +
+        '<code class="broker-cmd">' + escapeHtml(cmd) + '</code>' +
+        '<button type="button" class="btn rt-copy" data-copy="' +
+        escapeHtml(cmd) + '">' +
+        escapeHtml(t("broker.copy", "copy")) + '</button></div>';
+    }).join("");
+    box.querySelectorAll(".rt-copy").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const text = btn.dataset.copy || "";
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+        btn.textContent = t("broker.copied", "copied");
+      });
+    });
+  }
+  if (statusEl) {
+    const n = Number(doc.journal) || 0;
+    statusEl.textContent = n
+      ? t("rt.journal", "{n} confirmed presses to learn from")
+          .replace("{n}", String(n))
+      : "";
+  }
+}
+
+/* car V-2 (approval broker): the console's READ of what is waiting for the
+   owner's signature. Deliberately no decide control: the whole point is that
+   this page can ask and never give. Every row therefore carries the ONE
+   command that signs it (copyable) plus the chat alternative, and the card
+   says in one sentence what a signature does not protect against. */
+let brokerData = null;
+
+async function loadBrokerStatus() {
+  try {
+    brokerData = await fetch("/api/broker").then(r => r.json());
+  } catch (e) { /* keep the last paint */ }
+  paintBrokerStatus();
+}
+
+function paintBrokerStatus() {
+  const doc = brokerData;
+  const box = document.getElementById("brokerRows");
+  const statusEl = document.getElementById("brokerStatus");
+  const alteredEl = document.getElementById("brokerAltered");
+  if (!doc || typeof doc !== "object" || !box) return;
+  const rows = Array.isArray(doc.pending) ? doc.pending : [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("broker.empty",
+                   "nothing is waiting for your signature")) +
+      '</span></div>';
+  } else {
+    box.innerHTML = rows.map(row => {
+      const left = Number(row.expires_in_sec);
+      const when = Number.isFinite(left) && left >= 0
+        ? t("broker.left", "{n}s left").replace("{n}", String(left))
+        : "";
+      const cmd = String(row.command || "");
+      return '<div class="ladder-row" data-broker-request="' +
+        escapeHtml(String(row.id || "")) + '"><span>' +
+        escapeHtml(String(row.summary || row.ref || "")) + '</span>' +
+        '<span class="chip">' + escapeHtml(String(row.digest || "")) +
+        '</span><span class="what">' + escapeHtml(when) + '</span>' +
+        '<code class="broker-cmd">' + escapeHtml(cmd) + '</code>' +
+        '<button type="button" class="btn broker-copy" ' +
+        'data-copy="' + escapeHtml(cmd) + '">' +
+        escapeHtml(t("broker.copy", "copy")) + '</button></div>';
+    }).join("");
+    box.querySelectorAll(".broker-copy").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const text = btn.dataset.copy || "";
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).catch(() => {});
+        }
+        btn.textContent = t("broker.copied", "copied");
+      });
+    });
+  }
+  if (statusEl) {
+    statusEl.textContent = doc.enabled === false || doc.gate === "off"
+      ? t("broker.off", "switched off — this window decides alone")
+      : t("broker.armed",
+          "armed for {gate} — a signature is needed to approve")
+          .replace("{gate}", String(doc.gate || "money"));
+  }
+  if (alteredEl) {
+    const bad = Number(((doc.counts || {}).invalid) || 0);
+    alteredEl.hidden = !bad;
+    alteredEl.textContent = bad
+      ? t("broker.altered",
+          "{n} record(s) no longer match their own signature — an altered "
+          + "record is never honoured").replace("{n}", String(bad))
+      : "";
   }
 }
 
@@ -10152,10 +11483,11 @@ function renderControl() {
     const el = document.getElementById(id);
     if (!el) return;
     const label = st === "over" ? t("gr.over", "OVER")
+      : st === "near" ? t("gr.near", "NEAR")
       : st === "unknown" ? t("gr.unknown", "UNKNOWN")
       : st === "off" ? t("gr.off", "OFF") : t("gr.ok", "OK");
     let val = label;
-    if (st === "ok" || st === "over") {
+    if (st === "ok" || st === "near" || st === "over") {
       const n = v => money ? "USD " + Number(v || 0).toFixed(2)
                            : Number(v || 0).toLocaleString("en-US");
       val = `${label} ${n(used)} / ${n(limit)}`;
@@ -10167,6 +11499,7 @@ function renderControl() {
     }
     el.textContent = val;
     el.style.color = st === "over" ? "var(--urgent, #c0392b)"
+      : st === "near" ? "var(--amber, #a05a04)"
       : st === "unknown" ? "var(--muted)" : "";
   };
   const lim = (b.limits && typeof b.limits === "object") ? b.limits : {};
@@ -10428,6 +11761,32 @@ function initSettingsPanels() {
   ledDirty = false;
   wireLedger();
   loadLedgerStatus();
+  loadLadderStatus();
+  loadBrokerStatus();
+  loadRoutineStatus();
+  loadRouteStatus();
+  const eyTogPrefill = document.getElementById("eyesOn");
+  if (eyTogPrefill) {
+    eyTogPrefill.checked = !!(settings && settings.eyes
+                              && settings.eyes.enabled === true);
+  }
+  eyesDirty = false;
+  wireEyes();
+  loadEyesStatus();
+  // Car HOME-1: the house — switch + address prefilled from the stored block,
+  // the bound remembered (the card shows no control for it), then ONE read.
+  const hBlock = (settings && typeof settings.home === "object" && settings.home)
+    ? settings.home : {};
+  homeMaxEntities = Number(hBlock.max_entities) || 60;
+  const hTogPrefill = document.getElementById("homeOn");
+  if (hTogPrefill) hTogPrefill.checked = hBlock.enabled === true;
+  const hUrlPrefill = document.getElementById("homeUrl");
+  if (hUrlPrefill) hUrlPrefill.value = String(hBlock.base_url || "");
+  homeDirty = false;
+  wireHome();
+  wireHomePlans();
+  loadHomeStatus();
+  loadHomePlans();
   // Car I: region select prefill + immediate cn-note preview; the change
   // marks dirty like every other block (sticky bar owns the write)
   const regSel = document.getElementById("regionSel");
@@ -10494,6 +11853,7 @@ function initSettingsPanels() {
   exCapPrefill();              // B2: exchange caps form <- settings.web3
   missionPrefillCfg();         // car 3: quiet hours + min_interval <- settings
   convPrefill();               // P-A2: reply matrix + cast <- settings (+ catalog)
+  deskPrefill();               // HUB-19: the window's layout <- settings.desktop
   proPrefill();                // P-A2: the observation budget <- settings
   habPrefill();                // N-B: the usage counter switches <- settings
   bridgePrefill();             // car 6: bridge fields <- settings.bridge
@@ -13038,6 +14398,74 @@ async function loadVoiceInfo() {
   convToneOptions();
   renderConvEngine();
   return true;
+}
+
+/* Car HUB-19: the desktop window's layout, chosen from the console.
+
+   The four words are the server's closed set (`web/server.py DESKTOP_MODES`),
+   and the value written here is the SAME `desktop.mode` the window's own
+   layout buttons write — one fact, two doors. Nothing is inferred: a stored
+   word outside the set leaves the shipped default in place instead of showing
+   a layout nobody picked. */
+const DESK_MODES = ["presence", "cockpit", "deck", "studio"];
+
+function deskPrefill() {
+  const sel = document.getElementById("deskMode");
+  if (!sel) return;
+  const block = (settings && settings.desktop && typeof settings.desktop === "object")
+    ? settings.desktop : {};
+  const mode = DESK_MODES.includes(block.mode) ? block.mode : "presence";
+  sel.value = mode;
+}
+
+async function deskWrite() {
+  const sel = document.getElementById("deskMode");
+  const note = document.getElementById("deskModeMsg");
+  if (!sel) return;
+  const say = (kind, text) => {
+    if (!note) return;
+    note.className = kind === "err" ? "save-state err" : "save-state";
+    note.textContent = String(text || "");
+  };
+  const mode = String(sel.value || "");
+  const prev = (settings && settings.desktop) ? settings.desktop.mode : "presence";
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    say("err", t("save.needToken", "token required"));
+    sel.value = DESK_MODES.includes(prev) ? prev : "presence";
+    return;
+  }
+  say("ok", "…");
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ desktop: { mode } }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) {
+      say("err", badTokenText());
+      sel.value = DESK_MODES.includes(prev) ? prev : "presence";
+      return;
+    }
+    if (!res.ok) {
+      // A refusal names the field; the select must not keep a word the store
+      // does not hold (the window would open somewhere nobody chose).
+      const details = Array.isArray(body.details) ? body.details : [];
+      say("err", details.length ? details.join("; ") : (body.error || "error"));
+      sel.value = DESK_MODES.includes(prev) ? prev : "presence";
+      return;
+    }
+    const back = (body.settings && body.settings.desktop) || {};
+    settings.desktop = Object.assign({}, settings.desktop || {}, back);
+    deskPrefill();
+    say("ok", t("save.ok", "saved ✓"));
+    beep(880, 0.06);
+  } catch (e) {
+    say("err", String(e).slice(0, 120));
+  }
 }
 
 function convPrefill() {
@@ -18534,6 +19962,9 @@ const convPreviewEl = document.getElementById("convPreview");
 if (convPreviewEl) convPreviewEl.addEventListener("click", () => convPreview());
 const convRefreshEl = document.getElementById("convRefresh");
 if (convRefreshEl) convRefreshEl.addEventListener("click", () => convProbe());
+/* Car HUB-19: picking a layout writes the one key the window reads. */
+const deskModeEl = document.getElementById("deskMode");
+if (deskModeEl) deskModeEl.addEventListener("change", () => deskWrite());
 /* P-A2 PROACTIVE card: the switch, the five fields and the tag board. The
    switch flips its own aria-pressed first (the prefill reads that state)
    and then writes, exactly like the evolution card. */
@@ -18671,6 +20102,10 @@ document.addEventListener("click", e => {
 });
 const micBtnEl = document.getElementById("micBtn");
 if (micBtnEl) micBtnEl.addEventListener("click", () => { vsToggle(); });
+const sttCopyEl = document.getElementById("sttCopy");
+if (sttCopyEl) sttCopyEl.addEventListener("click", sttCopy);
+const protectCopyEl = document.getElementById("protectCopy");
+if (protectCopyEl) protectCopyEl.addEventListener("click", protectCopy);
 const imgGoEl = document.getElementById("imgGo");
 if (imgGoEl) imgGoEl.addEventListener("click", imgGenerate);
 const imgPromptEl = document.getElementById("imgPrompt");
@@ -18998,10 +20433,17 @@ document.getElementById("evoKind").addEventListener("change", e => {
   document.getElementById("evoDesc").style.display = mem ? "none" : "";
 });
 document.getElementById("refreshSelect").addEventListener("change", scheduleRefresh);
-document.getElementById("updateDismiss").addEventListener("click", () => {
-  if (versionData && versionData.latest) sessionStorage.setItem("aidog_upd_dismiss", versionData.latest);
-  document.getElementById("updateBanner").hidden = true;
-});
+document.getElementById("updateDismiss").addEventListener("click", updDismiss);
+/* Car ANNOUNCE-1: the banner opens the note; the dialog's two foot buttons
+   are the two honest moves (read-and-close / never show this version again).
+   A release with no note keeps the button hidden instead of opening a blank
+   panel. */
+const updNotesBtnEl = document.getElementById("updateNotesBtn");
+if (updNotesBtnEl) updNotesBtnEl.addEventListener("click", openUpdateNotes);
+const updGotEl = document.getElementById("updNotesGot");
+if (updGotEl) updGotEl.addEventListener("click", updDismiss);
+const updCloseEl = document.getElementById("updNotesClose");
+if (updCloseEl) updCloseEl.addEventListener("click", closeUpdateNotes);
 document.getElementById("alertSelect").addEventListener("change", e => {
   settings.alert_preview = e.target.value; dismissedLevel = null;
   if (statusData) applyAlert(statusData.advisory);
@@ -21275,3 +22717,62 @@ setInterval(refreshVersion, 300000);
     waited += 120;
   }, 120);
 }());
+
+/* ------------------------------------------------- car V-4: away beacon ----
+   The console is the WITNESS half of away mode: it is the only surface that
+   knows whether a person is actually looking. One window, one id, one word
+   per visibility change ("present" / "away"); the server turns those words
+   into a presence document and the chat service reads it before it decides
+   whether a finished turn needs to reach the phone.
+
+   Rules this block keeps:
+   - nothing is sent without the owner's token: an unauthenticated page cannot
+     speak for the owner;
+   - a beacon never blocks or breaks the page (keepalive + swallowed errors);
+   - "hidden" is reported honestly: a closed tab sends "away" on pagehide, and
+     the server expires silence on its own, so a crashed browser reads as
+     absent instead of pretending someone is watching. */
+(function wireAwayBeacon() {
+  var CLIENT_KEY = "aidog_away_client";
+  var RESTATE_MS = 25000;          /* a third of the server's 90s window */
+
+  function clientId() {
+    var id = "";
+    try { id = sessionStorage.getItem(CLIENT_KEY) || ""; } catch (e) { id = ""; }
+    if (/^[A-Za-z0-9_-]{6,40}$/.test(id)) return id;
+    var bytes = new Uint8Array(9);
+    try { crypto.getRandomValues(bytes); } catch (e) {
+      for (var i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    id = "w";
+    for (var j = 0; j < bytes.length; j += 1) id += bytes[j].toString(36);
+    id = id.slice(0, 24);
+    try { sessionStorage.setItem(CLIENT_KEY, id); } catch (e) { /* per-load id is fine */ }
+    return id;
+  }
+
+  var cid = clientId();
+
+  function tell(state) {
+    var tok = "";
+    try { tok = localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { tok = ""; }
+    if (!tok) return;
+    try {
+      fetch("/api/away", {
+        method: "POST",
+        cache: "no-store",
+        keepalive: true,
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + tok },
+        body: JSON.stringify({ client: cid, state: state })
+      }).catch(function () { /* a beacon never surfaces an error */ });
+    } catch (e) { /* and never breaks the page */ }
+  }
+
+  function restate() { tell(document.hidden ? "away" : "present"); }
+
+  document.addEventListener("visibilitychange", restate);
+  window.addEventListener("pagehide", function () { tell("away"); });
+  window.addEventListener("pageshow", restate);
+  restate();
+  setInterval(function () { if (!document.hidden) tell("present"); }, RESTATE_MS);
+})();

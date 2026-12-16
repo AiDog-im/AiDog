@@ -18,6 +18,7 @@
 const {
   app,
   BrowserWindow,
+  systemPreferences,
   Tray,
   Menu,
   ipcMain,
@@ -32,6 +33,9 @@ const fs = require('fs');
 const { resolveRepo, baseUrl } = require('./repo');
 const { ensureConsole, stopSpawned } = require('./supervisor');
 const { trayImage } = require('./trayimage.js');
+const { syncDoor, loginItem, DOOR_NAME } = require('./door.js');
+const trayhint = require('./trayhint.js');
+const { trayCopy } = require('./traycopy.js');
 const { coalesce } = require('./coalesce.js');
 const {
   discoverInstall,
@@ -43,6 +47,7 @@ const {
 } = require('./install');
 const { nextSteps } = require('./nextsteps');
 const { chromeOptions } = require('./chrome.js');
+const { hudFrame, hudTween, tweenMs, REST_NEED, TWEEN_MS } = require('./hudframe.js');
 const { plan: installPlan, install: installProduct } = require('./fetch.js');
 
 const argv = process.argv.slice(1);
@@ -58,11 +63,13 @@ const state = {
   mainWin: null,
   hudWin: null,
   tray: null,
+  trayCopy: null,          // the page's own labels (car HUB-28)
   clickThrough: false,
   setupOpen: false,
   quitting: false,
   mainLoad: null, // settle-timing promises for selftest
   hudLoad: null,
+  hudNeed: null, // Car HUB-21: the {width, height} the HUD page last asked for
   selftestTimer: null,
   selftestDone: false,
 };
@@ -210,6 +217,32 @@ function setupIpc() {
     return true;
   });
 
+  // Car HUB-18: the page reports the size it actually needs and the shell moves
+  // the frame. Car HUB-21 widened that to BOTH axes (the resting bar is shorter
+  // than the open one) and made the page the single authority: the shell clamps
+  // the answer to the display, it never re-derives a height from the bar's
+  // nominal size plus a guess about padding -- that guess is what cut the bar's
+  // rounded top corners off by ten pixels.
+  ipcMain.handle('shell:hud-resize', (_event, need) => {
+    const win = state.hudWin;
+    if (!isAlive(win)) return null;
+    const want = {
+      width: Math.round(Number(need && need.width) || REST_NEED.width),
+      height: Math.round(Number(need && need.height) || REST_NEED.height),
+    };
+    const key = want.width + 'x' + want.height;
+    if (key === state.hudNeed) return win.getBounds();
+    const frame = hudApplyFrame(win, want);
+    state.hudNeed = key;
+    // Car HUB-22: the bar slides instead of jumping. A widget that loses 208px
+    // in one frame reads as a glitch; the same widget moving over ~170ms reads
+    // as something being put away. The arithmetic lives in hudframe.js (pure,
+    // tested); this only applies frames and cancels the previous tween so two
+    // clicks in quick succession cannot fight over the window.
+    tweenHud(win, frame);
+    return frame;
+  });
+
   // Car HUB-7: the desktop is a client, so "no install" is a state the window
   // must be able to talk its way out of -- pick the folder, remember it, retry
   // the whole boot. Nothing here installs anything.
@@ -219,6 +252,15 @@ function setupIpc() {
     rememberInstall(app.getPath('userData'), picked);
     await boot();
     return { ok: true, dir: picked };
+  });
+  // Car HUB-28: the page owns the words, so it hands the tray its labels and
+  // the shell repaints the menu. Nothing is stored on disk: the page re-sends
+  // this on every locale load, which is also how a language switch reaches the
+  // tray without a restart.
+  ipcMain.handle('shell:tray-lang', (_event, payload) => {
+    state.trayCopy = trayCopy(payload);
+    buildTrayMenu();
+    return true;
   });
   ipcMain.handle('shell:open-download', async () => {
     const url = 'https://aidog.im/download';
@@ -396,6 +438,8 @@ function createMainWindow(url) {
     if (!state.quitting) {
       event.preventDefault();
       win.hide();
+      // Car HUB-27: the window that does not go away says why, once.
+      tellStillRunning();
     }
   });
   if (url) trackLoad(win, 'main').catch((err) => log(err.message));
@@ -403,10 +447,100 @@ function createMainWindow(url) {
   return win;
 }
 
+// Car HUB-18: the HUD's geometry, in one function, so the bar and the note
+// cannot disagree about it. `stacked` is the height the page actually needs
+// (bar + note), which the page reports after it paints.
+function hudDisplayFor(win) {
+  try {
+    if (win && win.getBounds) {
+      const b = win.getBounds();
+      const d = screen.getDisplayMatching(b);
+      if (d && d.workArea) return d.workArea;
+    }
+  } catch (err) {
+    /* a closed display: fall through to the primary one */
+  }
+  return screen.getPrimaryDisplay().workArea;
+}
+
+function hudApplyFrame(win, need) {
+  return hudFrame(hudDisplayFor(win), need || REST_NEED);
+}
+
+/* Car HUB-22: apply a frame over time, anchored to the target's corner.
+   `hudTween` owns the shape of the motion; this owns the clock. One timer per
+   window, always cancelled before a new one starts -- a note arriving mid-fold
+   must not leave two loops writing bounds in different directions. A hidden or
+   destroyed window is left alone, and a bounds write that fails (a display
+   that went away) stops the tween instead of throwing inside a timer. */
+/** Does this machine ask for less motion? Only macOS/Windows answer; every
+ *  other platform (and every failure) says no, which is the shipped motion. */
+function prefersReducedMotion() {
+  try {
+    if (process.platform !== 'darwin' && process.platform !== 'win32') return false;
+    const s = systemPreferences.getAnimationSettings();
+    return !!(s && s.prefersReducedMotion === true);
+  } catch {
+    return false;
+  }
+}
+
+function tweenHud(win, frame) {
+  // `bad` also forgets the size we asked for: the dedupe key must not claim a
+  // frame the window refused, or the next report would return early and leave
+  // the bar at the wrong size for good.
+  const halt = (bad) => {
+    clearInterval(win._hudTween);
+    win._hudTween = null;
+    if (bad) state.hudNeed = '';
+  };
+  if (win._hudTween) halt(false);
+  if (!isAlive(win)) return;
+  const from = win.getBounds();
+  const same = from.width === frame.width && from.height === frame.height
+    && from.x === frame.x && from.y === frame.y;
+  if (same) return;
+  const apply = (box) => {
+    try {
+      win.setBounds(box);
+      return true;
+    } catch (err) {
+      log('hud resize failed: ' + err.message);
+      return false;
+    }
+  };
+  // A hidden window has no motion to show; give it the answer at once.
+  if (typeof win.isVisible === 'function' && !win.isVisible()) {
+    apply(frame);
+    return;
+  }
+  // Car HUB-26: the person's own accessibility setting decides the duration.
+  // A zero duration is not a special case anywhere below -- the first frame IS
+  // the target, and the interval is never started.
+  const ms = tweenMs(prefersReducedMotion(), TWEEN_MS);
+  const started = Date.now();
+  const step = () => {
+    if (!isAlive(win)) { halt(false); return; }
+    const elapsed = Date.now() - started;
+    if (!apply(hudTween(from, frame, ms, elapsed))) { halt(true); return; }
+    if (elapsed >= ms) halt(false);
+  };
+  if (ms === 0) {
+    step();
+    return;
+  }
+  step();                       // the first frame now, not 16ms from now
+  win._hudTween = setInterval(step, 16);
+}
+
 function createHudWindow(url) {
+  // Car HUB-18: one place decides where this window sits (hudframe.js), because
+  // the previous answer came from a 1280x860 design canvas and put the bar 26px
+  // outside itself. `hudApplyFrame` is reused when a note arrives.
+  const frame = hudApplyFrame(null, REST_NEED);
   const win = new BrowserWindow({
-    width: 460,
-    height: 64,
+    width: frame.width,
+    height: frame.height,
     frame: false,
     transparent: true,
     resizable: false,
@@ -425,12 +559,11 @@ function createHudWindow(url) {
   // Default position: bottom-right of the primary display work area. Car
   // HUB-7 (owner ruling): the companion lives in that corner, where Windows
   // users keep trays and docks, and stays above other windows.
-  const area = screen.getPrimaryDisplay().workArea;
-  win.setBounds({
-    x: Math.max(area.x, area.x + area.width - 460 - 16),
-    y: Math.max(area.y, area.y + area.height - 64 - 16),
-    width: 460,
-    height: 64,
+  win.setBounds(frame);
+  // The corner is wherever the person last left it: after the first frame the
+  // display under the bar decides, not "the primary one".
+  win.on('moved', () => {
+    state.hudCorner = win.getBounds();
   });
   win.on('close', (event) => {
     if (!state.quitting) {
@@ -489,6 +622,115 @@ function showSetupPage(detail, hint) {
 }
 
 // ---------------------------------------------------------------------------
+// "It is still running" — the one close that explains itself
+// ---------------------------------------------------------------------------
+// Car HUB-27: closing the everyday window hides it to the tray, which is right
+// for a companion and wrong for a person who has never met it: the window
+// vanishes and from their side the app quit or broke. The first close says so
+// once (trayhint.js decides when), then never again.
+
+function tellStillRunning() {
+  try {
+    const p = trayhint.hintPath(app.getPath('userData'));
+    if (!p) return false;
+    const supported = typeof Notification.isSupported === 'function'
+      ? Notification.isSupported()
+      : true;
+    const asked = trayhint.askedBefore(fs, p);
+    if (!trayhint.shouldTell({ askedBefore: asked, selftest: SELFTEST, supported })) {
+      return false;
+    }
+    const note = new Notification({ title: trayhint.HINT_TITLE, body: trayhint.HINT_BODY });
+    note.on('click', () => openConsole());
+    note.show();
+    trayhint.markAsked(fs, p);
+    return true;
+  } catch (err) {
+    log(`tray hint failed: ${err.message}`);
+    return false;
+  }
+}
+
+// The door on the desktop + "start with my computer"
+// ---------------------------------------------------------------------------
+// Owner decree (2026-12-15): after install the desktop software must be
+// reachable by double-clicking something on the person's own desktop -- a
+// window you can only reach through the tray is a window you forget. The door
+// is automatic (door.js decides when NOT to write one); starting itself at
+// login is NOT automatic: it is a checkbox in the tray menu, off until a
+// person says otherwise. Both are best-effort and never fatal.
+
+/** PORTABLE_EXECUTABLE_FILE when this build is the portable single exe. */
+function portableFile() {
+  return process.env.PORTABLE_EXECUTABLE_FILE || '';
+}
+
+function desktopDir() {
+  try {
+    return app.getPath('desktop');
+  } catch {
+    return '';
+  }
+}
+
+function doorIcon() {
+  // Windows takes the .ico, everything else the PNG; both ship in assets/.
+  const file = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const p = path.join(__dirname, 'assets', file);
+  try {
+    return fs.existsSync(p) ? p : '';
+  } catch {
+    return '';
+  }
+}
+
+function ensureDoor() {
+  try {
+    return syncDoor({
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      desktopDir: desktopDir(),
+      execPath: process.execPath,
+      portableFile: portableFile(),
+      iconPath: doorIcon(),
+      fs,
+      shell,
+      log,
+    });
+  } catch (err) {
+    log(`desktop door: failed — ${err.message}`);
+    return { action: 'failed', path: null, reason: err.message };
+  }
+}
+
+function loginSpec(enabled) {
+  return loginItem({
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    portableFile: portableFile(),
+    enabled,
+  });
+}
+
+function autoStartOn() {
+  try {
+    const spec = loginSpec(false);
+    return !!app.getLoginItemSettings(spec.path ? { path: spec.path } : {}).openAtLogin;
+  } catch {
+    return false;
+  }
+}
+
+function setAutoStart(on) {
+  try {
+    app.setLoginItemSettings(loginSpec(on));
+    return !!on;
+  } catch (err) {
+    log(`start with my computer: ${err.message}`);
+    return !on;
+  }
+}
+
 // Tray
 // ---------------------------------------------------------------------------
 
@@ -499,10 +741,13 @@ function syncTrayChecks() {
 function buildTrayMenu() {
   if (!state.tray) return;
   const hasHud = isAlive(state.hudWin);
+  // Car HUB-28: the words are the page's (it owns the locale packs); the shell
+  // renders them and falls back to English until the page has said something.
+  const copy = trayCopy(state.trayCopy);
   const menu = Menu.buildFromTemplate([
-    { label: 'Open AiDog Desktop', click: () => openConsole() },
+    { label: copy.app, click: () => openConsole() },
     {
-      label: 'Open console',
+      label: copy.console,
       click: () => {
         if (isAlive(state.mainWin)) {
           state.mainWin.show();
@@ -514,7 +759,7 @@ function buildTrayMenu() {
       },
     },
     {
-      label: 'HUD controls',
+      label: copy.hud,
       enabled: hasHud,
       click: () => {
         if (!isAlive(state.hudWin)) return;
@@ -524,7 +769,7 @@ function buildTrayMenu() {
     },
     { type: 'separator' },
     {
-      label: 'Always on top',
+      label: copy.onTop,
       type: 'checkbox',
       checked: isAlive(state.mainWin) ? !!state.mainWin.isAlwaysOnTop() : false,
       click: (item) => {
@@ -534,7 +779,25 @@ function buildTrayMenu() {
       },
     },
     { type: 'separator' },
-    { label: 'Quit', click: () => quitApp() },
+    ...(process.platform === 'darwin'
+      ? []
+      : [{
+        label: copy.shortcut,
+        click: () => {
+          const res = ensureDoor();
+          if (res.action === 'failed') log(`desktop door: ${res.reason}`);
+        },
+      }]),
+    ...(process.platform === 'darwin' || process.platform === 'win32'
+      ? [{
+        label: copy.autostart,
+        type: 'checkbox',
+        checked: autoStartOn(),
+        click: (item) => setAutoStart(!!item.checked),
+      }]
+      : []),
+    { type: 'separator' },
+    { label: copy.quit, click: () => quitApp() },
   ]);
   state.tray.setContextMenu(menu);
 }
@@ -735,6 +998,9 @@ async function boot() {
 
 app.whenReady().then(() => {
   setupIpc();
+  // The door first: it must exist even when the console never answers, because
+  // "double-click it again" is exactly what a person tries when it does not.
+  ensureDoor();
   boot().catch((err) => {
     if (SELFTEST) {
       finishSelftest(false, { ok: false, stage: 'boot', error: err.message });

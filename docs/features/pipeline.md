@@ -1,4 +1,8 @@
-# Pipeline — the acquisition pipeline (owner concept: 自动获客)
+# Pipeline — the acquisition pipeline
+
+The owner's own words for the concept were 「自动获客」 (automatic customer acquisition); this page keeps the English term and the
+quote, because a document title is read by every surface, and one of those
+surfaces is an English page of links.
 
 Status: shipped in the pipeline car (2026-11-17). Design authority:
 [../design/acquisition_pipeline_design.md](../design/acquisition_pipeline_design.md)

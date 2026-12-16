@@ -87,13 +87,21 @@
               data-i18n-t="cmdk.open" title="open the command palette">⌘K</button>
       <button class="btn" id="updateCheckBtn" type="button"
               data-i18n="upd.check">CHECK</button>
-      <button class="btn" id="langBtn">ZH</button>
+      <!-- car I18N-1: rendered 中文 (the target language names itself); entities keep
+         this file free of CJK so the source-language gate stays strict -->
+      <button class="btn" id="langBtn" title="Switch the interface to Chinese">&#20013;&#25991;</button>
     </div>
   </header>
 
   <div class="update-banner" id="updateBanner" hidden>
     <span class="upd-dot"></span>
     <span id="updateText">update available</span>
+    <!-- Car ANNOUNCE-1: the banner carries ONE line, which is not what a
+         release note is. This opens the document itself (both languages,
+         plain text, no library) so "what changed" is answerable here
+         instead of nowhere. -->
+    <button class="btn" id="updateNotesBtn" type="button"
+            data-i18n="upd.whatsNew" hidden>WHAT'S NEW</button>
     <code class="upd-cmd">aidog update apply</code>
     <button class="btn primary" id="updateApplyBtn" type="button"
             data-i18n="upd.apply" hidden>APPLY</button>
@@ -475,7 +483,7 @@
                list as its own note. -->
           <div id="ckptBlock" hidden>
             <div class="ctl-row token-row"
-                 style="margin-top:14px;padding-top:10px;border-top:1px dashed var(--line);margin-bottom:6px;">
+                 class="divider" style="margin-bottom:6px;">
               <label data-i18n="ckpt.head">Checkpoints</label>
               <span class="save-state" id="ckptMsg" role="status"></span>
             </div>
@@ -564,14 +572,14 @@
           <!-- activation & operations car: doctor self-check (POST
                /api/doctor/run) — verbatim output, monospace, scrollable;
                non-zero FAIL renders as honest output, not as a hidden state -->
-          <div class="ctl-actions" style="margin-top:14px;">
+          <div class="ctl-actions" style="margin-top:12px;">
             <button class="btn" id="doctorRunBtn" type="button"
                     data-i18n="cap.doctor">RUN DOCTOR</button>
             <span class="save-state" id="doctorMsg" role="status"></span>
           </div>
           <pre class="vs-live" id="doctorOut" hidden
                style="max-height:280px;overflow:auto;font-family:Consolas,monospace;font-size:var(--fs-meta);"></pre>
-          <div class="ctl-row token-row" style="margin-top:16px">
+          <div class="ctl-row token-row" style="margin-top:16px;">
             <label data-i18n="cron.title">Cron jobs</label>
             <span class="save-state" id="cronMsg" role="status"></span>
           </div>
@@ -613,7 +621,7 @@
           </div>
           <!-- bot block: token / allowlist presence + format chips, service
                state and the restart action (confirm -> POST restart -> poll) -->
-          <div id="actService" style="margin-top:14px;padding-top:10px;border-top:1px dashed var(--line);">
+          <div id="actService" class="divider">
             <div class="ctl-row token-row" style="margin-bottom:6px;">
               <label data-i18n="act.bot">Bot & Service</label>
               <span class="stat-note" id="actBotState" style="margin-top:0;"></span>
@@ -634,8 +642,8 @@
         <div class="card span-2" id="journeyCard" hidden>
           <h2><span data-i18n="jrn.sec">Your journey</span></h2>
           <div id="jrnStages" class="jrn-stages"></div>
-          <div class="stat-note" id="jrnNext" style="margin-top:6px;"></div>
-          <div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);">
+          <div class="stat-note" id="jrnNext" style="margin-top:8px;"></div>
+          <div class="divider">
             <div class="stat-note" style="margin-top:0;"
                  data-i18n="jrn.moments">Five moments we celebrate together</div>
             <div id="jrnMoments"></div>
@@ -644,7 +652,7 @@
                card. A scene only PREFILLS the chat input and moves you to
                Chat — it never sends anything, never writes a setting, and
                never creates a second onboarding state machine. -->
-          <div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);">
+          <div class="divider">
             <div class="stat-note" style="margin-top:0;"
                  data-i18n="jrn.scenes">Start with one of these</div>
             <div id="jrnScenes"></div>
@@ -773,6 +781,8 @@
           <span class="chat-msg" id="chatMsg" role="status"></span>
         </div>
         <div class="chat-meta" id="chatMeta"></div>
+        <!-- Car V-8: the turn's own receipt — what left this machine. -->
+        <div class="chat-meta chat-trust" id="chatTrust" hidden></div>
         <div class="chat-meta" id="ctxMeta" hidden></div>
       </section>
 
@@ -820,6 +830,11 @@
           </div>
           <div class="vs-state" id="vsState" data-i18n="voice.vs.idle">mic off — tap MIC to listen</div>
           <div class="vs-live" id="vsLive" hidden></div>
+          <!-- car VOICE-3: what the ears can tell about their OWN answer.
+               A mis-hearing that arrives as a confident sentence is the
+               expensive kind; this line is the difference between "it
+               heard me wrong" and "I do not know what it heard". -->
+          <div class="vs-state" id="vsDoubt" role="status" aria-live="polite" hidden></div>
         </section>
 
         <section class="card">
@@ -1098,7 +1113,7 @@
           <div class="stat-note" id="exThresholdHint" hidden></div>
           <!-- car B2: the cap editor — BOTH web3 keys always travel together
                (the server is all-or-nothing); 0 stays the fail-closed default. -->
-          <div class="ctl-row" style="margin-top:14px">
+          <div class="ctl-row" style="margin-top:12px;">
             <label data-i18n="ex.capPerTx">Per-tx cap (USD)</label>
             <input type="number" id="exCapPerTx" min="0" max="1000000" step="0.01"
                    inputmode="decimal">
@@ -1164,7 +1179,7 @@
           <h2><span data-i18n="ext.quotes.title">Keyless quotes</span>
               <span class="chat-badge" data-i18n="ext.quotes.tag">no key</span></h2>
           <p class="stat-note" data-i18n="ext.quotes.lead">Public market data, no credentials: A-shares straight from Sina, US stocks from Yahoo Finance. Read-only and rate-limited; nothing here is investment advice.</p>
-          <div class="ctl-row" style="margin-top:14px">
+          <div class="ctl-row" style="margin-top:12px;">
             <label data-i18n="ext.quotes.market">Market</label>
             <select id="extQuoteMarket" aria-label="market">
               <option value="cn" data-i18n="ext.quotes.cn">A-shares</option>
@@ -1234,7 +1249,7 @@
                  cross-checks. Writes ONLY the evolution partition of
                  POST /api/settings (Bearer); the status line above keeps
                  rendering GET /api/evolution (the active schedule). -->
-            <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line);">
+            <div class="divider">
               <div class="ctl-row">
                 <label data-i18n="evo.enabled">Loop enabled</label>
                 <button class="toggle" id="evoEnabled" type="button" aria-pressed="false"><span></span></button>
@@ -2018,7 +2033,7 @@
                  source truthfully; the write pins web/port.local behind the
                  Bearer gate and says a restart is required — the console never
                  re-binds mid-response, and an env override refuses the write. -->
-            <div id="portBlock" style="margin-top:14px;padding-top:10px;border-top:1px dashed var(--line);">
+            <div id="portBlock" class="divider">
               <div class="ctl-row token-row" style="margin-bottom:6px;">
                 <label data-i18n="port.label">Console port</label>
                 <span class="save-state" id="portState" role="status"></span>
@@ -2039,7 +2054,7 @@
                  are Bearer-gated POSTs that run the SAME CLI rules (reserved
                  default refused first, state-file guard, no --force), so this
                  card can never delete a profile that still holds state. -->
-            <div id="profBlock" style="margin-top:14px;padding-top:10px;border-top:1px dashed var(--line);">
+            <div id="profBlock" class="divider">
               <div class="ctl-row token-row" style="margin-bottom:6px;">
                 <label data-i18n="prof.dirs"
                        title="Named isolated runtime dirs: aidog profile list / create / rm"
@@ -2057,6 +2072,31 @@
               </div>
               <div class="stat-note" data-i18n="prof.note">a profile is a separate dog — own bot token, own state, own console port · remove needs an empty state dir</div>
             </div>
+          </div>
+
+          <!-- Car HUB-19: the window's layout, chosen from the console. The
+               value is the SAME `desktop.mode` the window writes from its own
+               layout buttons, so a person who lives in the console can choose
+               it without opening the window; a running window follows the next
+               time it is focused, a closed one opens in this layout. A typo
+               can never reach the store: the server refuses anything outside
+               the four. -->
+          <div class="card" data-setgroup="general" id="deskCard">
+            <h2 data-i18n="desk.title">AiDog Desktop</h2>
+            <div class="stat-note" data-i18n="desk.hint">the everyday window opens in one of four layouts — this is the same value the window itself writes, so the console and the window never keep two answers</div>
+            <div class="ctl-row">
+              <label for="deskMode" data-i18n="desk.layout">Layout</label>
+              <select id="deskMode" aria-label="desktop window layout">
+                <option value="presence" data-i18n="desk.presence">presence — a companion in the tray</option>
+                <option value="cockpit" data-i18n="desk.cockpit">cockpit — conversation and status side by side</option>
+                <option value="deck" data-i18n="desk.deck">deck — one column, large type</option>
+                <option value="studio" data-i18n="desk.studio">studio — the work surface</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <span class="save-state" id="deskModeMsg" role="status"></span>
+            </div>
+            <div class="stat-note" data-i18n="desk.when">an open window follows when you next click into it; a closed one opens in this layout next time · /app is the window</div>
           </div>
 
           <!-- Backup & Restore (CKX-P1, car 3): the console's own encrypted
@@ -2523,13 +2563,51 @@
           <div class="card" data-setgroup="model">
             <h2 data-i18n="sec.media">Media</h2>
             <div class="stat-note" data-i18n="media.hint">voice and picture settings — how the dog hears you, answers out loud, and draws. The defaults work; change nothing here until you actually need to.</div>
+            <!-- car VOICE-2: the ears. Three plain questions — which engine,
+                 which whisper weight, which language — because the owner's
+                 complaint was mis-heard speech, and "auto" hidden behind a
+                 missing dropdown option is how a beginner ends up on the worst
+                 model without ever choosing it. -->
             <div class="ctl-row">
-              <label data-i18n="ctl.sttModel">Speech-to-text model</label>
+              <label data-i18n="ctl.sttEngine">Ears</label>
+              <select id="sttEngine">
+                <option value="auto" data-i18n="media.stt.engine.auto">auto — best installed</option>
+                <option value="sensevoice" data-i18n="media.stt.engine.sensevoice">SenseVoice (fast, Chinese-first)</option>
+                <option value="whisper" data-i18n="media.stt.engine.whisper">Whisper (older, slower)</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="ctl.sttModel">Whisper model</label>
               <select id="sttModel">
+                <option value="auto" data-i18n="media.stt.model.auto">auto — largest on disk</option>
                 <option value="tiny">tiny</option>
                 <option value="base">base</option>
                 <option value="small">small</option>
               </select>
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="ctl.sttLanguage">Spoken language</label>
+              <select id="sttLanguage">
+                <option value="auto" data-i18n="media.stt.lang.auto">detect it</option>
+                <option value="zh" data-i18n="media.stt.lang.zh">Chinese</option>
+                <option value="en" data-i18n="media.stt.lang.en">English</option>
+                <option value="ja" data-i18n="media.stt.lang.ja">Japanese</option>
+                <option value="ko" data-i18n="media.stt.lang.ko">Korean</option>
+                <option value="yue" data-i18n="media.stt.lang.yue">Cantonese</option>
+              </select>
+            </div>
+            <div class="stat-note stt-state" id="sttState" aria-live="polite"></div>
+            <!-- car VOICE-4: the door the sentence points at. The console is a
+                 READER and stays one — this button copies the command, it never
+                 runs it, and the size is shown before the click, not after a
+                 progress bar. Shown only when there is something to install. -->
+            <div class="stt-install" id="sttInstall" hidden>
+              <code class="stt-cmd" id="sttCmd">python3 -m mycore.stt install</code>
+              <button type="button" class="btn stt-copy" id="sttCopy"
+                      data-i18n="media.stt.copy">Copy the command</button>
+              <div class="stat-note" id="sttCopyMsg" role="status"
+                   aria-live="polite"></div>
+              <div class="stat-note" id="sttSize"></div>
             </div>
             <div class="ctl-row">
               <label data-i18n="ctl.ttsEngine">Voice engine</label>
@@ -2667,6 +2745,37 @@
             <div class="stat-note" data-i18n="conv.byokHint">a spoken answer costs one synthesis call (edge-tts, or your own voice endpoint when the engine is set to byok) and never carries a secret — the reply is masked before it is spoken.</div>
           </div>
 
+          <!-- Car HOME-1 (the house): one Home Assistant address, read on
+               demand. It can LOOK (entity states) and, since car HOME-3, it can
+               ASK to switch a light, switch or fan -- but the act itself is a
+               plan the owner presses: this card decides, `mycore.homeact`
+               sends. The token lives in the Connections card (HA_TOKEN), the
+               same slot a SENSE source names, so one token feeds both and no
+               credential ever reaches settings. -->
+          <div class="card" data-setgroup="services" id="homeCard">
+            <h2 data-i18n="sec.home">Home</h2>
+            <div class="stat-note" data-i18n="home.hint">Home Assistant already knows what your lights, locks, heating and sensors are doing. This card reads that list, and it lets the dog ask to switch one light, switch or fan on or off — nothing happens until you press the button on the request.</div>
+            <label class="bk-box"><input type="checkbox" id="homeOn"><span data-i18n="ctl.homeOn">let the dog read my home's state</span></label>
+            <div class="ctl-row">
+              <label for="homeUrl" data-i18n="home.urlLabel">Home Assistant address</label>
+              <input type="url" id="homeUrl" spellcheck="false"
+                     autocomplete="off" data-i18n-ph="home.urlPh"
+                     placeholder="http://homeassistant.local:8123">
+            </div>
+            <div class="stat-note" data-i18n="home.tokenNote">The token lives in the Connections card as HA_TOKEN: in Home Assistant open your profile, Security, then create a long-lived access token and paste it there.</div>
+            <div class="ctl-actions" style="margin-top:12px;">
+              <button class="btn" id="homeRefresh" type="button"
+                      data-i18n="home.refresh">READ AGAIN</button>
+              <span class="save-state" id="homeMsg" role="status"></span>
+            </div>
+            <div class="stat-note" id="homeState" role="status">–</div>
+            <div class="ladder-rows" id="homeRows"></div>
+            <div class="stat-note" data-i18n="home.actHint">When the dog asks to switch one of these entities, the request waits here. Nothing happens until you press DO IT, and only lights, switches and fans can be asked for — never a lock, a cover or a heater.</div>
+            <div class="ladder-rows" id="homePlans"></div>
+            <div class="stat-note" id="homeActState" role="status"></div>
+            <div class="stat-note" data-i18n="home.limit">One look reads a bounded list of entities: name, state, unit, and when it last changed. Attributes are never shown — a Home Assistant attribute can carry a camera address with a token inside it — and nothing here is stored or logged. A request is in one key (`entity_id`), expires in three minutes, and is closed once you answer it: a retry is a new request.</div>
+          </div>
+
           <!-- Telegram bot card (0.5.43): the two TG slots inline — the SAME
                presence-only credential mechanism as Credentials (never a value)
                — plus the setup probes' bot/service chips and the shared restart
@@ -2741,7 +2850,7 @@
                  three number inputs ride along with START; blank = the settings
                  defaults (40 / 24 / 200). Out-of-range values are refused by
                  the SERVER and its 400 detail renders verbatim. -->
-            <div class="ctl-row token-row" style="margin-top:4px;">
+            <div class="ctl-row token-row" style="margin-top:0;">
               <label data-i18n="mission.budgetLbl">Budget override (optional)</label>
             </div>
             <div class="mission-budget" id="missionBudgetRow">
@@ -2901,7 +3010,7 @@
             <h2 data-i18n="sck.sec">Security</h2>
             <div class="stat-note" data-i18n="sck.hint">startup self-check — listening surface, firewall exposure, token strength and credential hygiene; read-only, nothing is changed</div>
             <div id="secList"></div>
-            <div class="ctl-actions" style="margin-top:10px">
+            <div class="ctl-actions" style="margin-top:8px;">
               <button class="btn" id="secRun" type="button"
                       data-i18n="sck.run">RUN CHECK</button>
               <span class="save-state" id="secMsg" role="status"></span>
@@ -2914,7 +3023,7 @@
             <div class="stat-note" id="credTokenHint" hidden></div>
             <!-- 0.5.54: one button checks every slot (shape rules everywhere,
                  live probes where the provider can prove usability). -->
-            <div class="ctl-actions" style="margin-top:8px">
+            <div class="ctl-actions" style="margin-top:8px;">
               <button class="btn" id="credVerifyAll" type="button"
                       data-i18n="cred.verifyAll">VERIFY ALL</button>
               <span class="save-state" id="credVerifyMsg" role="status"></span>
@@ -3013,7 +3122,7 @@
             </div>
             <div class="stat-note" data-i18n="br.guard">guardrails: explicit allow-list, mirrored inside the Worker (no open proxy) · credentials are never forwarded · rate and size caps · one audit line per proxied request · this switch is the kill switch</div>
 
-            <div class="conn-head" style="margin-top:16px">
+            <div class="conn-head" style="margin-top:16px;">
               <span class="conn-name" data-i18n="br.template">Worker template</span>
               <a class="btn" id="brTemplateDl" href="/api/bridge/template"
                  download="worker.js" data-i18n="br.download">DOWNLOAD</a>
@@ -3249,7 +3358,7 @@
                  come from GET /api/setup presence (never a value); the row
                  focuses the Bot & Service card where the slots actually live. -->
             <div id="chanTgRow" data-chan-route="telegram" hidden
-                 style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);cursor:pointer;">
+                 class="divider" style="cursor:pointer;">
               <div class="ctl-row token-row">
                 <span style="font-family:var(--mono);font-size:var(--fs-sub);letter-spacing:.06em;color:var(--navy);">telegram</span>
                 <span class="chat-badge" id="chanTgChip">—</span>
@@ -3266,7 +3375,7 @@
               <div class="stat-note" data-i18n="bridge.hint">members are written route:target</div>
               <div id="chanBridgeList"></div>
             </div>
-            <div class="ctl-row token-row" style="margin-top:14px">
+            <div class="ctl-row token-row" style="margin-top:12px;">
               <label data-i18n="chan.testGo">SEND TEST</label>
               <select id="chanTestRoute" aria-label="channel route">
                 <option value="discord">discord</option>
@@ -3325,7 +3434,7 @@
               <input type="number" id="grTokenDay" min="0" max="10000000000" step="1000"
                      style="width:170px">
             </div>
-            <div class="sub-head" style="margin-top:12px">
+            <div class="sub-head" style="margin-top:12px;">
               <span data-i18n="gr.today">Today (UTC)</span>
             </div>
             <div class="stat-grid" id="grStats">
@@ -3338,7 +3447,7 @@
                  hashed keys (never a chat id on disk); this table maps a
                  hash back to a name the console already shows. Shipped
                  OFF — a fresh install spends exactly as today. -->
-            <div class="sub-head" style="margin-top:16px">
+            <div class="sub-head" style="margin-top:16px;">
               <span data-i18n="gr.chatHead">Per-chat cap</span>
             </div>
             <div class="stat-note" data-i18n="gr.chatHint">daily spend cap for EACH conversation — 0 = off. Checked before a turn starts and counted after every model call, so a turn may finish one call over the cap; nothing is cut mid-stream.</div>
@@ -3361,7 +3470,7 @@
                         data-i18n-ph="gr.chatExemptPh"
                         placeholder="console"></textarea>
             </div>
-            <div class="sub-head" style="margin-top:12px">
+            <div class="sub-head" style="margin-top:12px;">
               <span data-i18n="gr.chatToday">Per chat today (UTC)</span>
             </div>
             <div class="stat-note" id="grChatTable" role="status">–</div>
@@ -3391,6 +3500,77 @@
             <div class="ctl-actions">
               <span class="save-state" id="ledMsg" role="status"></span>
             </div>
+          </div>
+
+          <!-- Car V-1 (action ladder): which means this machine has actually
+               used for which task, and whether it worked. READ-ONLY on
+               purpose: the ledger is written by the agent's own `ladder`
+               tool, so no page can invent a measurement it never observed.
+               A step with no executor in this build says which piece is
+               missing instead of showing a lit button or a 0% rate. -->
+          <div class="card" data-setgroup="general" id="ladderCard">
+            <h2 data-i18n="sec.ladder">Action ladder</h2>
+            <div class="stat-note" data-i18n="ladder.hint">When something has to touch this machine, the most predictable means is tried first: a script or an API call, then a keyboard shortcut, then the accessibility tree, then a click on the screen. Each step records whether it worked, so a task that worked once is reused without asking the model again.</div>
+            <div class="ladder-rows" id="ladderTiers"></div>
+            <div class="stat-note" data-i18n="ladder.tasks">Tasks this machine remembers</div>
+            <div class="ladder-rows" id="ladderTasks"></div>
+            <div class="stat-note" id="ladderStatus" role="status">–</div>
+          </div>
+
+          <!-- Car V-7a (the eyes): reading what is on screen is a PERMISSION,
+               not a feature -- OFF until a person turns it on, and this build
+               has no hands: nothing here can click, type, activate a window or
+               take a screenshot. The status sentence names what would read and
+               what it costs, so the switch is a decision, not a guess. -->
+          <div class="card" data-setgroup="general" id="eyesCard">
+            <h2 data-i18n="sec.eyes">Eyes</h2>
+            <div class="stat-note" data-i18n="eyes.hint">Letting the dog read the screen means letting it read other programs' text: button labels, field contents, window titles. It is off until you say otherwise, and this build can only LOOK — it cannot click, type or take a picture.</div>
+            <label class="bk-box"><input type="checkbox" id="eyesOn"><span data-i18n="ctl.eyesOn">let the dog read what is on screen</span></label>
+            <div class="stat-note" id="eyesState" role="status">–</div>
+            <div class="stat-note" data-i18n="eyes.limit">One look returns a bounded list of controls, labels only. Nothing it reads is written to disk or logged, and a window is only read when something asks.</div>
+            <div class="stat-note" data-i18n="eyes.pointer">A look can also say where the pointer is and which control it rests on — so you can point at something instead of describing it. It is still only looking: the pointer is read, never moved.</div>
+          </div>
+
+          <!-- Car V-5 (routines): do it once by hand, then say it in one
+               command. READ-ONLY like the broker card: this window lists what
+               was learned and copies the line that runs it, and can never run
+               one -- a page that can start a routine is a page that can press
+               five buttons. A routine presses controls and never types, so no
+               typed secret can ever be stored in one. -->
+          <div class="card" data-setgroup="general" id="routineCard">
+            <h2 data-i18n="sec.routines">Routines</h2>
+            <div class="stat-note" data-i18n="rt.hint">A routine is a sequence of presses you did once by hand: press these things, in this order. The dog writes it down from what it watched you confirm, so next time it is one command instead of one description per button. It presses controls only &mdash; it never types, so a password you typed once cannot be stored in a routine.</div>
+            <div class="ladder-rows" id="routineRows"></div>
+            <div class="stat-note" id="routineStatus" role="status">&ndash;</div>
+            <div class="stat-note" data-i18n="rt.limit">This window can list a routine and copy the line that runs it. It can never run one: a page that can start a routine is a page that can press five buttons.</div>
+          </div>
+
+          <div class="card" data-setgroup="general" id="brokerCard">
+            <h2 data-i18n="sec.broker">Approval broker</h2>
+            <div class="stat-note" data-i18n="broker.hint">Moving money needs your signature, and this window can ask for one but can never give one. A request waiting here is signed either in a terminal (one command, copied below) or by you typing /approve in your own chat with the bot.</div>
+            <div class="ladder-rows" id="brokerRows"></div>
+            <div class="stat-note" id="brokerAltered" role="status" hidden></div>
+            <div class="stat-note" data-i18n="broker.limit">This stops the model, a bug and a replayed request. A program that already runs as you and reads your files is past what software can check — that needs a separate device.</div>
+            <div class="stat-note" id="brokerStatus" role="status">–</div>
+          </div>
+
+          <!-- Car V-3 (routing slots): which of three minds answers which
+               question, and what the cheap one has actually answered. READ
+               ONLY on purpose: the ledger is written by the turn itself, so
+               no page can claim a saving the machine did not make, and the
+               only control is COPY (the settings line that names a cheap
+               model) — the product never guesses which model you want. -->
+          <div class="card" data-setgroup="general" id="routeCard">
+            <h2 data-i18n="sec.route">Model slots</h2>
+            <div class="stat-note" data-i18n="route.hint">A short question does not need the most capable model. Three slots answer in this order of cost: the cheap model you name, the model you configured, and that same model with its thinking raised. The choice is made from facts the turn already has — the words, an attachment, a block of code, how long the conversation is, and whether this shape of question came back last time. No extra model call is ever spent on the choice.</div>
+            <div class="ladder-rows" id="routeSlots"></div>
+            <div class="stat-note" data-i18n="route.savedHead">What the cheap slot answered</div>
+            <div class="ladder-rows" id="routeSaved"></div>
+            <div class="stat-note" data-i18n="route.shapeHead">Question shapes this machine has routed</div>
+            <div class="ladder-rows" id="routeShapes"></div>
+            <div class="stat-note" id="routeStatus" role="status">–</div>
+            <div class="stat-note" id="routeHowTo" data-i18n="route.howTo">To name a cheap model, put the line below into web/settings.json inside this folder and restart the console. Until then every turn uses the model you already configured — nothing here pretends to save anything.</div>
+            <div class="ladder-rows" id="routeSnippet"></div>
           </div>
 
           <!-- Car I (owner #16): the feature-visibility region — one explicit
@@ -3488,6 +3668,20 @@
                  PAINTED here from the loopback /api/console facts — a lost-token
                  user sees exactly where to run the grep above. -->
             <div class="stat-note" id="accessInstall" hidden></div>
+            <!-- Car SEC-1 (2026-12-15): WHAT protects secrets.env on THIS
+                 machine, measured rather than assumed. The product wrote
+                 `chmod 0600` everywhere, and on Windows that call succeeds and
+                 changes nothing — the file is guarded by the user account
+                 alone, so any program running as that user can read it. A
+                 plainly readable store must not look like a protected one. -->
+            <div class="stat-note" id="accessProtect" hidden></div>
+            <div class="cmd-door" id="protectDoor" hidden>
+              <code class="stt-cmd" id="protectCmd"></code>
+              <button type="button" class="btn stt-copy" id="protectCopy"
+                      data-i18n="media.stt.copy">Copy the command</button>
+              <div class="stat-note" id="protectMsg" role="status"
+                   aria-live="polite"></div>
+            </div>
             <!-- Car HUB-8 (owner report, 2026-12-11): a small user who loses
                  the key used to be told to "paste it in the Access card" with
                  no way to get it. This block always answers the ONE question
@@ -3657,6 +3851,29 @@
   </div>
 </div>
 
+<!-- Car ANNOUNCE-1: the release note itself. ONE dialog serves the banner's
+     WHAT'S NEW button: the heading line is the version and its date, the body
+     is the note rendered as text nodes (no markdown library, nothing the
+     manifest can inject), and the foot offers the two honest moves — close it
+     after reading, or stop showing THIS version. The second one writes
+     settings.update.dismissed, so it survives a browser restart (the old
+     sessionStorage gate forgot every tab close) and the NEXT version speaks
+     up on its own. -->
+<dialog id="updNotes" class="mem-dialog upd-notes" aria-labelledby="updNotesTitle">
+  <div class="mem-grip" aria-hidden="true"></div>
+  <h2 id="updNotesTitle">what changed</h2>
+  <div class="stat-note mem-dialog-sub" id="updNotesDate"></div>
+  <p class="upd-notes-lang" id="updNotesLang" hidden></p>
+  <div class="upd-notes-body" id="updNotesBody"></div>
+  <div class="ctl-actions mem-dialog-actions">
+    <button class="btn primary" id="updNotesGot" type="button"
+            data-i18n="upd.notesGot">GOT IT</button>
+    <button class="btn" id="updNotesClose" type="button"
+            data-i18n="upd.notesClose">CLOSE</button>
+  </div>
+</dialog>
+
+<script src="/static/notes.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

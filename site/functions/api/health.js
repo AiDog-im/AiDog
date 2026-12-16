@@ -1,7 +1,13 @@
 // Readiness for both D1-backed features, including a freshly migrated empty DB.
-import { json } from './_ledger_lib.js';
+import { json, edgeCached } from './_ledger_lib.js';
 
-export async function onRequestGet({ env }) {
+// Health is read by monitors, which is the one caller that must be cheap AND
+// recent; 60 s at the edge keeps a probe loop from scanning the ledger.
+export async function onRequestGet({ request, env }) {
+  return edgeCached(request, 60, () => healthResponse({ env }));
+}
+
+async function healthResponse({ env }) {
   try {
     const row = await env.LEDGER.prepare(
       "SELECT EXISTS(SELECT 1 FROM ledger_daily LIMIT 1) AS has_report," +

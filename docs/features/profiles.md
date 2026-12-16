@@ -74,6 +74,8 @@ echoing a value.
 | Invalid `AIDOG_PROFILE` (shell) | `run_service.sh` → **rc 5**; `profile_ctl.sh` → **rc 2** — a bad name never reaches a path |
 | Profile with empty allowlist / token slots | `run_service.sh --check` → **rc 3 / rc 4** — never starts |
 | State-root precedence | `AIDOG_MC_STATE` (explicit env) > `<profile>/state` > `data/mycore_service` |
+| File-root precedence (SEC-2) | `AIDOG_SECRETS_FILE` / `AIDOG_SETTINGS_FILE` (explicit env) > `<profile>/{secrets.env,settings.json}` > `<repo>/{secrets.env,web/settings.json}` |
+| Explicit file override inside the product tree | `ProfileError` — refused, never resolved |
 | Empty/unset profile name | default profile, no raise, legacy paths |
 
 Silent fallback to the default profile's runtime is never an outcome: the
@@ -127,3 +129,36 @@ re-checked once more after all legs.
   503/401 contract as the default console.
 - **Not multi-tenant SaaS**: no roles, no per-user permissions, no resource
   quotas — one machine, many independent profiles (design §13.1 scope).
+
+## 8. The explicit-file seam `AIDOG_SECRETS_FILE` / `AIDOG_SETTINGS_FILE` (car SEC-2, 0.5.181)
+
+### Why it exists
+Car SITE-5 wants a real screenshot of the console on the public site. The first
+attempt at that is what produced this car: a throwaway state root
+(`AIDOG_MC_STATE=/tmp/...`) isolates sessions, cron, checkpoints and logs — but
+**not** `secrets.env` and **not** `web/settings.json`. A "clean" console started
+that way still read this machine's real credential slots and real model/channel
+configuration, so the capture would have published the operator's own keys and
+channels onto a public page. Isolating the state root was never isolation of the
+files that matter most.
+
+### Contract
+- Precedence: env override > profile file > repo file, resolved on **every call**
+  (never cached), same seam discipline as `AIDOG_PROFILE`.
+- The value is a **path**, never a value: nothing is echoed, logged or returned.
+- A path **inside the product tree** is refused with `ProfileError`, fail-closed.
+  The seam exists to point a throwaway run *away* from the tree; a path under
+  `<repo>` is exactly how a credential file would land in a tracked file (or a
+  tracked one be read as if it were a temporary).
+- Unset behaviour is byte-identical to before this car: default profile →
+  `<repo>/secrets.env` and `<repo>/web/settings.json`.
+- One seam, every reader: `mycore.envslots`, `mycore.secrets_store`, the console
+  server and `deploy/aidog_secrets.py` all resolve through
+  `lib.profile_paths`, so there is no second door to forget to lock.
+
+### Verification (core `test_profiles`, 6 new legs)
+Legacy paths unchanged with the seam unset · override relocates both files ·
+an **empty** override file reads empty through `envslots.secrets_text()` /
+`slot_value()` even though a real `secrets.env` is reachable · the store's own
+`state()` agrees · both env vars refuse an in-repo path · unsetting restores the
+legacy paths, entry for entry.

@@ -150,11 +150,15 @@ def serve() -> None:
     from web import server
     from mycore import profiling, prosearch, stt
 
-    def transcribe(data, *, model):
+    def transcribe(data, *, engine="auto", model="auto", language=None):
+        # Car VOICE-2: the handler now forwards the two new preferences, so the
+        # fixture mirrors the REAL keyword contract (a stale signature here
+        # answers 503 "unavailable" and blames the product for the stub).
         try:
             with wave.open(io.BytesIO(data), "rb") as wav:
                 return {"text": "console smoke fixture", "language": "en",
-                        "duration": wav.getnframes() / wav.getframerate()}
+                        "duration": wav.getnframes() / wav.getframerate(),
+                        "engine": "whisper", "model": "base"}
         except (EOFError, wave.Error) as exc:
             raise stt.SttError("invalid fixture audio") from exc
 

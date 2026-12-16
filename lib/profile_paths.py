@@ -23,6 +23,17 @@ Env seams (read on EVERY call — never cached, so tests may flip them):
     AIDOG_PROFILES_DIR   profiles root (default <repo>/profiles)
     AIDOG_MC_STATE       explicit state-root override; wins over everything
                          (existing contract — mycore/tests/run.py pins it)
+    AIDOG_SECRETS_FILE   car SEC-2: an explicit secrets.env path, for a run
+    AIDOG_SETTINGS_FILE  that must NOT touch the operator's own files at all.
+                         The case that earned it: taking a screenshot of the
+                         console to put on the public site. A throwaway state
+                         root was never enough — the console still read this
+                         machine's REAL secrets.env and web/settings.json, so
+                         the capture would have photographed the operator's
+                         model keys and channels onto a public page. Both env
+                         vars refuse a path inside the repo (fail-closed): an
+                         override exists to point AWAY from the product tree,
+                         never to make a credential file land in a tracked one.
 
 Fail-closed rule: an INVALID profile name raises ProfileError. A typo must
 never silently resolve to the default profile's brain — that cross-profile
@@ -79,13 +90,47 @@ def profile_root(repo: Path = REPO) -> Path | None:
 
 
 def settings_path(repo: Path = REPO) -> Path:
-    """Product config: <profile>/settings.json, else <repo>/web/settings.json."""
+    """Product config: env AIDOG_SETTINGS_FILE > <profile>/settings.json, else
+    <repo>/web/settings.json."""
+    explicit = _explicit_file(SETTINGS_FILE_ENV, repo)
+    if explicit is not None:
+        return explicit
     root = profile_root(repo)
     return (root / "settings.json") if root else Path(repo) / "web" / "settings.json"
 
 
+SECRETS_FILE_ENV = "AIDOG_SECRETS_FILE"    # car SEC-2 (screenshot / test seam)
+SETTINGS_FILE_ENV = "AIDOG_SETTINGS_FILE"  # car SEC-2 (same seam, same rule)
+
+
+def _explicit_file(var: str, repo: Path) -> Path | None:
+    """An explicit file override, validated; None when unset.
+
+    Refuses anything inside the product tree (fail-closed, ProfileError): the
+    whole point of this seam is a run that points AWAY from this machine's own
+    credentials, and a path under <repo> is exactly what would put a secret
+    into a tracked file (or read one that is).
+    """
+    raw = os.environ.get(var, "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    try:
+        path.resolve().relative_to(Path(repo).resolve())
+    except ValueError:
+        return path            # outside the tree: what the seam is for
+    raise ProfileError(
+        f"refusing {var}={raw!r}: it points inside the product tree. This "
+        "override exists to point a throwaway run away from the real files; "
+        "a path under the repo would read or write a tracked one.")
+
+
 def secrets_path(repo: Path = REPO) -> Path:
-    """Credential slots: <profile>/secrets.env, else <repo>/secrets.env."""
+    """Credential slots: env AIDOG_SECRETS_FILE > <profile>/secrets.env, else
+    <repo>/secrets.env."""
+    explicit = _explicit_file(SECRETS_FILE_ENV, repo)
+    if explicit is not None:
+        return explicit
     root = profile_root(repo)
     return (root / "secrets.env") if root else Path(repo) / "secrets.env"
 

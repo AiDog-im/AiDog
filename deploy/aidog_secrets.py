@@ -14,9 +14,14 @@ Shell helpers used by deploy scripts (not for humans):
                                  # unreadable (install.sh presence check)
   aidog secrets shell-env        # `export K='V'` lines for `eval`
                                  # (deploy_site.sh; never the passphrase)
+  aidog secrets shell-env WEB_TOKEN --exec CMD...
+                                 # run CMD with the slots in its environment;
+                                 # the value never reaches stdout/argv
   aidog secrets shell-env --bare WEB_TOKEN
                                  # the value alone, for a person pasting it
-                                 # into the console's Access card
+                                 # into the console's Access card. REFUSED
+                                 # unless stdout is a terminal: a capture
+                                 # (log, pipe, file) gets a sentence instead
 
 Rules (docs/design/security_car_design.md §4 — non-negotiables):
   * the passphrase never enters argv, a log, a response or a screenshot —
@@ -26,7 +31,8 @@ Rules (docs/design/security_car_design.md §4 — non-negotiables):
     decrypted by anything other than source A, never left half-converted;
   * default OFF — installer/setup stay byte-identical until `enable` runs.
 
-Exit codes: 0 ok / 1 error / 2 locked (fail-closed pending).
+Exit codes: 0 ok / 1 error / 2 locked (fail-closed pending) / 3 bare
+refused (stdout is not a terminal).
 English output per repo i18n policy; values are never printed.
 """
 from __future__ import annotations
@@ -36,6 +42,7 @@ import os
 import re
 import secrets as pysecrets
 import shlex
+import subprocess
 import stat
 import sys
 from pathlib import Path
@@ -75,6 +82,18 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
         raise
 
 
+# the same facts the console prints, in the CLI's own words (English output)
+PROTECT_WORDS = {
+    "e2": "encrypted (a copy of the file is useless without the passphrase)",
+    "absent": "no file yet",
+    "file-mode": "readable by this account only (permissions are the guard)",
+    "world-readable": "WARNING: other accounts on this machine can read it",
+    "os-acl": "WARNING: Windows protects it only through your user account "
+              "— any program running as you can read it",
+    "unknown": "could not be measured by this build",
+}
+
+
 def _own_line(text: str, key: str) -> bool:
     """Own-line, whitespace-free value (the exact install.sh grep rule:
     `^KEY=[^[:space:]]+$`) so shell presence checks and this reader agree."""
@@ -90,6 +109,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 0
     pwf = secrets_store.passphrase_path()
     say(f"secrets.env: {state}")
+    # Car SEC-1: what actually protects the file HERE. On Windows `chmod 0600`
+    # succeeds and changes nothing, so "mode 0600" was a claim the platform
+    # never made — the honest sentence names the user account instead.
+    prot = secrets_store.protection(SECRETS)
+    say(f"at rest: {PROTECT_WORDS.get(prot['kind'], prot['kind'])}")
+    if prot.get("advice"):
+        say(f"  fix: {prot['advice']}")
     if pwf.is_file():
         mode = stat.S_IMODE(pwf.stat().st_mode)
         say(f"passphrase file: {pwf} (mode {mode:04o}, out-of-tree)")
@@ -213,22 +239,55 @@ def cmd_empty_slots(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stdout_is_tty() -> bool:
+    """A secret may only be printed when a PERSON is looking at it.
+
+    The 2026-12-14 incident: `shell-env --bare AIDOG_GH_PAT` was captured
+    into an agent session record, so a working PAT became conversation text.
+    A terminal is the one destination the operator can see and clear; a pipe,
+    a file or a capture is a copy nobody remembers."""
+    try:
+        return bool(sys.stdout.isatty())
+    except Exception:  # noqa: BLE001 — a closed/odd stdout is not a terminal
+        return False
+
+
 def cmd_shell_env(args: argparse.Namespace) -> int:
     """deploy script credential load: shlex-quoted `export` lines on stdout
     (captured by the caller's `$(...)` — shell memory only, never a
     terminal, never a file). Optional NAME args narrow the output to those
     slots (run_service.sh needs exactly two — the same minimal env surface
     its sed path always exported). Locked -> reason on stderr, exit 2, so
-    the caller dies instead of running tokenless."""
-    if getattr(args, "bare", False) and len(getattr(args, "names", None) or []) != 1:
+    the caller dies instead of running tokenless.
+
+    `--exec CMD...` runs the command with the slots in its environment, so a
+    script never needs the value in its own argv or on its own stdout.
+    `--bare` prints one value for a human to copy, and refuses when stdout
+    is not a terminal (exit 3) — the value then belongs in a capture that
+    outlives the operator's attention."""
+    bare = bool(getattr(args, "bare", False))
+    exec_cmd = list(getattr(args, "exec_cmd", None) or [])
+    names = list(getattr(args, "names", None) or [])
+    if bare and len(names) != 1:
         print("--bare needs exactly one slot name", file=sys.stderr)
         return 1
+    if bare and exec_cmd:
+        print("--bare prints a value; --exec runs a command — pick one",
+              file=sys.stderr)
+        return 1
+    if bare and not _stdout_is_tty():
+        print("--bare prints one secret for a person to copy, and this stdout "
+              "is not a terminal -- it looks like a log, a pipe or a capture. "
+              "Use `shell-env NAME...` with eval, or "
+              "`shell-env NAME --exec CMD...` to hand the value to a command "
+              "without printing it. Nothing was printed.", file=sys.stderr)
+        return 3
     state = secrets_store.state(SECRETS)
     if state == "locked":
         print(f"secrets.env locked (E2, passphrase unavailable at "
               f"{secrets_store.passphrase_path()})", file=sys.stderr)
         return 2
-    names = list(getattr(args, "names", None) or [])
+    slots: list[tuple[str, str]] = []
     text = secrets_store.secrets_text(SECRETS)
     for line in text.splitlines():
         if not line or line.lstrip().startswith("#") or "=" not in line:
@@ -238,7 +297,18 @@ def cmd_shell_env(args: argparse.Namespace) -> int:
             continue
         if names and key not in names:
             continue
-        if getattr(args, "bare", False):
+        slots.append((key, value))
+    if exec_cmd:
+        env = dict(os.environ)
+        env.update({k: v for k, v in slots})
+        try:
+            return subprocess.run(exec_cmd, env=env).returncode
+        except OSError as exc:
+            print(f"could not run the command: {type(exc).__name__}",
+                  file=sys.stderr)
+            return 1
+    for key, value in slots:
+        if bare:
             # Car HUB-8b: a person copying one key does not want `export`
             # and quoting rules — that is a shell instruction, not a value.
             print(value)
@@ -275,7 +345,12 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--bare", action="store_true",
                     help="print the value alone (one name), no `export`, no "
                          "quotes — for a person pasting it into the Access "
-                         "card, not for `eval`")
+                         "card, not for `eval`. Refused unless stdout is a "
+                         "terminal")
+    se.add_argument("--exec", dest="exec_cmd", nargs=argparse.REMAINDER,
+                    metavar="CMD",
+                    help="run CMD with these slots in its environment and "
+                         "print nothing (put it after the names)")
     se.set_defaults(func=cmd_shell_env)
     em = sub.add_parser("empty-slots",
                         help="print asked names whose slot is empty/"

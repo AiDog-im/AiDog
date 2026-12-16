@@ -2,6 +2,10 @@ name: Private offline quality
 on:
   push:
     branches: [main, dev]
+  schedule:
+    # Car OPS-4: the Windows tripwire, weekly. Monday 03:17 UTC, off the hour
+    # so it does not queue behind everyone else's cron.
+    - cron: '17 3 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +14,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   offline:
-    if: github.repository == 'AiDog-im/aidog-internal'
+    # Car OPS-4: the weekly cron exists for the Windows tripwire below; the
+    # gate runs on push, so a scheduled run must not pay for it twice.
+    if: github.repository == 'AiDog-im/aidog-internal' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -56,6 +62,57 @@ jobs:
           python3 tests/aidog_start_version.py
           node tests/bridge_redirect.mjs
           node tests/site_pulse.mjs
+  # Car OPS-4: the same suite, on the platform most people install on.
+  #
+  # Everything above runs on ubuntu-latest, and Ubuntu is not where this product
+  # is used: the portable build ships a Windows .exe and the desktop client is
+  # an Electron app. Platform bugs there are real and invisible from Linux. Two
+  # found by hand: os.chmod(0600) is a documented no-op on Windows, so the
+  # product's own secrets file was protected by the account profile rather than
+  # by the mode it claimed; and path handling differs enough that a green Linux
+  # run says nothing about drive letters or backslashes.
+  #
+  # Deliberately NOT on push (see docs/ops_cost_guardrails.md 2): a Windows
+  # runner bills 2x and the suite takes ~10 minutes there, so this leg is a
+  # TRIPWIRE, not a gate -- the gate stays the Ubuntu job on every push. It runs
+  # weekly and on demand, and it runs the CORE suite only: the shell/deploy
+  # lanes (portable_build, deploy_site_cf, site_pulse) are bash scripts that
+  # assert POSIX behaviour on purpose and have nothing to say about Windows.
+  windows:
+    if: github.repository == 'AiDog-im/aidog-internal'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Source and locale checks
+        run: python tests/source_lang_check.py
+      - name: Prepare isolated test settings and speech models
+        run: |
+          python -m pip install faster-whisper
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+          Path('web/settings.json').write_text(json.dumps({'mycore': {'model': 'ci-fixture'}}))
+          for size in ('tiny', 'base'):
+              snapshot_download('Systran/faster-whisper-' + size)
+          PY
+      - name: Core suite on Windows
+        env:
+          HF_HUB_OFFLINE: '1'
+          # Windows has no SIGUSR1/EPERM semantics; the suite's own skips are
+          # the authority, and a failure here is a real finding, not a flake.
+          PYTHONIOENCODING: utf-8
+        run: python -m mycore.tests.run
+
 # Publish READY remains an operator-local gate: it verifies vault remote,
 # pre-push hooks and sanitized export structure absent in a fresh CI checkout.
 # This workflow never pushes, publishes, uploads artifacts or reads secrets.

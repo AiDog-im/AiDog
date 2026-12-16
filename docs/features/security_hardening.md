@@ -123,8 +123,81 @@ nudge: nothing is blocked, reversed or reported, and the product makes no
 network call. It lives on the Exchange panel (the fact is about trading
 activity) rather than the SECURITY card (credential/permission health).
 
+## L4 — what protects the store at rest, said out loud (car SEC-1, 2026-12-15)
+
+The gap this closes: the product called `os.chmod(secrets.env, 0o600)` on
+every platform, and **on Windows that call succeeds and changes nothing**.
+The file was therefore protected only by the user account — any program
+running as that user can read it — while the product's own behaviour implied
+a permission nobody had applied. A store that is plainly readable looked
+exactly like one that nobody else can read, in the CLI and in the console
+alike. The defect is not the missing encryption (E2 stays opt-in by decree);
+it is the **missing sentence**.
+
+One measured fact, four shapes, each one a different sentence because each one
+means something different to the person reading it
+(`mycore/secrets_store.py::protection()`):
+
+| kind | what it means | fix offered |
+|---|---|---|
+| `e2` | the bytes are ciphertext — a copy of the file is useless without the passphrase file | none (nothing is wrong) |
+| `file-mode` | POSIX permissions with no group/other bits | none |
+| `world-readable` | POSIX permissions that let another **account** read it | `chmod 600 secrets.env` |
+| `os-acl` | Windows: no per-file narrowing exists, so the user account is the only guard | `python3 deploy/aidog_secrets.py enable` |
+| `absent` | no file yet | none |
+| `unknown` | this build could not measure it | none — an unmeasurable mode is admitted, never assumed private |
+
+Rules:
+
+- **measured, never guessed.** The kind is read from the file (`detect`) and
+  the platform (`sys.platform`) at call time. `platform` and `mode` are
+  injectable so every branch is testable on any host — the test does not need
+  a Windows box to know what Windows must say.
+- **one tuple, one vocabulary.** `PROTECT_KINDS` is the only list; the server
+  ships it, the console's five sentences are keyed by it, and the CLI's
+  `PROTECT_WORDS` names it. No surface can invent a sixth word.
+- **a warning is a warning.** `os-acl` and `world-readable` are drawn in the
+  refusal colour, because the point of the sentence is that a beginner should
+  be able to tell the two cases apart at a glance.
+- **the console is a reader.** The fix is a command with a copy button; the
+  page never runs it, and a leg asserts the click writes nothing. An encrypted
+  store shows no door at all — a permanent button beside a healthy store is
+  noise, and noise is how buttons stop being read.
+- **the payload carries no value and no path.** `{kind, advice}` only; a smoke
+  leg checks the serialized block for every fixture secret value and for the
+  filename itself.
+
+Surfaces: `GET /api/secrets` → `store.protection`; the Access card's
+`#accessProtect` + `#protectDoor`; `python3 deploy/aidog_secrets.py status`
+prints `at rest: …` and, where a fix exists, `fix: …`.
+
+Honest gaps: the Windows branch names the account as the guard, but does not
+*strengthen* it — turning E2 on is the only real narrowing on that platform
+(`aidog secrets enable`), and until then the sentence is the whole
+protection; and the POSIX branch reads permission bits only, not ACLs or a
+mount's own access rules (a `0600` file inside an NFS export someone else can
+read is still their export's business).
+
 ## Test evidence
 
+`mycore/tests/run.py::test_store_protection` (11 assertions, car SEC-1):
+an encrypted store answers `e2` on every platform, an absent file answers
+`absent`, Windows answers `os-acl` with the command that really encrypts, a
+private POSIX mode names permissions as the guard while a `0644` one is a
+warning carrying `chmod 600`, an unmeasurable mode is admitted, the kinds live
+in one tuple, the real store on this host answers a known kind, the answer
+carries exactly `{kind, advice}` and never a value, and every kind the server
+can send has a sentence in both packs.
+`tests/web_console_p3.py` (+3, car SEC-1): `GET /api/secrets` carries
+`store.protection` with that exact shape and a kind that agrees with the
+store's own state, and the serialized block holds no secret value and no
+filename.
+`tests/frontend_touch4.py::test_store_protection_card` (SP-1…SP-10): the card
+says the pack's sentence for the kind it was given, draws the two warning
+kinds in the refusal colour, offers exactly one copyable command (and copies
+it, writing nothing to the server), shows no door for an encrypted store,
+draws NOTHING when the payload carries no fact, and speaks Chinese in a
+Chinese console.
 `mycore/tests/run.py::test_c3_security` (13 assertions): every high-risk
 shape has a reason; ordinary commands are not refused; the refusal text
 says "not a sandbox"; a secret shape is masked and the value never appears

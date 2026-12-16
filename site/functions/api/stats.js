@@ -21,7 +21,7 @@
 // are "today so far (UTC)", the last 7 UTC days and "all time". No rolling
 // 24h claim is made anywhere — the data cannot support one.
 
-import { json, SCENARIOS, REAL_ROW, PROBE_ROW } from "./_ledger_lib.js";
+import { json, SCENARIOS, REAL_ROW, PROBE_ROW, edgeCached } from "./_ledger_lib.js";
 
 // One successful aggregate per D1 binding per warm isolate. Expiry is also
 // bounded by UTC midnight because the today/week windows roll over then.
@@ -33,7 +33,17 @@ function utcDay(offsetDays) {
   return d.toISOString().slice(0, 10);
 }
 
-export async function onRequestGet({ env }) {
+// Car OPS-1 (2026-12-14): the aggregate is served from ONE edge entry for
+// 300 s. Row reads are the free-tier currency (5,000,000/day) and the queries
+// below are proportional to table size, so an uncached burst is exactly how an
+// account burns that budget without any traffic worth mentioning.
+const EDGE_TTL_S = 300;
+
+export async function onRequestGet({ request, env }) {
+  return edgeCached(request, EDGE_TTL_S, () => statsResponse({ env }));
+}
+
+async function statsResponse({ env }) {
   const db = env.LEDGER;
   if (!db || typeof db.prepare !== "function") {
     return json({ error: "ledger not configured" }, 503);

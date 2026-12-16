@@ -139,6 +139,45 @@ material can enter a row** (the source data never reaches the module).
 The legacy `/api/usage` (external metrics + external pricing JSON) is
 untouched — two sources, each honest about its own availability.
 
+## 4. What left this machine, per turn (car V-8, 0.5.181)
+
+Metering (`mycore/meter.py`) answers "how much did this install spend". It
+cannot answer the question a person actually asks before trusting an agent:
+**what did this turn send, and to whom?** `mycore/trust.py` answers that, and
+answers only that.
+
+* One `Turn` per console/desktop turn. `ChatClient(trust=turn)` books the
+  attempt **before** the request leaves (so a failed attempt still reports the
+  bytes it wrote) and adds the response body after the transport returns —
+  both are the exact strings the transport moved, never a token-to-byte
+  estimate.
+* A loopback endpoint did not leave the machine: the receipt says
+  `cloud: false` and names the host as `127.0.0.1`, instead of dressing a
+  local call up as a cloud one.
+* A size nobody measured is `null` + `""`, never `0 B`; a broken receipt can
+  never break a call (every bookkeeping call is wrapped).
+* Bounded: at most 16 attempts are remembered (`calls` still counts them all),
+  so a failover chain cannot grow the receipt without limit.
+* A turn with **no model call** (a zero-token state answer, a refusal, a tool
+  that never reached a model) has **no receipt at all** — the surfaces hide the
+  line rather than claim a request that never happened.
+
+| Surface | Contract |
+|---|---|
+| `POST /api/chat` `done` frame | adds `trust: {calls, hosts[], cloud, sent_bytes, received_bytes, sent, received}` — `null` when no model call ran |
+| console chat | one quiet line under the turn's meta line (`.chat-trust`): "left this machine: 12.3 kB to api.anthropic.com · 2 calls · 6.8 kB back" / zh "本轮外发：…"; hidden again on the next turn without a receipt |
+
+The receipt carries a hostname, a call count and two byte sizes. It carries no
+prompt, no answer, no path, no key, no port — and `host_of()` drops userinfo
+and query strings before anything is recorded, so a URL with a credential
+cannot leak one.
+
+Gates: `test_trust_receipt` (core, 31 legs: formatting edges, host parsing,
+local rules, aggregation, unknown-not-zero, the bounded list, the wire
+bookings, a throwing receipt, both packs) · `TR1..TR16` (frontend, the line
+painted, translated and cleared) · `V8-1..V8-8` (smoke, the real `done` frame,
+its machine-readable shape and the zero-call `null`).
+
 ## 4. Faces
 
 | Route | Gate | Contract |
@@ -247,12 +286,12 @@ ADD/dedup/chips/bar, checkbox skip, 32 cap, zh/en repaint, reload restores).
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **5099/5099** ·
-  `python3 tests/web_console_p3.py` → **1073/1073** · `python3
+- **Standing gates**: `python3 -m mycore.tests.run` → **5835/5835** ·
+  `python3 tests/web_console_p3.py` → **1233/1233** · `python3
   tests/frontend_touch4.py` → **250/250** (legs EC1–EC8: the per-endpoint cap
   pair renders, prefills a declared value, stays empty when inheriting, is
   read-only on the primary row, ships ONLY declared caps, and keeps an
-  explicit 0 distinct from a cleared field) · locale packs **2914** keys per
+  explicit 0 distinct from a cleared field) · locale packs **3159** keys per
   pack.
 
 ## Deliberately not in this car

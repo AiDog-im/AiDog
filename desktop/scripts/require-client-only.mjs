@@ -28,7 +28,9 @@ if (win.extraResources) {
 if (existsSync(path.join(root, 'console-win'))) {
   problems.push('desktop/console-win exists -- a client build carries no console folder');
 }
-for (const file of ['install.js', 'setup.html']) {
+// door.js rides along for the same reason: the packaged window must be able to
+// put itself on the person's desktop (car HUB-25).
+for (const file of ['install.js', 'setup.html', 'door.js', 'trayhint.js', 'traycopy.js']) {
   if (!(pkg.build.files || []).includes(file)) {
     problems.push(`build.files must include ${file} (the client has to be able to say "install first")`);
   }

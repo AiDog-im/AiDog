@@ -143,6 +143,7 @@ case "$url" in
   https://aidog.im/api/*) exit 91;;
   https://aidog.im/data/gh.json) echo '{"fetched_at":"2026-11-24T00:00:00Z","stars":0,"forks":0,"watchers":0,"discussions":null,"version":null,"notes_teaser":null}' > "$out";;
   https://aidog.im/no-such-page-aidog-probe) cp site/404.html "$out"; echo 404; exit 0;;
+  https://aidog.im/download) cp site/download.html "$out";;
   https://aidog.im/*) cp "site/${url#https://aidog.im/}" "$out";;
   *) exit 92;;
 esac
@@ -166,9 +167,13 @@ if [[ "$url" == "$BAD_URL" ]]; then echo '{}' > "$out"; echo "$BAD_STATUS"; else
         # 404.html (site honesty car, 0011d78) is a deliberate standalone
         # error page: inline styles, noindex, no shared stylesheet and no
         # analytics beacon — exempt it, and pin that exemption here.
+        # Five product pages since the download page landed (index, docs,
+        # models, skills, download) — 404.html stays exempt as below. The
+        # count is pinned on purpose: a new public page must come here and say
+        # whether it is measured like the others or exempt like 404.
         pages = sorted(p for p in (ROOT / "site").glob("*.html")
                        if p.name != "404.html")
-        self.assertEqual(len(pages), 4)
+        self.assertEqual(len(pages), 5)
         notfound = (ROOT / "site" / "404.html").read_text()
         self.assertIn('name="robots" content="noindex"', notfound)
         self.assertNotIn("beacon.min.js", notfound)

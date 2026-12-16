@@ -1,5 +1,6 @@
 <!DOCTYPE html>
-<!-- The HUD: the 460x64 bar the window folds into (design D, collapsed state).
+<!-- The HUD: the bar the window folds into -- 460 wide open, 252 at rest,
+     44 as a dot in the corner (design D, collapsed state).
 
      Same origin, same token, same /api/*: the bar reads health, today's spend and
      the one thing that waits for you. It never takes focus and never rings. -->
@@ -13,13 +14,17 @@
 <body class="hud">
 
 <div class="d-hud" id="dHud">
-  <span class="d-hudball" aria-hidden="true"></span>
+  <!-- Car HUB-21: the ball IS the microphone, in both states. In the window the
+       orb is the voice button; a bar whose ball did nothing would be the same
+       object meaning two things on two surfaces. -->
+  <button class="d-hudball" id="dHudMic" type="button" data-i18n-t="hub.mic" data-i18n-aria="hub.mic" title="Speak" aria-label="Speak">
+    <span class="d-ballv" aria-hidden="true"></span>
+  </button>
   <span class="d-hudtext">
     <b id="dHudState">—</b>
     <span><span id="dHudCost">—</span><i class="dot" id="dHudDot"></i></span>
   </span>
   <span class="d-hudacts">
-    <button class="d-ib" id="dHudMic" type="button" data-i18n-t="hub.mic" title="Speak" aria-label="Speak">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.9" y="1.7" width="4.2" height="7.1" rx="2.1"/><path d="M3.6 7.4a4.4 4.4 0 0 0 8.8 0M8 11.8v1.7M6.1 13.5h3.8"/></svg>
     </button>
     <button class="d-ib" id="dHudShot" type="button" data-i18n-t="hub.d.shot" title="Screenshot" aria-label="Screenshot">
@@ -28,8 +33,40 @@
     <button class="d-ib" id="dHudExpand" type="button" data-i18n-t="hub.d.expand" title="Expand the window" aria-label="Expand">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 2.6H2.6v3.6M9.8 13.4h3.6V9.8M2.6 2.6l3.9 3.9M13.4 13.4 9.5 9.5"/></svg>
     </button>
+    <!-- Car HUB-22: "may it get out of the way completely?" -- one switch, and
+         it says exactly what it does: after half a minute of nobody using the
+         bar, the bar becomes a dot in this corner. OFF by default, because a
+         companion that disappears the first time you look away is a companion
+         you have to go find. The dot is the way back, always. -->
+    <button class="d-ib d-hudhide" id="dHudHide" type="button"
+            data-i18n-t="hub.hud.autohide" data-i18n-aria="hub.hud.autohide"
+            title="Hide to a dot after 30 seconds" aria-label="Hide to a dot after 30 seconds"
+            aria-pressed="false">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 8h10.8"/><path d="M6.2 5.2 3.4 8l2.8 2.8"/></svg>
+    </button>
+    <!-- Car HUB-21: one control, two meanings that are the same meaning --
+         "there is more of this bar" / "there is less of it". The resting bar is
+         252px and ambient; the open bar is 460px and usable (cost, screenshot,
+         the console). Nothing grows on hover: a window that opens because a
+         pointer crossed it steals the pointer and flickers on the way out. -->
+    <button class="d-ib d-hudmore" id="dHudMore" type="button"
+            data-i18n-t="hub.hud.more" data-i18n-aria="hub.hud.more" title="Show more" aria-label="Show more"
+            aria-expanded="false" aria-controls="dHudState">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 6.4 8 10.2l3.8-3.8"/></svg>
+    </button>
   </span>
 </div>
+
+<!-- Car HUB-22: the hidden state. NOT the ball -- the ball means "microphone"
+     everywhere else, and one object meaning two things is the defect HUB-21
+     fixed. This is a tab: square against the edge, rounded on the side that
+     faces the desktop, with a badge when something is waiting. Clicking it
+     brings the bar back. -->
+<button class="d-dot" id="dHudDotBtn" type="button" hidden
+        data-i18n-t="hub.hud.dot" data-i18n-aria="hub.hud.dot" title="Show the AiDog bar again" aria-label="Show the AiDog bar again">
+  <span class="d-dotmark" aria-hidden="true"></span>
+  <span class="d-dotbadge" id="dHudBadge" hidden aria-hidden="true"></span>
+</button>
 
 <div class="d-note" id="dNoteCard" hidden>
   <button class="d-notebar" id="dNoteBar" type="button" aria-expanded="false" aria-controls="dNoteMore">

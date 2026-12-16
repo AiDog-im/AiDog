@@ -8,7 +8,7 @@
 //   setAlwaysOnTop, getClickThrough, setClickThrough, openConsole,
 //   hideWindow, minimize, toggleMaximize, collapseToHud, expandFromHud,
 //   hudNote, captureWindow, chooseInstall, openDownload, retryBoot,
-//   installProduct, notify,
+//   installProduct, notify, setTrayLang,
 //   onOpacityChange, onAlwaysOnTopChange, onClickThroughChange,
 //   onInstallProgress
 //
@@ -57,6 +57,10 @@ contextBridge.exposeInMainWorld('aidogShell', {
   collapseToHud: () => ipcRenderer.invoke('shell:collapse-to-hud'),
   expandFromHud: () => ipcRenderer.invoke('shell:expand-from-hud'),
   hudNote: (payload) => ipcRenderer.invoke('shell:hud-note', payload),
+  // Car HUB-18/21: the page says how big it needs to be ({width, height}); the
+  // shell clamps that to the display and moves the frame. The page measures, the
+  // shell never guesses -- guessing is what cut the bar's top corners off.
+  hudResize: (need) => ipcRenderer.invoke('shell:hud-resize', need),
   captureWindow: () => ipcRenderer.invoke('shell:capture-window'),
 
   // Car HUB-7: install screen + reply notifications.
@@ -74,6 +78,9 @@ contextBridge.exposeInMainWorld('aidogShell', {
   installProduct: () => ipcRenderer.invoke('shell:install-product'),
   onInstallProgress: subscribe('shell:install-progress'),
   notify: (payload) => ipcRenderer.invoke('shell:notify', payload || {}),
+  // Car HUB-28: the page resolves the tray labels from its locale pack and
+  // hands them over; the shell only renders them (English until then).
+  setTrayLang: (payload) => ipcRenderer.invoke('shell:tray-lang', payload || {}),
 
   onOpacityChange: subscribe('shell:opacity-changed'),
   onAlwaysOnTopChange: subscribe('shell:always-on-top-changed'),

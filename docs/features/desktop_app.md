@@ -1,5 +1,12 @@
 # AiDog Desktop (car HUB-2->HUB-15, 0.5.162->0.5.176)
 
+> **Which desktop document is this?** This one is the **product**: what the
+> window looks like, what it may say, and why it is not a second console. The
+> **shell** — Electron, the build recipes, the door, the tray, the platform
+> matrix — lives in [desktop_client.md](desktop_client.md). Neither replaces
+> the other: a product decision here needs a shell fact there to be buildable,
+> and a shell change there is only allowed if it keeps the sentences here true.
+
 **The problem this ends:** the product had two surfaces and neither was a
 window to *talk* in. The console is an instrument panel — eleven views, built
 for the owner who wants to see everything — and the HUD is a 460×64 strip for
@@ -48,6 +55,47 @@ The layouts are CSS on the same DOM (`html[data-mode]`); no layout owns a
 second copy of the transcript, and switching is instant. An unknown word is
 refused by the settings grammar (`desktop.mode must be one of: ...`) rather
 than silently ignored, so a hand-edited file cannot leave the window faceless.
+
+### The door to them (car HUB-23, 0.5.181)
+
+**Owner's question (2026-12-14)**: “you say all four are implemented — so how do
+I switch from D?” The answer was not good enough to say out loud: ⌘1–⌘4 (a
+shortcut nobody is told about), one “switch to the deck” button that existed
+only inside `studio`, and a `desktop` row in the console's CONVERSATION card —
+three doors, none of them in the window a beginner is looking at. Four layouts
+nobody can reach from the window are four layouts nobody has.
+
+So the settings sheet — the door car I18N-1 made visible in every layout —
+gained a **layout row, first**, above the model row:
+
+- four chips in `MODES` order (`presence`, `cockpit`, `deck`, `studio` — the
+  same order ⌘1–⌘4 press, and the everyday face first), each carrying a
+  **24×18 picture drawn from the layout's own shape** (four CSS-ready SVG
+  rects, not a screenshot that goes stale the first time a panel moves), the
+  pack's name, and the pack's one-line description as its announced name and
+  tooltip;
+- the current one is in the blue wash with `aria-pressed="true"`; clicking any
+  chip applies it **immediately** through the same `setMode()` the shortcut
+  uses, which writes `desktop.mode` once — the picker is not a second writer;
+- **the sheet stays open**, and the veil is only 13% dark, so the window behind
+  it *is* the preview; the row's hint says so in the pack's words
+  (`hub.b.set.layout.hint`): a person clicking a shape sees the shape change
+  instead of guessing whether the click landed;
+- the chips are ordinary buttons: Tab reaches them, Enter switches, and the
+  label is a name (`Cockpit`) rather than a letter, because “layout A/B/C/D”
+  is a design-document vocabulary and the product should not ask a beginner to
+  learn it.
+
+Copy: three new keys per pack (`hub.b.set.layout`, `.sub`, `.hint`); the four
+names and descriptions were already there for the console's own cell.
+
+**Gates**: frontend `+14` (`test_layout_picker`, LP-1…LP-14) — all four chips in
+digit-key order with pack names and one SVG each, the current one pressed and
+the others not, a 34px target per chip, the row's label/sub/hint from the pack,
+one click switching `html[data-mode]` and the visible scene while the sheet
+stays open, exactly one settings write carrying `desktop.mode`, Enter on a
+focused chip switching too, the server's stored mode winning on the next launch
+with the picker agreeing, the same picker in Chinese, and zero page errors.
 
 ## One decision, made on the server
 
@@ -714,3 +762,302 @@ python3 deploy/tray_glyph.py --check    # 0 when the checked-in file matches
 test Mac went offline the same day, and the status area cannot be reproduced
 off a Mac. The fix is a size contract proven in tests; a visual confirmation is
 still owed on that machine.
+
+## One press, then hands off (car VOICE-1, 0.5.181)
+
+**Owner's ask (2026-12-14)**: “click the microphone once, say three things,
+never touch the keyboard again.” The shipped loop could not: the window asked a
+person to press the microphone a **second** time to stop recording, and it
+uploaded whatever it had — including a silent room — to `/api/stt`. So every
+sentence cost two presses, and a silent press spent the engine on nothing.
+Neither is a transcription problem; both are a *when* problem.
+
+Three pure functions now decide the timing, in `desktop/app/voice.js` (a plain
+script, loaded before `app.js`, exported to `node --test` the same way
+`hudframe.js` is):
+
+| function | input | answer |
+|---|---|---|
+| `createVad()` | one RMS per 50 ms frame | `quiet` · `speech` · `wait` · `end` · `short` · `idle` |
+| `createBarge()` | the same energy while the answer plays | has a person started talking over it |
+| `matchVoiceCommand()` | a transcript | does this phrase mean “give me the keyboard” |
+
+**The timing, and why each number is there**
+
+- **700 ms of quiet ends the sentence.** Long enough that a comma inside one
+  sentence is not an ending; short enough that nobody waits for a button.
+- **Under 300 ms of voice is thrown away.** A cough, a door, a chair. The
+  recording is discarded *before* any upload — a silent room costs nothing, and
+  the person is never told “I did not catch that” for audio that was never
+  speech.
+- **30 s of silence closes the microphone by itself** (nobody speaks, so the
+  window stops listening rather than recording a room forever).
+- **60 s is the longest one sentence may run**, so a stuck key cannot hold the
+  microphone.
+- **The noise floor is learned from quiet frames only.** A fan is not a voice,
+  and a sentence must not raise its own threshold until it cuts itself off.
+
+**The hands-free loop.** In voice mode the microphone reopens after the answer
+is *spoken* — the loop waits for playback to end, not to start, so the window
+never records its own voice. A rate limit or one bad decode retries by itself
+(2 s / 0.8 s); a build with no engine does not retry, it leaves the mode and
+says why.
+
+**Saying it out loud is how you leave.** A transcript that matches
+`stop listening`, `switch to text`, `stop`, `quiet`, or the Chinese equivalents
+(close voice / stop listening / switch to typing / stop) is an instruction to
+*this window*: it is not sent to the model, voice mode ends, and the
+confirmation is spoken — the person asking for the keyboard is looking away
+from the screen. Matching is **exact** on a squashed form (lowercase, no
+punctuation, no whitespace), which is the whole point: “stop and say” contains
+“stop” and must reach the model, while “stop.” must not.
+
+**The choice is remembered in one place.** `settings.json` → `desktop.input`
+(`voice` | `text`, the block that already carries `desktop.mode`), shipped as
+`text`: nobody's microphone opens because a key was absent. The window writes it
+when *the person* changes the mode (a click, Esc, or the spoken command) and
+never when it merely reads it at boot — a first read must not create a setting.
+An older console answers 400 to the key; that is one failed write, not a broken
+window (the mode still holds for that launch).
+
+**Interruption.** While the answer plays, an analyser-only microphone watches
+for a person talking over it (three 50 ms frames above a much higher floor, and
+the platform's echo cancellation keeps the speaker from hearing itself). On a
+hit, playback stops and the ordinary loop reopens the recorder. Nothing is
+recorded during playback.
+
+**Gates**: desktop `+11` (`desktop/test/voice.test.mjs`) — silence is never an
+utterance, a sentence ends 700 ms after the last word, a cough is discarded, a
+silent room closes the microphone, one sentence cannot run forever, a loud room
+is learned as noise while a real voice still lands, a voice that starts
+mid-stream counts at once; barge needs three frames and resets on a quiet one,
+and an echo-level signal never triggers it; the command table matches exactly
+(“stop and say” does not), survives ASR punctuation/spacing, and refuses
+non-strings. Console UI `+10` (`test_voice_handsfree`, VH-1..VH-10) — a
+remembered voice mode opens the microphone on launch and the read writes
+nothing, a transcribed sentence becomes one turn in the `voice` modality, the
+phrase that asks for the keyboard leaves the mode without reaching the model,
+the new modality is written once as `text`, an empty transcript is never sent,
+and the shipped default is text. Smoke `+5` — `desktop.input` default, two
+refusals (`loud`, `true`), a round-trip, and a partial write that keeps the
+layout it did not name.
+
+**Honest gap**: the microphone permission prompt and the speaker echo are
+per-machine facts. The gains above are proven against the pure timing and a
+stubbed device; a real Mac/Windows run of “say three things” is still owed by a
+human in front of the machine, and macOS' own microphone indicator is the
+evidence to look for.
+
+## The answer, as something to read (car HUB-22, 0.5.181)
+
+**Owner's ask (2026-12-14)**: “in ‘words on’ the reply shown is very limited —
+it should show more text, and I should be able to scroll up and down for more.”
+The one-orb window (design D) had one line for it:
+
+```js
+dLast.textContent = flat.slice(0, 42) + "…";   // forty-two characters
+```
+
+Forty-two characters of a whole answer, and no way to see the rest: the sharper
+half of the owner's complaint was not the slice, it was that nothing could
+scroll.
+
+**Caption says WHEN, block says WHAT.** Two elements now:
+
+- `#dLast` keeps its old identity — one short line, “Last answer · 3 min ago”,
+  built from `hub.d.last.just` / `hub.d.lastAgo.when`, muted in words-off mode
+  exactly as before.
+- `#dWords` wraps it and `#dAnswer` carries the text: `width: min(100%, 600px)`,
+  `max-height: min(34vh, 300px)`, `overflow-y: auto`, `white-space: pre-wrap`,
+  its own thin scrollbar, `tabindex="0"` and an `aria-label` from the pack
+  (`hub.d.answer.aria`) so a keyboard or screen reader reaches it.
+
+**Readable text, not markdown source.** `readingText()` (a function in `app.js`
+that depends on nothing but its argument, so the browser legs can call it
+against real strings) strips what the reader cannot use — fences and their language line,
+headings' hashes, quote markers, `**`/`_` emphasis — and keeps what they can:
+paragraph breaks, list lines, and the code inside a fence. Bounded at 8,000
+characters with an honest ellipsis when it cuts, because a 200 KB answer is not
+a reading surface.
+
+**What must not move.** The window repaints on a 10-second poll, and the first
+version wrote `textContent` on every paint — which resets `scrollTop` to 0, so a
+person reading the middle of an answer was thrown back to the top every ten
+seconds. `paintWords()` writes the DOM only when the text actually changed
+(`state.words` is the memory), and PW-6 proves a repaint leaves the reader
+where they were.
+
+**The fade answers a question.** `.more` puts a bottom mask on the block while
+there is more below it, and it is recomputed on `scroll` (and on resize, and
+after a write) — the fade is the only affordance that says “this scrolls”, and
+it must disappear at the end or it is decoration that lies. Car HUB-24 made it
+two-sided (`.above`): an answer is written top-down, so the block now opens at
+its END and the TOP edge is the one that fades first; scrolling up flips it.
+PW-4/PW-5 hold both halves.
+
+**“Listen only” hides the words, not the answer.** `#dWords` takes the `.mute`
+class as a whole — clip-rect visually hidden, still in the DOM, still in the
+session, still read out by a screen reader. Losing the answer because the reader
+asked not to *see* it would be a data loss dressed as a preference.
+
+**Gates**: frontend `+11` (`test_presence_words`, PW-1…PW-11) — the whole
+answer is in the block and it is longer than any slice; no `**`, no ``` and no
+`## ` reaches the reader while paragraphs and fenced code's content do; the
+block scrolls on its own (`scrollHeight > clientHeight`, `overflow-y: auto`); the
+fade is on while there is more and gone at the end; a repaint leaves
+`scrollTop` where it was; the block is `tabindex="0"` and named by the pack; the
+caption says when in the pack's words; words-off hides the words and keeps the
+answer; a Chinese window names the block in Chinese; zero page errors. Copy:
+six new keys per pack (`hub.d.answer.aria`, `hub.d.answer.more`,
+`hub.d.last.just`, `hub.d.lastAgo.when`, `hub.hud.autohide`, `hub.hud.dot`),
+packs **3132** keys each.
+
+## The newest thing first (car HUB-24, 2026-12-15)
+
+Owner report: *“in every place with a conversation it always jumps to the very
+top; I have to drag it down to the latest — shouldn't it show the most recent
+content?”* and *“in the preview on the right the text has almost no line
+spacing, the lines run into each other”*. Two reports, one defect seen from two
+sides: the window was showing an **archive** of a conversation instead of the
+conversation.
+
+**Why it opened at the top.** `scrollTail(el)` kept the tail only while
+`el.scrollHeight - el.scrollTop - el.clientHeight < 120`. That is a fine rule
+for a reader who is already following a stream, and it is never true on a first
+paint — `scrollTop` is 0 and the content is taller than the box. So the one
+moment the rule mattered most was the one moment it could not fire.
+
+The fix keeps a tailed conversation per element (`TAILED`), keyed by the
+conversation itself (`conversationKey()` — the first message's stamp, or its
+opening words when the server sends no stamp). A different key is a different
+conversation: its first paint jumps to the last row. The same key is a repaint,
+and there the old rule still holds — a reader who scrolled up to read history is
+never yanked back. NF-1…NF-5 drive all three transcripts (cockpit, deck,
+studio) plus a real conversation switch.
+
+**Why the preview overlapped.** The pane wrote real sentences into
+`.a-pv-l`, which is a 6px-tall **loading bar** — the skeleton drawn while an
+answer is on its way. Six pixels of box for fourteen pixels of text, so every
+line sat on top of the next. The bar is the right shape for “something is
+coming” and the wrong shape for “here is what came”, so the two states are now
+drawn differently: an answer is a paragraph at 1.7 leading, cleaned by the same
+`readingText()` the reading block uses (a `##` or a `**` is wire format, not
+writing), capped at 24 paragraphs with the rest **named** rather than silently
+cut, and the bars survive only for the busy-with-nothing-yet state. NF-6…NF-12
+assert the overlap itself (`next.top >= prev.bottom` for every pair), the leading,
+the cleaner, the name for the rest, and the bars in the one state they belong.
+
+**Gates**: frontend `+15` (`test_newest_first`, NF-1…NF-14) · packs **3132**
+keys each (one new: `hub.a.pvMore`).
+
+**Honest gap**: the tailed key is the first message, so a conversation whose
+first message is edited in place (a rename, not a new turn) would be read as a
+different conversation and would jump to its end once. Nothing in the product
+edits a first message today.
+
+**Honest gap**: 8,000 characters is a policy, not a measurement — nobody has
+yet read a real long answer in the presence window on a small display, and the
+`34vh` cap is the number to revisit if the block crowds the orb.
+
+## The layout, chosen from the console (car HUB-19, 2026-12-15)
+
+Owner's ask: *“the four layouts are only switchable from inside the window —
+let me choose it in the console too.”* Setting up somebody else's machine, or
+working in the console all day, should not require opening the window to pick
+what it opens in.
+
+**One key, two doors.** The console's new Settings card (`#deskCard`) writes
+`desktop.mode` — the **same** value the window's own layout buttons write. There
+is no second setting and no second store: the four words are the server's closed
+set (`presence | cockpit | deck | studio` in `web/server.py DESKTOP_MODES`), and
+a typo is refused with its own sentence rather than silently leaving the window
+with no shell.
+
+**Two memories, one rule.** A window now remembers the layout in two places:
+this machine's `localStorage` (what it showed last launch) and the settings
+block (the shared answer the console writes). Which one wins is a single pure
+function in `desktop/app/layout.js`, so the rule can be proven without Electron
+(`desktop/test/layout.test.mjs`, 6 legs):
+
+| saved (this machine) | server (console) | result |
+|---|---|---|
+| `cockpit` | `studio` | `studio` — the shared answer wins |
+| `deck` | *(absent/unreachable)* | `deck` — the window opens where it was |
+| `flying` | `Deck` | `presence` — a typo is ignored, never repaired by guessing |
+| `deck` | `flying` | `deck` — the invalid side is simply absent |
+
+**A window that is already open follows.** Coming back to the window (focus or
+visibility) re-reads that one key, throttled to 5 s, and switches with the
+announcement `Layout: Deck` — but **never writes back**, so two open windows
+cannot ping-pong each other. This is the honest difference the card states in
+words: *an open window follows when you next click into it; a closed one opens
+in this layout next time.*
+
+**What the card does not do.** It writes exactly one key per pick (never the
+whole settings document — a card that rewrote four blocks to change one would
+be a shadow writer), it shows the stored word rather than a guess (an unknown
+stored value renders the shipped default `presence`), it puts the select back
+to the stored word when the server refuses (a select holding a value the store
+does not hold would promise a layout nobody chose), and with no console token it
+asks for the key and sends nothing.
+
+**Gates**: frontend `+10` (`test_desk_card`, DK-1…DK-10: the card and its
+pack-named four options in the window's own order, the stored choice prefilled,
+one pick writing `{"desktop":{"mode":…}}` and nothing else, a refusal repeated
+verbatim with the select reverted, an unknown stored word falling back on a
+fresh launch, the token-less console, and the zh pack) · desktop `+6`
+(`desktop/test/layout.test.mjs`) · packs **3132** keys each (nine new: `desk.*`
+and `hub.mode.followed`).
+
+## The preview pane reads what it shows (car STUDIO-1, 0.5.181)
+
+The Studio layout has always listed the files a turn touched, and beside them it
+said the sentence that made the empty pane honest: *the full text stays in the
+console; this window never renders a file it did not read.* True — because the
+pane rendered nothing. The owner's complaint was the other half of that
+sentence: **a file list you cannot look into is a receipt, not a workspace.**
+
+So the pane now reads. Once. From one route, with one guard, and it says
+afterwards exactly how much of the file it got.
+
+**The route.** `GET /api/studio/file?path=<relative>`, Bearer-gated like every
+other private read (`_require_token()`), answered by `mycore/filepeek.py`:
+
+| Refusal | Code | Why it exists |
+|---|---|---|
+| `""`, `>`400 chars, NUL, `/…`, `C:…`, `//host/share` | `bad-path` 400 | an absolute path is a map of this machine |
+| `..` that leaves the tree | `outside` 400 | the classic `../../.ssh/id_rsa` |
+| a symlink resolving outside a root | `not-found` 404 | *resolved* paths are what get checked, so a link cannot smuggle one out |
+| a suffix not allowlisted | `not-text` 415 | policy, answered **before** the disk is touched — so an absent `.png` gets the same sentence as a present one and cannot be used to probe the filesystem |
+| a NUL byte in the first 8 KB | `not-text` 415 | a binary file wearing a text name is still binary |
+| a file past 64 KB | *(no refusal)* | it is **cut and says so**: `truncated`, with the whole `bytes` beside `shown` |
+| anything else that fails to read | `not-readable` 503 | a read face reports; it never 500s |
+
+**Two roots, and only two.** The project tree (`REPO`) and this profile's state
+root (`MYCORE_STATE_DIR`). A preview is not a licence to read `~/.ssh`, and the
+answer never carries an absolute path — the caller already knows the relative
+one it asked for.
+
+**The window's half.** `loadPreview()` in `desktop/app/app.js` keeps three
+rules. A stale answer never paints: a sequence number is compared twice, because
+clicking two files quickly is the ordinary way to make a fast answer arrive
+late. A refusal is the **server's** sentence, not a client guess — the server
+owns the guard, so it owns the words. And file text is painted with
+`textContent`, never `innerHTML`: a preview that can become markup is a second,
+quieter way to render something nobody read. With no console key the pane says
+so (`hub.door.first`) rather than showing an empty box.
+
+**What it deliberately does not do.** No syntax highlighting (it would mean
+importing a highlighter into a window whose whole argument is that it carries
+little), no editing, no file listing beyond the turn's own touches — the pane is
+still not a file manager — and no read outside the two roots.
+
+**Gates**: core `+25` (`test_studio_preview`, 25 legs: the module serving a real file
+whole, seven refusals by name, a symlink followed *and* refused, a NUL byte
+refused by content whatever the suffix, an unlisted suffix refused while absent,
+the cap cut with the true size beside it, no absolute path in the answer, then
+the route itself — no key, with key, `..` repeated, no path, `POST` absent — and
+four source-inspected legs on the window: the encoded call, `textContent`, the
+double seq check, the server's sentence) · packs **3159** keys each (three new:
+`hub.c.preview.facts`, `.cut`, `.reading`; and `hub.c.preview.console` relearned
+its meaning — *read live from the file, not from this window's memory*).
