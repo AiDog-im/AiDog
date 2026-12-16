@@ -45,7 +45,6 @@ FAMILIES = (
 # Keys picked into a variable and applied through it -- real, but unreadable as a
 # literal. Each entry says where the choice is made.
 CHOSEN = {
-    "caps.less": "desktop/assets/main.js: key = folded ? 'caps.more' : 'caps.less'",
     "skills.badgeBundled": "site/skills.html: ? 'skills.badgeBundled' : 'skills.badgeCatalog'",
     "skills.badgeCatalog": "site/skills.html: ? 'skills.badgeBundled' : 'skills.badgeCatalog'",
 }

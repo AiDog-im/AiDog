@@ -2340,6 +2340,7 @@ def test_cron_target_ui(browser, api: Api) -> list[str]:
     api.cron_doc = {"jobs": [dict(CRON_NONE_JOB)], "count": 1, "lost": 1,
                     "fallback_chat": True}
     page, errors = open_console(browser, api, view="capabilities")
+    open_overview_folds(page)
     page.wait_for_selector("#cronList")
     page.wait_for_timeout(300)
 
@@ -2494,6 +2495,7 @@ def test_cron_probe_ui(browser, api: Api) -> list[str]:
         CRON_NONE_JOB, probe_awaited_sec=0.0, probe_result=None)}
     page, errs = open_console(browser, api, view="capabilities")
     errors += errs
+    open_overview_folds(page)
     page.wait_for_selector("#cronList")
     if not _wait_attached(page, '[data-cron="jv1"] [data-cron-action="probe"]'):
         check("Y1 the cron row offers a test button", False,
@@ -2632,6 +2634,7 @@ def test_cron_probe_ui(browser, api: Api) -> list[str]:
                      "fallback_chat": True}
     page, errs2 = open_console(browser, api2, view="capabilities", width=390)
     errors += errs2
+    open_overview_folds(page)
     page.wait_for_selector("#cronList")
     if _wait_attached(page, '[data-cron="jv1"] [data-cron-action="probe"]'):
         page.wait_for_timeout(300)
@@ -3923,6 +3926,15 @@ def _wait_attached(page, sel: str, timeout: int = 3000) -> bool:
         return True
     except Exception:  # noqa: BLE001 — absence is the finding, not a crash
         return False
+
+
+def open_overview_folds(page) -> None:
+    """Car CONS-1: the Overview folds every card from the fifth on. A gate that
+    reads one of those cards opens it first, exactly as an operator would --
+    the fold is a reading choice, not a permission, and a gate that reached
+    into a closed <details> would be testing a page nobody can see."""
+    page.evaluate("""() => [...document.querySelectorAll('#view-overview .ov-fold')]
+      .forEach((d) => { d.open = true; })""")
 
 
 def test_welcome_banner(browser, api: Api) -> list[str]:
@@ -6099,6 +6111,504 @@ def test_overview_runtime_config(browser) -> list[str]:
         page2.close()
     check("RC11 zero page errors across the runtime-config run",
           not errors, str(errors[:3]))
+    return errors
+
+
+# --------- 15b. the Overview opens as four cards, not fourteen (car CONS-1)
+def test_overview_fold(browser) -> list[str]:
+    """Car CONS-1 — the Overview is a column of cards, and a returning owner
+    reads the first four before scrolling past everything else.
+
+    From the fifth card on, a card opens as its own heading (a native
+    <details>, so the toggle, the collapsed state and the keyboard are the
+    browser's). This gate holds the four promises that decision makes:
+
+      * the four cards an owner actually reads stay open, and nothing above
+        them is folded;
+      * every card below them is closed on first paint -- and its heading is
+        the card's own title from the locale pack, not a rewritten label;
+      * opening one shows its real content (the System capabilities table
+        paints rows), closing it takes the content away again;
+      * a person without a mouse can do the same with Enter and Space, and the
+        collapsed heading still carries the card's own badge (auth-stamp), so
+        the summary is not a lossy copy of the card.
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay/locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+
+    probe = """() => {
+      const grid = document.querySelector('#view-overview .ov-grid');
+      if (!grid) return null;
+      const kids = [...grid.children].filter((c) => c.tagName !== 'SCRIPT');
+      return {
+        total: kids.length,
+        cards: kids.map((c, i) => ({
+          i,
+          detail: c.tagName === 'DETAILS',
+          fold: c.classList.contains('ov-fold'),
+          open: c.open === true,
+          hidden: c.hidden === true,
+          id: c.id || null,
+          // the card's own title: the first localized node inside the
+          // heading (the authority card also carries its stamp there)
+          title: ((c.querySelector('summary [data-i18n]')
+                   || c.querySelector('summary h2, h2')
+                   || {}).textContent || '').trim(),
+          stamp: !!c.querySelector('summary .auth-stamp'),
+        })),
+        gridH: Math.round(grid.getBoundingClientRect().height),
+        pageH: Math.round(document.documentElement.scrollHeight),
+      };
+    }"""
+
+    page, errs = open_console(browser, Api(), view="overview")
+    errors += errs
+    try:
+        page.wait_for_timeout(500)
+        first = page.evaluate(probe)
+        if not first:
+            check("OF-1 the Overview grid exists", False, "#view-overview .ov-grid")
+            return errors
+        cards = first["cards"]
+        folded = [c for c in cards if c["fold"]]
+        lead = cards[:4]
+        check("OF-1 the four cards an owner reads stay open, and none of them "
+              "folds",
+              [c["id"] for c in lead] == [None, None, None, None]
+              and not any(c["detail"] for c in lead),
+              str([(c["i"], c["id"], c["detail"]) for c in lead]))
+        check("OF-2 the cards that fold are the three that always render, and "
+              "they open closed",
+              [c["id"] for c in folded] == ["ovBackupCard", "ovSysCard",
+                                            "authCard"]
+              and all(c["detail"] and not c["open"] for c in folded),
+              str([(c["id"], c["detail"], c["open"]) for c in folded]))
+        # The cards that only appear when something asks for them are NOT
+        # folded: an operator who pressed BROWSE, or whose build reported a
+        # setup endpoint, asked for that card once already. A second click on a
+        # bar that appeared because of the first one is the fold eating its own
+        # justification.
+        ondemand = [c for c in cards if c["id"] in
+                    ("memBrowseCard", "actCard", "journeyCard")]
+        check("OF-2b cards that appear on demand are never folded (no second "
+              "click for something you just asked for)",
+              len(ondemand) == 3 and not any(c["fold"] for c in ondemand),
+              str([(c["id"], c["fold"], c["hidden"]) for c in ondemand]))
+        check("OF-3 the folded headings are the cards' own titles from the pack",
+              [c["title"] for c in folded]
+              == [packs["en"][k] for k in ("sec.backup", "sec.system",
+                                           "auth.title")],
+              str([c["title"] for c in folded]))
+        check("OF-4 a folded heading keeps the badge the card carries "
+              "(the authority stamp)",
+              any(c["stamp"] for c in folded),
+              str([(c["id"], c["stamp"]) for c in folded]))
+
+        # --- opening one shows its real content ----------------------------
+        page.evaluate("() => { document.getElementById('ovSysCard').open = true; }")
+        page.wait_for_timeout(400)
+        shown = page.evaluate("""() => {
+          const d = document.getElementById('ovSysCard');
+          const rows = d.querySelectorAll('#capGrid tr').length;
+          const r = d.getBoundingClientRect();
+          return { rows, h: Math.round(r.height),
+                   heading: Math.round(d.querySelector('summary')
+                                       .getBoundingClientRect().height) };
+        }""")
+        check("OF-5 opening the System card paints its content (not just a bar)",
+              shown["rows"] > 0 and shown["h"] > shown["heading"] + 40,
+              str(shown))
+        page.evaluate("() => { document.getElementById('ovSysCard').open = false; }")
+        page.wait_for_timeout(300)
+        shut = page.evaluate("""() => {
+          const d = document.getElementById('ovSysCard');
+          return { h: Math.round(d.getBoundingClientRect().height),
+                   open: d.open } }""")
+        # Chromium keeps a closed <details>' subtree laid out in memory, so a
+        # child's rect proves nothing; the card's own height does.
+        check("OF-6 closing it returns the card to one line",
+              shut["open"] is False and shut["h"] < 120
+              and shown["h"] > shut["h"] + 200,
+              str({"closed": shut, "open": shown}))
+
+        # --- keyboard: the toggle is the browser's, so it must just work ---
+        page.focus("#ovSysCard > summary")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        check("OF-7 Enter on the heading opens the card",
+              page.evaluate("() => document.getElementById('ovSysCard').open")
+              is True, "")
+        page.keyboard.press("Space")
+        page.wait_for_timeout(300)
+        check("OF-8 Space closes it again",
+              page.evaluate("() => document.getElementById('ovSysCard').open")
+              is False, "")
+        ring = page.evaluate("""() => {
+          const s = document.querySelector('#ovSysCard > summary');
+          s.focus();
+          const cs = getComputedStyle(s);
+          return { tab: s.tabIndex, outline: cs.outlineStyle,
+                   width: cs.outlineWidth };
+        }""")
+        check("OF-9 the heading is focusable and shows a focus ring",
+              ring["tab"] >= 0 and ring["outline"] != "none", str(ring))
+
+        # --- the silent no-op the repo keeps finding ----------------------
+        # A closed <details> renders nothing, so focusing or scrolling into one
+        # does nothing at all. `openFolds()` already opens any enclosing fold
+        # before a focus/fix path lands; this proves the new class inherits it
+        # instead of needing a second mechanism.
+        page.evaluate("() => { document.getElementById('ovSysCard').open = false; }")
+        page.evaluate("""() => actFocusEl(
+          document.querySelector('#ovSysCard #capGrid'))""")
+        page.wait_for_timeout(300)
+        check("OF-9b a focus/fix path landing inside a folded card opens it first",
+              page.evaluate("() => document.getElementById('ovSysCard').open")
+              is True, "openFolds did not reach .ov-fold")
+
+        # --- the page really got shorter ----------------------------------
+        # The claim is a comparison, not a magic number: the same column, the
+        # same data, measured open and closed.
+        page.evaluate("""() => [...document.querySelectorAll('#view-overview .ov-fold')]
+          .forEach((d) => { d.open = true; })""")
+        page.wait_for_timeout(400)
+        opened_h = page.evaluate("""() => Math.round(
+          document.querySelector('#view-overview .ov-grid')
+            .getBoundingClientRect().height)""")
+        page.evaluate("""() => [...document.querySelectorAll('#view-overview .ov-fold')]
+          .forEach((d) => { d.open = false; })""")
+        check("OF-10 the fold removes at least a third of the column",
+              opened_h > first["gridH"] * 1.5,
+              f"closed {first['gridH']}px vs open {opened_h}px")
+        check("OF-11 zero page errors on the folded Overview", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+
+    # --- the headings are localized in the other pack too ------------------
+    page2, errs2 = open_console(browser, Api(), view="overview", lang="zh")
+    errors += errs2
+    try:
+        page2.wait_for_timeout(500)
+        zh = page2.evaluate(probe)
+        got = [c["title"] for c in (zh or {}).get("cards", []) if c["fold"]]
+        check("OF-12 the folded headings speak Chinese in the zh pack",
+              got == [packs["zh"][k] for k in ("sec.backup", "sec.system",
+                                              "auth.title")], str(got))
+    finally:
+        page2.close()
+    return errors
+
+
+# --------------- 15b. the first sentence may not lie (car CONS-2) ------
+def test_services_summary(browser) -> list[str]:
+    """Car CONS-2 -- the Overview's first sentence is a claim about the
+    machine, and it used to be able to claim health it had not measured.
+
+    `up === panels.length` is true when there are no panels, so an empty
+    status payload printed *"All systems nominal · 0 of 5 online"*: a
+    reassuring sentence with "0" in the middle of it. The denominator was a
+    literal 5 typed into the locale pack, so the console could also name a
+    whole it was never told about. Three legs, three payloads:
+
+      * **no panels** -> the sentence may not say "nominal" (or its Chinese word) at all;
+      * **3 panels, 2 up** -> it names *that* whole ("2 of 3"), not five;
+      * **5 panels, 5 up** -> the healthy sentence is still reachable, and
+        it still carries the version and the profile name.
+
+    A fourth leg holds the copy itself: the pack and the inline fallback in
+    app.js must be the same string, and the fraction is spelled the house way
+    (`2 of 3` in English, `2 / \u5171 3` in Chinese) -- never as a slash ratio.
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    line_js = ("() => (document.getElementById('svcSummary') || {}).textContent || ''")
+
+    def panel(pid: str, state: str) -> dict:
+        return {"id": pid, "state": state, "detail": "fixture"}
+
+    faces = [
+        # (panels, profile, version)
+        ([], "studio", "9.9.9-test"),
+        ([panel("kernel", "up"), panel("gateway", "up"),
+          panel("watchdog", "down")], "", "9.9.9-test"),
+        ([panel("kernel", "up"), panel("gateway", "up"), panel("watchdog", "up"),
+          panel("model", "up"), panel("telegram", "up")], "studio", "9.9.9-test"),
+    ]
+    for lang in ("en", "zh"):
+        bad = packs[lang]["svc.all"].strip()
+        for i, (panels, profile, version) in enumerate(faces):
+            api = Api()
+            api.status = dict(STATUS_STUDIO, panels=panels, profile=profile,
+                              version=version)
+            page, errs = open_console(browser, api, view="overview", lang=lang)
+            errors += errs
+            try:
+                page.wait_for_timeout(400)
+                line = page.evaluate(line_js)
+                if i == 0:
+                    check(f"SS-1 {lang}: an empty status payload never reads "
+                          f"{bad!r}", bad not in line, line)
+                    check(f"SS-2 {lang}: it says the system is degraded instead",
+                          line.startswith(packs[lang]["svc.degraded"]), line)
+                    check(f"SS-3 {lang}: and it names no whole it was not told "
+                          "about", "0 of 5" not in line and "\u5171 5" not in line,
+                          line)
+                elif i == 1:
+                    want = packs[lang]["svc.sub"].format(n=2, total=3)
+                    check(f"SS-4 {lang}: the denominator is the payload's own "
+                          f"3 ({want!r})", want in line, line)
+                    check(f"SS-5 {lang}: 2 of 3 up is not 'nominal'",
+                          bad not in line and line.startswith(
+                              packs[lang]["svc.degraded"]), line)
+                else:
+                    want = packs[lang]["svc.sub"].format(n=5, total=5)
+                    check(f"SS-6 {lang}: five up still reads as nominal",
+                          bad in line and want in line, line)
+                    check(f"SS-7 {lang}: the healthy line keeps the version",
+                          version in line, line)
+                    check(f"SS-8 {lang}: and the profile name", profile in line, line)
+            finally:
+                page.close()
+
+    # the copy itself: pack == inline fallback, spelled the house way
+    app = (ROOT / "web/static/app.js").read_text(encoding="utf-8")
+    found = re.findall(r'"svc\.sub"\s*,\s*"([^"]*)"', app)
+    check("SS-9 app.js carries the pack's svc.sub verbatim",
+          bool(found) and all(f == packs["en"]["svc.sub"] for f in found),
+          f"{found[:2]} vs {packs['en']['svc.sub']!r}")
+    en_line = packs["en"]["svc.sub"].format(n=2, total=3)
+    zh_line = packs["zh"]["svc.sub"].format(n=2, total=3)
+    check("SS-10 the fraction is spelled 'x of y' in English, not a ratio",
+          " of " in en_line and "/" not in en_line, en_line)
+    check("SS-11 and 'x / \u5171 y' in Chinese", "/" in zh_line and "\u5171" in zh_line, zh_line)
+    return errors
+
+
+# --------------- 15c. the authority card, readable when opened (car CONS-3) --
+def test_authority_card(browser) -> list[str]:
+    """Car CONS-3 -- the authority card stays a folded heading, and opening it
+    shows whole words.
+
+    Owner question (2026-12-16): should "Your authority" open by default? No:
+    it is a hold-to-seal *preview* that sends and executes nothing, it is the
+    tallest card in the Overview, and the folded heading says what it is
+    ("Demo · sends nothing") so the reader can skip it or open it in one
+    click. What the screenshots exposed when opened: at >=1101px the card is
+    half the grid wide and its 2x2 medallions left 83px for a label, so
+    "Constitution" and "Authority" broke mid-word. This gate pins the fix and
+    the ruling:
+
+      * the card arrives closed, and its folded heading carries the pack's
+        stamp (not the old jargon "Preview · no live service");
+      * opened at 1280, every medallion name is ONE line (no mid-word split),
+        does not overflow, sits right of its icon and above its caption;
+      * the compact rows keep the opened card under the 2x2 wall it replaced;
+      * on a phone the card is full width, so the 2x2 tiles stay and still
+        fit their names;
+      * the zh pack gets the same treatment, and the page stays error-free.
+    """
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay/locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+
+    probe = """() => {
+      const c = document.getElementById('authCard');
+      const st = c.querySelector('.auth-stamp');
+      const names = [...c.querySelectorAll('.med .n')].map((n) => {
+        const r = n.getBoundingClientRect();
+        const rng = document.createRange();
+        rng.selectNodeContents(n);
+        const sr = n.closest('.med').querySelector('svg').getBoundingClientRect();
+        return {t: n.textContent.trim(), lines: rng.getClientRects().length,
+                w: Math.round(r.width), sw: n.scrollWidth,
+                left: Math.round(r.left),
+                svgRight: Math.round(sr.right)};
+      });
+      const meds = [...c.querySelectorAll('.med')].map((m) => {
+        const r = m.getBoundingClientRect();
+        const nr = m.querySelector('.n').getBoundingClientRect();
+        const dr = m.querySelector('.d').getBoundingClientRect();
+        return {x: Math.round(r.left), y: Math.round(r.top),
+                w: Math.round(r.width), nBottom: Math.round(nr.bottom),
+                dTop: Math.round(dr.top)};
+      });
+      const R = c.getBoundingClientRect();
+      return {open: c.open, h: Math.round(R.height), w: Math.round(R.width),
+              stamp: st.textContent.trim(),
+              stampShown: st.getBoundingClientRect().width > 0,
+              names, meds};
+    }"""
+
+    # --- desktop: folded, then opened ------------------------------------
+    page, errs = open_console(browser, Api(), width=1280, view="overview",
+                              lang="en")
+    errors += errs
+    try:
+        page.wait_for_timeout(500)
+        first = page.evaluate(probe)
+        check("AC-1 the authority card arrives folded with its stamp shown",
+              first["open"] is False and first["stampShown"]
+              and first["stamp"] == packs["en"]["auth.stamp"],
+              str({k: first[k] for k in ("open", "stamp", "stampShown")}))
+        page.evaluate("() => { document.getElementById('authCard').open = true; }")
+        page.wait_for_timeout(300)
+        got = page.evaluate(probe)
+        names = got["names"]
+        check("AC-2 four medallion names are rendered",
+              len(names) == 4 and all(n["t"] for n in names), str(names))
+        check("AC-3 at 1280 every medallion name is one line (no mid-word break)",
+              all(n["lines"] == 1 for n in names),
+              str([(n["t"], n["lines"]) for n in names]))
+        check("AC-4 and none overflows its box",
+              all(n["sw"] <= n["w"] + 1 for n in names),
+              str([(n["t"], n["sw"], n["w"]) for n in names]))
+        check("AC-5 the icon sits left of the name and the name above its caption",
+              all(n["svgRight"] <= n["left"] for n in names)
+              and all(m["nBottom"] <= m["dTop"] + 2 for m in got["meds"]),
+              str([(n["svgRight"], n["left"]) for n in names]))
+        check("AC-6 the compact rows keep the opened card under 720px (2x2 was 780)",
+              got["h"] <= 720, f"{got['h']}px")
+        check("AC-7 still the same card: four medallion tiles",
+              len(got["meds"]) == 4, str(len(got["meds"])))
+    finally:
+        page.close()
+
+    # --- phone: full-width card keeps the 2x2 tiles, names whole -----------
+    page2, errs2 = open_console(browser, Api(), width=390, view="overview",
+                                lang="en")
+    errors += errs2
+    try:
+        page2.wait_for_timeout(500)
+        page2.evaluate("() => { document.getElementById('authCard').open = true; }")
+        page2.wait_for_timeout(300)
+        phone = page2.evaluate(probe)
+        meds = phone["meds"]
+        check("AC-8 at 390 the four medallions stay a 2x2 tile grid",
+              len(meds) == 4 and meds[0]["y"] == meds[1]["y"]
+              and meds[0]["x"] < meds[1]["x"]
+              and meds[2]["y"] > meds[0]["y"] and meds[0]["w"] >= 120,
+              str([(m["x"], m["y"], m["w"]) for m in meds]))
+        check("AC-9 and the names still fit on one line",
+              all(n["lines"] == 1 and n["sw"] <= n["w"] + 1
+                  for n in phone["names"]),
+              str([(n["t"], n["lines"], n["sw"], n["w"]) for n in phone["names"]]))
+    finally:
+        page2.close()
+
+    # --- zh pack: stamp and names -----------------------------------------
+    page3, errs3 = open_console(browser, Api(), width=1280, view="overview",
+                                lang="zh")
+    errors += errs3
+    try:
+        page3.wait_for_timeout(500)
+        page3.evaluate("() => { document.getElementById('authCard').open = true; }")
+        page3.wait_for_timeout(300)
+        zh = page3.evaluate(probe)
+        check("AC-10 the zh stamp is the pack's own, not the old jargon",
+              zh["stamp"] == packs["zh"]["auth.stamp"],
+              f"{zh['stamp']!r} vs {packs['zh']['auth.stamp']!r}")
+        check("AC-11 zh medallion names are one line too",
+              all(n["lines"] == 1 for n in zh["names"]),
+              str([(n["t"], n["lines"]) for n in zh["names"]]))
+    finally:
+        page3.close()
+    check("AC-12 zero page errors on the authority card", not errors,
+          str(errors[:3]))
+    return errors
+
+
+# --------------- 15d. switches on a phone stay switches (car CONS-4) -----
+def test_mobile_switches(browser) -> list[str]:
+    """Car CONS-4 -- the mobile 34px control minimum turned the switch into
+    a square.
+
+    The <=760px rule `button, .btn, select, .toggle { min-height: 34px }`
+    caught `.toggle` because it is a <button>. Its 40x20 track became 40x34
+    with the 14px knob stranded at top-left, so the switch no longer looked
+    like a switch. On a phone it now has its own 44x24 geometry with an 18px
+    knob centred inside (above the 24x24 touch floor W-1 measures). This gate
+    pins:
+
+      * at 390 the switch is a 44x24 track, not a 40x34 box, knob centred;
+      * clicking the track flips aria-pressed;
+      * the same holds for the Evolution switch on another view;
+      * the desktop switch is unchanged;
+      * zero page errors.
+    """
+    errors: list[str] = []
+    probe_js = """(id) => {
+      const btn = document.getElementById(id);
+      if (!btn) return null;
+      const br = btn.getBoundingClientRect();
+      const sp = btn.querySelector('span');
+      const sr = sp.getBoundingClientRect();
+      return {
+        w: Math.round(br.width), h: Math.round(br.height),
+        x: br.left + br.width / 2, y: br.top + br.height / 2,
+        sw: Math.round(sr.width), sh: Math.round(sr.height),
+        dy: Math.round((sr.top + sr.height / 2) - (br.top + br.height / 2)),
+        pressed: btn.getAttribute('aria-pressed'),
+      };
+    }"""
+
+    # --- phone, Settings view ---------------------------------------------
+    page, errs = open_console(browser, Api(), width=390, view="settings",
+                              lang="zh")
+    errors += errs
+    try:
+        page.wait_for_selector("#soundToggle")
+        page.wait_for_timeout(300)
+        t = page.evaluate(probe_js, "soundToggle")
+        check("MS-1 at 390 the switch is 44x24, not a 40x34 box",
+              t and 42 <= t["w"] <= 46 and 23 <= t["h"] <= 25, str(t))
+        check("MS-2 its 18px knob is vertically centred, not stranded at top-left",
+              t and t["sw"] == 18 and t["sh"] == 18 and abs(t["dy"]) <= 2,
+              str(t))
+        page.mouse.click(t["x"], t["y"])
+        page.wait_for_timeout(300)
+        after = page.evaluate(
+            "() => document.getElementById('soundToggle')"
+            ".getAttribute('aria-pressed')")
+        check("MS-3 clicking the track flips aria-pressed",
+              t["pressed"] == "false" and after == "true",
+              f"{t['pressed']} -> {after}")
+    finally:
+        page.close()
+
+    # --- phone, Evolution view --------------------------------------------
+    page2, errs2 = open_console(browser, Api(), width=390, view="evolution",
+                                lang="zh")
+    errors += errs2
+    try:
+        page2.wait_for_timeout(600)
+        e = page2.evaluate(probe_js, "evoEnabled")
+        check("MS-4 the Evolution switch keeps the same 44x24 centred knob",
+              e and 42 <= e["w"] <= 46 and 23 <= e["h"] <= 25
+              and abs(e["dy"]) <= 2, str(e))
+    finally:
+        page2.close()
+
+    # --- desktop: unchanged ------------------------------------------------
+    page3, errs3 = open_console(browser, Api(), width=1280, view="settings",
+                                lang="en")
+    errors += errs3
+    try:
+        page3.wait_for_selector("#soundToggle")
+        page3.wait_for_timeout(300)
+        d = page3.evaluate(probe_js, "soundToggle")
+        check("MS-5 at 1280 the switch is still the 40x20 track",
+              d and 36 <= d["w"] <= 44 and 18 <= d["h"] <= 24
+              and abs(d["dy"]) <= 2, str(d))
+    finally:
+        page3.close()
+    check("MS-6 zero page errors on the switched views", not errors,
+          str(errors[:3]))
     return errors
 
 
@@ -8875,6 +9385,10 @@ def main() -> int:
             errors += test_first_run_landing(browser)
             errors += test_token_bootstrap(browser)
             errors += test_overview_runtime_config(browser)
+            errors += test_overview_fold(browser)
+            errors += test_services_summary(browser)
+            errors += test_authority_card(browser)
+            errors += test_mobile_switches(browser)
             errors += test_ledger_contrast(browser)
             errors += test_cred_placeholder(browser)
             errors += test_model_chip_switch(browser)

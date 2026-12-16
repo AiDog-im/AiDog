@@ -553,21 +553,21 @@
              untouched in one place. Labels reuse sec.backup / bk.hint /
              sess.openBtn, so this pointer adds no key of its own (the badge
              above contributes bk.ckx; the file face adds bk.choose/bk.noFile). -->
-        <div class="card span-1">
-          <h2 data-i18n="sec.backup">Backup &amp; Restore</h2>
+        <details class="card span-1 ov-fold" id="ovBackupCard">
+          <summary><h2><span data-i18n="sec.backup">Backup &amp; Restore</span></h2></summary>
           <div class="stat-note" data-i18n="bk.hint">one .ckx file holds this console's credentials, settings, memory and installed skills — encrypted inside this browser, read over the local loopback only</div>
           <div class="ctl-actions">
             <button class="btn primary" id="ovBackupOpen" type="button"
                     data-i18n="sess.openBtn">OPEN</button>
           </div>
-        </div>
+        </details>
 
         <!-- car B2: system capability catalog + the read-only cron list.
              Both render from no-auth GET /api/capabilities and GET /api/cron
              (names and counts only); a field the server does not send shows
              "unavailable" instead of a guess, and nothing here can write. -->
-        <div class="card span-4">
-          <h2 data-i18n="sec.system">System capabilities</h2>
+        <details class="card span-4 ov-fold" id="ovSysCard">
+          <summary><h2><span data-i18n="sec.system">System capabilities</span></h2></summary>
           <table class="kv" id="capGrid"></table>
           <!-- activation & operations car: doctor self-check (POST
                /api/doctor/run) — verbatim output, monospace, scrollable;
@@ -603,7 +603,7 @@
           </div>
           <div id="cronList"></div>
           <div class="stat-note" data-i18n="cron.hint">delete a job with × on its row</div>
-        </div>
+        </details>
 
         <!-- activation & operations car (0.5.40): the first-run "am I ready?"
              checklist. Renders ONLY from GET /api/setup (presence / format /
@@ -662,9 +662,9 @@
              guilloche medallions. Honest by contract: this card previews a
              gesture only — it never claims a live service or an executed
              action (all copy lives in the locale packs, auth.*). -->
-        <div class="card span-2" id="authCard">
-          <h2><span data-i18n="auth.title">Your authority</span>
-              <span class="auth-stamp" data-i18n="auth.stamp">Preview · no live service</span></h2>
+        <details class="card span-2 ov-fold" id="authCard">
+          <summary><h2><span data-i18n="auth.title">Your authority</span>
+              <span class="auth-stamp" data-i18n="auth.stamp">Demo · sends nothing</span></h2></summary>
           <!-- A2 (visual review): the lead copy sits ABOVE the two columns —
                inside the narrow seal box it fought the engraving for width.
                The box now holds only the seal, its hint and its result. -->
@@ -715,7 +715,7 @@
             </div>
           </div>
           <div class="auth-toast" id="authToast" role="status"></div>
-        </div>
+        </details>
 
         <!-- relayout 4.1 (0.5.82): the read-only CHANNEL kv duplicates the
              Settings model card - demoted to a disclosure at the end of the

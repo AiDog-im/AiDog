@@ -37757,7 +37757,9 @@ def test_progress_copy() -> None:
                              {"a": 3, "n": 5}),
         "mission.buSlices": ("slices 1 of 8", "\u5206\u7247 1 / \u5171 8",
                              {"u": 1, "m": 8}),
-        "svc.sub": ("2 of 5 online", "2 / \u5171 5 \u5728\u7ebf", {"n": 2}),
+        # car CONS-2: the denominator comes from the payload, not a literal 5
+        "svc.sub": ("2 of 3 online", "2 / \u5171 3 \u5728\u7ebf",
+                    {"n": 2, "total": 3}),
     }
     for key, (want_en, want_zh, vals) in pinned.items():
         got = {}

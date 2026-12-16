@@ -96,6 +96,9 @@
        * the CHIP is never guessed: macOS ships two archives and no browser can
          tell Apple Silicon from Intel, so both rows are marked and the line
          says where to look instead of pretending to know;
+       * car SITE-19: the mark sits in front of the FILE (an arrow), not beside
+         the machine name -- and what a screen reader hears stays words
+         ("this computer: <file>"), never a glyph or a colour;
        * an iPad is not a Mac -- iPadOS reports "MacIntel" and would otherwise
          be told to install a desktop build it cannot run. */
   var OS_KEY = { mac: "dl.osMac", win: "dl.osWin", linux: "dl.osLinux" };
@@ -127,19 +130,36 @@
         if (!cell) continue;
         var key = cell.getAttribute("data-i18n") || "";
         var mine = !!os && key.indexOf("dl." + os) === 0;
-        var badge = row.querySelector(".dl-mine");
+        var fileCell = row.querySelector("td code");
+        var holder = fileCell ? fileCell.parentNode : null;
+        var mark = holder ? holder.querySelector(".dl-mark") : null;
         if (mine) {
           marked++;
           row.className = row.className.replace(/\s*is-mine/, "") + " is-mine";
           row.setAttribute("data-own", "1");
-          if (!badge) {
-            badge = document.createElement("span");
-            badge.className = "dl-mine";
-            cell.appendChild(badge);
+          // Car SITE-19: the mark that says "yours" sits in front of the FILE,
+          // not in the machine cell. The eye on this table is looking for a
+          // filename; a pill beside "macOS · Intel" answered a question nobody
+          // was asking there. The arrow is decorative -- the words stay for a
+          // screen reader, because "yours" may never be carried by a glyph or
+          // a colour alone.
+          if (!mark && holder) {
+            mark = document.createElement("span");
+            mark.className = "dl-mark";
+            var arrow = document.createElement("span");
+            arrow.className = "dl-arrow";
+            arrow.setAttribute("aria-hidden", "true");
+            arrow.textContent = "\u2192";
+            mark.appendChild(arrow);
+            var spoken = document.createElement("span");
+            spoken.className = "sr-only";
+            mark.appendChild(spoken);
+            holder.insertBefore(mark, fileCell);
           }
-          badge.textContent = tt("dl.mine", "this computer");
-        } else if (badge) {
-          badge.parentNode.removeChild(badge);
+          var speak = mark ? mark.querySelector(".sr-only") : null;
+          if (speak) speak.textContent = tt("dl.mine", "this computer") + ": ";
+        } else if (mark) {
+          mark.parentNode.removeChild(mark);
           row.className = row.className.replace(/\s*is-mine/, "");
           row.removeAttribute("data-own");
         }
@@ -174,7 +194,7 @@
     if (label) label.textContent = (l === "en") ? "ZH" : "EN";  // pack value overwrites via data-i18n
     loadDict(l).then(function (d) {
       applyDict(d); renderShelf(); paintShelfCta(); paintStats();
-      paintDownloadPick();   // the badge is built, not in the markup
+      paintDownloadPick();   // the arrow is built, not in the markup
     });
   }
 
@@ -229,34 +249,6 @@
   }
   window.addEventListener("scroll", spy, { passive: true });
   spy();
-
-  /* ------------------------------- capabilities: six first (car SITE-10) ---
-     Nineteen capability cards is a scroll, not a read. The grid ships folded
-     (the `.js` class is what makes the CSS fold it, so a reader without JS
-     still sees every card), and this button is the only thing that unfolds it.
-     The label says how many are behind it, and the state is announced through
-     aria-expanded so a screen reader hears the same thing a sighted reader
-     sees. */
-  var capsMore = document.getElementById("capsMore");
-  var capsGrid = document.getElementById("capsGrid");
-  if (capsMore && capsGrid) {
-    var setFolded = function (folded) {
-      capsGrid.classList.toggle("is-folded", folded);
-      capsMore.setAttribute("aria-expanded", String(!folded));
-      var key = folded ? "caps.more" : "caps.less";
-      var fallback = folded ? "Show all 18 capabilities" : "Show the first six";
-      capsMore.textContent = (typeof t === "function" ? t(key, fallback) : fallback);
-    };
-    // the fold is the script's decision, not the markup's: a reader without
-    // JS gets the whole grid, which is what the no-JS page must show
-    setFolded(true);
-    capsMore.addEventListener("click", function () {
-      setFolded(capsMore.getAttribute("aria-expanded") === "true");
-      if (capsMore.getAttribute("aria-expanded") === "true") {
-        capsGrid.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
-      }
-    });
-  }
 
   /* --------------------------------------------------------- reveal --- */
   var reveals = document.querySelectorAll(".reveal");

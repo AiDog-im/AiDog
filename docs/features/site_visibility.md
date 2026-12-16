@@ -473,15 +473,14 @@ sections already count 01..11, and two counters on one page is a puzzle. The
 bands are signposts, not content — delete one and nothing is lost but the
 signpost.
 
-**Nineteen capability cards in a row is a scroll, not a read.** The grid ships
-folded to six with one button that names the number behind it
-(`Show all 18 capabilities`). The fold is the *script's* decision: with JS off
-every card is visible, because losing the shape is acceptable and losing the
-content is not. `tests/site_caps_fold.py` holds both halves — no-JS sees 18,
-JS sees 6 with `aria-expanded=false`, one click shows 18, a second click folds
-it back, and the four bands each sit above a real section. The number in the
-button is counted from the page by `docs_numbers.py`; typing it would be a fact
-nobody re-checks.
+**Nineteen capability cards in a row is a scroll, not a read.** The grid first
+shipped folded to six with one button that names the number behind it
+(`Show all 18 capabilities`); **the fold was removed in §16 (car SITE-18)**, so
+all eighteen cards are on the page and the gate is now
+`tests/site_caps_grid.py` (formerly `site_caps_fold.py`). What survives of the
+original argument: the fold was the *script's* decision, so with JS off every
+card was visible even then — losing the shape is acceptable, losing the content
+is not.
 
 Measured effect on the desktop page (1440x1000): **20,033px → 19,632px folded**
 (the hidden twelve cards are four rows of three), and the capability section
@@ -646,3 +645,138 @@ made-up key → *"1 key(s) are en only"* plus *"rendered by nothing"*; a typo'd
 reference → *"site/index.html asks for 'caps.mor', which is not in
 site/i18n/en.json — the page will silently keep its English fallback"* (both
 packs named); a stale declaration → *"drop the registry entry"*.
+
+## 14. The download page named a file that does not exist (car SITE-16, 0.5.181)
+
+The three window rows spelled their files `aidog-desktop-VERSION-mac-arm64.zip`,
+`…-mac-x64.zip`, `…-win-x64.exe`. The intent was honest — the note under the
+table says *"the window files carry the release number in their name, so they
+link to the release page instead of one fixed address"* — but the artifact is
+not: **`VERSION` is not a release number, it is the name of a text file in this
+repository.** A person who reads *"pick the row with your machine"* copies
+`aidog-desktop-VERSION-mac-arm64.zip`, searches the newest release for it, and
+finds three assets, none of them that name. The page that exists to end
+confusion was manufacturing a second one, on the row that a novice can only
+reach by first being unsure which chip they own.
+
+The fix is the real number (`aidog-desktop-0.5.181-mac-arm64.zip`), and the
+reason it can be the real number is the gate: `tests/docs_numbers.py` now pulls
+every `aidog-desktop-<number>-<suffix>` out of `site/download.html` and requires
+the number to equal `VERSION` (three filenames, checked one by one), and
+`deploy_site.sh` asserts the same three names against the **live** page. A
+release that bumps `VERSION` and forgets the download page fails the pinned
+numbers gate before it can ship; one that ships without running it fails the
+deploy.
+
+Proven by rolling the page back one release: *"site/download.html: window
+filename aidog-desktop-0.5.180-mac-arm64.zip = '0.5.180', expected '0.5.181'"*.
+
+The copy is unchanged on purpose: it already said the number is in the name —
+now the name agrees with it. No locale key changed (site packs stay **500**);
+no asset was added or removed.
+
+## 15. The page said "what you see" twice (car SITE-17)
+
+The page is cut into four stretches, each opened by a group band — a
+small mono word ("GET IT RUNNING") and one line of prose. The third band was
+*"WHAT YOU SEE — the console, the nose that speaks first, and the models behind
+it"*, and directly above it the second band had already said *"WHAT IT DOES"*.
+Read in sequence the page announced two headings for one stretch of work and
+then a third for the download page's neighbour, so a reader scrolling past was
+told, in effect, *the capabilities end here and the looks begin here* — a border
+that exists only so a band could exist.
+
+What the band actually separated is the console screenshots, the engraved watch,
+and the models table. Those are things the dog **does**; the eye is the subject
+of all of them, not a separate part of the product. So the band is gone
+(`site/index.html`, `#group-watch`), its three sections continue under
+**WHAT IT DOES**, and the page keeps three bands for three stretches: get it
+running, what it does, how you know it is safe.
+
+Nothing under the band changed, and the page barely got shorter (§V1 measured
+19468 → 19304 px at 1440). Two keys became dead the moment the markup went —
+`grp.g3` / `grp.g3S` — and were dropped from both packs: **500 → 498 keys**.
+
+**Gate**: `tests/site_caps_fold.py` asserted *four* bands; it now asserts
+three (`BANDS = 3`), still requiring every band to carry a non-empty label and
+to be followed by a `<section>` — a band with nothing under it is a heading
+that lies about what comes next. `tests/site_i18n_keys.py` independently
+refuses the two leftovers ("rendered by nothing"), so the keys could not have
+been forgotten while the gate was being edited.
+
+## 16. Eighteen cards, and nobody asked to click for them (car SITE-18)
+
+Car SITE-10 folded the capabilities grid to six and put a button under it
+(*"Show all 18 capabilities"*) with a note that said the quiet part out loud:
+*"Six cards is what fits on a screen; the rest are one click away."* The
+sentence was written to explain the fold, not to describe a good page. This is
+the one place on the site where the eighteen things the dog does are named —
+a reader who scrolled here came for the list — and the fold put a click
+between that reader and the reason they were on the page. On a phone the six
+cards are one and a half screens, so the button was the only thing below the
+fold that most people ever saw.
+
+The fold is gone, in all four places it lived:
+
+* markup — the `.caps-more` wrapper, the `#capsMore` button, and the
+  `.caps-more-note` line (`site/index.html`);
+* script — the "capabilities: six first" block, including the
+  `scrollIntoView` call it needed because it had just made the reader lose
+  their place (`site/assets/main.js`);
+* style — everything that made the fold look like a decision:
+  `.js .caps-grid.is-folded .feature:nth-child(n + 7) { display: none }` plus the
+  `.caps-more*` rules (`site/assets/style.css`);
+* copy — `caps.more` / `caps.less` / `caps.moreNote`, both packs, **495 keys**
+  (from 498).
+
+**Gate**: `tests/site_caps_grid.py` (renamed from `site_caps_fold.py` — a gate
+called "fold" that proves there is no fold is a gate nobody reads twice). It
+counts eighteen cards and requires all eighteen *visible* at 1440 and at 390,
+with scripts and without — a fold that survives at one width is the same bug
+half-fixed. It also refuses `#capsMore`, any `.caps-more` element, a grid that
+still carries `.is-folded`, and any of the three keys in either pack, so the
+copy that promised a fold cannot come back softly. `tests/site_i18n_keys.py`
+lost its `caps.less` entry from the runtime-chosen registry in the same car,
+because a registry that names a key no pack holds is the lie it exists to
+catch.
+
+Measured at 1440x1000: the capability section now runs the full eighteen cards,
+and the page is **taller** than the folded version by design — the twelve cards
+that used to be behind a button are four rows of three. The win is not height,
+it is that the list is complete when the reader arrives.
+
+## 17. The mark moved to the file it points at (car SITE-19)
+
+The download page tells a visitor which row is theirs (car SITE-12): the
+browser names the machine, the matching rows are tinted, and a pill reading
+*"this computer"* sat in the **machine** cell of each of them.
+
+The pill answered the question it was standing next to. A person on this page
+is looking for a **filename** — they came to copy the name or click the link
+beside it — and the mark that said *this is yours* was one column to the left
+of the thing being chosen. On a phone the table becomes one card per file, the
+machine line is the first line inside it, and the pill sat above the filename
+it belonged to, reading as a label for the machine rather than for the file.
+
+So the mark is now an **arrow in front of the filename** (`.dl-mark` /
+`.dl-arrow`, `site/assets/main.js` builds it on the same rows as before), and
+the badge is gone — markup, CSS and all. The arrow is `aria-hidden="true"`:
+a screen reader never hears *"right arrow"*.
+
+**What a screen reader hears is the copy, not the glyph.** Each marked file
+cell carries a `.sr-only` span reading the pack's own word plus a colon —
+`this computer: aidog-desktop-0.5.181-win-x64.exe` / *"这台电脑：
+aidog-…"* — so *yours* survives without sight of a shape or a tint. The row
+tint and the bold machine name stay as the *visual* cue; they are not the only
+one. The line above the table changed with it: *"the row with the arrow → is
+the one for it"* (`dl.pickKnown`, both packs — no key added or removed, the
+site packs stay **495**).
+
+**Gate**: `tests/site_dl_pick.py` reads the accessible text, not the picture —
+the arrow exists on every marked row, it is `aria-hidden`, the sr-only words
+are non-empty, the mark precedes the `<code>` in document order, no `.dl-mine`
+badge survives anywhere, and the Chinese page says *"这台电脑"* to a screen
+reader (a translated page that still announces English is the failure this leg
+exists for). Everything SITE-12 already held still holds: seven rows,
+no-JS unchanged, an iPad marked as unknown, macOS marked twice with the chip
+sentence.

@@ -1138,17 +1138,6 @@ main > .section:first-child { padding-top: calc(var(--nav-h) + var(--sp-8)); }
   text-transform: uppercase; color: #7d97ac; }
 
 /* -------------------------------------------------------- responsive --- */
-/* car SITE-10: nineteen capability cards is a scroll, not a read. With JS the
-   grid shows six and one button opens the rest; without JS every card is
-   visible (the .js class is what collapses them), so a reader who blocks
-   scripts still gets the whole page. */
-.js .caps-grid.is-folded .feature:nth-child(n + 7) { display: none; }
-.caps-more { display: flex; justify-content: center; margin-top: var(--sp-5); }
-.caps-more .btn { font-size: var(--fs-meta); }
-.caps-more-note { display: block; text-align: center; margin-top: var(--sp-2);
-  font-family: var(--mono); font-size: var(--fs-meta); color: var(--muted); }
-.caps-more[hidden], .caps-more-note[hidden] { display: none; }
-
 @media (max-width: 1519px) {
   /* header (car SITE-8, measured 2026-12-16): the row really needs >= 1403px
      of viewport. At 1366 (an ordinary laptop) `nav-right` hung 37.4px past the

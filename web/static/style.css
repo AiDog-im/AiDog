@@ -1010,7 +1010,16 @@ footer .foot-links { white-space: nowrap; }
   .ev .src { flex-basis: 56px; }
   .upd-cmd { display: none; }
   .alert-title { font-size: var(--fs-h1); letter-spacing: .2em; }
-  button, .btn, select, .toggle { min-height: 34px; }
+  button, .btn, select { min-height: 34px; }
+  /* car CONS-4: the switch is a <button> too, so min-height: 34px turned its
+     40x20 track into a 40x34 box with the 14px knob stranded at the top-left
+     (and the switch stopped looking like a switch). On a phone the switch
+     gets its own 44x24 geometry with an 18px knob centred inside — still a
+     real switch, and above the 24x24 touch floor W-1 measures — instead of
+     the min-height that only stretched the box around it. */
+  .toggle { width: 44px; height: 24px; min-height: 0; }
+  .toggle span { width: 18px; height: 18px; }
+  .toggle[aria-pressed="true"] span { left: 22px; }
 }
 
 /* =============================================================== *
@@ -1319,7 +1328,7 @@ footer { border-top: 1px solid var(--ink); font-family: var(--mono); }
 .med svg { width: 74px; height: 74px; color: var(--blue); display: block; margin: 0 auto 8px; }
 .med .n {
   font-family: var(--font); font-weight: 600; font-size: var(--fs-title);
-  color: var(--ink); display: block; overflow-wrap: anywhere;
+  color: var(--ink); display: block; overflow-wrap: normal;
 }
 .med .d {
   font-family: var(--mono); font-size: var(--fs-meta); letter-spacing: .13em;
@@ -2676,6 +2685,50 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 .ov-disc > summary:focus-visible { outline: 2px solid var(--blue);
   outline-offset: 3px; border-radius: var(--r-sm); }
 .ov-disc > .kv { margin-top: 12px; }
+
+/* --- Overview fold (car CONS-1, 0.5.182) --------------------------------
+   The Overview is one column of cards: a returning owner reads the first four
+   and scrolls past the rest to reach chat. From the fifth card on, a card
+   opens as its own heading — one line that says what exists, opened where the
+   reader looks. Everything is <details>: the toggle, the collapsed state and
+   the keyboard (Enter/Space, focus ring) are the browser's, so no script can
+   paint a card as expanded while it is not. A card that already carries a
+   badge or stamp keeps it in the heading (auth-stamp), which is why none of
+   them needed a second line of copy to say what is inside. */
+.ov-fold > summary { cursor: pointer; list-style: none; display: flex;
+  align-items: center; gap: 8px; }
+.ov-fold > summary::-webkit-details-marker { display: none; }
+.ov-fold > summary > h2 { flex: 1 1 auto; min-width: 0; margin-bottom: 0; }
+/* same chevron as the runtime disclosure: closed points right, open down */
+.ov-fold > summary::after { content: ""; width: 0; height: 0; flex: none;
+  margin-left: auto; border-left: 5px solid var(--blue-ink);
+  border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  transition: transform .15s ease; }
+.ov-fold[open] > summary { margin-bottom: 12px; }
+.ov-fold[open] > summary::after { transform: rotate(90deg); }
+.ov-fold > summary:focus-visible { outline: 2px solid var(--blue);
+  outline-offset: 3px; border-radius: var(--r-sm); }
+
+/* --- Authority card: the medallion names stay whole (car CONS-3) --------
+   At >=1101px .ov-grid is four tracks and this card is span-2: half the
+   column (~496px at 1280). The 2x2 tile grid then left 83px for a name and
+   "Constitution" / "Authority" broke mid-word (no hyphen, no dictionary).
+   Under the same breakpoint the medallions become four compact rows — icon
+   left, name over its caption right — so each name keeps one line and the
+   open card is shorter than the 2x2 wall it replaces. Below 1101px the card
+   is full width and the tiles fit their names, so the 2x2 layout survives. */
+@media (min-width: 1101px) {
+  #authCard .meds { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  #authCard .med {
+    display: grid; grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-rows: auto auto; align-items: center; column-gap: 10px;
+    text-align: left; padding: 6px 10px;
+  }
+  #authCard .med svg {
+    width: 44px; height: 44px; margin: 0; grid-row: 1 / span 2;
+  }
+  #authCard .med .d { margin-top: 0; }
+}
 
 /* --- Settings deep-folds (novice car 0.5.134) ---------------------------
    THE ONLY authority for a collapsed group INSIDE a Settings card (the

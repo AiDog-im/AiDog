@@ -165,18 +165,13 @@ def scan_site(g: dict[str, str], m: dict[str, str]) -> None:
     if "Self-developed core ·" in index:
         fail("site/index.html", "the retired core badge is back -- add it to this gate, "
                                 "or the numbers in it ship unverified")
-    # car SITE-10: the fold button advertises how many cards are behind it, so
-    # that number is a fact about the page and has to be counted, not typed.
+    # car SITE-18: the fold button is gone (car SITE-10 built it, this car threw
+    # it out), and with it the label that used to state "18 capabilities". The
+    # count is still a fact about the page -- it is counted here so no copy can
+    # advertise a number the grid does not hold.
     cards = len(re.findall(r'data-i18n="caps\.c\d+T"', index))
-    for lang in ("en", "zh"):
-        data = json.loads((REPO / f"site/i18n/{lang}.json").read_text(encoding="utf-8"))
-        label = data.get("caps.more", "")
-        nums = re.findall(r"\d+", label)
-        if not nums:
-            fail(f"site/i18n/{lang}.json", "the fold button states no number")
-        elif int(nums[0]) != cards:
-            fail(f"site/i18n/{lang}.json", f"caps.more advertises {nums[0]} capabilities "
-                                         f"but the grid holds {cards}")
+    if cards != 18:
+        fail("site/index.html", f"the capability grid holds {cards} cards, expected 18")
     facts = set(re.findall(r"<b>([^<]+)</b>", index))
     if g["core"] not in facts:
         fail("site/index.html", f"fact strip has no {g['core']} core fact (saw {sorted(facts)})")
@@ -243,6 +238,20 @@ def scan_site(g: dict[str, str], m: dict[str, str]) -> None:
             fail(rel, "missing Current release line")
         else:
             check(rel, "Current release", cr.group(1), version)
+
+    # The download page must name the files the release actually ships. It
+    # used to spell them `aidog-desktop-VERSION-mac-arm64.zip` — a placeholder
+    # that reads as a real name and matches no asset on the releases page, so
+    # the one person who needs it (the novice who was told "pick the row with
+    # your machine") copies a filename that does not exist. Nothing compared
+    # it with VERSION, which is why it could rot: this pin is that comparison.
+    dl = (REPO / "site" / "download.html").read_text(encoding="utf-8")
+    names = re.findall(r"<code>(aidog-desktop-([0-9.]+)-[a-z0-9-]+\.(?:zip|exe))</code>", dl)
+    if len(names) != 3:
+        fail("site/download.html", f"expected three window filenames, found {len(names)}")
+    else:
+        for full, num in names:
+            check("site/download.html", f"window filename {full}", num, version)
 
 
 def scan_deploy_pins(g: dict[str, str]) -> None:

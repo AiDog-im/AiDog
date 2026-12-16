@@ -581,11 +581,23 @@ dl_bad=""
 for a in aidog-portable-macos.zip aidog-portable-macos-x64.zip aidog-portable-windows.zip aidog-portable-linux.zip; do
   grep -q "releases/latest/download/$a" "$verify_dir/download.html" || dl_bad="$dl_bad $a"
 done
-if [ "$code" = "200" ] && [ -z "$dl_bad" ]; then
+# Car SITE-16: the three window rows named the files `aidog-desktop-VERSION-…`
+# — a placeholder that reads as a real filename and matches no asset on the
+# releases page. The live page must name the CURRENT release, so the person
+# who was told "pick the row with your machine" copies a name that exists.
+win_bad=""
+for a in "mac-arm64.zip" "mac-x64.zip" "win-x64.exe"; do
+  grep -q "<code>aidog-desktop-$_tree_version-$a</code>" "$verify_dir/download.html" \
+    || win_bad="$win_bad $a"
+done
+if [ "$code" = "200" ] && [ -z "$dl_bad" ] && [ -z "$win_bad" ]; then
   echo "DEPLOY_SITE: VERIFY OK /download (200, all four portable assets linked)"
 else
-  echo "DEPLOY_SITE: VERIFY FAIL /download (http $code, missing:$dl_bad)" >&2
+  echo "DEPLOY_SITE: VERIFY FAIL /download (http $code, missing:$dl_bad, window names:$_win_bad)" >&2
   fail=1
+fi
+if [ -n "$win_bad" ]; then
+  echo "DEPLOY_SITE: VERIFY FAIL /download window filenames do not carry $_tree_version" >&2
 fi
 
 # --- car G: /models statistics page (200 + markers) ------------------------

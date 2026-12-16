@@ -24,7 +24,12 @@ than no hint at all:
     must belong to that platform, so the badge cannot end up beside a file the
     marked machine cannot run;
   * **the sentence stranded in English** -- switching to Chinese must translate the
-    line, the badge, and the how-to in the same breath as the rest of the page.
+    line, the mark, and the how-to in the same breath as the rest of the page;
+  * **"yours" carried by a shape** (car SITE-19) -- the mark is an arrow in front
+    of the FILENAME, and a screen reader must hear the words (`this computer:`
+    before the file) rather than lose the only thing that says the row is the
+    reader's. A glyph and a tinted row are both silent to a screen reader, so
+    the gate reads the accessible text, not the glyph.
 
     python3 tests/site_dl_pick.py       (rc 0 = pass)
 """
@@ -58,7 +63,20 @@ PROBE = """() => {
       own: r.getAttribute('data-own') === '1',
       file: ((r.querySelector('code') || {}).textContent || '').trim(),
       machine: ((r.querySelector('td[data-i18n]') || {}).textContent || '').trim(),
-      badge: ((r.querySelector('.dl-mine') || {}).textContent || '').trim(),
+      arrow: ((r.querySelector('td .dl-mark .dl-arrow') || {}).textContent || '').trim(),
+      arrowHidden: (() => {
+        const a = r.querySelector('td .dl-mark .dl-arrow');
+        return a ? a.getAttribute('aria-hidden') : null;
+      })(),
+      spoken: ((r.querySelector('td .dl-mark .sr-only') || {}).textContent || '').trim(),
+      // the mark must sit in front of the filename, not beside the machine
+      beforeFile: (() => {
+        const m = r.querySelector('.dl-mark');
+        const code = r.querySelector('td code');
+        if (!m || !code) return null;
+        return !!(m.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING);
+      })(),
+      oldBadge: r.querySelectorAll('.dl-mine').length,
       background: getComputedStyle(r.querySelector('td') || r).backgroundColor,
     })),
     hidden: rows.filter((r) => getComputedStyle(r).display === 'none').length,
@@ -232,10 +250,21 @@ def main() -> int:
             if not ipad["line"]:
                 fails.append("iPad: no line at all -- an unknown machine must still be told something")
 
-            # 6 -- the badge is visible, and it is the pack's word
+            # 6 -- the mark is an arrow before the FILE, and the words are
+            #      still there for a screen reader (a glyph alone says nothing)
             w2 = visit(WIN)
-            if not any(r["badge"] for r in w2["marked"] if r["own"]):
-                fails.append("the marked row carries no badge text")
+            own = [r for r in w2["marked"] if r["own"]]
+            if not any(r["arrow"] for r in own):
+                fails.append("the marked row carries no arrow")
+            if any(r["arrowHidden"] != "true" for r in own):
+                fails.append("the arrow is not aria-hidden -- a screen reader "
+                             "would read a glyph")
+            if not all(r["spoken"] for r in own):
+                fails.append("the marked row says nothing to a screen reader")
+            if not all(r["beforeFile"] for r in own):
+                fails.append("the mark is not in front of the filename")
+            if any(r["oldBadge"] for r in w2["marked"]):
+                fails.append("the old .dl-mine badge is still on the page")
             if not any(r["background"] not in ("rgba(0, 0, 0, 0)", "transparent")
                        for r in w2["marked"] if r["own"]):
                 fails.append("the marked row is not visually marked (background unchanged)")
@@ -255,9 +284,10 @@ def main() -> int:
             MINE_ZH, CHIP_ZH = "\u8fd9\u53f0\u7535\u8111", "\u82af\u7247"  # pack words
             if MINE_ZH not in zh["line"] and "macOS" not in zh["line"]:
                 fails.append(f"zh: the line stayed English ({zh['line'][:60]!r})")
-            badges = [r["badge"] for r in zh["marked"] if r["own"]]
-            if not badges or any(MINE_ZH not in b for b in badges):
-                fails.append(f"zh: the badge stayed English ({badges[:2]!r})")
+            spoken = [r["spoken"] for r in zh["marked"] if r["own"]]
+            if not spoken or any(MINE_ZH not in b for b in spoken):
+                fails.append(f"zh: what a screen reader hears stayed English "
+                             f"({spoken[:2]!r})")
             if CHIP_ZH not in zh["line"]:
                 fails.append(f"zh: the chip note stayed English ({zh['line'][:60]!r})")
             if errors:

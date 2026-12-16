@@ -1940,10 +1940,20 @@ function renderStatus() {
 
   // service health summary — the retired ring's information, carried as text
   const up = panels.filter(p => p.state === "up").length;
+  // Car CONS-2: two honesty rules for the first sentence an owner reads.
+  //   * an empty panel list is NOT a healthy one -- `0 === 0` used to print
+  //     "All systems nominal · 0 of 5 online", a reassuring claim about
+  //     nothing. Nominal needs at least one component that says it is up.
+  //   * the denominator is the number of panels the payload actually carries,
+  //     never a literal 5 written into the pack: the console may not claim a
+  //     whole it was not told about (the server sends five today, and the
+  //     sentence has to keep telling the truth if that ever changes).
+  const total = panels.length;
   document.getElementById("svcSummary").textContent =
-    (up === panels.length ? t("svc.all", "All systems nominal")
-                          : t("svc.degraded", "System degraded")) +
-    " · " + t("svc.sub", "{n} of 5 online").replace("{n}", up) +
+    (total && up === total ? t("svc.all", "All systems nominal")
+                           : t("svc.degraded", "System degraded")) +
+    " · " + t("svc.sub", "{n} of {total} online")
+      .replace("{n}", up).replace("{total}", total) +
     " · " + (statusData.version || "") +
     // Car F: active profile name (bare noun, no locale key); absent/empty
     // field = default profile = pre-car-F output, byte for byte.
