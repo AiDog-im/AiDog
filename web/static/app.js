@@ -150,6 +150,12 @@ async function loadLang(lang) {
   });
   applyStaticText();
   renderStatus(); renderUsage(); renderSelf(selfData); renderVersion(); renderVoice();
+  // Car CONS-5: dynamic chrome painted by t() at fetch time has no data-i18n
+  // node for the sweep above. Repaint each cached pane so a language switch
+  // (and a first visit whose pack arrives after the first fetch) never leaves
+  // yesterday's words beside today's.
+  if (presenceData) renderCompanion();
+  relangChatDoors();
   renderWriteTarget();          // batch 4-5: the write destination re-translates
   foldRepaint();                // batch 4-5: folded reasoning lines re-translate
   mediaLangRefresh();          // voice session + image badge texts follow too
@@ -175,6 +181,14 @@ async function loadLang(lang) {
   // boot sequence performs; the async ones are loopback GETs.
   renderControl();             // tail chip + guardrail stats (car 7)
   paintDecisionStatus();       // decision status row (car 4)
+  if (homeData) paintHomeState();
+  if (eyesData) paintEyesState();
+  if (homePlans) paintHomePlans();
+  if (ladderData) paintLadderStatus();
+  if (routeData) paintRouteStatus();
+  if (routineData) paintRoutineStatus();
+  if (brokerData) paintBrokerStatus();
+  if (voiceInfo) renderConvEngine();
   renderProfiles();            // profile rows (X11)
   refreshCheckpoints();        // checkpoint note (X10)
   refreshSkills();             // armory tags + descriptions (repaints ORCH too)
@@ -4125,7 +4139,7 @@ async function refreshSkills() {
       grid.innerHTML = `<div class="gal-empty">${escapeHtml(t("gal.empty", "no skills mounted"))}</div>` +
         `<div class="ctl-actions" style="margin-top:8px;">` +
         `<button class="btn" type="button" id="galEmptyCatalog" ` +
-        `data-i18n="gal.emptyCatalog">BROWSE THE CATALOG</button></div>`;
+        `data-i18n="gal.emptyCatalog">${escapeHtml(t("gal.emptyCatalog", "BROWSE THE CATALOG"))}</button></div>`;
       renderSkillCatalog();
       const cat = document.getElementById("galEmptyCatalog");
       if (cat) cat.addEventListener("click", () => {
@@ -4921,7 +4935,7 @@ function chatEmptyRestore() {
 }
 
 function tokenDoor(expired) {
-  return chatDoor("token",
+  const row = chatDoor("token",
     expired
       ? t("chat.tokenExpired",
           "The token this browser holds was refused. Paste the current one and I will answer.")
@@ -4929,6 +4943,28 @@ function tokenDoor(expired) {
           "I cannot answer yet \u2014 this console needs its access token, and it is one click away."),
     t("chat.tokenDoorGo", "TAKE ME TO IT"),
     focusTokenCard);
+  if (row) row.dataset.expired = expired ? "1" : "0";
+  return row;
+}
+
+/* Car CONS-5: a door already on screen is not rebuilt by a language switch;
+   repaint its own sentence and controls in place, keeping whether it was the
+   first-run door or the refused-token door. */
+function relangChatDoors() {
+  document.querySelectorAll('.chat-row.door[data-door="token"]').forEach(row => {
+    const text = row.querySelector(".chat-door-text");
+    if (text) {
+      text.textContent = row.dataset.expired === "1"
+        ? t("chat.tokenExpired",
+            "The token this browser holds was refused. Paste the current one and I will answer.")
+        : t("chat.tokenNeeded",
+            "I cannot answer yet \u2014 this console needs its access token, and it is one click away.");
+    }
+    const go = row.querySelector(".chat-door-go");
+    if (go) go.textContent = t("chat.tokenDoorGo", "TAKE ME TO IT");
+    const x = row.querySelector(".chat-door-x");
+    if (x) x.setAttribute("aria-label", t("chat.doorDismiss", "dismiss"));
+  });
 }
 
 /* Paint the door BEFORE the first failed send, and take it away the moment a

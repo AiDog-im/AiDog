@@ -3769,7 +3769,8 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 }
 .chat-door-text { margin: 0 0 8px; }
 .chat-door-acts { display: flex; gap: 8px; align-items: center; }
-.chat-door-x { margin-left: auto; line-height: 1; }
+.chat-door-x { margin-left: auto; line-height: 1; min-width: 24px;
+  min-height: 24px; }
 #imgState .btn, #vsState .btn { margin-left: 6px; vertical-align: middle; }
 
 /* car F (F5): the pairing QR. A symbol is scanned off a screen, so it keeps
@@ -3810,4 +3811,17 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 [aria-invalid="true"] {
   border-color: var(--red) !important;
   box-shadow: inset 0 0 0 1px var(--red);
+}
+/* --- Car CONS-6 (0.5.183): a disclosure heading is a thumb target on a phone
+   The 2026-12-17 phone audit measured every <summary> in the console at
+   18–22px tall: a fold may be opened on a phone, and WCAG 2.5.8 asks for a
+   24px floor (44px is the comfortable thumb target). The padding is inside
+   the box (box-sizing) so the card width does not change, and the rule is
+   phone-only: desktop keeps its dense table rhythm. -------------------- */
+@media (max-width: 760px) {
+  details > summary {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding-block: 12px;
+  }
 }

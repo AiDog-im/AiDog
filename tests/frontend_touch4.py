@@ -1070,8 +1070,10 @@ def contrast(page, sel: str) -> dict:
 TAP_JS = r"""
 () => {
   const out = {small: [], total: 0};
+  // Car CONS-6: <summary> is a control too. Before this car the audit skipped
+  // it and the phone's open/close rows measured 18-22px tall.
   const sel = 'button, a[href], input:not([type=hidden]), select, textarea,' +
-              ' [role=button]';
+              ' [role=button], summary';
   for (const el of document.querySelectorAll(sel)) {
     const cs = getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
@@ -1116,11 +1118,33 @@ CUT_JS = r"""
 }"""
 
 
+# Car CONS-6: the phone's fold headings are 44px thumb targets. A summary is
+# the whole row a person taps to open a card; measure its real box, not the
+# text inside it.
+SUMMARY_JS = r"""
+() => {
+  const out = [];
+  for (const el of document.querySelectorAll('summary')) {
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    if (r.height < 44) out.push({
+      id: el.closest('details') ? (el.closest('details').id || null) : null,
+      text: (el.textContent || '').trim().slice(0, 32),
+      h: Math.round(r.height * 10) / 10,
+      w: Math.round(r.width),
+    });
+  }
+  return out;
+}"""
+
+
 def _tap_sweep(page) -> dict:
     """Measure the phone layout across every view the console ships."""
     views = ("overview", "chat", "skills", "pipeline", "exchange",
              "evolution", "stream", "community", "sniff", "help", "settings")
-    out = {"small": [], "total": 0, "cut": []}
+    out = {"small": [], "total": 0, "cut": [], "shortfold": []}
     for view in views:
         page.evaluate("(v) => { try { setView(v, true); } catch (e) {} }", view)
         page.wait_for_timeout(220)
@@ -1133,6 +1157,9 @@ def _tap_sweep(page) -> dict:
         for row in page.evaluate(CUT_JS):
             row["view"] = view
             out["cut"].append(row)
+        for row in page.evaluate(SUMMARY_JS):
+            row["view"] = view
+            out["shortfold"].append(row)
     return out
 
 
@@ -1152,6 +1179,8 @@ def test_tap_targets(browser, api: Api) -> list[str]:
           not swept["small"], str(swept["small"][:4]))
     check("W1 nothing is clipped without an ellipsis",
           not swept["cut"], str(swept["cut"][:4]))
+    check("W1 every fold heading is a 44px thumb target on a phone",
+          not swept["shortfold"], str(swept["shortfold"][:4]))
 
     # the specific offenders, named: a regression here should read as itself
     page.evaluate("() => setView('settings', true)")
@@ -8077,6 +8106,122 @@ TE_DOC = {
 }
 
 
+
+def test_language_repaint(browser) -> list[str]:
+    """Car CONS-5 — a language switch repaints the chrome the first paint
+    built, not only the static data-i18n nodes.
+
+    Two surfaces are the recovery copy a beginner reads while stuck: the
+    companion chip and the access-token door. Both are created by t() at fetch
+    time and used to keep the old language after the toggle. The Settings
+    status notes (home / eyes / ladder / route / broker / routine / engine),
+    the empty skill catalog button and its t() template are the same class.
+    The test drives EN -> ZH -> EN and asserts each one's exact pack words.
+    """
+    en = _pack("en")
+    zh = _pack("zh")
+    errors: list[str] = []
+    api = Api()
+    api.companion_doc = companion("watching", "watch", watch_targets=2, jobs=1)
+    page, errs = open_console(browser, api, lang="en", view="chat", token=None)
+    errors += errs
+    try:
+        page.wait_for_selector('.chat-row.door[data-door="token"]', timeout=6000)
+        page.wait_for_function(
+            "() => {const c = document.getElementById('petChip');"
+            " return !!c && !c.hidden && (c.textContent || '').trim() !== '';}",
+            timeout=6000)
+        before = page.evaluate(CHIP_JS)
+        check("LR-1 the chip starts in English on the English page",
+              before["text"] == en["pres.state.watching"].replace("{n}", "3"),
+              str(before))
+
+        page.click("#langBtn")
+        page.wait_for_function("() => document.documentElement.lang === 'zh'",
+                               timeout=4000)
+        page.wait_for_function(
+            "() => {const c = document.getElementById('petChip');"
+            " return !!(c && c.textContent && c.textContent.indexOf('\\u76ef') >= 0);}",
+            timeout=4000)
+        zh_chip = page.evaluate(CHIP_JS)
+        want_tip_zh = (zh["pres.tip.watching"].replace("{w}", "2")
+                       .replace("{j}", "1"))
+        check("LR-2 the companion chip is repainted in Chinese",
+              zh_chip["text"] == zh["pres.state.watching"].replace("{n}", "3")
+              and zh_chip["title"] == want_tip_zh, str(zh_chip))
+        door = page.evaluate("""() => {
+          const r = document.querySelector('.chat-row.door[data-door="token"]');
+          if (!r) return null;
+          const x = r.querySelector('.chat-door-x');
+          const g = r.querySelector('.chat-door-go');
+          return {text: (r.querySelector('.chat-door-text') || {}).textContent || '',
+                  go: g ? g.textContent : '', x: x ? x.getAttribute('aria-label') : ''};
+        }""")
+        check("LR-3 the token door's sentence, button and close label follow",
+              door and door["text"] == zh["chat.tokenNeeded"]
+              and door["go"] == zh["chat.tokenDoorGo"]
+              and door["x"] == zh["chat.doorDismiss"], str(door))
+
+        # The tokenless skills catalog is created AFTER the loadLang sweep by
+        # an async refresh; its button must carry t() in the template itself.
+        page.evaluate("() => setView('skills', true)")
+        page.wait_for_function(
+            "() => {const b = document.getElementById('galEmptyCatalog');"
+            " return !!b && (b.textContent || '').trim() !== '';}", timeout=6000)
+        skill_btn = page.evaluate(
+            "() => (document.getElementById('galEmptyCatalog') || {}).textContent")
+        check("LR-4 the empty catalog button is Chinese after the refresh",
+              (skill_btn or "").strip() == zh["gal.emptyCatalog"], repr(skill_btn))
+
+        # Settings status notes painted from cached fetches (without reloading).
+        page.evaluate("() => setView('settings', true)")
+        page.wait_for_timeout(500)
+        notes = page.evaluate("""() => {
+          const tx = id => (document.getElementById(id) || {}).textContent || '';
+          const plan = document.querySelector('#homePlans .what');
+          const routine = document.querySelector('#routineRows .what');
+          return {
+            home: tx('homeState'), eyes: tx('eyesState'),
+            ladder: tx('ladderStatus'), route: tx('routeStatus'),
+            broker: tx('brokerStatus'), engine: tx('convEngine'),
+            plan: plan ? plan.textContent : '', routine: routine ? routine.textContent : '',
+          };
+        }""")
+        want = {
+            "home": zh["home.state.off"],
+            "eyes": zh["eyes.state.off"],
+            "ladder": zh["ladder.on"],
+            "route": zh["route.status.no-cheaper-model"],
+            "broker": zh["broker.armed"].replace("{gate}", "money"),
+            "engine": zh["conv.engineAbsent"],
+            "plan": zh["home.plan.none"],
+            "routine": zh["rt.empty"],
+        }
+        for key, want_text in want.items():
+            check("LR-5 settings note %s follows the language" % key,
+                  notes[key].strip() == want_text.strip(),
+                  str({key: notes.get(key), "want": want_text})[:240])
+
+        page.click("#langBtn")
+        page.wait_for_function("() => document.documentElement.lang === 'en'",
+                               timeout=4000)
+        page.wait_for_function(
+            "() => {const c = document.getElementById('petChip');"
+            " return !!(c && c.textContent && c.textContent.indexOf('watching') >= 0);}",
+            timeout=4000)
+        back = page.evaluate(CHIP_JS)
+        door_en = page.evaluate(
+            "() => (document.querySelector('.chat-door-text') || {}).textContent")
+        check("LR-6 switching back to English restores both doors' words",
+              back["text"] == en["pres.state.watching"].replace("{n}", "3")
+              and door_en == en["chat.tokenNeeded"],
+              str({"chip": back["text"], "door": door_en}))
+        check("LR-7 language repaint: zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    return errors
+
 def test_tokenecon_card(browser) -> list[str]:
     """Car A-5 · the TOKEN ECONOMY card: the savings board.
 
@@ -9404,6 +9549,7 @@ def main() -> int:
             errors += test_tokenecon_card(browser)
             errors += test_chat_caps_card(browser)
             errors += test_token_door(browser, Api())
+            errors += test_language_repaint(browser)
             errors += test_federation_card(browser)
             errors += test_federation_pairing_offline(browser)
             errors += test_fed_letters_offline(browser)

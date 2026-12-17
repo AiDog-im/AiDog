@@ -23,7 +23,7 @@ I'm AiDog is a single companion you run yourself — not a platform, not an assi
   (the local console, not this site) serves the same catalog fail-soft
   (remote -> bundled copy -> honest `unavailable`, never a 5xx).
 - Evidence (the same numbers shown in the site's fact strip): core tests 5835/5835 · console smoke 1233/1233 · skill router 37/37 · memory 58/58 · setup wizard 130/130 · profile isolation 63/63 · desktop shell 140/140 · doctor 0 FAIL · 0 WARN · 28 real-machine E2E suites · 3159 locale keys per pack · 37 registered tools · 87 capability documents · 92 self-developed modules ≈ 58.9k LOC.
-- Current release: 0.5.182.
+- Current release: 0.5.183.
 
 ## Interfaces
 
