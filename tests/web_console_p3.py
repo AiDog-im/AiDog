@@ -519,6 +519,94 @@ def mutating_suite(*, report=True) -> int:
               "mycore service" in str(_kp.get("detail", "")) and
               str(_gp.get("detail", "")).startswith("n/a (post-swap)"),
               f"kernel={_kp} gateway={_gp}")
+
+        # Poll health is measured, not inferred from process liveness: a
+        # running service whose poll loop keeps failing must paint the kernel
+        # and Telegram panels down (and drive the server-owned urgent alert).
+        import tempfile as _tempfile
+        _now = time.time()
+
+        def _utc_ago(sec: float) -> str:
+            return datetime.fromtimestamp(_now - sec, timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+
+        with _tempfile.TemporaryDirectory(prefix="aidog_poll_") as _td:
+            _tdp = Path(_td)
+            _log = _tdp / "service.log"
+            _pid = _tdp / "service.pid"
+            _pid.write_text("4242\n", encoding="utf-8")
+            _orig = (_srv.MYCORE_SERVICE_LOG, _srv.MYCORE_PIDFILE, _srv._pid_live)
+            try:
+                _srv.MYCORE_SERVICE_LOG = _log
+                _srv.MYCORE_PIDFILE = _pid
+                _srv._pid_live = lambda pid, marker: True
+                _log.write_text(
+                    f"{_utc_ago(30)} START pid=1 dry_run=0 once=0 allow=1 mode=tg\n"
+                    f"{_utc_ago(30)} LOOP_START mode=poll\n"
+                    f"{_utc_ago(20)} POLL_ERR n=1 err=transport failure: URLError\n"
+                    f"{_utc_ago(18)} POLL_ERR n=2 err=transport failure: URLError\n",
+                    encoding="utf-8")
+                _f = _srv.mycore_service_facts()
+                _tp = _srv._telegram_panel(_f)
+                check("post-swap poll: running service with failing poll is DOWN",
+                      _f["state"] == "running"
+                      and _f["poll"]["state"] == "failing"
+                      and _f["poll"]["errors"] == 2
+                      and _srv.tg_polling(_f) is False
+                      and _srv._kernel_panel(_f)["state"] == "down"
+                      and _tp["state"] == "down"
+                      and "poll failing" in str(_tp.get("detail", "")),
+                      f"facts={_f} tg={_tp}")
+                _log.write_text(
+                    f"{_utc_ago(80)} START pid=2 dry_run=0 once=0 allow=1 mode=tg\n"
+                    f"{_utc_ago(80)} LOOP_START mode=poll\n"
+                    f"{_utc_ago(70)} POLL_ERR n=1 err=transport failure: URLError\n"
+                    f"{_utc_ago(8)} POLL_OK updates=0\n",
+                    encoding="utf-8")
+                _f2 = _srv.mycore_service_facts()
+                _tp2 = _srv._telegram_panel(_f2)
+                check("post-swap poll: a fresh POLL_OK recovers the panels",
+                      _f2["poll"]["state"] == "ok"
+                      and _f2["poll"]["errors"] == 0
+                      and _srv.tg_polling(_f2) is True
+                      and _srv._kernel_panel(_f2)["state"] == "up"
+                      and _tp2["state"] == "up"
+                      and "last success" in str(_tp2.get("detail", "")),
+                      f"facts={_f2} tg={_tp2}")
+                _log.write_text(
+                    f"{_utc_ago(310)} START pid=4 dry_run=0 once=0 allow=1 mode=tg\n"
+                    f"{_utc_ago(310)} LOOP_START mode=poll\n"
+                    f"{_utc_ago(300)} POLL_OK updates=1\n"
+                    f"{_utc_ago(5)} TOOL chat=id:1 name=run_bash\n",
+                    encoding="utf-8")
+                _f4 = _srv.mycore_service_facts()
+                check("post-swap poll: a long turn keeps poll health ok while active",
+                      _f4["poll"]["state"] == "ok"
+                      and _srv._telegram_panel(_f4)["state"] == "up",
+                      f"facts={_f4}")
+                _log.write_text(
+                    f"{_utc_ago(310)} START pid=5 dry_run=0 once=0 allow=1 mode=tg\n"
+                    f"{_utc_ago(310)} LOOP_START mode=poll\n"
+                    f"{_utc_ago(300)} POLL_OK updates=0\n",
+                    encoding="utf-8")
+                _f5 = _srv.mycore_service_facts()
+                check("post-swap poll: silence past the stale window is failing",
+                      _f5["poll"]["state"] == "failing"
+                      and _f5["poll"]["errors"] == 0
+                      and _srv._telegram_panel(_f5)["state"] == "down",
+                      f"facts={_f5}")
+                _log.write_text(
+                    f"{_utc_ago(10)} START pid=3 dry_run=0 once=0 allow=1 mode=tg\n"
+                    f"{_utc_ago(10)} LOOP_START mode=poll channel-only\n",
+                    encoding="utf-8")
+                _f3 = _srv.mycore_service_facts()
+                check("post-swap poll: channel-only is n/a, not a TG failure",
+                      _f3["poll"]["state"] == "n/a"
+                      and _srv._telegram_panel(_f3)["state"] == "unknown",
+                      f"facts={_f3}")
+            finally:
+                (_srv.MYCORE_SERVICE_LOG, _srv.MYCORE_PIDFILE,
+                 _srv._pid_live) = _orig
     finally:
         _srv.SHIM_PRESENT = _saved
 

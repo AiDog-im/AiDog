@@ -820,6 +820,11 @@ SERVICE_LINE_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s+([A-Za-z][A-
 SERVICE_EVENT_LEVEL = {"ABORT": "urgent", "ERROR": "urgent", "CRITICAL": "urgent",
                        "WARN": "warn", "WARNING": "warn",
                        "FLEET": "info"}
+# Poll health is separate from process liveness: a running service whose
+# getUpdates loop keeps failing/aborting is not a working Telegram channel.
+# A long poll returns every ~30s, so 120s without a logged success is stale.
+MYCORE_POLL_STALE_SEC = 120
+SERVICE_POLL_OK = ("POLL_OK", "POLL_RECOVER")
 
 # Console defaults are deployment-neutral on purpose: personal data-source paths
 # live in web/settings.json (gitignored) and are edited through POST /api/settings.
@@ -2159,17 +2164,123 @@ def _service_provisioned() -> bool:
     return token_ok and allow_ok
 
 
+def _iso_epoch(iso: str) -> float | None:
+    try:
+        return datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _mycore_poll_facts(lines: list[str], running: bool,
+                       now: float | None = None) -> dict:
+    """Derive Telegram poll health from the service's own event log.
+
+    Closed states: ok | failing | starting | n/a | unknown.
+      - failing: the latest poll event is POLL_ERR, or the last success is
+        older than MYCORE_POLL_STALE_SEC (process alive but channel dead).
+      - ok: the current run logged a poll success within the stale window.
+      - n/a: service is not running, or the run is channel-only.
+      - starting: a fresh run has not completed its first fetch yet.
+    No error text or URL is returned, only timestamps/counts/state.
+    """
+    now = time.time() if now is None else now
+    poll = {"state": "unknown", "errors": 0, "last_ok_at": None,
+            "last_ok_age_sec": None, "last_err_at": None,
+            "last_event_at": None}
+    run_start = None
+    mode = ""
+    latest_kind = None          # "ok" | "err" | None within the current run
+    run_ok_ts = None
+    run_activity_ts = None      # last service event after run start
+    run_errors = 0
+    last_ok_ts = last_ok_iso = None
+    last_event_iso = None
+    for line in lines:
+        m = SERVICE_LINE_RE.match(line)
+        if not m:
+            continue
+        iso, ev = m.group(1), m.group(2).upper()
+        ts = _iso_epoch(iso)
+        if ts is None:
+            continue
+        body = line[m.end():].strip()
+        if ev not in ("START", "LOOP_START"):
+            if run_start is not None and ts >= run_start:
+                run_activity_ts = ts
+        if ev == "START":
+            run_start = ts
+            mode = ""
+            latest_kind = None
+            run_ok_ts = None
+            run_activity_ts = None
+            run_errors = 0
+            last_event_iso = iso
+        elif ev == "LOOP_START":
+            mm = re.search(r"\bmode=(\S+)", body)
+            mode = mm.group(1).lower() if mm else ""
+            if "channel-only" in body:
+                mode = "channel-only"
+            last_event_iso = iso
+        elif ev in SERVICE_POLL_OK:
+            last_ok_ts, last_ok_iso = ts, iso
+            latest_kind = "ok"
+            run_ok_ts = ts
+            run_errors = 0
+            last_event_iso = iso
+        elif ev == "POLL_ERR":
+            mm = re.search(r"\bn=(\d+)", body)
+            run_errors = int(mm.group(1)) if mm else 1
+            latest_kind = "err"
+            poll["last_err_at"] = iso
+            last_event_iso = iso
+        elif ev == "ABORT":
+            last_event_iso = iso
+    if last_event_iso:
+        poll["last_event_at"] = last_event_iso
+    if last_ok_ts is not None:
+        poll["last_ok_at"] = last_ok_iso
+        poll["last_ok_age_sec"] = max(0, int(now - last_ok_ts))
+    if not running:
+        poll["state"] = "n/a"
+        return poll
+    if mode == "channel-only":
+        poll["state"] = "n/a"
+        return poll
+    if latest_kind == "err":
+        poll["state"] = "failing"
+        poll["errors"] = run_errors
+    elif latest_kind == "ok" and run_ok_ts is not None:
+        # A single-threaded loop spends long turns off the poll call: service
+        # log activity after the last successful fetch proves it is working, so
+        # only silence past the stale window counts as a stalled poll loop.
+        alive_ts = max(run_ok_ts, run_activity_ts or run_ok_ts)
+        if now - alive_ts <= MYCORE_POLL_STALE_SEC:
+            poll["state"] = "ok"
+        else:
+            poll["state"] = "failing"
+    elif run_start is not None:
+        poll["state"] = ("starting" if now - run_start <= MYCORE_POLL_STALE_SEC
+                         else "failing")
+    # no run marker at all: unknown (never guess healthy)
+    return poll
+
+
 def mycore_service_facts() -> dict:
     """Chat-service observability: state in running | pending(fail-closed) |
     stopped, pid liveness via /proc, service.log tail-line count + last event
-    code. No paths, no credentials in the returned document."""
+    code, and derived Telegram poll health. No paths, no credentials in the
+    returned document."""
     pid = _read_pid(MYCORE_PIDFILE)
     running = _pid_live(pid, "mycore.service")
     state = ("running" if running
              else "stopped" if _service_provisioned()
              else "pending(fail-closed)")
     facts: dict = {"state": state, "pid": pid if running else None,
-                   "log_lines": 0, "last_event": None, "last_event_at": None}
+                   "log_lines": 0, "last_event": None, "last_event_at": None,
+                   "poll": {"state": "unknown", "errors": 0, "last_ok_at": None,
+                            "last_ok_age_sec": None, "last_err_at": None,
+                            "last_event_at": None}}
     tail = _tail_text(MYCORE_SERVICE_LOG, 65536)   # tail window = tail-count
     lines = [ln for ln in tail.splitlines() if ln.strip()]
     facts["log_lines"] = len(lines)
@@ -2177,6 +2288,7 @@ def mycore_service_facts() -> dict:
         m = SERVICE_LINE_RE.match(lines[-1])
         if m:
             facts["last_event_at"], facts["last_event"] = m.group(1), m.group(2).upper()
+    facts["poll"] = _mycore_poll_facts(lines, running)
     return facts
 
 
@@ -2184,9 +2296,57 @@ def mycore_service_detail(facts: dict) -> str:
     bits = [f"mycore service: {facts['state']}"]
     if facts.get("pid"):
         bits.append(f"pid {facts['pid']}")
+    poll = facts.get("poll") or {}
+    ps = poll.get("state")
+    age = poll.get("last_ok_age_sec")
+    if ps == "ok":
+        bits.append("poll ok" + (f", last success {age}s ago" if age is not None else ""))
+    elif ps == "failing":
+        errs = poll.get("errors") or 0
+        bits.append(f"poll failing ({errs} consecutive errors)" if errs
+                    else "poll failing (stale)")
+        bits.append(f"last success {age}s ago" if age is not None
+                    else "no successful poll in log")
+    elif ps == "starting":
+        bits.append("poll starting")
+    elif ps == "n/a":
+        bits.append("poll n/a")
+    else:
+        bits.append("poll unknown")
     if facts.get("last_event"):
         bits.append(f"last {facts['last_event']}")
     return ", ".join(bits)
+
+
+def _telegram_panel(svc: dict) -> dict:
+    """Telegram panel from poll health post-swap — a live process with a dead
+    getUpdates loop is DOWN, not up/unknown. Legacy phase keeps its log probe."""
+    if SHIM_PRESENT:
+        return {"id": "telegram", "state": "up" if tg_polling(svc) else "unknown"}
+    if svc.get("state") != "running":
+        return {"id": "telegram", "state": "unknown",
+                "detail": f"mycore service: {svc.get('state')}"}
+    poll = svc.get("poll") or {}
+    ps = poll.get("state")
+    age = poll.get("last_ok_age_sec")
+    if ps == "ok":
+        state = "up"
+        detail = ("mycore service: running, poll ok"
+                  + (f", last success {age}s ago" if age is not None else ""))
+    elif ps == "failing":
+        state = "down"
+        errs = poll.get("errors") or 0
+        detail = ("mycore service: running, poll failing ("
+                  + (f"{errs} consecutive errors)" if errs else "stale)")
+                  + (f", last success {age}s ago" if age is not None
+                     else ", no successful poll in log"))
+    elif ps == "starting":
+        state = "unknown"
+        detail = "mycore service: running, poll starting (no completed fetch yet)"
+    else:
+        state = "unknown"
+        detail = "mycore service: running, poll n/a"
+    return {"id": "telegram", "state": state, "detail": detail[:240]}
 
 
 def mycore_watchdog_facts() -> dict:
@@ -2243,7 +2403,7 @@ def mycore_watchdog_facts() -> dict:
     return facts
 
 
-def tg_polling() -> bool:
+def tg_polling(svc: dict | None = None) -> bool:
     """Telegram panel: gateway alive AND the log shows a live polling session.
     Window widened to 128KB (observed 2026-10-18: a 4000-char tail slid past
     the single Connected marker while the session was actually healthy).
@@ -2252,7 +2412,11 @@ def tg_polling() -> bool:
     panel down until a new Connected line appears."""
     if not SHIM_PRESENT:
         # Post-swap: the gateway log is gone; the mycore service is the poller.
-        return mycore_service_facts()["state"] == "running"
+        # Process liveness alone is not enough: the poll loop must have
+        # completed a fetch inside the stale window.
+        facts = svc if svc is not None else mycore_service_facts()
+        return (facts.get("state") == "running"
+                and (facts.get("poll") or {}).get("state") == "ok")
     if not proc_alive(KERNEL_CMD):
         return False
     try:
@@ -5074,8 +5238,10 @@ def _kernel_panel(svc: dict) -> dict:
         ver = _kernel_version_line()
         return {"id": "kernel", "state": "up" if "stable" in ver else "down",
                 "detail": ver[:80]}
+    poll_state = (svc.get("poll") or {}).get("state")
     return {"id": "kernel",
-            "state": "up" if svc["state"] == "running" else "down",
+            "state": ("up" if svc["state"] == "running"
+                      and poll_state != "failing" else "down"),
             "detail": mycore_service_detail(svc)}
 
 
@@ -5118,10 +5284,7 @@ def collect_status() -> dict:
     mprobe = f"{mbase}/models" if mbase.endswith("/v1") else f"{mbase}/v1/models"
     svc = mycore_service_facts()
     wdf = mycore_watchdog_facts()
-    tg_panel: dict = {"id": "telegram", "state": "up" if tg_polling() else "unknown"}
-    if not SHIM_PRESENT:
-        # Post-swap the polling session belongs to the mycore service.
-        tg_panel["detail"] = f"mycore service: {svc['state']}"
+    tg_panel: dict = _telegram_panel(svc)
     panels = [
         _kernel_panel(svc),
         _gateway_panel(svc),

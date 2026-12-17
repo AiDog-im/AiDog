@@ -188,7 +188,7 @@ working microphone is noise, and noise is how buttons stop being read.
   number that produces it — including the two "people are not loops" cases
   (a one-word deliberate repeat is not `repeat`, and a sentence that merely
   contains the word "subtitles" is not `canned`).
-- **smoke** `python3 tests/web_console_p3.py` → **1233/1233**: both ear
+- **smoke** `python3 tests/web_console_p3.py` → **1238/1238**: both ear
   settings ship `auto` and survive a whole-block save; `/api/voice` names
   preferred/engine/command; every engine and language is accepted and answered
   for that preference; four invalid values are refused with their own field

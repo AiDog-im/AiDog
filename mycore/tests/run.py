@@ -3204,6 +3204,9 @@ def test_service() -> None:
                   f"n={n} sends={fake_p.sends}")
             check("service: --once short-polls exactly once",
                   fake_p.polls == 1, str(fake_p.polls))
+            check("service: a successful poll writes POLL_OK for health reads",
+                  "POLL_OK updates=1" in svc_p.log.read_text(),
+                  svc_p.log.read_text()[-200:])
             check("service: --once persists the polled turn",
                   len(Session(tdp / "st_poll" / "sessions" / "31337.jsonl").load())
                   == 2)

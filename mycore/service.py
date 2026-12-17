@@ -1317,6 +1317,12 @@ class ChatService:
                         # POLL_ERR n=N followed by a good poll now closes
                         # the loop instead of leaving N dangling forever.
                         self.log.write("POLL_RECOVER", f"n={errors}")
+                    else:
+                        # Healthy polls need a timestamp too: otherwise a live
+                        # process with a dead poll loop has no success event
+                        # the console can measure. One line per completed poll
+                        # (~30s), bounded by the existing 1MB rotation.
+                        self.log.write("POLL_OK", f"updates={len(updates)}")
                     errors = 0
                 else:
                     updates: list[dict] = []   # channel-only: legs only
