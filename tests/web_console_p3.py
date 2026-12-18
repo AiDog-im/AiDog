@@ -2689,6 +2689,9 @@ def mutating_suite(*, report=True) -> int:
                   s == 400 and needle in str(body), f"got {s} {body}")
         # one modality at a time: the write names only `input`, and the layout
         # it did not name must survive the partial write (deep merge)
+        check("GET settings default auto_listen is off (no ambient mic spend)",
+              isinstance(_dk, dict) and _dk.get("auto_listen") is False,
+              str(_dk)[:160])
         s, body = post("/api/settings", {"desktop": {"input": "voice"}}, token)
         s2, st2 = get("/api/settings")
         _dk2 = st2.get("desktop") or {}
@@ -2697,6 +2700,16 @@ def mutating_suite(*, report=True) -> int:
               f"got {s} {str(body)[:160]}")
         check("a desktop.input write keeps the layout it did not name",
               _dk2.get("mode") == "cockpit", str(_dk2)[:160])
+        s, body = post("/api/settings", {"desktop": {"auto_listen": True}}, token)
+        s2, st2 = get("/api/settings")
+        _dk3 = st2.get("desktop") or {}
+        check("POST desktop.auto_listen round-trips and keeps its siblings",
+              s == 200 and _dk3.get("auto_listen") is True
+              and _dk3.get("mode") == "cockpit" and _dk3.get("input") == "voice",
+              f"got {s} {str(_dk3)[:160]}")
+        s, body = post("/api/settings", {"desktop": {"auto_listen": "yes"}}, token)
+        check("POST desktop.auto_listen refuses a non-boolean -> 400",
+              s == 400 and "auto_listen" in str(body), f"got {s} {body}")
         s, body = post("/api/settings", {"mycore": {"conversation": {
             "desktop": {"typed": "loud"}}}}, token)
         check("POST conversation refuses a bad desktop cell -> 400",
@@ -2704,7 +2717,7 @@ def mutating_suite(*, report=True) -> int:
               f"got {s} {body}")
         # the layout and the modality go back to the shipped default for the
         # rest of the run
-        post("/api/settings", {"desktop": {"mode": "presence", "input": "text"}}, token)
+        post("/api/settings", {"desktop": {"mode": "presence", "input": "text", "auto_listen": False}}, token)
 
     # --- car ANNOUNCE-1: "do not show me this release again" ----------------
     # The banner used to remember a dismissal in sessionStorage, which died

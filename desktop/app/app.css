@@ -134,6 +134,9 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .upd-body ul{margin:0 0 9px;padding-left:17px}
 .upd-body li{margin-bottom:3px;font-size:12.5px;line-height:1.55;overflow-wrap:anywhere}
 .upd-acts{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
+.upd-status{margin:12px 0 0;padding:8px 10px;border-radius:8px;font-size:11.5px;line-height:1.55;
+  color:var(--blue-ink);background:var(--blue-wash);border:1px solid rgba(40,146,255,.25);overflow-wrap:anywhere}
+.upd-status.err{color:var(--red);background:rgba(208,42,68,.07);border-color:rgba(208,42,68,.35)}
 /* ---- toast: one line, lower middle, never covers the input ---- */
 .toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:70;
   max-width:520px;padding:8px 14px;border-radius:10px;background:rgba(0,22,51,.92);color:#fff;
@@ -522,6 +525,12 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .b-set-k span{display:block;font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:3px}
 .b-set-v{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:6px}
 .b-set-v .chip{font-size:11.5px;height:25px}
+.b-sel{height:28px;min-width:190px;max-width:100%;padding:0 8px;border:1px solid var(--line-solid);
+  border-radius:8px;background:var(--panel);color:var(--text);font:inherit;font-size:12px;cursor:pointer}
+.b-sel:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.b-set-v .btn{height:28px;padding:0 11px;font-size:12px}
+.b-chk{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--text);cursor:pointer}
+.b-chk input{width:15px;height:15px;accent-color:var(--blue-deep);cursor:pointer}
 .b-budget{flex:1;min-width:0}
 .b-budget-line{display:flex;align-items:baseline;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-bottom:7px}
 .b-budget-line b{font-family:var(--mono);font-size:12px;color:var(--text);font-weight:600}

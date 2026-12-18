@@ -124,6 +124,36 @@ body {
 .preview-tag { border: 1px solid var(--amber); color: var(--amber);
   padding: 1px 8px; letter-spacing: .2em; border-radius: 999px; }
 
+/* Car HUB-29: the console inside the desktop shell shares the frameless
+   window. A 38px title row reserves the macOS traffic lights and gives the
+   Windows/Linux window its own drag strip and three window buttons. Outside
+   Electron the row does not exist (display:none). */
+.shellbar { display: none; }
+html.shell-host .shellbar {
+  display: flex; align-items: center; gap: 10px;
+  height: 38px; padding: 0 0 0 12px;
+  background: #fbfdfe; border-bottom: 1px solid var(--line-solid);
+  position: sticky; top: 0; z-index: 30;
+  -webkit-app-region: drag; user-select: none;
+}
+html.shell-host[data-shell-platform="darwin"] .shellbar { padding-left: 78px; }
+.shellbar-title { font-size: 12px; font-weight: 600; color: var(--muted); }
+.shellbar-ctls { margin-left: auto; display: flex; align-items: stretch; -webkit-app-region: no-drag; }
+html.shell-host[data-shell-platform="darwin"] .shellbar-ctls { display: none; }
+.shellbar-btn {
+  width: 38px; height: 38px; padding: 0; border: 0; background: transparent;
+  color: var(--muted); display: grid; place-items: center; cursor: pointer;
+}
+.shellbar-btn:hover { background: #e9eef4; color: var(--text); }
+.shellbar-btn.close:hover { background: #e81123; color: #fff; }
+.shellbar-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+html.shell-host .topbar { top: 38px; }
+html.shell-host .sidebar {
+  top: calc(var(--topbar-h, 56px) + 38px);
+  min-height: calc(100vh - var(--topbar-h, 56px) - 38px);
+  max-height: calc(100vh - var(--topbar-h, 56px) - 38px);
+}
+
 /* ---------------------------------------------------------- shell grid ---- */
 .shell {
   display: grid;
@@ -319,6 +349,9 @@ body {
 .tool-scope { color: var(--muted); background: transparent;
   border-style: dashed; letter-spacing: .04em; }
 .tool[hidden] { display: none; }
+/* Car HUB-29: the running version sits on its own line under Today. */
+.tool.tool-ver { flex: 1 0 100%; justify-content: flex-start; border-style: dashed;
+  color: var(--muted); background: transparent; font-family: var(--mono); }
 
 /* ----------------------------------------------------------------- main --- */
 .main { grid-area: main; min-width: 0; padding: 24px 24px 0; }

@@ -57,6 +57,10 @@ contextBridge.exposeInMainWorld('aidogShell', {
   collapseToHud: () => ipcRenderer.invoke('shell:collapse-to-hud'),
   expandFromHud: () => ipcRenderer.invoke('shell:expand-from-hud'),
   hudNote: (payload) => ipcRenderer.invoke('shell:hud-note', payload),
+  // Car HUB-29: the HUD's right-click menu. The page resolves the words; the
+  // shell renders the native menu and answers with one command string.
+  hudMenu: (payload) => ipcRenderer.invoke('shell:hud-menu', payload || {}),
+  onHudCommand: subscribe('shell:hud-command'),
   // Car HUB-18/21: the page says how big it needs to be ({width, height}); the
   // shell clamps that to the display and moves the frame. The page measures, the
   // shell never guesses -- guessing is what cut the bar's top corners off.

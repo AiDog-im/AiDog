@@ -462,3 +462,16 @@ that platform's Verified status as-is ("selftest" / not verified); only a
 fully checked checklist may upgrade it to "manual acceptance" — macOS is at
 **"manual acceptance, two open items"** (opacity is visual-only; multi-monitor
 is optional), and the §6 note says exactly that.
+
+
+## Car HUB-29 (0.5.188) — the console page shares one frameless title row
+
+Opening the console from the Desktop window navigates the same `hiddenInset`
+Electron window to `/`. On macOS the system traffic lights then floated over
+the console's first sidebar item ("Overview"). The console now detects the
+preload bridge before first paint (`html.shell-host`,
+`data-shell-platform`), draws a 38px title row (`#shellBar`) that reserves
+the 74px traffic-light footprint on macOS (and provides drag plus real
+minimize/maximize/close-to-tray buttons on Windows/Linux where the window has
+no native frame), and offsets the sticky topbar/sidebar below it. A plain
+browser never sees the row.

@@ -219,3 +219,14 @@ ids into this same field, so the save path above stays the only writer
 
 The live-SSE smoke case is deliberately real: if the local gateway is down it
 goes red, and that red is a true signal rather than flake.
+
+
+## Car HUB-29 (0.5.188) — entering Chat lands on the latest message
+
+`loadChatHistory`, `chatReload` and entering the Chat view now tail
+`#chatLog` to its last row (a hidden view remembers the pending tail until it
+is visible). The console sidebar also shows the running version under Today,
+and the sticky save bar no longer catches the self-saving AiDog Desktop card
+(its layout and always-listen writes clear their own state). Access-card
+mint refusals are mapped to the reader's language instead of quoting the
+server's English.

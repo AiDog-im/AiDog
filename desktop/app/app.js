@@ -105,6 +105,9 @@ const state = {
   // in-session copy for a write that could not be saved.
   version: {},
   updDismissedNow: null,
+  updRunning: false,
+  updStatus: "",
+  updStatusErr: false,
 };
 
 /* ------------------------------------------------------------------ i18n */
@@ -138,6 +141,27 @@ function applyI18n() {
     if (name) el.setAttribute("aria-label", name);
   }
   document.documentElement.lang = state.lang;
+  trayLangSync();
+}
+
+/* Car HUB-28/29: the tray and the HUD's menu words come from the same locale
+   pack as the window. The console page already handed its labels to the shell;
+   the Desktop page and the HUD must do the same or a Chinese Desktop keeps an
+   English tray. */
+function trayLangSync() {
+  try {
+    const shell = window.aidogShell;
+    if (!shell || typeof shell.setTrayLang !== "function") return;
+    shell.setTrayLang({
+      app: t("tray.open", "Open AiDog Desktop"),
+      console: t("tray.console", "Open the console"),
+      hud: t("tray.hud", "HUD controls"),
+      onTop: t("tray.onTop", "Always on top"),
+      shortcut: t("tray.shortcut", "Put a shortcut on my desktop"),
+      autostart: t("tray.autostart", "Start with my computer"),
+      quit: t("tray.quit", "Quit"),
+    });
+  } catch (e) { /* a browser, or an older shell: stay quiet */ }
 }
 
 async function loadPack() {
@@ -297,8 +321,14 @@ async function boot() {
      capability read (loadVoice), because a build that cannot hear must land
      on text instead of opening a dead microphone; `persist:false` keeps this
      read from writing the value it just read. */
-  const lastInput = (state.settings.desktop || {}).input;
-  if (lastInput === "voice" && !micBlocked()) {
+  /* Car HUB-30: a remembered voice mode alone never re-opens the microphone.
+     `desktop.auto_listen` is the explicit, default-OFF switch for hands-free
+     listening at launch; without it the window stays in text mode so ambient
+     sound can never turn into model calls/tokens on its own. */
+  const dcfg = state.settings.desktop || {};
+  const lastInput = dcfg.input;
+  const autoListen = dcfg.auto_listen === true;
+  if (lastInput === "voice" && autoListen && !micBlocked()) {
     setVoiceMode(true, { quiet: true, listen: true, persist: false });
   }
 
@@ -318,6 +348,7 @@ async function boot() {
 function paintStatic() {
   const v = (state.status && state.status.version) || "";
   if ($("aVer")) $("aVer").textContent = v ? "v" + v : "";
+  paintSettingsVersion();
   paintVersion();
 }
 
@@ -394,6 +425,7 @@ function openUpdPanel() {
     }
   }
   panel.hidden = false;
+  paintUpdAction();
   const got = $("updPanelGot");
   if (got) got.focus();
 }
@@ -403,6 +435,156 @@ function closeUpdPanel() {
   if (panel) panel.hidden = true;
   const btn = $("aUpd");
   if (btn) { try { btn.focus(); } catch (e) { /* focus is optional */ } }
+}
+
+/* Car HUB-29: a found update is now an UPGRADE, not only a note. The button
+   calls the same server routes the console uses: `apply` on a git checkout,
+   `stage` on a portable folder (prepares the newest folder beside this one
+   with state/ and secrets.env carried over). Progress comes from the same
+   version read the console polls; only the server owns the verdict. */
+function setUpdStatus(text, isErr) {
+  state.updStatus = String(text || "");
+  state.updStatusErr = !!isErr;
+  const el = $("updPanelStatus");
+  if (!el) return;
+  el.textContent = state.updStatus;
+  el.className = "upd-status" + (state.updStatusErr ? " err" : "");
+  el.hidden = !state.updStatus;
+}
+
+function paintUpdAction() {
+  const btn = $("updPanelUpdate");
+  if (!btn) return;
+  const v = state.version || {};
+  const avail = v.update_available === true;
+  btn.hidden = !avail;
+  btn.disabled = !!state.updRunning;
+  if (!avail) return;
+  if (state.updRunning) btn.textContent = t("hub.upd.working", "Working…");
+  else btn.textContent = v.self_update === false
+    ? t("upd.stageBtn", "GET THE NEW FOLDER")
+    : t("upd.apply", "APPLY");
+  const st = $("updPanelStatus");
+  if (st) {
+    st.textContent = state.updStatus;
+    st.className = "upd-status" + (state.updStatusErr ? " err" : "");
+    st.hidden = !state.updStatus;
+  }
+}
+
+function stopUpdPoll() {
+  if (state.updPollTimer) clearInterval(state.updPollTimer);
+  state.updPollTimer = null;
+  state.updRunning = false;
+  paintUpdAction();
+}
+
+function stageLineDesktop(st) {
+  const done = st && typeof st.bytes === "number" ? st.bytes : null;
+  const total = st && typeof st.total === "number" && st.total > 0 ? st.total : null;
+  const mb = (n) => (n / 1048576).toFixed(1);
+  if (done === null) return t("upd.staging", "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open.");
+  if (total === null) return t("upd.stageBytes", "downloading the new folder — {done} MB so far; this release does not say how big it is.").replace("{done}", mb(done));
+  const p = Math.min(100, Math.round(done * 100 / total));
+  return t("upd.stagePct", "downloading the new folder — {done} of {total} MB ({pct}%)").replace("{done}", mb(done)).replace("{total}", mb(total)).replace("{pct}", String(p));
+}
+
+async function updApplyFromPanel() {
+  if (state.updRunning) return;
+  const v = state.version || {};
+  if (v.update_available !== true) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    setUpdStatus(t("save.needToken", "token required"), true);
+    return;
+  }
+  const folder = v.self_update === false;
+  const url = folder ? "/api/update/stage" : "/api/update/apply";
+  state.updRunning = true;
+  paintUpdAction();
+  setUpdStatus(folder ? t("upd.staging", "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open.")
+                      : t("upd.applying", "applying update — the console may restart while it runs; keep this page open"), false);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+      body: "{}",
+    });
+    if (res.status === 401) {
+      stopUpdPoll();
+      setUpdStatus(t("save.badToken", "401 · that token was refused"), true);
+      return;
+    }
+    if (!res.ok) {
+      stopUpdPoll();
+      setUpdStatus(t("upd.applyFail", "apply failed: {e}").replace("{e}", t("err.network", "cannot reach the local console")), true);
+      return;
+    }
+  } catch (e) {
+    stopUpdPoll();
+    setUpdStatus(t("upd.applyFail", "apply failed: {e}").replace("{e}", t("err.network", "cannot reach the local console")), true);
+    return;
+  }
+  const want = String(v.latest || "");
+  const from = String(v.installed || "");
+  const deadline = Date.now() + 120000;
+  if (state.updPollTimer) clearInterval(state.updPollTimer);
+  state.updPollTimer = setInterval(async () => {
+    let doc = null;
+    try {
+      const r = await fetch("/api/version?fresh=1");
+      if (r.ok) doc = await r.json();
+    } catch (e) { doc = null; }
+    if (!doc || typeof doc !== "object") {
+      if (!folder && Date.now() > deadline) {
+        clearInterval(state.updPollTimer); state.updPollTimer = null;
+        state.updRunning = false; paintUpdAction();
+        setUpdStatus(t("upd.applyUnknown", "the update never reported back — check data/update_apply.log or the terminal"), true);
+      }
+      return;
+    }
+    if (folder) {
+      if (doc.staging) setUpdStatus(stageLineDesktop(doc.staging), false);
+      const done = doc.staged && doc.staged.version === want && doc.staged.state !== "failed";
+      if (done) {
+        clearInterval(state.updPollTimer); state.updPollTimer = null;
+        state.updRunning = false;
+        state.version = doc;
+        paintVersion();
+        paintUpdAction();
+        setUpdStatus(t("upd.stageDone", "ready: {dir}").replace("{dir}", String(doc.staged.dir)) + " — " +
+          t("upd.stageNext", "close this window, then start the new folder (Start AiDog). Your memory, sessions and keys are already in it."), false);
+        return;
+      }
+      if (doc.staged && doc.staged.state === "failed") {
+        clearInterval(state.updPollTimer); state.updPollTimer = null;
+        state.updRunning = false; paintUpdAction();
+        setUpdStatus(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+        return;
+      }
+      if (!doc.staging) {
+        clearInterval(state.updPollTimer); state.updPollTimer = null;
+        state.updRunning = false; paintUpdAction();
+        setUpdStatus(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+      }
+      return;
+    }
+    if (String(doc.installed || "") !== "" && String(doc.installed) !== from) {
+      clearInterval(state.updPollTimer); state.updPollTimer = null;
+      state.updRunning = false;
+      state.version = doc;
+      paintVersion();
+      paintUpdAction();
+      setUpdStatus(t("upd.applied", "update applied — v{v} is running").replace("{v}", String(doc.installed)), false);
+      setTimeout(() => { try { location.reload(); } catch (e) { /* reload is optional */ } }, 1500);
+      return;
+    }
+    if (Date.now() > deadline) {
+      clearInterval(state.updPollTimer); state.updPollTimer = null;
+      state.updRunning = false; paintUpdAction();
+      setUpdStatus(t("upd.applyUnknown", "the update never reported back — check data/update_apply.log or the terminal"), true);
+    }
+  }, 3000);
 }
 
 /* Closing the note here means "I have read this release" — written down where
@@ -1232,6 +1414,10 @@ function conversationKey() {
 
 function scrollTail(el) {
   if (!el) return;
+  // Car HUB-29: a transcript in a hidden layout has no layout box; its
+  // scrollHeight is 0, so recording it would poison the first real tail and
+  // every later entry into that layout would open at the FIRST message.
+  if (!el.getClientRects().length || el.clientHeight === 0) return;
   const key = conversationKey();
   const fresh = TAILED.get(el.id) !== key;
   const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
@@ -2108,9 +2294,17 @@ function applyMode(mode) {
   state.mode = mode;
   document.documentElement.dataset.mode = mode;
   localStorage.setItem(MODE_KEY, mode);
+  // Re-entering a layout opens its conversation at the newest message.
+  ["aThread", "bLog", "cStream"].forEach((id) => TAILED.delete(id));
   paintLayouts();
   const sub = $("winSub");
   if (sub) sub.textContent = t("hub.win.sub", "· everyday window");
+  requestAnimationFrame(() => {
+    for (const id of ["aThread", "bLog", "cStream"]) {
+      const el = $(id);
+      if (el && el.getClientRects().length) scrollTail(el);
+    }
+  });
 }
 
 /* Car HUB-19: the console's word, adopted or not. ONE rule (layout.js):
@@ -2350,6 +2544,8 @@ async function loadEyes() {
 /* -------------------------------------------------------------- settings */
 function openSettings() {
   paintModels();
+  paintVoiceSettings();
+  paintSettingsVersion();
   $("bVeil").classList.add("on");
   $("bSettings").classList.add("on");
   requestAnimationFrame(() => $("bSetClose").focus());
@@ -2381,6 +2577,93 @@ function paintModels() {
     '" title="' + esc(t("hub.lang." + l, l)) + '">' +
     esc(autonym[l] || t("hub.lang." + l, l)) + "</button>"
   )).join("");
+}
+
+/* Car HUB-29: the same two voice engine choices the console's Media card
+   offers (ears + spoken replies), written through the same settings route.
+   A Desktop user should not have to open the console to pick an engine. */
+function paintVoiceSettings() {
+  const media = (state.settings && typeof state.settings.media === "object" && state.settings.media) || {};
+  const dcfg = (state.settings && typeof state.settings.desktop === "object" && state.settings.desktop) || {};
+  const auto = $("bAutoListen");
+  if (auto) auto.checked = dcfg.auto_listen === true;
+  const stt = $("bSttEngine");
+  const tts = $("bTtsEngine");
+  if (stt) {
+    const cur = ["auto", "sensevoice", "whisper"].includes(media.stt_engine) ? media.stt_engine : "auto";
+    if (Array.from(stt.options).some((o) => o.value === cur)) stt.value = cur;
+  }
+  if (tts) {
+    const cur = ["edge", "byok"].includes(media.tts_engine) ? media.tts_engine : "edge";
+    if (Array.from(tts.options).some((o) => o.value === cur)) tts.value = cur;
+  }
+}
+
+async function saveVoiceEngine(field, value) {
+  const media = (state.settings && typeof state.settings.media === "object" && state.settings.media) || {};
+  try {
+    const res = await api("/api/settings", { method: "POST", json: { media: { [field]: value } } });
+    if (!res.ok) throw new Error("refused");
+    state.settings.media = Object.assign({}, media, { [field]: value });
+    paintVoiceSettings();
+    toast(t("hub.saved", "Saved."));
+  } catch (e) {
+    paintVoiceSettings();
+    if (e.code === 401) openDoor(t("hub.door.why401", "The token this window held was refused."));
+    else toast(t("hub.set.saveFail", "That setting was not saved."));
+  }
+}
+
+async function saveAutoListen(on) {
+  const dcfg = (state.settings && typeof state.settings.desktop === "object" && state.settings.desktop) || {};
+  const next = !!on;
+  try {
+    const res = await api("/api/settings", { method: "POST", json: { desktop: { auto_listen: next } } });
+    if (!res.ok) throw new Error("refused");
+    state.settings.desktop = Object.assign({}, dcfg, { auto_listen: next });
+    if (!next && state.voiceMode) setVoiceMode(false, { quiet: true, persist: false });
+    paintVoiceSettings();
+    toast(t("hub.saved", "Saved."));
+  } catch (e) {
+    paintVoiceSettings();
+    if (e.code === 401) openDoor(t("hub.door.why401", "The token this window held was refused."));
+    else toast(t("hub.set.saveFail", "That setting was not saved."));
+  }
+}
+
+function paintSettingsVersion() {
+  const el = $("bSetVer");
+  if (!el) return;
+  const v = (state.status && state.status.version) || (state.version && state.version.installed) || "";
+  el.textContent = v ? "v" + v : "\u2014";
+}
+
+async function checkForUpdatesDesktop() {
+  const btn = $("bUpdateCheck");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/version?fresh=1");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const d = await res.json();
+    if (!d || typeof d !== "object") throw new Error("bad payload");
+    state.version = d;
+    paintVersion();
+    paintSettingsVersion();
+    if (d.update_available === true) {
+      openUpdPanel();
+    } else if (d.update_available === false) {
+      toast(t("hub.upd.latest", "you are up to date (v{v})")
+        .replace("{v}", String(d.installed || "")));
+    } else {
+      toast(t("upd.checkFail", "update check failed: {e}")
+        .replace("{e}", t("err.network", "cannot reach the local console")));
+    }
+  } catch (e) {
+    toast(t("upd.checkFail", "update check failed: {e}")
+      .replace("{e}", t("err.network", "cannot reach the local console")));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function setLang(lang) {
@@ -2489,6 +2772,11 @@ function bind() {
   $("updPanelGot").addEventListener("click", updDismiss);
   $("updPanelClose").addEventListener("click", closeUpdPanel);
   $("updPanelConsole").addEventListener("click", () => { closeUpdPanel(); openConsole(); });
+  if ($("updPanelUpdate")) $("updPanelUpdate").addEventListener("click", updApplyFromPanel);
+  if ($("bUpdateCheck")) $("bUpdateCheck").addEventListener("click", checkForUpdatesDesktop);
+  if ($("bSttEngine")) $("bSttEngine").addEventListener("change", (e) => saveVoiceEngine("stt_engine", e.target.value));
+  if ($("bTtsEngine")) $("bTtsEngine").addEventListener("change", (e) => saveVoiceEngine("tts_engine", e.target.value));
+  if ($("bAutoListen")) $("bAutoListen").addEventListener("change", (e) => saveAutoListen(e.target.checked));
   $("aSend").addEventListener("click", sendFromActive);
   $("aStop").addEventListener("click", stopTurn);
   $("aMic").addEventListener("click", toggleMic);

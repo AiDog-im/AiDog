@@ -12,6 +12,9 @@ const state = {
   pending: "", lastPending: "", lastUsage: null, gwOk: false,
   // Car HUB-22: the third size, and the clock that gets there.
   dot: false, autoHide: false, idleTimer: 0,
+  // Car HUB-29: the explicit display mode the person picked (open/rest/dot),
+  // remembered per browser. A pending ask still wins over a hidden mode.
+  pref: "rest", autoOpen: false,
 };
 
 /* Car HUB-21: two widths, two jobs.
@@ -33,6 +36,8 @@ const OPEN_WIDTH = 460;
 const DOT_SIZE = 44;
 const IDLE_MS = 30000;
 const AUTOHIDE_KEY = "aidog_hud_autohide";
+const MODE_KEY = "aidog_hud_mode";
+const MODES = ["open", "rest", "dot"];
 
 /* Car HUB-9: the bar speaks the person's language before they touch
    anything -- settings.language first (the shared server fact), then the
@@ -85,6 +90,26 @@ function applyI18n() {
   // Car HUB-9: the page states the language it is actually written in, so a
   // screen reader pronounces the bar the way the person set it.
   document.documentElement.lang = state.lang;
+  trayLangSync();
+}
+
+/* Car HUB-28/29: the tray and HUD menu words are the page's locale pack. The
+   console page already hands its labels over; the desktop page and the HUD
+   must do the same or a Chinese Desktop gets an English tray. */
+function trayLangSync() {
+  try {
+    const shell = window.aidogShell;
+    if (!shell || typeof shell.setTrayLang !== "function") return;
+    shell.setTrayLang({
+      app: t("tray.open", "Open AiDog Desktop"),
+      console: t("tray.console", "Open the console"),
+      hud: t("tray.hud", "HUD controls"),
+      onTop: t("tray.onTop", "Always on top"),
+      shortcut: t("tray.shortcut", "Put a shortcut on my desktop"),
+      autostart: t("tray.autostart", "Start with my computer"),
+      quit: t("tray.quit", "Quit"),
+    });
+  } catch (e) { /* a browser or an older shell: stay quiet */ }
 }
 
 async function loadPack() {
@@ -172,21 +197,50 @@ function syncWidth() {
     more.title = word;
     more.setAttribute("aria-label", word);
   }
-  const hide = $("dHudHide");
-  if (hide) hide.setAttribute("aria-pressed", state.autoHide ? "true" : "false");
   reportSize();
 }
 
-function setOpen(flag) {
-  state.open = !!flag;
-  state.autoOpen = false;     // a click is a choice, not a side effect
-  if (state.open) state.dot = false;
+function readMode() {
+  // Only the two ambient choices are remembered; a wide bar stays a session
+  // state so every launch starts quiet instead of holding 460px forever.
+  try { return localStorage.getItem(MODE_KEY) === "dot" ? "dot" : "rest"; }
+  catch (e) { return "rest"; }
+}
+
+function writeMode(mode) {
+  try { localStorage.setItem(MODE_KEY, mode === "dot" ? "dot" : "rest"); }
+  catch (e) { /* private mode: the choice lasts this session */ }
+}
+
+function currentMode() {
+  return state.open ? "open" : (state.dot ? "dot" : "rest");
+}
+
+/* One explicit mode switch (chevron, collapse button, or right-click menu).
+   A waiting note still opens the bar to the wide shape -- it is the one thing
+   the bar exists for -- and the chosen mode returns once the note is answered. */
+function setMode(mode, persist) {
+  if (!MODES.includes(mode)) return;
+  state.pref = mode;
+  if (persist !== false) writeMode(mode);
+  state.autoOpen = false;
+  state.open = mode === "open";
+  state.dot = mode === "dot";
+  if (state.pending && mode !== "open") {
+    state.open = true;
+    state.dot = false;
+    state.autoOpen = true;
+  }
   if (!state.open) {          // a folded bar has no room for an open note
     $("dNoteCard").classList.remove("open");
     $("dNoteBar").setAttribute("aria-expanded", "false");
   }
   syncWidth();
   armIdle();
+}
+
+function setOpen(flag) {
+  setMode(flag ? "open" : "rest");
 }
 
 /* Car HUB-22: "after a while, put itself away".
@@ -209,7 +263,7 @@ function armIdle() {
 
 function idleFold() {
   if (state.pending) return;              // an ask is never hidden
-  if (state.open) { setOpen(false); return; }
+  if (state.open) { setMode("rest"); return; }
   if (state.autoHide && !state.dot) {
     state.dot = true;
     syncWidth();
@@ -220,8 +274,8 @@ function setAutoHide(on) {
   state.autoHide = !!on;
   try { localStorage.setItem(AUTOHIDE_KEY, state.autoHide ? "1" : "0"); }
   catch (e) { /* private mode: the choice lasts this window */ }
-  if (!state.autoHide && state.dot) {     // turning it off brings the bar back
-    state.dot = false;
+  if (!state.autoHide && state.dot && state.pref !== "dot") {
+    state.dot = false;                    // turning it off brings the bar back
     syncWidth();
   }
   const hide = $("dHudHide");
@@ -252,8 +306,9 @@ function applyPending(text) {
     state.dot = false;
     state.autoOpen = true;
   } else if (!state.pending && state.autoOpen) {
-    state.open = false;
     state.autoOpen = false;
+    state.open = state.pref === "open";
+    state.dot = state.pref === "dot";
   }
   // The clock starts when the ask appears and when it is answered -- never in
   // the middle of it (idleFold refuses to fold while something is pending).
@@ -334,6 +389,39 @@ async function poll() {
   }
 }
 
+/* Car HUB-29: the right-click menu. Labels come from the pack; the shell owns
+   the native menu because only a native popup can extend outside the 44px HUD
+   window. Picks come back as one command string. */
+function menuLabels() {
+  return {
+    title: t("hub.hud.menu.title", "Appearance"),
+    modeOpen: t("hub.hud.menu.open", "Full bar"),
+    modeRest: t("hub.hud.menu.rest", "Compact bar"),
+    modeDot: t("hub.hud.menu.dot", "Square corner dot"),
+    autoHideLabel: t("hub.hud.autohide", "Hide to a square after 30 seconds"),
+    openConsole: t("hub.hud.menu.console", "Open the console"),
+    hideHud: t("hub.hud.menu.hide", "Hide the HUD"),
+  };
+}
+
+function openHudMenu() {
+  const shell = window.aidogShell;
+  if (!shell || typeof shell.hudMenu !== "function") return;
+  const payload = Object.assign({
+    mode: state.pending ? (state.pref || currentMode()) : currentMode(),
+    autoHide: state.autoHide,
+  }, menuLabels());
+  shell.hudMenu(payload);
+}
+
+function applyHudCommand(command) {
+  const cmd = String(command || "");
+  if (cmd.indexOf("mode:") === 0) setMode(cmd.slice(5));
+  else if (cmd === "autoHide:toggle") setAutoHide(!state.autoHide);
+  else if (cmd === "open-console") window.aidogShell?.openConsole?.();
+  else if (cmd === "hide-hud") window.aidogShell?.hideWindow?.();
+}
+
 function bind() {
   $("dHudExpand").addEventListener("click", () => window.aidogShell?.expandFromHud?.());
   $("dHudMic").addEventListener("click", () => window.aidogShell?.expandFromHud?.("mic"));
@@ -348,7 +436,17 @@ function bind() {
     state.dot = false;
     setOpen(true);
   });
-  $("dHudHide").addEventListener("click", () => setAutoHide(!state.autoHide));
+  $("dHudHide").addEventListener("click", () => setMode("dot"));
+  // Car HUB-29: right-click opens the native menu (display modes, auto-hide,
+  // console, hide). The words are resolved from the current locale pack every
+  // time the menu opens, so a language switch is reflected without a restart.
+  document.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    openHudMenu();
+  });
+  if (window.aidogShell && typeof window.aidogShell.onHudCommand === "function") {
+    window.aidogShell.onHudCommand((command) => applyHudCommand(command));
+  }
   // Anything a person does with the bar restarts the clock. `pointermove` is
   // passive and cheap: it only re-arms one timer, and it is the honest signal
   // that somebody is reading this corner of the screen right now.
@@ -378,6 +476,9 @@ function bind() {
   } catch (e) { /* keep en */ }
   await loadPack();
   state.autoHide = readAutoHide();
+  state.pref = readMode();
+  state.open = state.pref === "open";
+  state.dot = state.pref === "dot";
   applyI18n();
   bind();
   await poll();

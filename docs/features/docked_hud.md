@@ -130,9 +130,9 @@ So the bar now has a **third size** and a clock:
 ## Standing gates
 
 - **Standing gates**: `python3 -m mycore.tests.run` → **5909/5909** ·
-  `python3 tests/web_console_p3.py` → **1273/1273** ·
-  `python3 tests/frontend_touch4.py` → **1204/1204** · `npm --prefix desktop
-  test` → **115/115** · locale packs **3292** keys per pack.
+  `python3 tests/web_console_p3.py` → **1276/1276** ·
+  `python3 tests/frontend_touch4.py` → **1360/1360** · `npm --prefix desktop
+  test` → **143/143** · locale packs **3326** keys per pack.
 
 The lanes: desktop `hudframe.test.mjs` (20 legs — the docked corner on one and
 on two displays, the resting and open widths, a page that needs 74px getting
@@ -169,3 +169,24 @@ pack names, and "listen only" hiding the words without losing the answer).
 - **Screenshot / mic while resting.** Both live in the open state; the ball is
   the one exception, because talking is the fastest thing anyone does from a
   corner.
+
+
+## Car HUB-29 (0.5.188) — display modes, one-click square, right-click menu
+
+The owner asked for the corner widget to get out of the way during a movie
+without waiting for the 30-second timer, and for its controls to follow the
+Desktop language:
+
+- the open bar's collapse control (`dHudHide`) now shrinks straight to the
+  44x44 dot in one click; the 30-second auto-hide switch moved into the
+  right-click menu and keeps its remembered `aidog_hud_autohide` preference;
+- right-click on the bar or the dot opens a native menu (`shell:hud-menu` ->
+  `desktop/hudmenu.js` sanitizer -> `shell:hud-command`) offering full bar,
+  compact bar, square dot, auto-hide, open console and hide HUD; the page is
+  the only owner of the labels (`hub.hud.menu.*`);
+- the selected ambient mode (`dot` or `rest`) is remembered in
+  `aidog_hud_mode`; a wide bar stays a session state;
+- the HUD and the Desktop `/app` page now both hand the shell their localized
+  `tray.*` labels (`setTrayLang`), closing the last English menu surface when
+  the console is Chinese;
+- a waiting ask still outranks every hidden mode.

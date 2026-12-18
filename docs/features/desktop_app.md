@@ -1061,3 +1061,31 @@ four source-inspected legs on the window: the encoded call, `textContent`, the
 double seq check, the server's sentence) · packs **3159** keys each (three new:
 `hub.c.preview.facts`, `.cut`, `.reading`; and `hub.c.preview.console` relearned
 its meaning — *read live from the file, not from this window's memory*).
+
+
+## Car HUB-29/30 (0.5.188) — a window that does not spend tokens by itself
+
+Owner reports closed in this car:
+
+- **Voice engines are choosable in the window itself.** The settings sheet
+  gained the same two Media choices as the console: voice input
+  (`stt_engine`: auto/SenseVoice/Whisper) and voice engine (`tts_engine`:
+  edge/BYOK), written through `/api/settings` `media`.
+- **Always-listen is explicit and OFF by default.** A previously remembered
+  `desktop.input = "voice"` no longer reopens the microphone at launch: the
+  new `desktop.auto_listen` boolean (default `false`) is the only switch that
+  lets ambient sound become transcribed turns and model spend. The switch is
+  present in the Desktop settings sheet, the console's Model card and the
+  AiDog Desktop card, and turning it off stops an active voice loop. The
+  hard-coded `mimo-v2.6-flash` default remains only the unconfigured-kernel
+  fallback; the automatic spend was the voice loop.
+- **Update results are actionable.** The Desktop update note now carries the
+  same primary action as the console (APPLY on a git install, GET THE NEW
+  FOLDER on a portable folder), with localized status/progress; the settings
+  sheet also has a Check-for-updates door.
+- **Chat views open on the newest message.** Hidden layouts no longer poison
+  `scrollTail` with a zero-height measurement; entering any transcript view
+  tails to the last message. The console Chat view follows the same rule.
+- **Language reaches the tray and menu.** Both `/app` and the HUD send
+  `setTrayLang` with the current pack, and the HUD menu is resolved from the
+  current pack each time it opens.

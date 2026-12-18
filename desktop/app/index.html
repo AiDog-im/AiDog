@@ -340,6 +340,19 @@
       <div class="b-set-v" id="bSetModels"></div>
     </div>
 
+    <!-- Car HUB-30: always-listening is an explicit, default-OFF switch. A
+         remembered voice mode alone must never reopen the microphone on
+         launch and turn ambient speech into model tokens. -->
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="hub.set.autolisten">always listen</b><span data-i18n="hub.set.autolisten.sub">microphone at launch</span></div>
+      <div class="b-set-v" style="align-items:center">
+        <label class="b-chk"><input type="checkbox" id="bAutoListen">
+          <span data-i18n="hub.set.autolisten.on">open the microphone on launch</span>
+        </label>
+      </div>
+    </div>
+    <div class="b-set-note" data-i18n="hub.set.autolisten.note">off by default: when on, every sentence heard in the room is sent to the active model and spends tokens.</div>
+
     <div class="b-set-row">
       <div class="b-set-k"><b data-i18n="hub.b.set.budget">today's budget</b><span data-i18n="hub.b.set.budget.sub">stops at the cap</span></div>
       <div class="b-budget">
@@ -350,9 +363,36 @@
     <div class="b-set-note" data-i18n="hub.b.set.note">the cap is changed on the console's budget page; this only reports it.</div>
 
     <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="hub.set.voice.input">voice input</b><span data-i18n="hub.set.voice.sub">speech to text</span></div>
+      <div class="b-set-v">
+        <select class="b-sel" id="bSttEngine" aria-label="voice input engine">
+          <option value="auto" data-i18n="media.stt.engine.auto">auto — best installed</option>
+          <option value="sensevoice" data-i18n="media.stt.engine.sensevoice">SenseVoice (fast, Chinese-first)</option>
+          <option value="whisper" data-i18n="media.stt.engine.whisper">Whisper (older, slower)</option>
+        </select>
+      </div>
+    </div>
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="hub.set.voice.output">voice engine</b><span data-i18n="hub.set.voice.sub">spoken replies</span></div>
+      <div class="b-set-v">
+        <select class="b-sel" id="bTtsEngine" aria-label="voice engine">
+          <option value="edge" data-i18n="hub.set.voice.edge">edge (built in)</option>
+          <option value="byok" data-i18n="hub.set.voice.byok">byok (your endpoint)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="b-set-row">
       <div class="b-set-k"><b data-i18n="hub.language">language</b><span data-i18n="hub.b.set.lang.sub">interface only</span></div>
       <div class="b-set-v" style="align-items:center">
         <span class="b-lang-group" id="bLangs"></span>
+      </div>
+    </div>
+
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="hub.set.update">updates</b><span id="bSetVer">—</span></div>
+      <div class="b-set-v" style="align-items:center">
+        <button class="btn" id="bUpdateCheck" type="button" data-i18n="hub.set.updateCheck">check for updates</button>
       </div>
     </div>
 
@@ -595,8 +635,10 @@
     <p class="upd-date" id="updPanelDate"></p>
     <p class="upd-lang" id="updPanelLang" hidden></p>
     <div class="upd-body" id="updPanelBody"></div>
+    <p class="upd-status" id="updPanelStatus" role="status" hidden></p>
     <div class="upd-acts">
-      <button class="btn primary" id="updPanelGot" type="button" data-i18n="upd.notesGot">GOT IT</button>
+      <button class="btn primary" id="updPanelUpdate" type="button" hidden>APPLY</button>
+      <button class="btn" id="updPanelGot" type="button" data-i18n="upd.notesGot">GOT IT</button>
       <button class="btn" id="updPanelConsole" type="button" data-i18n="hub.upd.open">update in the console</button>
       <button class="btn ghost" id="updPanelClose" type="button" data-i18n="hub.close">Close</button>
     </div>

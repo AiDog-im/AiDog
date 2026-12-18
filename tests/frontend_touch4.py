@@ -5843,7 +5843,7 @@ def test_token_bootstrap(browser) -> list[str]:
         })""")
         check("TK13 a refused mint says why and stops offering the button",
               refused["row"] is False and not refused["token"]
-              and "already set" in refused["state"], str(refused)[:160])
+              and refused["state"] == _pack("en")["ctl.tokenExists"], str(refused)[:160])
         # Car HUB-8b: a 503 proves nothing about the slot, so the card must
         # NOT invent a recipe for it — only a 409 ("it is already set") is
         # evidence that a key exists. HOT13/KR7 prove the 409 side.
@@ -5884,6 +5884,10 @@ def test_token_bootstrap(browser) -> list[str]:
               zh["btn"] == packs["zh"]["ctl.tokenCreateGo"]
               and zh["note"] == packs["zh"]["onb.tokenCreate"]
               and zh["raw"] is False, str(zh)[:200])
+        mapped = page5.evaluate("""() => tokenMintError(
+          {error: 'already configured \u2014 the console token exists'}, 409)""")
+        check("TK16b a server refusal is shown in the reader's language too",
+              mapped == packs["zh"]["ctl.tokenExists"], str(mapped))
     finally:
         page5.close()
 
@@ -9830,6 +9834,7 @@ def main() -> int:
             errors += test_install_screen(browser)
             errors += test_desk_card(browser, Api())
             errors += test_budget_near(browser, Api())
+            errors += test_scroll_tail(browser)
             errors += test_update_banner(browser)
         finally:
             browser.close()
@@ -12413,8 +12418,30 @@ def test_voice_handsfree(browser) -> list[str]:
     # --- 1. the remembered mode opens the ears on the next launch --------
     api = Api()
     api.voice_doc = {"available": True, "stt": True}
+    # Car HUB-30: a remembered voice mode WITHOUT the explicit auto_listen
+    # switch must not open the microphone (ambient sound would spend tokens).
+    api_safe = Api()
+    api_safe.voice_doc = {"available": True, "stt": True}
+    api_safe.settings_doc = dict(SETTINGS,
+                                 desktop={"mode": "presence", "input": "voice"})
+    safe_page, safe_errs = open_app(browser, api_safe, "presence", mic="record")
+    errors += safe_errs
+    try:
+        safe_page.wait_for_timeout(300)
+        safe = safe_page.evaluate("""() => ({
+            voice: document.documentElement.dataset.voice,
+            mic: document.getElementById('aMic').getAttribute('aria-pressed'),
+        })""")
+        check("VH-1a a remembered voice mode alone never opens the microphone",
+              safe["voice"] == "" and safe["mic"] == "false", str(safe))
+    finally:
+        safe_page.close()
+
+    api = Api()
+    api.voice_doc = {"available": True, "stt": True}
     api.settings_doc = dict(SETTINGS,
-                            desktop={"mode": "presence", "input": "voice"})
+                            desktop={"mode": "presence", "input": "voice",
+                                     "auto_listen": True})
     page, errs = open_app(browser, api, "presence", mic="record")
     errors += errs
     try:
@@ -12425,7 +12452,7 @@ def test_voice_handsfree(browser) -> list[str]:
             mic: document.getElementById('aMic').getAttribute('aria-pressed'),
             status: (document.getElementById('dStatus').textContent || '').trim(),
         })""")
-        check("VH-1 a remembered voice mode opens the microphone on launch",
+        check("VH-1 auto_listen on opens the microphone on launch",
               boot["voice"] == "on" and boot["pressed"] == "true"
               and boot["mic"] == "true", str(boot))
         check("VH-2 the reading itself writes nothing (no shadow setting)",
@@ -13488,6 +13515,26 @@ def test_desk_card(browser, api: Api) -> list[str]:
               page.evaluate(
                   "() => (document.getElementById('deskModeMsg').textContent"
                   "|| '').trim()") == en["save.ok"], "note")
+        check("DK-6b the desk card's own writes never raise the sticky save bar",
+              page.evaluate("document.getElementById('saveBar').hidden") is True,
+              str(page.evaluate("document.getElementById('saveBar').hidden")))
+        # Car HUB-30: always-listen is an explicit switch in the desk card and
+        # in the model card (same stored key), defaulting off.
+        auto_seen = page.evaluate("""() => ({
+          desk: document.getElementById('deskAutoListen').checked,
+          model: document.getElementById('modelAutoListen').checked,
+        })""")
+        check("DK-6c always-listen is off by default and lives beside the model",
+              auto_seen == {"desk": False, "model": False}, str(auto_seen))
+        api.settings_posts.clear()
+        page.check("#modelAutoListen")
+        page.wait_for_timeout(500)
+        auto_posts = [b for b in api.settings_posts if "desktop" in b]
+        check("DK-6d toggling always-listen writes the one boolean and clears the bar",
+              len(auto_posts) == 1
+              and auto_posts[0] == {"desktop": {"auto_listen": True}}
+              and page.evaluate("document.getElementById('saveBar').hidden") is True,
+              str(api.settings_posts)[:200])
 
         # --- DK-7: a refused word never stays in the select -------------------
         api.settings_status = 400
@@ -13700,6 +13747,110 @@ def test_budget_near(browser, api: Api) -> list[str]:
             page2.close()
     finally:
         page.close()
+    return errors
+
+
+def test_scroll_tail(browser) -> list[str]:
+    """Car HUB-29: entering a conversation page lands on the newest message."""
+    errors: list[str] = []
+    en = _pack("en")
+    rows = []
+    for i in range(26):
+        rows.append({"id": i * 2, "role": "user",
+                     "content": "question %d with enough words to wrap onto a line" % i})
+        rows.append({"id": i * 2 + 1, "role": "assistant",
+                     "content": "answer %d\n\n" % i + ("detail " * 30)})
+    api = Api()
+    api.hist_doc = {"messages": rows, "count": len(rows), "has_more": False}
+    page, errs = open_console(browser, api, view="chat")
+    errors += errs
+    try:
+        page.wait_for_function(
+            "() => { const l = document.getElementById('chatLog');"
+            " return l && l.scrollHeight > l.clientHeight + 50; }", timeout=10000)
+        page.wait_for_timeout(300)
+        tail = page.evaluate("""() => {
+          const l = document.getElementById('chatLog');
+          return {gap: l.scrollHeight - l.scrollTop - l.clientHeight,
+                  top: l.scrollTop};
+        }""")
+        check("ST-1 the console Chat view opens at the last message, not the first",
+              tail["top"] > 0 and tail["gap"] <= 4, str(tail))
+        page.evaluate("""() => {
+          document.getElementById('chatLog').scrollTop = 0;
+          setView('overview', true);
+          setView('chat', true);
+        }""")
+        page.wait_for_timeout(250)
+        again = page.evaluate("""() => {
+          const l = document.getElementById('chatLog');
+          return {gap: l.scrollHeight - l.scrollTop - l.clientHeight,
+                  top: l.scrollTop};
+        }""")
+        check("ST-2 re-entering Chat lands on the last message again",
+              again["top"] > 0 and again["gap"] <= 4, str(again))
+    finally:
+        page.close()
+
+    api2 = Api()
+    api2.hist_doc = {"messages": rows, "count": len(rows), "has_more": False}
+    page2, errs2 = open_app(browser, api2, "cockpit")
+    errors += errs2
+    try:
+        page2.wait_for_timeout(350)
+        desk = page2.evaluate("""() => {
+          const l = document.getElementById('aThread');
+          return {gap: l.scrollHeight - l.scrollTop - l.clientHeight,
+                  top: l.scrollTop};
+        }""")
+        check("ST-3 the Desktop cockpit opens at the last message",
+              desk["top"] > 0 and desk["gap"] <= 4, str(desk))
+        page2.evaluate("() => setMode('deck')")
+        page2.wait_for_timeout(300)
+        deck = page2.evaluate("""() => {
+          const l = document.getElementById('bLog');
+          return {gap: l.scrollHeight - l.scrollTop - l.clientHeight,
+                  top: l.scrollTop};
+        }""")
+        check("ST-4 switching to the deck layout lands on the last message too",
+              deck["top"] > 0 and deck["gap"] <= 4, str(deck))
+    finally:
+        page2.close()
+
+    # A plain browser console has no shell title row; inside Electron it draws
+    # one and reserves the macOS traffic lights above the sidebar's first item.
+    api3 = Api()
+    shell_init = """window.aidogShell = {
+      isElectron: true, platform: 'darwin',
+      minimize() {}, toggleMaximize() {}, hideWindow() {},
+      setTrayLang() { window.__tray = true; },
+    };"""
+    page3, errs3 = open_console(browser, api3, view="overview", init=shell_init)
+    errors += errs3
+    try:
+        page3.wait_for_selector("#shellBar", state="visible", timeout=8000)
+        bar = page3.evaluate("""() => {
+          const sb = document.getElementById('shellBar');
+          const nav = document.querySelector('.nav-item[data-view="overview"]');
+          return {
+            host: document.documentElement.classList.contains('shell-host'),
+            platform: document.documentElement.dataset.shellPlatform,
+            sb: sb.getBoundingClientRect(),
+            nav: nav.getBoundingClientRect(),
+            back: !document.getElementById('backToWindow').hidden,
+            tray: window.__tray === true,
+          };
+        }""")
+        check("ST-5 inside the macOS shell the console reserves a title row above Overview",
+              bar["host"] and bar["platform"] == "darwin"
+              and bar["sb"]["height"] == 38
+              and bar["nav"]["top"] >= bar["sb"]["bottom"], str(bar))
+        check("ST-6 the shell row keeps the way back and syncs the tray language",
+              bar["back"] and bar["tray"], str(bar))
+    finally:
+        page3.close()
+    check("ST-7 scroll/title-row legs raise zero page errors", not errors,
+          str(errors[:3]))
     return errors
 
 
@@ -13964,6 +14115,20 @@ def test_update_banner(browser) -> list[str]:
                 notes: document.getElementById('updateNotesBtn').hidden
               })""" ) == {"banner": True, "notes": True},
               str(page2.evaluate("() => document.getElementById('updateBanner').hidden")))
+        # Car HUB-29: clicking CHECK is an explicit ask -- finding an update
+        # brings back the banner AND its APPLY button even if the note was
+        # dismissed before (otherwise the toast names a version with no door).
+        page2.click("#updateCheckBtn")
+        page2.wait_for_function(
+            "() => !document.getElementById('updateBanner').hidden", timeout=8000)
+        forced = page2.evaluate("""() => ({
+          banner: !document.getElementById('updateBanner').hidden,
+          apply: !document.getElementById('updateApplyBtn').hidden,
+          text: document.getElementById('updateText').textContent,
+        })""")
+        check("AN-9b explicit CHECK with an update shows the upgrade entry again",
+              forced["banner"] and forced["apply"]
+              and "0.5.99" in forced["text"], str(forced)[:200])
         page2.close()
 
         # AN-10/11. Chinese asked and Chinese published -> Chinese, no notice;
@@ -14058,6 +14223,19 @@ def test_update_banner(browser) -> list[str]:
                   and win_note["heads"] == [ZH_HEAD]
                   and win_note["items"] == ZH_ITEMS
                   and win_note["langHidden"] is True, str(win_note)[:220])
+            upbtn = page4.evaluate("""() => {
+              const b = document.getElementById('updPanelUpdate');
+              return {hidden: b.hidden, label: b.textContent.trim()};
+            }""")
+            check("AN-15b the window offers a direct upgrade action in the note",
+                  upbtn["hidden"] is False
+                  and upbtn["label"] == _pack("zh")["upd.stageBtn"],
+                  str(upbtn))
+            page4.click("#updPanelUpdate")
+            page4.wait_for_timeout(500)
+            check("AN-15c clicking it asks the console to stage the new folder",
+                  len(api4.stage_posts) == 1 and api4.update_posts == [],
+                  str(api4.stage_posts))
             page4.click("#updPanelGot")
             page4.wait_for_timeout(500)
             check("AN-16 the window writes the same stored choice and steps aside",
@@ -14426,10 +14604,15 @@ def test_approval_broker_card(browser) -> list[str]:
 # broke is "what does the page tell the shell", and that is visible without
 # Electron.
 HUD_SHELL_STUB = """
-window.__shell = {need: [], expanded: 0, why: "", shots: 0, console: 0};
+window.__shell = {need: [], expanded: 0, why: "", shots: 0, console: 0,
+                 menu: [], cmd: null, tray: null, hidden: 0};
 window.aidogShell = {
   hudResize: (need) => { window.__shell.need.push(need); },
   hudNote: () => {},
+  hudMenu: (payload) => { window.__shell.menu.push(payload); },
+  onHudCommand: (cb) => { window.__shell.cmd = cb; },
+  setTrayLang: (payload) => { window.__shell.tray = payload; },
+  hideWindow: () => { window.__shell.hidden += 1; },
   expandFromHud: (why) => {
     window.__shell.expanded += 1;
     window.__shell.why = why || "";
@@ -14846,13 +15029,14 @@ def test_hud_idle(browser) -> list[str]:
         page.click("#dHudMore")
         page.wait_for_timeout(200)
         wide = _hud_shape(page)
-        check("HD-18 open: the hide switch appears, off, in the pack's words",
+        check("HD-18 open: the collapse-to-square control appears, in the pack's words",
               wide["hide"] is True and page.evaluate("""() => {
                 const b = document.getElementById('dHudHide');
-                return {pressed: b.getAttribute('aria-pressed'),
-                        label: b.getAttribute('aria-label'),
+                return {label: b.getAttribute('aria-label'),
+                        title: b.getAttribute('title'),
                         tag: b.tagName};
-              }""") == {"pressed": "false", "label": en["hub.hud.autohide"],
+              }""") == {"label": en["hub.hud.collapse"],
+                        "title": en["hub.hud.collapse"],
                         "tag": "BUTTON"}, str(wide))
         check("HD-19 the open bar still fits its own width with the new control",
               page.evaluate("""() => {
@@ -14876,18 +15060,57 @@ def test_hud_idle(browser) -> list[str]:
         page.wait_for_timeout(200)
         check("HD-21 ...and the ten-second poll does not restart that clock",
               _hud_shape(page)["open"] is False, str(_hud_shape(page)))
-        # Turning hiding ON: remembered, and after the same 30s the resting bar
-        # becomes a dot in the corner.
+        # Car HUB-29: the collapse control shrinks the open bar straight to
+        # the 44px corner square (one click, no 30-second wait).
         page.click("#dHudMore")
         page.wait_for_timeout(150)
         page.click("#dHudHide")
+        page.wait_for_timeout(200)
+        direct = _hud_shape(page)
+        check("HD-22 the collapse control shrinks straight to the 44px square",
+              direct["dot"] is True and direct["barHidden"] is True
+              and direct["open"] is False and direct["need"] == {"width": 44,
+                                                                "height": 44},
+              str(direct))
+        page.click("#dHudDotBtn")
+        page.wait_for_timeout(200)
+        # Right-click opens the native menu through the shell bridge; its words
+        # are the pack's, and the current mode is checked.
+        page.evaluate("""() => document.body.dispatchEvent(
+          new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))""")
+        menu = page.evaluate("window.__shell.menu.slice(-1)[0] || null")
+        check("HD-22b right-click sends the localized menu with the current mode",
+              menu is not None
+              and menu.get("title") == en["hub.hud.menu.title"]
+              and menu.get("modeOpen") == en["hub.hud.menu.open"]
+              and menu.get("modeRest") == en["hub.hud.menu.rest"]
+              and menu.get("modeDot") == en["hub.hud.menu.dot"]
+              and menu.get("autoHideLabel") == en["hub.hud.autohide"]
+              and menu.get("openConsole") == en["hub.hud.menu.console"]
+              and menu.get("hideHud") == en["hub.hud.menu.hide"]
+              and menu.get("mode") == "open" and menu.get("autoHide") is False,
+              str(menu)[:240])
+        # The menu commands drive the same display modes, and auto-hide is a
+        # remembered switch there now.
+        page.evaluate("window.__shell.cmd('mode:rest')")
+        page.wait_for_timeout(150)
+        check("HD-22c the menu switches to the compact bar",
+              _hud_shape(page)["width"] == 252, str(_hud_shape(page)))
+        page.evaluate("window.__shell.cmd('mode:dot')")
+        page.wait_for_timeout(150)
+        check("HD-22d the menu switches to the square corner dot",
+              _hud_shape(page)["dot"] is True
+              and _hud_shape(page)["need"] == {"width": 44, "height": 44},
+              str(_hud_shape(page)))
+        page.evaluate("window.__shell.cmd('mode:open')")
+        page.wait_for_timeout(150)
+        page.evaluate("window.__shell.cmd('autoHide:toggle')")
         page.wait_for_timeout(150)
         armed = page.evaluate("""() => ({
-          pressed: document.getElementById('dHudHide').getAttribute('aria-pressed'),
           stored: localStorage.getItem('aidog_hud_autohide'),
         })""")
-        check("HD-22 the switch is a state, not a one-shot: pressed + remembered",
-              armed == {"pressed": "true", "stored": "1"}, str(armed))
+        check("HD-22e the auto-hide menu choice is stored",
+              armed == {"stored": "1"}, str(armed))
         page.clock.fast_forward(31_000)     # open -> resting
         page.clock.fast_forward(31_000)     # resting -> dot
         page.wait_for_timeout(250)
@@ -14912,8 +15135,9 @@ def test_hud_idle(browser) -> list[str]:
               and back["dot"] is False and back["barHidden"] is False,
               str(back))
         # Off is off: the resting bar stays a bar.
-        page.click("#dHudHide")
         page.wait_for_timeout(120)
+        page.evaluate("window.__shell.cmd('autoHide:toggle')")
+        page.wait_for_timeout(150)
         page.clock.fast_forward(90_000)
         page.wait_for_timeout(250)
         off = _hud_shape(page)
@@ -14949,10 +15173,26 @@ def test_hud_idle(browser) -> list[str]:
         words = page.evaluate("""() => ({
           hide: document.getElementById('dHudHide').getAttribute('aria-label'),
           dot: document.getElementById('dHudDotBtn').getAttribute('aria-label'),
+          tray: window.__shell.tray,
         })""")
-        check("HD-29 a Chinese bar names the hide switch and the dot in Chinese",
-              words == {"hide": zh["hub.hud.autohide"], "dot": zh["hub.hud.dot"]},
-              str(words))
+        check("HD-29 a Chinese bar names the collapse control and the dot in Chinese",
+              words["hide"] == zh["hub.hud.collapse"]
+              and words["dot"] == zh["hub.hud.dot"], str(words))
+        page.evaluate("""() => document.body.dispatchEvent(
+          new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))""")
+        zhmenu = page.evaluate("window.__shell.menu.slice(-1)[0] || null")
+        check("HD-29b the right-click menu speaks Chinese too",
+              zhmenu is not None
+              and zhmenu.get("title") == zh["hub.hud.menu.title"]
+              and zhmenu.get("modeRest") == zh["hub.hud.menu.rest"]
+              and zhmenu.get("modeDot") == zh["hub.hud.menu.dot"]
+              and zhmenu.get("hideHud") == zh["hub.hud.menu.hide"],
+              str(zhmenu)[:220])
+        check("HD-29c the HUD hands the localized tray labels to the shell",
+              isinstance(words["tray"], dict)
+              and words["tray"].get("quit") == zh["tray.quit"]
+              and words["tray"].get("hud") == zh["tray.hud"],
+              str(words["tray"]))
         errors += errs2
     finally:
         page.close()
@@ -15861,6 +16101,30 @@ def test_layout_picker(browser) -> list[str]:
             "() => document.documentElement.dataset.mode")
         check("LP-11 Enter on a focused shape switches too", keys == "studio",
               keys)
+        # Car HUB-29: the same settings sheet now holds the voice engines and
+        # the explicit, default-off always-listen switch.
+        voice = page.evaluate("""() => ({
+          close: document.getElementById('bSetClose') ? true : false,
+          stt: [...document.getElementById('bSttEngine').options].map(o => o.value),
+          tts: [...document.getElementById('bTtsEngine').options].map(o => o.value),
+          auto: document.getElementById('bAutoListen').checked,
+          upd: !!document.getElementById('bUpdateCheck'),
+        })""")
+        check("LP-11b the sheet offers both voice engines and always-listen off",
+              voice["stt"] == ["auto", "sensevoice", "whisper"]
+              and voice["tts"] == ["edge", "byok"]
+              and voice["auto"] is False and voice["upd"] is True, str(voice))
+        api.settings_posts.clear()
+        page.select_option("#bTtsEngine", "byok")
+        page.wait_for_timeout(400)
+        page.check("#bAutoListen")
+        page.wait_for_timeout(400)
+        dposts = api.settings_posts
+        check("LP-11c voice engine and always-listen write the shared settings",
+              any((p.get("media") or {}).get("tts_engine") == "byok"
+                  for p in dposts)
+              and any((p.get("desktop") or {}).get("auto_listen") is True
+                      for p in dposts), str(dposts)[:220])
         errors += errs
     finally:
         page.close()

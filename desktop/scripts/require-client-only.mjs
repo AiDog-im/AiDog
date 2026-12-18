@@ -30,7 +30,7 @@ if (existsSync(path.join(root, 'console-win'))) {
 }
 // door.js rides along for the same reason: the packaged window must be able to
 // put itself on the person's desktop (car HUB-25).
-for (const file of ['install.js', 'setup.html', 'door.js', 'trayhint.js', 'traycopy.js']) {
+for (const file of ['install.js', 'setup.html', 'door.js', 'trayhint.js', 'traycopy.js', 'hudmenu.js']) {
   if (!(pkg.build.files || []).includes(file)) {
     problems.push(`build.files must include ${file} (the client has to be able to say "install first")`);
   }

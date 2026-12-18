@@ -4826,6 +4826,27 @@ function paintFirstRun() {
   }
 }
 
+/* Car HUB-29: /api/setup/token answers in the server's English. The Access
+   card is a user-facing control, so the known refusals are mapped to the
+   reader's own language here (unknown answers still degrade to a truthful
+   localized sentence instead of raw English). */
+function tokenMintError(body, status) {
+  const raw = String((body && body.error) || "");
+  if (/already configured|already exists|already set|token exists/i.test(raw) || status === 409) {
+    return t("ctl.tokenExists", "the console token already exists \u2014 paste it in the Access card");
+  }
+  if (/store locked/i.test(raw) || status === 503) {
+    return t("ctl.tokenLocked", "the encrypted store is locked \u2014 restore its passphrase file first");
+  }
+  if (/could not write secrets/i.test(raw)) {
+    return t("ctl.tokenWriteFail", "secrets.env could not be written \u2014 check the folder permissions");
+  }
+  if (status === 400) {
+    return t("ctl.tokenBadRequest", "the request was refused");
+  }
+  return t("ctl.tokenFailed", "the key could not be created \u2014 try again");
+}
+
 async function createConsoleToken() {
   const state = document.getElementById("saveState");
   const inline = document.getElementById("tokenCreateState");
@@ -4858,7 +4879,7 @@ async function createConsoleToken() {
       const createNote = document.getElementById("tokenCreateNote");
       if (createNote) createNote.hidden = true;
       refreshSetup();
-      say((body && body.error) || ("HTTP " + res.status));
+      say(tokenMintError(body, res.status));
       return;
     }
     localStorage.setItem(TOKEN_KEY, body.token);
@@ -4868,7 +4889,7 @@ async function createConsoleToken() {
     beep(880, 0.06);
     refreshSetup();                  // checklist + strip follow the server truth
   } catch (e) {
-    say(String(e).slice(0, 80));
+    say(t("ctl.tokenNetFail", "cannot reach the local console \u2014 is it still running?"));
   } finally {
     [btn, frBtn].forEach(b => { if (b) b.disabled = false; });
   }
@@ -5329,6 +5350,18 @@ let chatHistGen = 0;                 // bumped when the transcript under the
                                      // cursor is replaced (clear / open), so
                                      // a page that was in flight can never
                                      // be drawn into the WRONG session
+let chatNeedTail = true;             // first visible paint lands on the newest row
+
+/* Car HUB-29: entering the Chat view lands at the LATEST message, not the
+   first one. A hidden view has no box (scrollHeight 0); remember the ask and
+   satisfy it the moment the view is visible. */
+function chatScrollTail() {
+  const log = document.getElementById("chatLog");
+  if (!log) return;
+  if (log.clientHeight === 0) { chatNeedTail = true; return; }
+  log.scrollTop = log.scrollHeight;
+  chatNeedTail = false;
+}
 
 function chatMoreBar() {
   let bar = document.getElementById("chatMore");
@@ -5409,6 +5442,8 @@ async function loadChatHistory() {
      never sent anything sees the door on load instead of a dead SEND. With
      a token it removes any door left by an earlier 401. */
   chatTokenHint();
+  chatNeedTail = true;
+  requestAnimationFrame(chatScrollTail);
 }
 
 /* The next older page, prepended in front of everything already drawn. The
@@ -5937,11 +5972,23 @@ function refreshTools() {
       scopeEl.hidden = !gw;
     }
   }
+  const verEl = document.getElementById("toolVer");
+  if (verEl) {
+    const v = (statusData && statusData.version) || (versionData && versionData.installed) || "";
+    if (v) {
+      verEl.textContent = t("tool.version", "v{v}").replace("{v}", String(v));
+      verEl.title = t("tool.versionTip", "current version");
+      verEl.hidden = false;
+    } else {
+      verEl.hidden = true;
+    }
+  }
 }
 
 /* --------------------------------------------------------------- version -- */
 let versionData = null;
 let updApplying = false, updToastTimer = null;
+let updForceShow = false;          // explicit CHECK overrides a stored dismissal
 /* Car ANNOUNCE-1: "I read this release note" is a STORED fact, not a tab's
    memory. It lives in `settings.update.dismissed` (one version string), so
    closing the browser does not bring the same note back, and the next
@@ -5997,7 +6044,7 @@ function renderVersion() {
   // including nothing at all once this release has been dismissed, because
   // "do not show me this one" covers the banner AND its door.
   const live = !!(versionData && versionData.update_available === true
-    && !updDismissed(versionData.latest));
+    && (!updDismissed(versionData.latest) || updForceShow));
   const notesBtn = document.getElementById("updateNotesBtn");
   if (notesBtn) notesBtn.hidden = !(live && updHasNotes());
   if (!versionData) { banner.hidden = true; return; }
@@ -6100,6 +6147,7 @@ async function updDismiss() {
   closeUpdateNotes();
   if (!latest) { const b = document.getElementById("updateBanner"); if (b) b.hidden = true; return; }
   updDismissedNow = latest;
+  updForceShow = false;
   renderVersion();
   const token = localStorage.getItem(TOKEN_KEY) || "";
   if (!token) return;
@@ -6152,6 +6200,7 @@ async function updateCheck() {
     const d = await res.json();
     if (!d || typeof d !== "object") throw new Error("bad payload");
     versionData = d;
+    updForceShow = versionData.update_available === true;
     renderVersion();
     if (versionData.update_available === true) {
       updToast(t("upd.text", "UPDATE v{v} AVAILABLE")
@@ -7371,6 +7420,9 @@ async function saveSettings() {
   if (!token) {
     state.className = "save-state err";
     state.textContent = t("save.needToken", "token required");
+    if (document.getElementById("saveBar") && !document.getElementById("saveBar").hidden) {
+      saveBarShow(saveBarCardEl, "err", state.textContent);
+    }
     return;
   }
   try {
@@ -12566,7 +12618,7 @@ function initSettingsPanels() {
    bar mirrors #saveState verbatim — never a second invented status — and its
    SAVE runs the very same saveSettings(). */
 const SAVE_BAR_SKIP = "#credList, #tokenInput, #profCreate, #chanTestText, "
-  + "#chanTestTarget, #chanTestRoute, #backupCard, #bridgeCard, "
+  + "#chanTestTarget, #chanTestRoute, #backupCard, #bridgeCard, #deskCard, #modelAutoListen, "
   + "#proxyCard, #connectionsCard, #fedCard, #missionCard, #orchCard, "
   + "#migCard, #discPanel, #mycModelAdd, #modelKeyList, #walletPassInput, #walletPackage";
 let saveBarCardEl = null;
@@ -15108,6 +15160,22 @@ function deskPrefill() {
     ? settings.desktop : {};
   const mode = DESK_MODES.includes(block.mode) ? block.mode : "presence";
   sel.value = mode;
+  const auto = document.getElementById("deskAutoListen");
+  if (auto) auto.checked = block.auto_listen === true;
+  const modelAuto = document.getElementById("modelAutoListen");
+  if (modelAuto) modelAuto.checked = block.auto_listen === true;
+}
+
+/* Car HUB-30: the desk card writes its own keys directly (like the layout
+   select), so it is never part of the sticky SAVE bar. Clear any legacy
+   dirty mark after a write so the bottom bar can never stay stuck on it. */
+function deskClearDirty() {
+  const card = document.getElementById("deskCard");
+  if (card) delete card.dataset.dirty;
+  if (!document.querySelector(".set-grid > .card[data-dirty='1']")) {
+    const bar = document.getElementById("saveBar");
+    if (bar) bar.hidden = true;
+  }
 }
 
 async function deskWrite() {
@@ -15156,7 +15224,58 @@ async function deskWrite() {
     say("ok", t("save.ok", "saved ✓"));
     beep(880, 0.06);
   } catch (e) {
-    say("err", String(e).slice(0, 120));
+    say("err", t("err.network", "cannot reach the local console"));
+  } finally {
+    deskClearDirty();
+  }
+}
+
+async function deskAutoListenWrite(on) {
+  const note = document.getElementById("deskModeMsg");
+  const boxes = [document.getElementById("deskAutoListen"),
+                 document.getElementById("modelAutoListen")].filter(Boolean);
+  const say = (kind, text) => {
+    if (!note) return;
+    note.className = kind === "err" ? "save-state err" : "save-state";
+    note.textContent = String(text || "");
+  };
+  const setBoxes = (v) => boxes.forEach((b) => { b.checked = !!v; });
+  const prev = !!((settings && settings.desktop) || {}).auto_listen;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    say("err", t("save.needToken", "token required"));
+    setBoxes(prev);
+    return;
+  }
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ desktop: { auto_listen: !!on } }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) {
+      say("err", badTokenText());
+      setBoxes(prev);
+      return;
+    }
+    if (!res.ok) {
+      const details = Array.isArray(body.details) ? body.details : [];
+      say("err", details.length ? details.join("; ") : (body.error || "error"));
+      setBoxes(prev);
+      return;
+    }
+    const back = (body.settings && body.settings.desktop) || {};
+    settings.desktop = Object.assign({}, settings.desktop || {}, back);
+    deskPrefill();
+    say("ok", t("save.ok", "saved ✓"));
+  } catch (e) {
+    setBoxes(prev);
+    say("err", t("err.network", "cannot reach the local console"));
+  } finally {
+    deskClearDirty();
   }
 }
 
@@ -19469,6 +19588,7 @@ function setView(name, fromUser) {
   if (name === "stream" && (fromUser || !artData)) refreshArtifacts();
   if (name === "stream" && (fromUser || !fleetData)) refreshFleet();
   if (name === "chat") chatModelOptions();   // picker follows the live model list
+  if (name === "chat") requestAnimationFrame(chatScrollTail);
   if (name === "chat" && (fromUser || !sessData)) refreshSessions("");
   // delta4: the community panel fetches on first open, then only on a user
   // nav click (the server cache keeps the upstream read rate sane anyway).
@@ -20060,6 +20180,17 @@ const backWinEl = document.getElementById("backToWindow");
 if (backWinEl && window.aidogShell && window.aidogShell.isElectron) {
   backWinEl.hidden = false;
   backWinEl.addEventListener("click", () => { location.assign("/app"); });
+  const sh = window.aidogShell;
+  const wire = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("click", fn);
+  };
+  wire("shellWinMin", () => { if (sh.minimize) sh.minimize(); });
+  wire("shellWinMax", () => { if (sh.toggleMaximize) sh.toggleMaximize(); });
+  wire("shellWinClose", () => {
+    if (sh.hideWindow) sh.hideWindow();
+    else window.close();
+  });
 }
 document.querySelectorAll(".nav-item").forEach(btn => {
   btn.addEventListener("click", () => setView(btn.dataset.view, true));
@@ -20657,6 +20788,10 @@ if (convRefreshEl) convRefreshEl.addEventListener("click", () => convProbe());
 /* Car HUB-19: picking a layout writes the one key the window reads. */
 const deskModeEl = document.getElementById("deskMode");
 if (deskModeEl) deskModeEl.addEventListener("change", () => deskWrite());
+const deskAutoEl = document.getElementById("deskAutoListen");
+if (deskAutoEl) deskAutoEl.addEventListener("change", () => deskAutoListenWrite(deskAutoEl.checked));
+const modelAutoEl = document.getElementById("modelAutoListen");
+if (modelAutoEl) modelAutoEl.addEventListener("change", () => deskAutoListenWrite(modelAutoEl.checked));
 /* P-A2 PROACTIVE card: the switch, the five fields and the tag board. The
    switch flips its own aria-pressed first (the prefill reads that state)
    and then writes, exactly like the evolution card. */

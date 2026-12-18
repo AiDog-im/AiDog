@@ -36,6 +36,7 @@ const { trayImage } = require('./trayimage.js');
 const { syncDoor, loginItem, DOOR_NAME } = require('./door.js');
 const trayhint = require('./trayhint.js');
 const { trayCopy } = require('./traycopy.js');
+const { hudMenuCopy, hudMenuState } = require('./hudmenu.js');
 const { coalesce } = require('./coalesce.js');
 const {
   discoverInstall,
@@ -215,6 +216,37 @@ function setupIpc() {
   ipcMain.handle('shell:hud-note', (_event, payload) => {
     send(state.hudWin, 'shell:hud-note', payload || null);
     return true;
+  });
+
+  // Car HUB-29: the HUD's right-click menu (display modes, auto-hide, open the
+  // console, hide the bar). The page resolves every word from its locale pack
+  // and sends the current mode/flag; the shell renders the native menu (it can
+  // extend beyond the 44px HUD window) and sends the pick back as a command.
+  ipcMain.handle('shell:hud-menu', (event, payload) => {
+    const win = state.hudWin;
+    if (!isAlive(win)) return false;
+    const copy = hudMenuCopy(payload);
+    const cur = hudMenuState(payload);
+    const pick = (command) => () => send(win, 'shell:hud-command', command);
+    const items = [
+      { label: copy.title, enabled: false },
+      { type: 'separator' },
+      { label: copy.modeOpen, type: 'radio', checked: cur.mode === 'open', click: pick('mode:open') },
+      { label: copy.modeRest, type: 'radio', checked: cur.mode === 'rest', click: pick('mode:rest') },
+      { label: copy.modeDot, type: 'radio', checked: cur.mode === 'dot', click: pick('mode:dot') },
+      { type: 'separator' },
+      { label: copy.autoHide, type: 'checkbox', checked: cur.autoHide, click: pick('autoHide:toggle') },
+      { type: 'separator' },
+      { label: copy.openConsole, click: pick('open-console') },
+      { label: copy.hideHud, click: pick('hide-hud') },
+    ];
+    try {
+      Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(event.sender) || win });
+      return true;
+    } catch (err) {
+      log(`hud menu failed: ${err.message}`);
+      return false;
+    }
   });
 
   // Car HUB-18: the page reports the size it actually needs and the shell moves

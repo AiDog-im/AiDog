@@ -17,8 +17,36 @@
      manifest). Still no service worker — see the car G note above. -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="/static/style.css">
+<script>
+  (function () {
+    var s = window.aidogShell;
+    if (!s || !s.isElectron) return;
+    var r = document.documentElement;
+    r.classList.add("shell-host");
+    r.dataset.shellPlatform = s.platform || "browser";
+  })();
+</script>
 </head>
 <body>
+
+<!-- Car HUB-29: inside the Electron shell the console shares the frameless
+     window, so it draws the same 38px title row the Desktop page does. On
+     macOS this reserves the system traffic lights instead of letting them
+     float over the sidebar's first item (the owner's overlap report). -->
+<div class="shellbar" id="shellBar">
+  <span class="shellbar-title">I'm AiDog</span>
+  <span class="shellbar-ctls">
+    <button class="shellbar-btn" id="shellWinMin" type="button" title="Minimize" aria-label="Minimize">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6" stroke="currentColor" stroke-width="1"/></svg>
+    </button>
+    <button class="shellbar-btn" id="shellWinMax" type="button" title="Maximize" aria-label="Maximize">
+      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7"/></svg>
+    </button>
+    <button class="shellbar-btn close" id="shellWinClose" type="button" title="Close to the tray" aria-label="Close to the tray">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.2 2.2l5.6 5.6M7.8 2.2L2.2 7.8" stroke="currentColor" stroke-width="1"/></svg>
+    </button>
+  </span>
+</div>
 
 <!-- cinematic boot sequence (skippable; auto-skipped for reduced motion) -->
 <div class="boot" id="boot" aria-hidden="true">
@@ -249,6 +277,7 @@
       <span class="tool" id="toolToday" data-i18n-t="tool.todayTip" data-i18n="tool.todayE">TODAY –</span>
       <span class="tool" id="toolCost" data-i18n-t="tool.todayTip" hidden></span>
       <span class="tool tool-scope" id="toolScope" hidden></span>
+      <span class="tool tool-ver" id="toolVer" data-i18n-t="tool.versionTip" hidden></span>
     </div>
   </aside>
 
@@ -2094,6 +2123,11 @@
               </select>
             </div>
             <div class="ctl-row">
+              <label data-i18n="desk.autoListen">Always listen</label>
+              <label class="bk-box"><input type="checkbox" id="deskAutoListen"><span data-i18n="desk.autoListenOn">open the Desktop microphone on launch</span></label>
+            </div>
+            <div class="stat-note" data-i18n="desk.autoListenHint">off by default — when on, every sentence heard in the room is sent to the active model and spends tokens</div>
+            <div class="ctl-row">
               <span class="save-state" id="deskModeMsg" role="status"></span>
             </div>
             <div class="stat-note" data-i18n="desk.when">an open window follows when you next click into it; a closed one opens in this layout next time · /app is the window</div>
@@ -2266,6 +2300,14 @@
               <input type="text" id="mycUrl" maxlength="256" placeholder="http://127.0.0.1:3460/v1"
                      data-i18n-ph="ctl.mycUrlPh" autocomplete="off">
             </div>
+            <!-- Car HUB-30: always-listening spends the active model's tokens.
+                 It is explicit and default OFF, with its own direct write (no
+                 sticky save bar) so turning it off stops ambient voice turns. -->
+            <div class="ctl-row">
+              <label data-i18n="desk.autoListen">Always listen</label>
+              <label class="bk-box"><input type="checkbox" id="modelAutoListen"><span data-i18n="desk.autoListenOn">open the Desktop microphone on launch</span></label>
+            </div>
+            <div class="stat-note" data-i18n="desk.autoListenHint">off by default — when on, every sentence heard in the room is sent to the active model and spends tokens</div>
             <!-- model UX car: the MODEL_API_KEY slot INLINE, one card up from
                  the discovery probe. Same presence-only credRow mechanism as
                  the Credentials card (value never round-trips, SET clears the

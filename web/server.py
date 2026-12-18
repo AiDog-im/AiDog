@@ -1015,9 +1015,10 @@ DEFAULT_SETTINGS: dict = {
     # default (the owner's 2026-12-11 ruling: the tray companion is the
     # everyday face, the other three are a choice).
     # Car VOICE-1: `input` is the window's own modality memory -- "voice"
-    # means the microphone opens on the next launch (hands-free), "text" is
-    # the shipped default (nobody's microphone opens without a choice).
-    "desktop": {"mode": "presence", "input": "text"},
+    # records the last choice; `auto_listen` is the separate, explicit switch
+    # that lets the microphone open on launch (default false: a remembered
+    # modality alone never spends model tokens from ambient sound).
+    "desktop": {"mode": "presence", "input": "text", "auto_listen": False},
     # Car V-4 (Away mode): when nobody is watching the console, a finished
     # turn is handed to the chat service, which speaks it to the owner's
     # phone. ON by default — an install with a phone should reach that phone
@@ -2691,7 +2692,7 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
         if not isinstance(dt, dict):
             errors.append("desktop must be an object")
         else:
-            dt_unknown = set(dt) - {"mode", "input"}
+            dt_unknown = set(dt) - {"mode", "input", "auto_listen"}
             if dt_unknown:
                 errors.append("unknown desktop key: "
                               + ", ".join(sorted(dt_unknown)))
@@ -2708,6 +2709,11 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                 else:
                     errors.append("desktop.input must be one of: "
                                   + "|".join(DESKTOP_INPUTS))
+            if "auto_listen" in dt:
+                if isinstance(dt["auto_listen"], bool):
+                    clean_dt["auto_listen"] = dt["auto_listen"]
+                else:
+                    errors.append("desktop.auto_listen must be true/false")
             if clean_dt:
                 clean["desktop"] = clean_dt
     if "away" in patch:
