@@ -529,6 +529,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -1057,7 +1058,7 @@ DEFAULT_SETTINGS: dict = {
     # note itself. It lives in settings — not in the browser's session — so
     # "do not show me this one again" survives a closed tab, and the NEXT
     # release announces itself because the stored word stops matching.
-    "update": {"dismissed": ""},
+    "update": {"dismissed": "", "auto": True},
 }
 
 # Car HUB-2: the four layouts AiDog Desktop can wear. The first one is the
@@ -2785,17 +2786,27 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
         if not isinstance(up, dict):
             errors.append("update must be an object")
         else:
-            up_unknown = set(up) - {"dismissed"}
+            up_unknown = set(up) - {"dismissed", "auto"}
             if up_unknown:
                 errors.append("unknown update key: "
                               + ", ".join(sorted(up_unknown)))
-            elif "dismissed" in up:
-                val = up["dismissed"]
-                if not isinstance(val, str) or not DISMISSED_RE.match(val):
-                    errors.append("update.dismissed must be a version string "
-                                  "(e.g. 0.5.181) or empty")
-                else:
-                    clean["update"] = {"dismissed": val}
+            else:
+                clean_up: dict = {}
+                if "dismissed" in up:
+                    val = up["dismissed"]
+                    if not isinstance(val, str) or not DISMISSED_RE.match(val):
+                        errors.append("update.dismissed must be a version string "
+                                      "(e.g. 0.5.181) or empty")
+                    else:
+                        clean_up["dismissed"] = val
+                if "auto" in up:
+                    val = up["auto"]
+                    if not isinstance(val, bool):
+                        errors.append("update.auto must be true or false")
+                    else:
+                        clean_up["auto"] = val
+                if clean_up:
+                    clean["update"] = clean_up
     if "botmenu" in patch:
         # Discoverability car: the Telegram command-menu partition — an
         # object with the two known keys only; refusals name the field and
@@ -7074,9 +7085,23 @@ def _stt_capable() -> bool:
     return ok
 
 
+def _tts_engine_name() -> str | None:
+    """The keyless speaking engine this host can use (presence only): the
+    installed/bundled edge-tts first, macOS built-in say as the offline
+    fallback (car VOICE-5)."""
+    try:
+        if tts.edge_command():
+            return "edge-tts"
+        if tts.local_say_available():
+            return "say"
+    except Exception:  # noqa: BLE001 — a probe must never raise
+        pass
+    return None
+
+
 def collect_voice() -> dict:
     """Voice capability — presence only, no engine internals."""
-    engine = shutil.which("edge-tts")
+    engine_name = _tts_engine_name()
     # Car V-A: report the ACTIVE cast (a setting, not a secret) and whether a
     # probe has ever succeeded, so the console can say "approximation" or
     # "voice absent" instead of pretending.
@@ -7084,8 +7109,8 @@ def collect_voice() -> dict:
         (load_settings().get("mycore") or {}).get("conversation"))
     probe = voicecast.load_probe()
     return {
-        "engine": "edge-tts" if engine else None,
-        "available": bool(engine),
+        "engine": engine_name,
+        "available": bool(engine_name),
         "voices": dict(SAY_VOICES),
         "max_chars": SAY_MAX_CHARS,
         "rate_limit": {"max": SAY_RATE_LIMIT, "window_sec": SAY_RATE_WINDOW},
@@ -7427,6 +7452,20 @@ def media_capability(settings: dict) -> dict:
                    "command": facts["command"],
                    # car VOICE-4: how big the step is, in whole megabytes
                    "install_mb": int(facts.get("install_mb") or 0)}
+        # car VOICE-5: one-click model download state (presence/size only).
+        try:
+            st = _stt.read_install_status()
+            if st:
+                stt_blk["install"] = {
+                    "state": str(st.get("state") or ""),
+                    "stage": str(st.get("stage") or ""),
+                    "bytes": int(st.get("bytes") or 0),
+                    "total": (int(st["total"])
+                              if isinstance(st.get("total"), int) else None),
+                    "reason": str(st.get("reason") or "")[:40],
+                }
+        except Exception:  # noqa: BLE001
+            pass
         if want == "auto" and stt_blk["available"]:
             stt_blk["model_resolved"] = _stt.pick_model()
     except Exception as e:  # noqa: BLE001 — absent module = unavailable, honestly
@@ -7449,7 +7488,7 @@ def media_capability(settings: dict) -> dict:
     byok_ok = _tts_byok_cfg(settings)[1]
     active = med.get("tts_engine")
     active = active if active in TTS_ENGINES else "edge"
-    tts_blk = {"engines": {"edge": bool(shutil.which("edge-tts")),
+    tts_blk = {"engines": {"edge": bool(_tts_engine_name()),
                            "byok": bool(byok_ok)},
                "active": active}
     # connectors: slot presence booleans (values never leave mycore.connectors)
@@ -12528,6 +12567,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_say()
         if path == "/api/stt":
             return self._handle_stt()
+        if path == "/api/stt/install":
+            return self._handle_stt_install()
+        if path == "/api/update/activate":
+            return self._handle_update_activate()
         if path == "/api/image":
             return self._handle_image()
         if path == "/api/learn":
@@ -13279,6 +13322,84 @@ class Handler(BaseHTTPRequestHandler):
                            "note": "applies on the next service restart — "
                                    "RESTART CHAT SERVICE (or boot_services.sh "
                                    "restart for the whole stack)"})
+
+    def _handle_update_activate(self) -> None:
+        """POST /api/update/activate — swap a ready staged folder into place.
+
+        Folder installs only: the staged record is re-validated here (sibling
+        folder, newer VERSION, product shape) so a forged local request cannot
+        move arbitrary directories. The swap runs detached; this console exits
+        shortly after answering and the helper starts the new one on the same
+        loopback port.
+        """
+        if not self._require_token():
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length > MAX_BODY:
+            return self._json({"error": f"body too large (max {MAX_BODY} bytes)"},
+                              413)
+        if length:
+            self.rfile.read(length)
+        try:
+            mod = _load_update_mod()
+            if mod.has_git():
+                return self._json({"error": "git checkout: use apply"}, 409)
+        except Exception:  # noqa: BLE001
+            return self._json({"error": "update module unavailable"}, 503)
+        try:
+            rec = json.loads((REPO / "data" / "update_staged.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return self._json({"error": "nothing staged"}, 409)
+        if not isinstance(rec, dict):
+            return self._json({"error": "nothing staged"}, 409)
+        staged_ver = str(rec.get("version") or "")
+        try:
+            new = Path(str(rec.get("dir") or "")).resolve()
+            cur = REPO.resolve()
+        except OSError:
+            return self._json({"error": "bad staged path"}, 409)
+        if (not new.is_dir() or new.parent != cur.parent
+                or not new.name.startswith(cur.name + "-v")
+                or not (new / "web" / "server.py").is_file()):
+            return self._json({"error": "bad staged folder"}, 409)
+        try:
+            nver = (new / "VERSION").read_text(encoding="utf-8").strip()
+        except OSError:
+            nver = ""
+        if (not nver or nver != staged_ver
+                or not mod.newer(nver, mod.installed_version())):
+            return self._json({"error": "staged folder is not newer"}, 409)
+        try:
+            tmp = Path(tempfile.mkdtemp(prefix="aidog-activate-"))
+            script = tmp / "activate.py"
+            shutil.copy2(REPO / "deploy" / "aidog_update.py", script)
+            log = open(tmp / "activate.log", "ab")
+            env = dict(os.environ)
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            try:
+                subprocess.Popen(
+                    [sys.executable, str(script), "activate",
+                     "--current", str(cur), "--new", str(new),
+                     "--port", str(PORT), "--wait-pid", str(os.getpid())],
+                    cwd=str(tmp), env=env, stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.STDOUT,
+                    start_new_session=True, close_fds=True)
+            finally:
+                log.close()
+        except OSError as e:  # noqa: BLE001
+            sys.stderr.write(
+                f"update activate queue failed err={type(e).__name__}\n")
+            return self._json({"error": f"queue failed: {type(e).__name__}"},
+                              500)
+        sys.stderr.write(f"update activate queued -> {nver}\n")
+        # Let the response leave the socket, then exit so the helper can move
+        # this folder aside (Windows locks a running process's files).
+        threading.Timer(1.2, os._exit, args=(0,)).start()
+        return self._json({"ok": True, "queued": True, "version": nver}, 202)
 
     def _handle_update_stage(self) -> None:
         """POST /api/update/stage — the folder install's road (car HUB-17).
@@ -17076,7 +17197,7 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as e:
                 return self._json({"error": str(e)[:160]}, 503)
             return self._send(200, audio, say_ctype)
-        if not shutil.which("edge-tts"):
+        if not tts.engine_available():
             return self._json({"error": "voice engine not installed"}, 503)
         # Car A-4/V-A: the story the owner picked decides the engine arguments.
         # A malformed block degrades to the shipped pair, never to silence.
@@ -17092,6 +17213,8 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(
                 f"say voice absent: cast={say_spec.get('cast')} "
                 f"lang={say_lang}\n")
+        audio = None
+        ctype = "audio/mpeg"
         try:
             audio = _synth_say(text, lang, say_spec)
         except RuntimeError as e:
@@ -17099,13 +17222,89 @@ class Handler(BaseHTTPRequestHandler):
             # machine — the full text stays in the SERVER log, the client
             # gets one fixed error class (no stderr line, no path, no argv).
             sys.stderr.write(f"say failed: {str(e)[:400]}\n")
-            low = str(e).lower()
-            cls = ("timeout" if "timed out" in low
-                   else "unavailable" if "unavailable" in low
-                   else "engine")
-            return self._json({"error": "synthesis failed", "class": cls},
-                              502)
-        return self._send(200, audio, "audio/mpeg")
+            # car VOICE-5: macOS's built-in say is the offline fallback when
+            # the online edge engine is unreachable/absent. A working local
+            # engine is still a real answer, not a silent fake.
+            if tts.local_say_available():
+                try:
+                    audio = tts.synth_local_say(text, lang, say_spec,
+                                                cache_dir=SAY_DIR)
+                    ctype = "audio/wav"
+                except Exception as e2:  # noqa: BLE001
+                    sys.stderr.write(
+                        f"local say failed: {type(e2).__name__}\n")
+            if audio is None:
+                low = str(e).lower()
+                cls = ("timeout" if "timed out" in low
+                       else "unavailable" if "unavailable" in low
+                       else "engine")
+                return self._json({"error": "synthesis failed",
+                                   "class": cls}, 502)
+        if isinstance(audio, (bytes, bytearray)) and audio[:4] == b"RIFF":
+            ctype = "audio/wav"
+        return self._send(200, audio, ctype)
+
+    def _handle_stt_install(self) -> None:
+        """POST /api/stt/install — download the local speech model once.
+
+        Bearer-gated write (starts a detached installer). Status is read from
+        the same JSON the CLI writes; progress is polled by the console. The
+        install never runs inline: a 163 MB download must not hold a request.
+        """
+        if not self._require_token():
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length > MAX_BODY:
+            return self._json({"error": f"body too large (max {MAX_BODY} bytes)"},
+                              413)
+        if length:
+            self.rfile.read(length)
+        try:
+            from mycore import stt as _stt
+        except Exception:  # noqa: BLE001
+            return self._json({"error": "speech-to-text unavailable"}, 503)
+        if _stt.sensevoice_ready():
+            return self._json({"ok": True, "installed": True,
+                               "state": "done"})
+        # Avoid spawning a second installer while a live one is running.
+        st = _stt.read_install_status()
+        if st.get("state") == "running":
+            pid = st.get("pid")
+            alive = False
+            if isinstance(pid, int) and pid > 0:
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                except OSError:
+                    alive = False
+            if alive:
+                return self._json({"ok": True, "queued": False,
+                                   "running": True}, 202)
+        log = REPO / "data" / "stt_install.log"
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(log, "ab")
+            try:
+                env = dict(os.environ)
+                env["PYTHONUTF8"] = "1"
+                env["PYTHONIOENCODING"] = "utf-8"
+                subprocess.Popen(
+                    [sys.executable, "-m", "mycore.stt", "install"],
+                    cwd=str(REPO), stdin=subprocess.DEVNULL,
+                    stdout=fh, stderr=subprocess.STDOUT, env=env,
+                    start_new_session=True, close_fds=True)
+            finally:
+                fh.close()
+        except OSError as e:  # noqa: BLE001 — type name only
+            sys.stderr.write(
+                f"stt install queue failed err={type(e).__name__}\n")
+            return self._json({"error": f"queue failed: {type(e).__name__}"},
+                              500)
+        sys.stderr.write("stt install queued\n")
+        return self._json({"ok": True, "queued": True}, 202)
 
     def _handle_stt(self) -> None:
         """POST /api/stt — local speech-to-text (car 4c). Same local

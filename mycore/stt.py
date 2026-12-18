@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import shutil
 import sys
@@ -648,6 +649,38 @@ def _print_install(progress) -> int:
     return report
 
 
+def install_status_path() -> Path:
+    """Where the console reads an in-flight model download from."""
+    env = os.environ.get("AIDOG_STT_STATUS", "").strip()
+    if env:
+        return Path(env)
+    return models_root().parent / "stt_install.json"
+
+
+def read_install_status() -> dict:
+    """Last install outcome, or {} when absent/unreadable (never raises)."""
+    try:
+        doc = json.loads(install_status_path().read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_install_status(state: str, **extra) -> None:
+    try:
+        import json as _json
+        from datetime import datetime, timezone
+        path = install_status_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"state": state,
+               "at": datetime.now(timezone.utc).isoformat(), **extra}
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_text(_json.dumps(rec, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python3 -m mycore.stt",
                                  description="local speech-to-text engines")
@@ -659,10 +692,29 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.action == "status":
         return _print_status()
+    printer = _print_install(None)
+
+    def progress(stage: str, done: int, total: int) -> None:
+        try:
+            printer(stage, done, total)
+        except Exception:  # noqa: BLE001 — progress must never fail install
+            pass
+        if stage == "download":
+            _write_install_status("running", stage="download", bytes=done,
+                                  total=total, pid=os.getpid(), version=1)
+        elif stage == "extract":
+            _write_install_status("running", stage="extract", done=done,
+                                  total=total, pid=os.getpid(), version=1)
+        elif stage == "done":
+            _write_install_status("done", version=1)
+
+    _write_install_status("running", stage="start", bytes=0, total=None,
+                          pid=os.getpid(), version=1)
     try:
-        got = install(progress=_print_install(None), force=args.force,
+        got = install(progress=progress, force=args.force,
                       url=args.url or None)
     except SttError as e:
+        _write_install_status("failed", reason=type(e).__name__, version=1)
         print(f"install failed: {e}", file=sys.stderr)
         return 1
     if got["skipped"]:
@@ -670,6 +722,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"installed {', '.join(got['files'])} "
               f"({got['bytes'] / 1e6:.1f} MB) -> {got['path']}")
+    _write_install_status("done", version=1)
     return 0
 
 

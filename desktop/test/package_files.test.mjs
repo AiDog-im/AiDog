@@ -14,7 +14,7 @@ const files = new Set(pkg.build?.files || []);
 
 test('every local require in the shell entry files ships in build.files', () => {
   const missing = [];
-  for (const rel of ['main.js', 'preload.js', 'supervisor.js', 'install.js', 'fetch.js']) {
+  for (const rel of ['main.js', 'preload.js', 'supervisor.js', 'install.js', 'fetch.js', 'selfupdate.js']) {
     const src = fs.readFileSync(path.join(root, rel), 'utf8');
     for (const m of src.matchAll(/require\(['"](\.[^'"]+)['"]\)/g)) {
       const name = path.basename(m[1].endsWith('.js') ? m[1] : m[1] + '.js');

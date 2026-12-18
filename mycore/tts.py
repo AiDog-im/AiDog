@@ -64,9 +64,37 @@ class TtsError(RuntimeError):
     """Chat-safe synthesis failure: the engine class, never a path or argv."""
 
 
+def _edge_module_available() -> bool:
+    """True when the bundled/site edge_tts package can run via `-m`."""
+    try:
+        import importlib.util
+        return importlib.util.find_spec("edge_tts") is not None
+    except Exception:  # noqa: BLE001 — probing must never raise
+        return False
+
+
+def edge_command() -> list[str] | None:
+    """The keyless edge-tts command: installed binary first, then the module
+    via this interpreter (portable folders bundle the package, not a PATH
+    script; car VOICE-5). None when neither is present."""
+    binary = shutil.which("edge-tts")
+    if binary:
+        return [binary]
+    if _edge_module_available():
+        import sys
+        return [sys.executable, "-m", "edge_tts"]
+    return None
+
+
+def local_say_available() -> bool:
+    """macOS built-in `say` as the offline fallback for speech output."""
+    import sys
+    return sys.platform == "darwin" and bool(shutil.which("say"))
+
+
 def engine_available() -> bool:
-    """True when the keyless engine binary is on PATH (presence only)."""
-    return bool(shutil.which("edge-tts"))
+    """True when a keyless speech engine can run here (presence only)."""
+    return bool(edge_command()) or local_say_available()
 
 
 def rate_ok() -> bool:
@@ -129,7 +157,10 @@ def synth_edge(text: str, lang: str, spec: dict | None = None,
     txt = cache / f"{key}.txt"
     txt.write_text(text, encoding="utf-8")
     env = dict(os.environ)
-    cmd = ["edge-tts", "--voice", voice, "--file", str(txt),
+    edge_cmd = edge_command()
+    if not edge_cmd:
+        raise TtsError("edge-tts unavailable: not installed")
+    cmd = [*edge_cmd, "--voice", voice, "--file", str(txt),
            "--write-media", str(tmp)]
     # A tone is an explicit triplet, never a vibe (voice_cast_design.md V2).
     if rate:
@@ -162,6 +193,70 @@ def synth_edge(text: str, lang: str, spec: dict | None = None,
     finally:
         txt.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)  # no-op after successful os.replace
+
+
+def synth_local_say(text: str, lang: str, spec: dict | None = None,
+                    cache_dir: str | Path | None = None) -> bytes:
+    """Speak through macOS's built-in `say` (offline, no extra download).
+
+    Returns WAV bytes. The text goes through a temp file (`-f`), never argv.
+    Used by the console when edge-tts is missing or unreachable; callers set
+    the matching audio/wav content type from the RIFF header.
+    """
+    import sys
+    if not isinstance(text, str) or not text.strip():
+        raise TtsError("text is required")
+    if not local_say_available():
+        raise TtsError("local speech engine unavailable")
+    spec = spec if isinstance(spec, dict) else {}
+    lang_key = str(lang or "en").split("-")[0].lower()
+    say_voice = {"zh": "Tingting", "en": "Samantha", "ja": "Kyoko",
+                 "ko": "Yuna"}.get(lang_key, "")
+    rate = str(spec.get("rate") or "")
+    key = hashlib.sha256(f"say|{say_voice}|{rate}|{text}".encode()).hexdigest()[:32]
+    cache = (Path(cache_dir) if cache_dir is not None else CACHE_DIR)
+    clip = cache / f"{key}.wav"
+    try:
+        if clip.is_file() and clip.stat().st_size > 0:
+            return clip.read_bytes()
+    except OSError:
+        pass
+    cache.mkdir(parents=True, exist_ok=True)
+    txt = cache / f"{key}.say.txt"
+    tmp = cache / f"{key}.part.wav"
+    txt.write_text(text, encoding="utf-8")
+    env = dict(os.environ)
+    cmd = [shutil.which("say") or "say", "-f", str(txt), "-o", str(tmp),
+           "--data-format=LEI16@22050"]
+    if say_voice:
+        cmd += ["-v", say_voice]
+    if rate and rate.endswith("%"):
+        try:
+            pct = int(rate[:-1])
+            # say's -r is words per minute; 180 wpm ~ default rate.
+            wpm = max(80, min(400, int(180 * (1 + pct / 100.0))))
+            cmd += ["-r", str(wpm)]
+        except ValueError:
+            pass
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=SYNTH_TIMEOUT, env=env)
+        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+            tmp.unlink(missing_ok=True)
+            detail = (proc.stderr or "").strip().splitlines()[-1:] or ["no output"]
+            raise TtsError(f"local say failed: {detail[0][:160]}")
+        data = tmp.read_bytes()
+        if data[:4] != b"RIFF":
+            raise TtsError("local say returned no wav audio")
+        os.replace(tmp, clip)
+        return data
+    except subprocess.TimeoutExpired:
+        raise TtsError(f"local say timed out after {SYNTH_TIMEOUT}s") from None
+    except OSError as e:
+        raise TtsError(f"local say unavailable: {type(e).__name__}") from None
+    finally:
+        txt.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------- mp3 duration ----

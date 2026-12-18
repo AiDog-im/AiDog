@@ -1120,3 +1120,9 @@ body.hud .d-note{border-radius:14px 0 0 14px;border-right:0;
 /* the search pill is one line: the label ellipsises so the ⌘K key never
    collides with it (the design relied on the copy being short) */
 .a-srch > span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Update progress (car VOICE-5) */
+.upd-bar { width: 100%; height: 5px; margin: 10px 0 4px; border-radius: 999px;
+  overflow: hidden; background: rgba(0, 22, 51, 0.12); }
+.upd-bar i { display: block; height: 100%; width: 0%;
+  background: var(--blue, #2892ff); transition: width .2s linear; }

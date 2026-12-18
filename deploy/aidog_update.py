@@ -673,10 +673,37 @@ def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) ->
         if src.exists():
             shutil.copy2(src, dest / name_)
             carried.append(name_)
-    state = root / "state"
-    if state.is_dir():
-        shutil.copytree(state, dest / "state", dirs_exist_ok=True)
-        carried.append("state/")
+    for dirname in ("state", "profiles"):
+        src_dir = root / dirname
+        if src_dir.is_dir():
+            shutil.copytree(src_dir, dest / dirname, dirs_exist_ok=True)
+            carried.append(dirname + "/")
+    # Settings live beside the product (web/settings.json) for Desktop-spawned
+    # consoles; a folder upgrade must carry them or the person loses every
+    # setting silently (car VOICE-5 / auto-upgrade).
+    settings = root / "web" / "settings.json"
+    if settings.is_file():
+        (dest / "web").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(settings, dest / "web" / "settings.json")
+        carried.append("web/settings.json")
+    # Desktop-spawned consoles keep runtime state under data/mycore_service.
+    data_dir = root / "data"
+    if data_dir.is_dir():
+        keep = Path(dest) / "data"
+        keep.mkdir(parents=True, exist_ok=True)
+        for entry in data_dir.iterdir():
+            if entry.name.startswith(("update_stage", "update_apply",
+                                      "update_staged")):
+                continue
+            target = keep / entry.name
+            try:
+                if entry.is_dir():
+                    shutil.copytree(entry, target, dirs_exist_ok=True)
+                elif entry.is_file():
+                    shutil.copy2(entry, target)
+            except OSError:
+                pass
+        carried.append("data/")
     for extra in sorted(root.glob("*.local")):
         if extra.is_file():
             shutil.copy2(extra, dest / extra.name)
@@ -699,6 +726,194 @@ def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) ->
     return 0
 
 
+# ------------------------------------------------------------- activation ---
+# A staged folder is only half an upgrade: a person cannot be asked to close
+# the window, guess which folder is newer and start it themselves. `activate`
+# is the detached switch: wait for this console to exit, move the old folder
+# aside, move the staged folder into its place (the same path, so shortcuts,
+# Desktop discovery and the port all stay true), start the new console and
+# verify its health. The old folder is removed only after the new one answers.
+
+def _pid_alive(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            SYNCHRONIZE = 0x00100000
+            PROCESS_QUERY_LIMITED = 0x1000
+            h = ctypes.windll.kernel32.OpenProcess(
+                SYNCHRONIZE | PROCESS_QUERY_LIMITED, False, int(pid))
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if ctypes.windll.kernel32.GetExitCodeProcess(
+                        h, ctypes.byref(code)):
+                    return code.value == 259  # STILL_ACTIVE
+                return False
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def _health_ok(port: int, version: str | None = None) -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{int(port)}/api/health", timeout=3) as r:
+            doc = json.loads(r.read().decode("utf-8"))
+        if not isinstance(doc, dict) or doc.get("status") != "ok":
+            return False
+        if version and str(doc.get("version") or "") != version:
+            return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _new_console_python(root: Path) -> str:
+    for cand in (root / "runtime" / "python.exe",
+                 root / "runtime" / "bin" / "python3",
+                 root / "runtime" / "bin" / "python"):
+        if cand.is_file():
+            return str(cand)
+    return sys.executable
+
+
+def _start_console(root: Path, port: int) -> subprocess.Popen:
+    env = dict(os.environ)
+    env["AIDOG_WEB_PORT"] = str(int(port))
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.pop("PYTHONHOME", None)
+    # A portable Desktop-spawned console has no seam; keep the folder's own
+    # state inside it so the next swap carries it too.
+    if not env.get("AIDOG_MC_STATE"):
+        env["AIDOG_MC_STATE"] = str(root / "state")
+    if not env.get("AIDOG_PROFILES_DIR"):
+        env["AIDOG_PROFILES_DIR"] = str(root / "profiles")
+    log_path = root / "state" / "console.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(log_path, "ab")
+    except OSError:
+        fh = open(os.devnull, "ab")
+    py = _new_console_python(root)
+    kwargs = dict(cwd=str(root / "web"), env=env, stdin=subprocess.DEVNULL,
+                  stdout=fh, stderr=subprocess.STDOUT, close_fds=True)
+    if os.name == "nt":
+        kwargs["creationflags"] = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                                   | getattr(subprocess, "DETACHED_PROCESS", 0))
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        return subprocess.Popen([py, "server.py"], **kwargs)
+    finally:
+        try:
+            fh.close()
+        except OSError:
+            pass
+
+
+def activate(current: Path | None = None, new: Path | None = None,
+             port: int = 19167, wait_pid: int = 0) -> int:
+    """Swap `new` into `current`'s path and start the new console."""
+    current = (Path(current) if current else REPO).resolve()
+    if not new:
+        print("activate: missing --new", file=sys.stderr)
+        return 2
+    new = Path(new).resolve()
+    if not current.is_dir() or not (current / "web" / "server.py").is_file():
+        print("activate: current folder is not a product folder", file=sys.stderr)
+        return 2
+    if not new.is_dir() or not (new / "web" / "server.py").is_file():
+        print("activate: staged folder is not a product folder", file=sys.stderr)
+        return 2
+    if current == new or current.parent != new.parent:
+        print("activate: staged folder must be a sibling of the current one",
+              file=sys.stderr)
+        return 2
+    try:
+        cur_ver = (current / "VERSION").read_text(encoding="utf-8").strip()
+        new_ver = (new / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        print("activate: VERSION unreadable", file=sys.stderr)
+        return 2
+    if not newer(new_ver, cur_ver):
+        print(f"activate: staged v{new_ver} is not newer than v{cur_ver}",
+              file=sys.stderr)
+        return 2
+    deadline = time.monotonic() + 35.0
+    while wait_pid and _pid_alive(wait_pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    # The old process exits itself; if it is stuck, closing its folder is
+    # still safe on POSIX, and the helper mirrors the ordinary update path.
+    backup = current.with_name(
+        f"{current.name}.old-{time.strftime('%Y%m%d-%H%M%S')}")
+    moved = False
+    for attempt in range(20):
+        try:
+            os.replace(current, backup)
+            moved = True
+            break
+        except OSError:
+            time.sleep(0.25)
+    if not moved:
+        print("activate: could not move the current folder aside",
+              file=sys.stderr)
+        return 1
+    try:
+        os.replace(new, current)
+    except OSError as e:  # noqa: BLE001
+        try:
+            os.replace(backup, current)
+        except OSError:
+            pass
+        print(f"activate: could not install the staged folder "
+              f"({type(e).__name__})", file=sys.stderr)
+        return 1
+    try:
+        _start_console(current, port)
+    except Exception as e:  # noqa: BLE001
+        print(f"activate: could not start the new console "
+              f"({type(e).__name__})", file=sys.stderr)
+        return 1
+    ok = False
+    hdeadline = time.monotonic() + 90.0
+    while time.monotonic() < hdeadline:
+        if _health_ok(port, new_ver):
+            ok = True
+            break
+        time.sleep(0.4)
+    if not ok:
+        print(f"activate: new console v{new_ver} did not answer on port "
+              f"{port}; the old folder is at {backup}", file=sys.stderr)
+        return 1
+    try:
+        shutil.rmtree(backup, ignore_errors=True)
+    except OSError:
+        pass
+    print(f"activate: v{cur_ver} -> v{new_ver} live on 127.0.0.1:{port}")
+    return 0
+
+
+def _argv_opt(name: str, default: str = "") -> str:
+    argv = sys.argv[1:]
+    for i, tok in enumerate(argv):
+        if tok == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if tok.startswith(name + "="):
+            return tok.split("=", 1)[1]
+    return default
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     as_json = "--json" in sys.argv
@@ -707,13 +922,24 @@ def main() -> int:
         return check(doc=as_json)
     if cmd == "apply":
         return apply()
+    if cmd == "activate":
+        try:
+            port = int(_argv_opt("--port", "19167"))
+            wait_pid = int(_argv_opt("--wait-pid", "0") or 0)
+        except ValueError:
+            print("activate: --port/--wait-pid must be integers",
+                  file=sys.stderr)
+            return 2
+        return activate(current=Path(_argv_opt("--current", str(REPO))),
+                        new=Path(_argv_opt("--new", "")),
+                        port=port, wait_pid=wait_pid)
     if cmd == "snapshot":
         return snapshot()
     if cmd == "rollback":
         return rollback()
     if cmd == "stage":
         return stage()
-    print("usage: aidog_update.py [check|apply|snapshot|rollback|stage] [--json]")
+    print("usage: aidog_update.py [check|apply|snapshot|rollback|stage|activate] [--json]")
     return 2
 
 

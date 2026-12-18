@@ -819,6 +819,8 @@ html.shell-host .sidebar {
   color: var(--text); word-break: break-all; user-select: all; }
 .stt-copy { margin-top: 8px; }
 .stt-install .stat-note { margin-top: 8px; }
+.stt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.stt-install .stt-actions .btn { min-height: 44px; }
 /* car SEC-1: the same door, for a different command. One look for "here is a
    command, copy it" so a person learns the shape once. */
 .cmd-door { margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line);
@@ -3873,3 +3875,9 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 .wallet-badge:hover, .wallet-badge:focus-visible { text-decoration: underline; }
 #walletCard textarea { width: 100%; min-height: 64px; resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+/* Update progress (car VOICE-5): visible download/activation percentage */
+.update-progress { flex-basis: 100%; width: 100%; height: 4px; margin-top: 6px;
+  border-radius: 999px; overflow: hidden; background: var(--line); }
+.update-progress i { display: block; height: 100%; width: 0%;
+  background: var(--blue); transition: width .2s linear; }

@@ -17,7 +17,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="latest release"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-5909%2F5909-brightgreen?style=flat-square" alt="core tests 5909/5909">
-  <img src="https://img.shields.io/badge/console_smoke-1276%2F1276-brightgreen?style=flat-square" alt="console smoke 1276/1276">
+  <img src="https://img.shields.io/badge/console_smoke-1280%2F1280-brightgreen?style=flat-square" alt="console smoke 1280/1280">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="permanently free">
 </p>
 
@@ -58,7 +58,7 @@ run locally, and its console listens on `127.0.0.1` only.) It is built around th
   No vector store you cannot read or audit.
 - **A self-developed core.** The runtime kernel (`mycore`) is written from
   scratch in this repository — an honest function-calling loop with explicit
-  stop reasons, **93 modules ≈ 61.3k LOC, 5,909 tests**, and zero upstream
+  stop reasons, **93 modules ≈ 61.5k LOC, 5,909 tests**, and zero upstream
   dependencies after the core swap. Swap the kernel, never swap "me".
 
 It talks to you over **Telegram**, a **loopback web console**, a
@@ -247,7 +247,7 @@ Every release is cut only after these run green on a clean tree:
 | Suite | Result |
 |---|---|
 | `mycore` core suite | **5909/5909** |
-| Console smoke (live HTTP) | **1276/1276** (disposable offline console with local model and speech fixtures) |
+| Console smoke (live HTTP) | **1280/1280** (disposable offline console with local model and speech fixtures) |
 | Skill router | **37/37** |
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |
@@ -260,7 +260,7 @@ Every release is cut only after these run green on a clean tree:
 Catalog scope: **37 registered tools** · **9 exchange venues** · **28
 real-machine E2E suites** — all green.
 
-Locale packs: `en` (default) + `zh`, **3326 keys** each, parity lint in CI;
+Locale packs: `en` (default) + `zh`, **3347 keys** each, parity lint in CI;
 the marketing site ships its own **424-key** bilingual pack.
 
 ## Documentation

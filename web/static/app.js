@@ -368,8 +368,8 @@ function renderVoice() {
   orb.title = t("voice.tip", "tap to arm voice");
 }
 
-async function playBuf(buf) {
-  const url = URL.createObjectURL(new Blob([buf], { type: "audio/mpeg" }));
+async function playBuf(buf, mime) {
+  const url = URL.createObjectURL(new Blob([buf], { type: mime || "audio/mpeg" }));
   try {
     await new Promise((resolve, reject) => {
       const a = new Audio(url);
@@ -420,7 +420,11 @@ async function speak(text, { onDeviceOnly = false } = {}) {
                    (localStorage.getItem(TOKEN_KEY) || "") },
       body: JSON.stringify({ text: text.slice(0, 200), lang: document.documentElement.lang }),
     });
-    if (res.ok) { await playBuf(await res.arrayBuffer()); return true; }
+    if (res.ok) {
+      const mime = res.headers.get("Content-Type") || "audio/mpeg";
+      await playBuf(await res.arrayBuffer(), mime);
+      return true;
+    }
     const body = await res.json().catch(() => ({}));
     if (body.error) voiceError = String(body.error).slice(0, 80);
     return await speakLocal(text);           // engine down/rate-limited: go local
@@ -953,6 +957,9 @@ function sttInstallDoor(stt) {
   if (!need) {
     const msg = document.getElementById("sttCopyMsg");
     if (msg) { msg.textContent = ""; msg.classList.remove("err"); }
+    stopSttInstallPoll();
+    const doneMsg = document.getElementById("sttInstallMsg");
+    if (doneMsg) { doneMsg.textContent = ""; doneMsg.classList.remove("err"); }
     return;
   }
   const code = document.getElementById("sttCmd");
@@ -966,6 +973,123 @@ function sttInstallDoor(stt) {
       : t("media.stt.sizeUnknown", "The better engine downloads once, then it "
         + "is yours offline; this build could not measure how big it is.");
     size.classList.remove("err");
+  }
+  paintSttInstall(stt);
+}
+
+let sttInstallTimer = null;
+function stopSttInstallPoll() {
+  if (sttInstallTimer) clearInterval(sttInstallTimer);
+  sttInstallTimer = null;
+}
+
+function sttInstallLine(stt) {
+  const ins = (stt && stt.install) || {};
+  const done = Number(ins.bytes || 0);
+  const total = Number(ins.total || 0) > 0 ? Number(ins.total) : 0;
+  if (ins.stage === "extract") {
+    return t("media.stt.installExtract", "unpacking the voice pack…");
+  }
+  const mb = (n) => (n / 1048576).toFixed(1);
+  if (total > 0) {
+    const pct = Math.min(100, Math.round(done * 100 / total));
+    return t("media.stt.installRunning",
+             "downloading the voice pack — {pct}% ({done} MB of {total} MB)…")
+      .replace("{pct}", String(pct)).replace("{done}", mb(done))
+      .replace("{total}", mb(total));
+  }
+  return t("media.stt.installRunningBytes",
+           "downloading the voice pack — {done} MB so far…")
+    .replace("{done}", mb(done));
+}
+
+function paintSttInstall(stt) {
+  const btn = document.getElementById("sttInstallBtn");
+  const msg = document.getElementById("sttInstallMsg");
+  if (!btn || !msg) return;
+  if (!stt) { btn.disabled = false; msg.textContent = ""; return; }
+  const ins = (stt && stt.install) || {};
+  const running = ins.state === "running";
+  btn.disabled = running;
+  btn.setAttribute("aria-busy", running ? "true" : "false");
+  if (running) {
+    msg.textContent = sttInstallLine(stt);
+    msg.classList.remove("err");
+    if (!sttInstallTimer) {
+      sttInstallTimer = setInterval(async () => {
+        await refreshCaps();
+      }, 1500);
+    }
+    return;
+  }
+  stopSttInstallPoll();
+  if (ins.state === "failed" && !(stt.available && stt.engine)) {
+    msg.textContent = t("media.stt.installFailed",
+                        "the voice pack could not be downloaded — try again");
+    msg.classList.add("err");
+  } else if (!btn.dataset.msgDone && stt.available && stt.engine) {
+    btn.dataset.msgDone = "1";
+    msg.textContent = t("media.stt.installDone",
+                        "voice pack installed — the microphone is ready");
+    msg.classList.remove("err");
+  } else {
+    msg.textContent = "";
+    msg.classList.remove("err");
+  }
+}
+
+async function sttInstallStart() {
+  const btn = document.getElementById("sttInstallBtn");
+  const msg = document.getElementById("sttInstallMsg");
+  if (!btn) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    if (msg) {
+      msg.textContent = t("media.stt.installNeedToken",
+        "the console needs its access token before downloading the voice pack");
+      msg.classList.add("err");
+    }
+    return;
+  }
+  btn.disabled = true;
+  if (msg) {
+    msg.textContent = t("media.stt.installRunningBytes",
+                        "downloading the voice pack — {done} MB so far…")
+      .replace("{done}", "0.0");
+    msg.classList.remove("err");
+  }
+  try {
+    const res = await fetch("/api/stt/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: "{}",
+    });
+    if (res.status === 401) {
+      if (msg) {
+        msg.textContent = t("save.badToken", "401 · that token was refused");
+        msg.classList.add("err");
+      }
+      return;
+    }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const doc = await res.json().catch(() => ({}));
+    if (doc && doc.installed) {
+      btn.dataset.msgDone = "1";
+      await refreshCaps();
+      return;
+    }
+    await refreshCaps();
+    if (!sttInstallTimer) {
+      sttInstallTimer = setInterval(async () => { await refreshCaps(); }, 1500);
+    }
+  } catch (e) {
+    if (msg) {
+      msg.textContent = t("media.stt.installFailed",
+                          "the voice pack could not be downloaded — try again");
+      msg.classList.add("err");
+    }
+    btn.disabled = false;
   }
 }
 
@@ -6225,6 +6349,8 @@ async function updateCheck() {
 // reply — it is `GET /api/version.staged` showing a folder for this version.
 let updStaging = false;
 let updStageTimer = null;
+let updAutoTried = false;
+let updPercent = null;
 
 // Car HUB-20: how far along the download is, when the download says so.
 // Three sentences and never a fourth: a known size gets a percentage, an
@@ -6245,7 +6371,264 @@ function stageSentence(st) {
   return t("upd.stagePct", "downloading the new folder — {done} of {total} MB ({pct}%)").replace("{done}", stageMb(done)).replace("{total}", stageMb(total)).replace("{pct}", String(p));
 }
 
+function updSetPercent(pct) {
+  updPercent = (typeof pct === "number" && isFinite(pct))
+    ? Math.max(0, Math.min(100, Math.round(pct))) : null;
+  const box = document.getElementById("updateProgress");
+  const fill = document.getElementById("updateProgressFill");
+  if (!box || !fill) return;
+  box.hidden = updPercent === null;
+  fill.style.width = (updPercent === null ? 0 : updPercent) + "%";
+}
+
+function shellUpdateSentence(p) {
+  const bytes = Number(p.bytes || 0);
+  const total = Number(p.total || 0);
+  if (p.phase === "shell-download") {
+    if (total > 0) {
+      const pct = Number.isFinite(Number(p.percent))
+        ? Number(p.percent) : Math.min(100, Math.round(bytes * 100 / total));
+      return t("upd.shellDownload",
+               "downloading the new Desktop app — {pct}% ({done} MB of {total} MB)")
+        .replace("{pct}", String(pct)).replace("{done}", stageMb(bytes))
+        .replace("{total}", stageMb(total));
+    }
+    return t("upd.shellDownloadBytes",
+             "downloading the new Desktop app — {done} MB so far")
+      .replace("{done}", stageMb(bytes));
+  }
+  if (p.phase === "shell-install") {
+    return t("upd.shellInstall", "installing the new Desktop app…");
+  }
+  if (p.phase === "shell-restart") {
+    return t("upd.shellRestart", "restarting Desktop into the new version…");
+  }
+  return "";
+}
+
+function webShellUpdateProgress(p) {
+  if (!p || typeof p !== "object") return;
+  if (p.phase === "shell-error") {
+    updToast(t("upd.shellFail",
+      "product updated, but the Desktop shell could not update: {e}")
+      .replace("{e}", String(p.error || "error").slice(0, 120)), true);
+    return;
+  }
+  const line = shellUpdateSentence(p);
+  if (!line) return;
+  const pct = p.phase === "shell-download"
+    ? (typeof p.percent === "number" ? p.percent
+       : (Number(p.total) > 0 ? Math.min(100, Math.round(Number(p.bytes || 0) * 100 / Number(p.total))) : null))
+    : (p.phase === "shell-install" ? 96 : 100);
+  updSetPercent(pct);
+  updToast(line, false);
+}
+
+async function finishWebProductUpdate(want, auto) {
+  updSetPercent(100);
+  updToast(t("upd.applied", "update applied — v{v} is running")
+    .replace("{v}", want), false);
+  updStaging = false;
+  updApplying = false;
+  versionData = Object.assign({}, versionData || {}, {
+    installed: want, update_available: false,
+  });
+  renderVersion();
+  const shell = window.aidogShell;
+  if (shell && typeof shell.selfUpdate === "function") {
+    try {
+      const res = await shell.selfUpdate({ version: want });
+      if (res && res.ok && res.restarting) {
+        updToast(t("upd.shellRestart", "restarting Desktop into the new version…"), false);
+        return;
+      }
+      if (res && res.error) {
+        updToast(t("upd.shellFail",
+          "product updated, but the Desktop shell could not update: {e}")
+          .replace("{e}", String(res.error).slice(0, 120)), true);
+        setTimeout(() => { try { location.reload(); } catch (e) {} }, 4000);
+        return;
+      }
+      setTimeout(() => { try { location.reload(); } catch (e) {} }, 1200);
+      return;
+    } catch (e) {
+      updToast(t("upd.shellFail",
+        "product updated, but the Desktop shell could not update: {e}")
+        .replace("{e}", String(e).slice(0, 120)), true);
+      setTimeout(() => { try { location.reload(); } catch (e2) {} }, 4000);
+      return;
+    }
+  }
+  setTimeout(() => { try { location.reload(); } catch (e) {} }, 1500);
+}
+
+async function runWebUpdateFlow(auto, allowConfirm) {
+  if (updStaging || updApplying) return;
+  if (!versionData || versionData.update_available !== true) return;
+  const folder = versionData.self_update === false;
+  if (!folder && allowConfirm && !auto && !window.confirm(t("upd.confirm",
+      "Apply the update now? Services restart during the upgrade."))) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    updToast(t("save.needToken", "token required"), true);
+    return;
+  }
+  const want = String(versionData.latest || "");
+  const from = String(versionData.installed || "");
+  updStaging = folder;
+  updApplying = !folder;
+  renderVersion();
+  updSetPercent(folder ? 0 : null);
+  const say = (text, isErr, pct) => {
+    if (pct !== undefined) updSetPercent(pct);
+    updToast(text, !!isErr);
+  };
+  say(auto ? t("upd.autoStarting", "updating to v{v} in the background…")
+      .replace("{v}", want)
+      : (folder
+          ? t("upd.staging", "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open.")
+          : t("upd.applying", "applying update — the console may restart while it runs; keep this page open")),
+      false, folder ? 0 : null);
+  const stop = () => {
+    updStaging = false; updApplying = false;
+    renderVersion();
+    updSetPercent(null);
+  };
+  const fail = (msg) => { stop(); updToast(msg, true); };
+  const post = (path) => fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json",
+               "Authorization": "Bearer " + token },
+    body: "{}",
+  });
+  try {
+    const res = await post(folder ? "/api/update/stage" : "/api/update/apply");
+    if (res.status === 401) { fail(badTokenText()); return; }
+    if (!res.ok) {
+      fail(folder
+        ? t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand.")
+        : t("upd.applyFail", "apply failed: {e}")
+            .replace("{e}", "HTTP " + res.status));
+      return;
+    }
+  } catch (e) {
+    fail(folder
+      ? t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand.")
+      : t("upd.applyFail", "apply failed: {e}")
+          .replace("{e}", String(e).slice(0, 120)));
+    return;
+  }
+  const deadline = Date.now() + (folder ? 30 * 60 * 1000 : 180000);
+  let activated = false;
+  let activatingStarted = 0;
+  while (Date.now() < deadline) {
+    await actSleep(folder ? 2000 : 3000);
+    let doc = null;
+    try {
+      const r = await fetch("/api/version?fresh=1");
+      if (r.ok) doc = await r.json();
+    } catch (e) { doc = null; }
+    if (!doc || typeof doc !== "object") {
+      if (activated && Date.now() - activatingStarted > 180000) {
+        fail(t("upd.stageActivateFail",
+          "the new version was prepared but could not be switched in — reopen the app and try again"));
+        return;
+      }
+      continue;
+    }
+    if (!folder) {
+      if (String(doc.installed || "") !== "" &&
+          String(doc.installed) !== from) {
+        versionData = doc;
+        return await finishWebProductUpdate(want, auto);
+      }
+      continue;
+    }
+    if (!activated) {
+      if (doc.staging) {
+        const done = Number(doc.staging.bytes || 0);
+        const total = Number(doc.staging.total || 0);
+        const pct = total > 0 ? Math.min(90, Math.round(done * 100 / total) * 0.9) : null;
+        say(stageSentence(doc.staging), false, pct);
+      }
+      if (doc.staged && doc.staged.state === "failed") {
+        fail(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."));
+        return;
+      }
+      const ready = doc.staged && doc.staged.version === want &&
+        doc.staged.state !== "failed";
+      if (ready) {
+        activatingStarted = Date.now();
+        activated = true;
+        say(t("upd.activating", "installing the new version — restarting the console…"), false, 92);
+        try {
+          const res = await post("/api/update/activate");
+          if (res.status === 401) { fail(badTokenText()); return; }
+          if (res.status === 409) {
+            fail(t("upd.stageActivateFail",
+              "the new version was prepared but could not be switched in — reopen the app and try again"));
+            return;
+          }
+        } catch (e) { /* console may exit while swapping; keep polling */ }
+      } else if (!doc.staging && !doc.staged) {
+        fail(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."));
+        return;
+      }
+      continue;
+    }
+    if (String(doc.installed || "") === want) {
+      versionData = doc;
+      return await finishWebProductUpdate(want, auto);
+    }
+    if (Date.now() - activatingStarted > 180000) {
+      fail(t("upd.stageActivateFail",
+        "the new version was prepared but could not be switched in — reopen the app and try again"));
+      return;
+    }
+  }
+  fail(folder
+    ? t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand.")
+    : t("upd.applyUnknown", "the update never reported back — check data/update_apply.log or the terminal"));
+}
+
 async function updateStage() {
+  if (window.aidogShell && typeof window.aidogShell.selfUpdate === "function") {
+    return runWebUpdateFlow(false, false);
+  }
+  return legacyUpdateStage();
+}
+
+async function updateApply() {
+  if (window.aidogShell && typeof window.aidogShell.selfUpdate === "function") {
+    return runWebUpdateFlow(false, true);
+  }
+  return legacyUpdateApply();
+}
+
+// Car HUB-17: the folder install's one road. The server queues the work and
+// answers at once (a 131 MB download is not a request), so success is not the
+// reply — it is `GET /api/version.staged` showing a folder for this version.
+
+// Car HUB-20: how far along the download is, when the download says so.
+// Three sentences and never a fourth: a known size gets a percentage, an
+// unknown size gets the BYTES (a percentage with no denominator would be an
+// invented number), and nothing measured keeps the original "this can take a
+// few minutes" sentence instead of a fake 0%.
+function stageMb(n) { return (n / 1048576).toFixed(1); }
+function stageSentence(st) {
+  const done = st && typeof st.bytes === "number" ? st.bytes : null;
+  const total = st && typeof st.total === "number" && st.total > 0 ? st.total : null;
+  if (done === null) {
+    return t("upd.staging", "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open.");
+  }
+  if (total === null) {
+    return t("upd.stageBytes", "downloading the new folder — {done} MB so far; this release does not say how big it is.").replace("{done}", stageMb(done));
+  }
+  const p = Math.min(100, Math.round(done * 100 / total));
+  return t("upd.stagePct", "downloading the new folder — {done} of {total} MB ({pct}%)").replace("{done}", stageMb(done)).replace("{total}", stageMb(total)).replace("{pct}", String(p));
+}
+
+async function legacyUpdateStage() {
   if (updStaging || updApplying) return;
   if (!versionData || versionData.update_available !== true) return;
   if (versionData.self_update !== false) return;
@@ -6306,7 +6689,7 @@ async function updateStage() {
   }, 3000);
 }
 
-async function updateApply() {
+async function legacyUpdateApply() {
   if (updApplying) return;
   if (!versionData || versionData.update_available !== true) return;
   if (versionData.self_update === false) {
@@ -15164,6 +15547,89 @@ function deskPrefill() {
   if (auto) auto.checked = block.auto_listen === true;
   const modelAuto = document.getElementById("modelAutoListen");
   if (modelAuto) modelAuto.checked = block.auto_listen === true;
+  const updAuto = document.getElementById("deskAutoUpdate");
+  if (updAuto) updAuto.checked = !!((settings.update || {}).auto === true);
+}
+
+async function deskAutoUpdateWrite(on) {
+  const box = document.getElementById("deskAutoUpdate");
+  const note = document.getElementById("deskModeMsg");
+  const say = (kind, text) => {
+    if (!note) return;
+    note.className = kind === "err" ? "save-state err" : "save-state";
+    note.textContent = String(text || "");
+  };
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  const prev = !!((settings.update || {}).auto === true);
+  const restore = () => { if (box) box.checked = prev; };
+  if (!token) {
+    say("err", t("save.needToken", "token required"));
+    restore();
+    return;
+  }
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ update: { auto: !!on } }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) { say("err", badTokenText()); restore(); return; }
+    if (!res.ok) {
+      const details = Array.isArray(body.details) ? body.details : [];
+      say("err", details.length ? details.join("; ") : (body.error || "error"));
+      restore();
+      return;
+    }
+    const back = (body.settings && body.settings.update) || {};
+    settings.update = Object.assign({}, settings.update || {}, back);
+    if (box) box.checked = settings.update.auto === true;
+    say("ok", t("save.ok", "saved ✓"));
+  } catch (e) {
+    restore();
+    say("err", t("err.network", "cannot reach the local console"));
+  } finally {
+    deskClearDirty();
+  }
+}
+
+async function loadDeskAutoStart() {
+  const row = document.getElementById("deskAutoStartRow");
+  const box = document.getElementById("deskAutoStart");
+  const shell = window.aidogShell;
+  if (!row || !box) return;
+  if (!shell || typeof shell.getAutoStart !== "function") {
+    row.hidden = true;
+    return;
+  }
+  try {
+    const res = await shell.getAutoStart();
+    if (!res || res.supported === false) { row.hidden = true; return; }
+    row.hidden = false;
+    box.checked = !!res.on;
+  } catch (e) { row.hidden = true; }
+}
+
+async function deskAutoStartWrite(on) {
+  const box = document.getElementById("deskAutoStart");
+  const note = document.getElementById("deskModeMsg");
+  const shell = window.aidogShell;
+  if (!shell || typeof shell.setAutoStart !== "function") return;
+  try {
+    const res = await shell.setAutoStart(!!on);
+    if (!res || res.ok === false) throw new Error("refused");
+    if (box) box.checked = !!res.on;
+  } catch (e) {
+    if (note) {
+      note.className = "save-state err";
+      note.textContent = t("upd.autostartFail", "could not change the startup setting");
+    }
+    await loadDeskAutoStart();
+  } finally {
+    deskClearDirty();
+  }
 }
 
 /* Car HUB-30: the desk card writes its own keys directly (like the layout
@@ -20792,6 +21258,14 @@ const deskAutoEl = document.getElementById("deskAutoListen");
 if (deskAutoEl) deskAutoEl.addEventListener("change", () => deskAutoListenWrite(deskAutoEl.checked));
 const modelAutoEl = document.getElementById("modelAutoListen");
 if (modelAutoEl) modelAutoEl.addEventListener("change", () => deskAutoListenWrite(modelAutoEl.checked));
+const deskAutoUpdateEl = document.getElementById("deskAutoUpdate");
+if (deskAutoUpdateEl) deskAutoUpdateEl.addEventListener("change", () => deskAutoUpdateWrite(deskAutoUpdateEl.checked));
+const deskAutoStartEl = document.getElementById("deskAutoStart");
+if (deskAutoStartEl) deskAutoStartEl.addEventListener("change", () => deskAutoStartWrite(deskAutoStartEl.checked));
+if (window.aidogShell && typeof window.aidogShell.onUpdateProgress === "function") {
+  window.aidogShell.onUpdateProgress(webShellUpdateProgress);
+}
+loadDeskAutoStart();
 /* P-A2 PROACTIVE card: the switch, the five fields and the tag board. The
    switch flips its own aria-pressed first (the prefill reads that state)
    and then writes, exactly like the evolution card. */
@@ -20931,6 +21405,8 @@ const micBtnEl = document.getElementById("micBtn");
 if (micBtnEl) micBtnEl.addEventListener("click", () => { vsToggle(); });
 const sttCopyEl = document.getElementById("sttCopy");
 if (sttCopyEl) sttCopyEl.addEventListener("click", sttCopy);
+const sttInstallBtnEl = document.getElementById("sttInstallBtn");
+if (sttInstallBtnEl) sttInstallBtnEl.addEventListener("click", sttInstallStart);
 const protectCopyEl = document.getElementById("protectCopy");
 if (protectCopyEl) protectCopyEl.addEventListener("click", protectCopy);
 const imgGoEl = document.getElementById("imgGo");

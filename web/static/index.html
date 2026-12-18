@@ -140,6 +140,7 @@
     <a class="btn" id="updateFolderLink" href="https://aidog.im/download"
        target="_blank" rel="noopener" data-i18n="upd.folderLink" hidden>OPEN THE
       DOWNLOAD PAGE</a>
+    <div class="update-progress" id="updateProgress" hidden><i id="updateProgressFill"></i></div>
     <button class="btn-x" id="updateDismiss" aria-label="dismiss">×</button>
   </div>
 
@@ -2128,6 +2129,14 @@
             </div>
             <div class="stat-note" data-i18n="desk.autoListenHint">off by default — when on, every sentence heard in the room is sent to the active model and spends tokens</div>
             <div class="ctl-row">
+              <label data-i18n="upd.auto">Update automatically when opened</label>
+              <label class="bk-box"><input type="checkbox" id="deskAutoUpdate"><span data-i18n="upd.autoHint">on by default — new versions install themselves at launch; turn off to decide each time</span></label>
+            </div>
+            <div class="ctl-row" id="deskAutoStartRow" hidden>
+              <label data-i18n="upd.autostart">Start AiDog Desktop with my computer</label>
+              <label class="bk-box"><input type="checkbox" id="deskAutoStart"><span data-i18n="upd.autostartHint">keeps the Desktop window ready in the tray after a restart</span></label>
+            </div>
+            <div class="ctl-row">
               <span class="save-state" id="deskModeMsg" role="status"></span>
             </div>
             <div class="stat-note" data-i18n="desk.when">an open window follows when you next click into it; a closed one opens in this layout next time · /app is the window</div>
@@ -2787,9 +2796,15 @@
                  runs it, and the size is shown before the click, not after a
                  progress bar. Shown only when there is something to install. -->
             <div class="stt-install" id="sttInstall" hidden>
+              <div class="stt-actions">
+                <button type="button" class="btn primary" id="sttInstallBtn"
+                        data-i18n="media.stt.installBtn">Download voice pack</button>
+                <button type="button" class="btn stt-copy" id="sttCopy"
+                        data-i18n="media.stt.copy">Copy the command</button>
+              </div>
               <code class="stt-cmd" id="sttCmd">python3 -m mycore.stt install</code>
-              <button type="button" class="btn stt-copy" id="sttCopy"
-                      data-i18n="media.stt.copy">Copy the command</button>
+              <div class="stat-note" id="sttInstallMsg" role="status"
+                   aria-live="polite"></div>
               <div class="stat-note" id="sttCopyMsg" role="status"
                    aria-live="polite"></div>
               <div class="stat-note" id="sttSize"></div>

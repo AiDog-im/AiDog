@@ -2735,7 +2735,7 @@ def mutating_suite(*, report=True) -> int:
     # RESTORE for everybody (the ckx round-trip lesson).
     _clean, _errs = _srv.validate_settings_patch(_srv.DEFAULT_SETTINGS)
     check("the default document round-trips through the settings grammar",
-          _errs == [] and (_clean.get("update") == {"dismissed": ""}),
+          _errs == [] and (_clean.get("update") == {"dismissed": "", "auto": True}),
           str(_errs)[:200])
     if token:
         s, body = post("/api/settings", {"update": {"dismissed": "0.5.99"}}, token)
@@ -2763,6 +2763,21 @@ def mutating_suite(*, report=True) -> int:
         check("POST update.dismissed empty clears the memory",
               s == 200 and (st2.get("update") or {}).get("dismissed") == "",
               f"got {s} {str(body)[:160]}")
+        check("update.auto ships ON by default and survives a dismissed write",
+              (st2.get("update") or {}).get("auto") is True,
+              str(st2.get("update"))[:120])
+        s, body = post("/api/settings", {"update": {"auto": False}}, token)
+        s2, st2 = get("/api/settings")
+        check("POST update.auto=false round-trips (auto-upgrade switch)",
+              s == 200 and (st2.get("update") or {}).get("auto") is False,
+              f"got {s} {str(body)[:160]}")
+        s, body = post("/api/settings", {"update": {"auto": "yes"}}, token)
+        check("POST update.auto non-boolean refused by name",
+              s == 400 and "update.auto must be true or false" in str(body),
+              f"got {s} {str(body)[:120]}")
+        s, _b = post("/api/stt/install", {}, None)
+        check("POST /api/stt/install without a Bearer -> 401", s == 401,
+              f"got {s}")
 
     # the app is served from the SAME loopback origin, so it shares the token,
     # the locale packs and every /api route with the console (the module's own

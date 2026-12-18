@@ -1,7 +1,7 @@
 {
   "name": "aidog-desktop",
   "productName": "aidog-desktop",
-  "version": "0.5.189",
+  "version": "0.5.190",
   "private": true,
   "description": "AiDog Desktop -- the everyday window (four layouts) and the docked companion, a client of the local AiDog install",
   "main": "main.js",
@@ -34,6 +34,7 @@
       "trayhint.js",
       "traycopy.js",
       "hudmenu.js",
+      "selfupdate.js",
       "repo.js",
       "install.js",
       "supervisor.js",

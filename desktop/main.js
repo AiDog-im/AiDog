@@ -30,6 +30,8 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { spawn, spawnSync } = require('child_process');
 const { resolveRepo, baseUrl } = require('./repo');
 const { ensureConsole, stopSpawned } = require('./supervisor');
 const { trayImage } = require('./trayimage.js');
@@ -49,7 +51,8 @@ const {
 const { nextSteps } = require('./nextsteps');
 const { chromeOptions } = require('./chrome.js');
 const { hudFrame, hudTween, tweenMs, REST_NEED, TWEEN_MS } = require('./hudframe.js');
-const { plan: installPlan, install: installProduct } = require('./fetch.js');
+const { plan: installPlan, install: installProduct, downloadTo } = require('./fetch.js');
+const selfupdate = require('./selfupdate.js');
 
 const argv = process.argv.slice(1);
 const SELFTEST = argv.includes('--selftest');
@@ -66,6 +69,7 @@ const state = {
   tray: null,
   trayCopy: null,          // the page's own labels (car HUB-28)
   clickThrough: false,
+  shellUpdating: false,
   setupOpen: false,
   quitting: false,
   mainLoad: null, // settle-timing promises for selftest
@@ -110,6 +114,41 @@ function clampOpacity(v) {
   const x = Number(v);
   if (!Number.isFinite(x)) return 1.0;
   return Math.min(1.0, Math.max(0.2, x));
+}
+
+// Download the Electron shell artifact (win portable exe / mac app zip). The
+// same two roads as the product downloader: version/latest GitHub URL first,
+// then the release API asset endpoint (a different host when github.com is
+// blocked), with every failure reported together rather than masked.
+async function downloadShellAsset(asset, version, dest, onProgress) {
+  const failures = [];
+  for (const url of selfupdate.shellDownloadUrls(asset, version)) {
+    try {
+      await downloadTo(url, dest, onProgress, { fetch: globalThis.fetch });
+      return;
+    } catch (err) {
+      failures.push((err && err.message) || String(err));
+      try { fs.rmSync(dest, { force: true }); } catch { /* next road */ }
+    }
+  }
+  try {
+    const list = await globalThis.fetch(
+      'https://api.github.com/repos/AiDog-im/AiDog/releases/latest',
+      { headers: { Accept: 'application/vnd.github+json' } }
+    );
+    if (!list.ok) throw new Error(`HTTP ${list.status}`);
+    const data = await list.json();
+    const hit = (data.assets || []).find((a) => a.name === asset);
+    if (!hit || !hit.url) throw new Error(`${asset} is not in the latest release`);
+    await downloadTo(hit.url, dest, onProgress, {
+      fetch: globalThis.fetch,
+      headers: { Accept: 'application/octet-stream' },
+    });
+    return;
+  } catch (err) {
+    failures.push(`api: ${(err && err.message) || String(err)}`);
+  }
+  throw new Error(failures.join(' | '));
 }
 
 function setupIpc() {
@@ -367,6 +406,98 @@ function setupIpc() {
       log(`notification failed: ${err.message}`);
       return { ok: false, error: err.message };
     }
+  });
+
+  // Self-update the Electron shell itself (win portable exe / mac app).
+  // The renderer has already updated the product folder; this replaces the
+  // shell after THIS process exits through a detached helper that relaunches
+  // the new app. Progress streams over shell:update-progress.
+  ipcMain.handle('shell:self-update', async (event, payload) => {
+    if (state.shellUpdating) return { ok: false, error: 'busy' };
+    const want = String((payload && payload.version) || '').trim();
+    if (!/^\d+\.\d+\.\d+$/.test(want)) {
+      return { ok: false, error: 'bad version' };
+    }
+    if (!selfupdate.needsShellUpdate(app.getVersion(), want)) {
+      return { ok: false, skipped: true, reason: 'current' };
+    }
+    const asset = selfupdate.shellAsset(process.platform, process.arch, want);
+    if (!asset) return { ok: false, skipped: true, reason: 'unsupported' };
+    const win = windowOf(event) || state.mainWin;
+    const progress = coalesce((p) => send(win, 'shell:update-progress', p), 120);
+    state.shellUpdating = true;
+    let tmp = '';
+    try {
+      tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'aidog-shell-update-'));
+      const file = path.join(tmp, process.platform === 'win32' ? 'AiDog Desktop.exe' : asset);
+      progress({ phase: 'shell-download', bytes: 0, total: null, percent: 0 });
+      await downloadShellAsset(asset, want, file,
+        (got, total) => progress({
+          phase: 'shell-download', bytes: got, total: total || null,
+          percent: total > 0 ? Math.min(100, Math.round(got * 100 / total)) : null,
+        }));
+      progress({ phase: 'shell-install' });
+      if (process.platform === 'darwin') {
+        const extract = path.join(tmp, 'extracted');
+        await fs.promises.mkdir(extract, { recursive: true });
+        const un = spawnSync('ditto', ['-x', '-k', file, extract],
+          { timeout: 180000, stdio: 'ignore' });
+        if (un.status !== 0) throw new Error('could not unpack the new app');
+        const entries = await fs.promises.readdir(extract, { withFileTypes: true });
+        const appEntry = entries.find((e) => e.isDirectory() && e.name.endsWith('.app'));
+        if (!appEntry) throw new Error('the update has no .app bundle');
+        const newApp = path.join(extract, appEntry.name);
+        const target = selfupdate.bundlePathFromExec(process.execPath);
+        const script = path.join(tmp, 'swap.sh');
+        await fs.promises.writeFile(script, selfupdate.macHelperScript({
+          pid: process.pid, target, newApp,
+        }), { mode: 0o700 });
+        const child = spawn('/bin/sh', [script], {
+          detached: true, stdio: 'ignore', cwd: tmp,
+        });
+        child.unref();
+      } else if (process.platform === 'win32') {
+        const target = portableFile() || process.execPath;
+        const script = path.join(tmp, 'swap.ps1');
+        await fs.promises.writeFile(script, selfupdate.winHelperScript({
+          pid: process.pid, target, newExe: file,
+        }), 'utf8');
+        const child = spawn('powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+          { detached: true, stdio: 'ignore', cwd: tmp, windowsHide: true });
+        child.unref();
+      } else {
+        state.shellUpdating = false;
+        return { ok: false, skipped: true, reason: 'unsupported' };
+      }
+      progress({ phase: 'shell-restart' });
+      setTimeout(() => { state.quitting = true; app.quit(); }, 900);
+      return { ok: true, restarting: true };
+    } catch (err) {
+      state.shellUpdating = false;
+      if (tmp) {
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
+      }
+      const detail = String((err && err.message) || err).slice(0, 160);
+      progress({ phase: 'shell-error', error: detail });
+      return { ok: false, error: detail };
+    }
+  });
+
+  // Auto-start switch (login item) for the settings surface; the tray menu
+  // has carried the same OS control since HUB-25.
+  ipcMain.handle('shell:get-auto-start', () => ({
+    ok: true,
+    supported: process.platform === 'darwin' || process.platform === 'win32',
+    on: autoStartOn(),
+  }));
+  ipcMain.handle('shell:set-auto-start', (_event, flag) => {
+    if (process.platform !== 'darwin' && process.platform !== 'win32') {
+      return { ok: false, supported: false, on: false };
+    }
+    const on = setAutoStart(!!flag);
+    buildTrayMenu();
+    return { ok: true, supported: true, on };
   });
 
   // One screenshot of the desktop window, written beside the app's temp

@@ -93,5 +93,5 @@ process.
   terminal record per clone); every row stays within the ledger's size and
   lint contracts.
 - **Standing gates**: `python3 -m mycore.tests.run` → **5909/5909** ·
-  `python3 tests/web_console_p3.py` → **1276/1276** · locale packs **3326**
+  `python3 tests/web_console_p3.py` → **1280/1280** · locale packs **3347**
   keys per pack.

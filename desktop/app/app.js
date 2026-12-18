@@ -108,6 +108,8 @@ const state = {
   updRunning: false,
   updStatus: "",
   updStatusErr: false,
+  updAutoTried: false,
+  updPercent: null,
 };
 
 /* ------------------------------------------------------------------ i18n */
@@ -316,6 +318,8 @@ async function boot() {
   loadEyes();             // V-6: capability only; the palette row follows it
   loadConsoleFacts();     // HUB-8: only used to name the key file on the door
   paintAll();
+  paintSettingsAuto();
+  loadAutoStartDesktop();
 
   /* Car VOICE-1: a person who chose voice mode keeps it. Restored AFTER the
      capability read (loadVoice), because a build that cannot hear must land
@@ -343,6 +347,7 @@ async function boot() {
   setInterval(refreshCore, every);
   setInterval(refreshLists, 30000);
   setInterval(paintClock, 20000);
+  maybeAutoUpdateDesktop();
 }
 
 function paintStatic() {
@@ -472,6 +477,16 @@ function paintUpdAction() {
   }
 }
 
+function setUpdProgress(pct) {
+  state.updPercent = (typeof pct === "number" && isFinite(pct))
+    ? Math.max(0, Math.min(100, Math.round(pct))) : null;
+  const bar = $("updPanelBar");
+  const fill = $("updPanelBarFill");
+  if (!bar || !fill) return;
+  bar.hidden = state.updPercent === null;
+  fill.style.width = (state.updPercent === null ? 0 : state.updPercent) + "%";
+}
+
 function stopUpdPoll() {
   if (state.updPollTimer) clearInterval(state.updPollTimer);
   state.updPollTimer = null;
@@ -489,102 +504,259 @@ function stageLineDesktop(st) {
   return t("upd.stagePct", "downloading the new folder — {done} of {total} MB ({pct}%)").replace("{done}", mb(done)).replace("{total}", mb(total)).replace("{pct}", String(p));
 }
 
-async function updApplyFromPanel() {
+function shellUpdateLine(p) {
+  const bytes = Number(p.bytes || 0);
+  const total = Number(p.total || 0);
+  const mb = (n) => (n / 1048576).toFixed(1);
+  if (p.phase === "shell-download") {
+    if (total > 0) {
+      const pct = Number.isFinite(Number(p.percent))
+        ? Number(p.percent) : Math.min(100, Math.round(bytes * 100 / total));
+      return t("upd.shellDownload",
+               "downloading the new Desktop app — {pct}% ({done} MB of {total} MB)")
+        .replace("{pct}", String(pct)).replace("{done}", mb(bytes))
+        .replace("{total}", mb(total));
+    }
+    return t("upd.shellDownloadBytes",
+             "downloading the new Desktop app — {done} MB so far")
+      .replace("{done}", mb(bytes));
+  }
+  if (p.phase === "shell-install") {
+    return t("upd.shellInstall", "installing the new Desktop app…");
+  }
+  if (p.phase === "shell-restart") {
+    return t("upd.shellRestart", "restarting Desktop into the new version…");
+  }
+  return "";
+}
+
+function paintShellUpdateProgress(p) {
+  if (!p || typeof p !== "object") return;
+  if (p.phase === "shell-error") {
+    setUpdStatus(t("upd.shellFail",
+      "product updated, but the Desktop shell could not update: {e}")
+      .replace("{e}", String(p.error || "error").slice(0, 120)), true);
+    return;
+  }
+  const line = shellUpdateLine(p);
+  if (!line) return;
+  const pct = p.phase === "shell-download"
+    ? (typeof p.percent === "number" ? p.percent
+       : (Number(p.total) > 0 ? Math.min(100, Math.round(Number(p.bytes || 0) * 100 / Number(p.total))) : null))
+    : (p.phase === "shell-install" ? 96 : 100);
+  setUpdProgress(pct);
+  setUpdStatus(line, false);
+  if (state.updRunning) toast(line);
+}
+
+async function runUpdateFlow(auto) {
   if (state.updRunning) return;
   const v = state.version || {};
   if (v.update_available !== true) return;
   const token = localStorage.getItem(TOKEN_KEY) || "";
   if (!token) {
-    setUpdStatus(t("save.needToken", "token required"), true);
+    if (!auto) setUpdStatus(t("save.needToken", "token required"), true);
     return;
   }
   const folder = v.self_update === false;
-  const url = folder ? "/api/update/stage" : "/api/update/apply";
-  state.updRunning = true;
-  paintUpdAction();
-  setUpdStatus(folder ? t("upd.staging", "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open.")
-                      : t("upd.applying", "applying update — the console may restart while it runs; keep this page open"), false);
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
-      body: "{}",
-    });
-    if (res.status === 401) {
-      stopUpdPoll();
-      setUpdStatus(t("save.badToken", "401 · that token was refused"), true);
-      return;
-    }
-    if (!res.ok) {
-      stopUpdPoll();
-      setUpdStatus(t("upd.applyFail", "apply failed: {e}").replace("{e}", t("err.network", "cannot reach the local console")), true);
-      return;
-    }
-  } catch (e) {
-    stopUpdPoll();
-    setUpdStatus(t("upd.applyFail", "apply failed: {e}").replace("{e}", t("err.network", "cannot reach the local console")), true);
-    return;
-  }
   const want = String(v.latest || "");
   const from = String(v.installed || "");
-  const deadline = Date.now() + 120000;
-  if (state.updPollTimer) clearInterval(state.updPollTimer);
-  state.updPollTimer = setInterval(async () => {
+  state.updRunning = true;
+  paintUpdAction();
+  const say = (text, isErr, pct) => {
+    if (pct !== undefined) setUpdProgress(pct);
+    setUpdStatus(text, !!isErr);
+    if (auto) toast(text);
+  };
+  say(auto ? t("upd.autoStarting", "updating to v{v} in the background…")
+      .replace("{v}", want)
+      : (folder
+          ? t("upd.staging", "preparing the new folder — downloading it and moving your things across; this can take a few minutes. Keep this page open.")
+          : t("upd.applying", "applying update — the console may restart while it runs; keep this page open")),
+      false, auto ? null : (folder ? 0 : null));
+
+  const post = async (path) => {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+        "Authorization": "Bearer " + token },
+      body: "{}",
+    });
+    return res;
+  };
+  const fail = (msg, err) => {
+    state.updRunning = false; paintUpdAction();
+    setUpdProgress(null);
+    setUpdStatus(msg, !!err);
+    if (auto) toast(msg);
+  };
+
+  try {
+    if (folder) {
+      const res = await post("/api/update/stage");
+      if (res.status === 401) {
+        fail(t("save.badToken", "401 · that token was refused"), true);
+        return;
+      }
+      if (!res.ok) {
+        fail(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+        return;
+      }
+    } else {
+      const res = await post("/api/update/apply");
+      if (res.status === 401) {
+        fail(t("save.badToken", "401 · that token was refused"), true);
+        return;
+      }
+      if (!res.ok) {
+        fail(t("upd.applyFail", "apply failed: {e}")
+          .replace("{e}", t("err.network", "cannot reach the local console")), true);
+        return;
+      }
+    }
+  } catch (e) {
+    fail(folder
+      ? t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand.")
+      : t("upd.applyFail", "apply failed: {e}")
+          .replace("{e}", t("err.network", "cannot reach the local console")), true);
+    return;
+  }
+
+  const deadline = Date.now() + (folder ? 30 * 60 * 1000 : 180000);
+  const activateDeadline = Date.now() + 180000;
+  let activated = false;
+  let activatingStarted = 0;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, folder ? 2000 : 3000));
     let doc = null;
     try {
       const r = await fetch("/api/version?fresh=1");
       if (r.ok) doc = await r.json();
     } catch (e) { doc = null; }
     if (!doc || typeof doc !== "object") {
-      if (!folder && Date.now() > deadline) {
-        clearInterval(state.updPollTimer); state.updPollTimer = null;
-        state.updRunning = false; paintUpdAction();
-        setUpdStatus(t("upd.applyUnknown", "the update never reported back — check data/update_apply.log or the terminal"), true);
-      }
-      return;
-    }
-    if (folder) {
-      if (doc.staging) setUpdStatus(stageLineDesktop(doc.staging), false);
-      const done = doc.staged && doc.staged.version === want && doc.staged.state !== "failed";
-      if (done) {
-        clearInterval(state.updPollTimer); state.updPollTimer = null;
-        state.updRunning = false;
-        state.version = doc;
-        paintVersion();
-        paintUpdAction();
-        setUpdStatus(t("upd.stageDone", "ready: {dir}").replace("{dir}", String(doc.staged.dir)) + " — " +
-          t("upd.stageNext", "close this window, then start the new folder (Start AiDog). Your memory, sessions and keys are already in it."), false);
+      // console restarting during apply/activation: keep waiting honestly
+      if (activated && Date.now() > activateDeadline) {
+        fail(t("upd.stageActivateFail",
+          "the new version was prepared but could not be switched in — reopen the app and try again"), true);
         return;
+      }
+      continue;
+    }
+    if (!folder) {
+      const changed = String(doc.installed || "") !== "" &&
+        String(doc.installed) !== from;
+      if (changed) {
+        state.version = doc;
+        return await finishProductUpdate(want, auto, from);
+      }
+      if (Date.now() > deadline) break;
+      continue;
+    }
+    if (!activated) {
+      if (doc.staging) {
+        const done = Number(doc.staging.bytes || 0);
+        const total = Number(doc.staging.total || 0);
+        const pct = total > 0 ? Math.min(90, Math.round(done * 100 / total) * 0.9)
+                              : null;
+        say(stageLineDesktop(doc.staging), false, pct);
       }
       if (doc.staged && doc.staged.state === "failed") {
-        clearInterval(state.updPollTimer); state.updPollTimer = null;
-        state.updRunning = false; paintUpdAction();
-        setUpdStatus(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+        fail(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
         return;
       }
-      if (!doc.staging) {
-        clearInterval(state.updPollTimer); state.updPollTimer = null;
-        state.updRunning = false; paintUpdAction();
-        setUpdStatus(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+      const ready = doc.staged && doc.staged.version === want &&
+        doc.staged.state !== "failed";
+      if (ready) {
+        activatingStarted = Date.now();
+        say(t("upd.activating", "installing the new version — restarting the console…"), false, 92);
+        activated = true;
+        try {
+          const res = await post("/api/update/activate");
+          if (res.status === 401) {
+            fail(t("save.badToken", "401 · that token was refused"), true);
+            return;
+          }
+          if (res.status === 409) {
+            fail(t("upd.stageActivateFail",
+              "the new version was prepared but could not be switched in — reopen the app and try again"), true);
+            return;
+          }
+        } catch (e) {
+          // the console may close the socket as it exits; activation can
+          // still be in progress, so keep polling for the new version
+        }
+      } else if (!doc.staging && !doc.staged) {
+        fail(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+        return;
       }
-      return;
+      continue;
     }
-    if (String(doc.installed || "") !== "" && String(doc.installed) !== from) {
-      clearInterval(state.updPollTimer); state.updPollTimer = null;
-      state.updRunning = false;
+    // activated: wait for the new console version to answer
+    if (String(doc.installed || "") === want) {
       state.version = doc;
-      paintVersion();
-      paintUpdAction();
-      setUpdStatus(t("upd.applied", "update applied — v{v} is running").replace("{v}", String(doc.installed)), false);
-      setTimeout(() => { try { location.reload(); } catch (e) { /* reload is optional */ } }, 1500);
+      return await finishProductUpdate(want, auto, from);
+    }
+    if (Date.now() - activatingStarted > 180000) {
+      fail(t("upd.stageActivateFail",
+        "the new version was prepared but could not be switched in — reopen the app and try again"), true);
       return;
     }
-    if (Date.now() > deadline) {
-      clearInterval(state.updPollTimer); state.updPollTimer = null;
-      state.updRunning = false; paintUpdAction();
-      setUpdStatus(t("upd.applyUnknown", "the update never reported back — check data/update_apply.log or the terminal"), true);
+  }
+  fail(folder
+    ? t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand.")
+    : t("upd.applyUnknown", "the update never reported back — check data/update_apply.log or the terminal"), true);
+}
+
+async function finishProductUpdate(want, auto, from) {
+  setUpdProgress(100);
+  setUpdStatus(t("upd.applied", "update applied — v{v} is running")
+    .replace("{v}", want), false);
+  if (auto) toast(t("upd.applied", "update applied — v{v} is running").replace("{v}", want));
+  paintVersion();
+  state.updRunning = false;
+  paintUpdAction();
+  try { localStorage.removeItem("aidog_upd_dismissed_session"); } catch (e) {}
+  const shell = window.aidogShell;
+  if (shell && typeof shell.selfUpdate === "function") {
+    try {
+      const res = await shell.selfUpdate({ version: want });
+      if (res && res.ok && res.restarting) {
+        setUpdStatus(t("upd.shellRestart", "restarting Desktop into the new version…"), false);
+        return;
+      }
+      if (res && res.error) {
+        setUpdStatus(t("upd.shellFail",
+          "product updated, but the Desktop shell could not update: {e}")
+          .replace("{e}", String(res.error).slice(0, 120)), true);
+        setTimeout(() => { try { location.reload(); } catch (e) {} }, 4000);
+        return;
+      }
+      // skipped (already newest shell / unsupported platform): reload product
+      setTimeout(() => { try { location.reload(); } catch (e) {} }, 1200);
+      return;
+    } catch (e) {
+      setUpdStatus(t("upd.shellFail",
+        "product updated, but the Desktop shell could not update: {e}")
+        .replace("{e}", String(e).slice(0, 120)), true);
+      setTimeout(() => { try { location.reload(); } catch (e2) {} }, 4000);
+      return;
     }
-  }, 3000);
+  }
+  setTimeout(() => { try { location.reload(); } catch (e) {} }, 1500);
+}
+
+async function updApplyFromPanel() {
+  await runUpdateFlow(false);
+}
+
+function maybeAutoUpdateDesktop() {
+  if (state.updAutoTried) return;
+  state.updAutoTried = true;
+  const u = (state.settings && state.settings.update) || {};
+  if (u.auto !== true) return;
+  if (!(state.version && state.version.update_available === true)) return;
+  if (!localStorage.getItem(TOKEN_KEY)) return;
+  void runUpdateFlow(true);
 }
 
 /* Closing the note here means "I have read this release" — written down where
@@ -815,6 +987,7 @@ function paintAll() {
   paintThreads();
   paintDrawer();
   paintStudioInspector();
+  paintSettingsAuto();
 }
 
 function paintClock() {
@@ -2063,7 +2236,8 @@ async function speak(text, lang) {
     });
     if (!res.ok) return;
     const buf = await res.arrayBuffer();
-    const url = URL.createObjectURL(new Blob([buf], { type: "audio/mpeg" }));
+    const mime = res.headers.get("Content-Type") || "audio/mpeg";
+    const url = URL.createObjectURL(new Blob([buf], { type: mime }));
     const audio = new Audio(url);
     state.audio = audio;
     state.speaking = true;
@@ -2666,6 +2840,57 @@ async function checkForUpdatesDesktop() {
   }
 }
 
+async function saveAutoUpdateDesktop(on) {
+  const next = !!on;
+  try {
+    const res = await api("/api/settings", { method: "POST", json: { update: { auto: next } } });
+    if (!res.ok) throw new Error("refused");
+    state.settings.update = Object.assign({}, state.settings.update || {}, { auto: next });
+    paintSettingsAuto();
+    toast(t("hub.saved", "Saved."));
+  } catch (e) {
+    paintSettingsAuto();
+    toast(t("hub.set.saveFail", "That setting was not saved."));
+  }
+}
+
+function paintSettingsAuto() {
+  const u = (state.settings && state.settings.update) || {};
+  const box = $("bAutoUpdate");
+  if (box) box.checked = u.auto === true;
+}
+
+async function loadAutoStartDesktop() {
+  const row = $("bAutoStartRow");
+  const box = $("bAutoStart");
+  const shell = window.aidogShell;
+  if (!row) return;
+  if (!shell || typeof shell.getAutoStart !== "function") {
+    row.hidden = true;
+    return;
+  }
+  try {
+    const res = await shell.getAutoStart();
+    if (!res || res.supported === false) { row.hidden = true; return; }
+    row.hidden = false;
+    if (box) box.checked = !!res.on;
+  } catch (e) { row.hidden = true; }
+}
+
+async function saveAutoStartDesktop(on) {
+  const shell = window.aidogShell;
+  if (!shell || typeof shell.setAutoStart !== "function") return;
+  try {
+    const res = await shell.setAutoStart(!!on);
+    if (!res || res.ok === false) throw new Error("refused");
+    const box = $("bAutoStart");
+    if (box) box.checked = !!res.on;
+  } catch (e) {
+    toast(t("upd.autostartFail", "could not change the startup setting"));
+    await loadAutoStartDesktop();
+  }
+}
+
 async function setLang(lang) {
   try {
     const res = await api("/api/settings", { method: "POST", json: { language: lang } });
@@ -2774,6 +2999,11 @@ function bind() {
   $("updPanelConsole").addEventListener("click", () => { closeUpdPanel(); openConsole(); });
   if ($("updPanelUpdate")) $("updPanelUpdate").addEventListener("click", updApplyFromPanel);
   if ($("bUpdateCheck")) $("bUpdateCheck").addEventListener("click", checkForUpdatesDesktop);
+  if ($("bAutoUpdate")) $("bAutoUpdate").addEventListener("change", (e) => saveAutoUpdateDesktop(e.target.checked));
+  if ($("bAutoStart")) $("bAutoStart").addEventListener("change", (e) => saveAutoStartDesktop(e.target.checked));
+  if (window.aidogShell && typeof window.aidogShell.onUpdateProgress === "function") {
+    window.aidogShell.onUpdateProgress(paintShellUpdateProgress);
+  }
   if ($("bSttEngine")) $("bSttEngine").addEventListener("change", (e) => saveVoiceEngine("stt_engine", e.target.value));
   if ($("bTtsEngine")) $("bTtsEngine").addEventListener("change", (e) => saveVoiceEngine("tts_engine", e.target.value));
   if ($("bAutoListen")) $("bAutoListen").addEventListener("change", (e) => saveAutoListen(e.target.checked));

@@ -395,6 +395,18 @@
         <button class="btn" id="bUpdateCheck" type="button" data-i18n="hub.set.updateCheck">check for updates</button>
       </div>
     </div>
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="upd.auto">Update automatically when opened</b><span data-i18n="upd.autoHint">on by default — new versions install themselves at launch; turn off to decide each time</span></div>
+      <div class="b-set-v" style="align-items:center">
+        <label class="b-chk"><input type="checkbox" id="bAutoUpdate"><span data-i18n="upd.auto">Update automatically when opened</span></label>
+      </div>
+    </div>
+    <div class="b-set-row" id="bAutoStartRow">
+      <div class="b-set-k"><b data-i18n="upd.autostart">Start AiDog Desktop with my computer</b><span data-i18n="upd.autostartHint">keeps the Desktop window ready in the tray after a restart</span></div>
+      <div class="b-set-v" style="align-items:center">
+        <label class="b-chk"><input type="checkbox" id="bAutoStart"><span data-i18n="upd.autostart">Start AiDog Desktop with my computer</span></label>
+      </div>
+    </div>
 
     <div class="b-set-foot">
       <span data-i18n="hub.b.set.now">applies immediately</span>
@@ -635,6 +647,7 @@
     <p class="upd-date" id="updPanelDate"></p>
     <p class="upd-lang" id="updPanelLang" hidden></p>
     <div class="upd-body" id="updPanelBody"></div>
+    <div class="upd-bar" id="updPanelBar" hidden><i id="updPanelBarFill"></i></div>
     <p class="upd-status" id="updPanelStatus" role="status" hidden></p>
     <div class="upd-acts">
       <button class="btn primary" id="updPanelUpdate" type="button" hidden>APPLY</button>
