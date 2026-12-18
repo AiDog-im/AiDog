@@ -121,3 +121,13 @@ no URL, no key (zero-credential promise, see [capabilities.md](capabilities.md))
   (slot catalog + roundtrip + zero-echo sweep) and
   `tmp/e2e_frontend_ui.js` `U2` (editor + DOM value scan) — see
   [frontend_coverage.md](frontend_coverage.md).
+
+
+## Portable voice runtime (0.5.190+)
+
+Portable folders bundle `edge-tts` (module invocation via the folder's own
+Python, no PATH script required). On macOS the console also has an offline
+fallback to `/usr/bin/say`; its WAV output is sent with `Content-Type:
+audio/wav` and the player follows the response MIME type. The same
+`deploy/portable/voice_runtime.py` step also bundles `sherpa-onnx`, `numpy`
+and `av`; see `speech_to_text.md` §9.

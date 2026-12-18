@@ -77,6 +77,14 @@ SENSEVOICE_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/"
                   "asr-models/" + SENSEVOICE_NAME + ".tar.bz2")
 SENSEVOICE_BYTES = 162_600_000       # published asset size, for an honest ETA
 SENSEVOICE_FILES = ("model.int8.onnx", "tokens.txt")
+# Fallback mirror when GitHub's release-assets host is blocked (measured on a
+# real Mac: github.com answers, release-assets.githubusercontent.com times
+# out). Same model repository, two individual files; the console install
+# button downloads these into the same state folder. This is a file mirror,
+# not a second engine or a cloud dependency.
+SENSEVOICE_MIRROR_BASE = (
+    "https://hf-mirror.com/csukuangfj/"
+    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main")
 INSTALL_COMMAND = "python3 -m mycore.stt install"
 
 # Whisper's own context, in Chinese, so it answers in Simplified. Escaped on
@@ -591,28 +599,81 @@ def _unpack(archive: Path, root: Path, progress=None) -> list[str]:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _download_mirror_files(root: Path, progress=None) -> tuple[list[str], int]:
+    """Fetch the two model files from the mirror into `root`, atomically.
+
+    The small token table goes first and the big ONNX weight last, so the
+    progress reader ends on the meaningful denominator (the weight's
+    Content-Length). A failed mirror download removes its temp dir and leaves
+    any previously installed model untouched."""
+    tmp = root.with_suffix(".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+    total = 0
+    try:
+        for name in ("tokens.txt", "model.int8.onnx"):
+            dest = tmp / name
+            total += _download(f"{SENSEVOICE_MIRROR_BASE}/{name}", dest,
+                               progress=progress)
+            try:
+                if not dest.is_file() or dest.stat().st_size <= 0:
+                    raise SttError(f"mirror returned an empty {name}")
+            except OSError as e:
+                raise SttError(f"mirror file unreadable: {type(e).__name__}") from None
+        shutil.rmtree(root, ignore_errors=True)
+        os.replace(tmp, root)
+        return sorted(SENSEVOICE_FILES), total
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def install(*, url: str | None = None, root: Path | None = None,
-            progress=None, force: bool = False) -> dict:
+            progress=None, force: bool = False, mirror: bool = True) -> dict:
     """Fetch and unpack SenseVoice. Idempotent: a ready model is a no-op.
 
     Returns {"installed", "skipped", "path", "files", "bytes"}. Raises
     SttError with an honest reason (network, wrong archive, disk) — a partial
-    download is removed, never left as a fake install."""
+    download is removed, never left as a fake install. With the default URL
+    (no explicit `url`), a failed GitHub release download tries the file
+    mirror before reporting failure; an explicitly supplied `url` is never
+    second-guessed (fixtures stay offline)."""
     root = Path(root) if root else sensevoice_dir()
     if sensevoice_ready() and not force:
         return {"installed": True, "skipped": True, "path": str(root),
                 "files": list(SENSEVOICE_FILES), "bytes": 0}
-    archive = root.parent / (SENSEVOICE_NAME + ".tar.bz2")
-    size = _download(url or SENSEVOICE_URL, archive, progress=progress,
-                     expect=0 if url else SENSEVOICE_BYTES)
-    try:
-        files = _unpack(archive, root, progress=progress)
-    finally:
-        archive.unlink(missing_ok=True)
+    files: list[str] = []
+    size = 0
+    if url:
+        archive = root.parent / (SENSEVOICE_NAME + ".tar.bz2")
+        try:
+            size = _download(url, archive, progress=progress, expect=0)
+            files = _unpack(archive, root, progress=progress)
+        finally:
+            archive.unlink(missing_ok=True)
+    else:
+        primary_err = None
+        archive = root.parent / (SENSEVOICE_NAME + ".tar.bz2")
+        try:
+            size = _download(SENSEVOICE_URL, archive, progress=progress,
+                             expect=SENSEVOICE_BYTES)
+            files = _unpack(archive, root, progress=progress)
+        except SttError as e:
+            primary_err = e
+        finally:
+            archive.unlink(missing_ok=True)
+        if primary_err is not None:
+            if not mirror:
+                raise primary_err
+            try:
+                files, size = _download_mirror_files(root, progress=progress)
+            except SttError as e:
+                raise SttError(f"github: {primary_err}; mirror: {e}") from None
     if progress:
         progress("done", len(files), len(files))
-    return {"installed": sensevoice_ready(), "skipped": False,
-            "path": str(root), "files": files, "bytes": size}
+    return {"installed": sensevoice_ready() if root == sensevoice_dir()
+            else all((root / n).is_file() and (root / n).stat().st_size > 0
+                     for n in SENSEVOICE_FILES),
+            "skipped": False, "path": str(root), "files": files, "bytes": size}
 
 
 # -------------------------------------------------------------------- CLI ---

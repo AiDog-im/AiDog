@@ -13535,6 +13535,25 @@ def test_desk_card(browser, api: Api) -> list[str]:
               and auto_posts[0] == {"desktop": {"auto_listen": True}}
               and page.evaluate("document.getElementById('saveBar').hidden") is True,
               str(api.settings_posts)[:200])
+        # Car VOICE-5: auto-upgrade switch in the console desktop card, and
+        # the OS auto-start switch stays hidden outside the Desktop shell.
+        upd_ui = page.evaluate("""() => ({
+          auto: !!document.getElementById('deskAutoUpdate'),
+          checked: document.getElementById('deskAutoUpdate')?.checked ?? null,
+          startHidden: document.getElementById('deskAutoStartRow')?.hidden ?? null,
+        })""")
+        check("DK-6e the desktop card offers auto-upgrade and hides shell-only auto-start in a browser",
+              upd_ui["auto"] is True and upd_ui["checked"] is False
+              and upd_ui["startHidden"] is True, str(upd_ui))
+        api.settings_posts.clear()
+        page.check("#deskAutoUpdate")
+        page.wait_for_timeout(450)
+        upd_posts = [b for b in api.settings_posts if "update" in b]
+        check("DK-6f toggling auto-upgrade writes update.auto and clears the save bar",
+              len(upd_posts) == 1
+              and upd_posts[0] == {"update": {"auto": True}}
+              and page.evaluate("document.getElementById('saveBar').hidden") is True,
+              str(api.settings_posts)[:200])
 
         # --- DK-7: a refused word never stays in the select -------------------
         api.settings_status = 400
@@ -16125,6 +16144,22 @@ def test_layout_picker(browser) -> list[str]:
                   for p in dposts)
               and any((p.get("desktop") or {}).get("auto_listen") is True
                       for p in dposts), str(dposts)[:220])
+        # Car VOICE-5: the Desktop settings sheet carries the auto-upgrade
+        # switch and hides auto-start when no shell bridge exists.
+        upd_sheet = page.evaluate("""() => ({
+          auto: !!document.getElementById('bAutoUpdate'),
+          checked: document.getElementById('bAutoUpdate')?.checked ?? null,
+          startHidden: document.getElementById('bAutoStartRow')?.hidden ?? null,
+        })""")
+        check("LP-11d the Desktop sheet offers auto-upgrade and hides shell-only auto-start without a bridge",
+              upd_sheet["auto"] is True and upd_sheet["checked"] is False
+              and upd_sheet["startHidden"] is True, str(upd_sheet))
+        api.settings_posts.clear()
+        page.check("#bAutoUpdate")
+        page.wait_for_timeout(450)
+        check("LP-11e toggling Desktop auto-upgrade writes update.auto",
+              any((p.get("update") or {}).get("auto") is True
+                  for p in api.settings_posts), str(api.settings_posts)[:200])
         errors += errs
     finally:
         page.close()

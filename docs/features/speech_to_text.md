@@ -194,7 +194,7 @@ working microphone is noise, and noise is how buttons stop being read.
   for that preference; four invalid values are refused with their own field
   named; a transcription answer names its engine and model **and carries the
   verdict block** whose `units` equals a recount of the text it came with.
-- **frontend** `python3 tests/frontend_touch4.py` → **1360/1360**
+- **frontend** `python3 tests/frontend_touch4.py` → **1364/1364**
   (`test_stt_ears` SE-1…SE-13 for the three rows, `test_stt_doubt`
   SD-1…SD-17 for the verdict): a clean clip draws no line, a canned one is
   named in red and never becomes a command, the empty/thin/fast/short/repeat
@@ -210,3 +210,28 @@ install --url file:///tmp/sttprobe/sv24.tar.bz2` → installed 163.0 MB;
 `transcribe` on four clips → correct text in 0.09–0.15 s after a 1.16 s first
 load. On a host with only whisper cached, `describe()["engine"] == "whisper"`
 and the console says which weight is listening.
+
+
+## 9. Portable voice runtime, mirror fallback and one-click install (0.5.190+)
+
+A portable folder starts an isolated interpreter, so the voice engines and
+decoder now travel inside `runtime/`:
+
+- `deploy/portable/voice_runtime.py` is the reproducible dependency step.
+  It installs pinned architecture wheels for `edge-tts`, `sherpa-onnx`,
+  `numpy` and `av` (PyAV) into the runtime's own site-packages for
+  `linux-x64`, `macos-arm64`, `macos-x64` and `windows-x64`.
+- `deploy/portable/build.py --voice --runtime <dir>` runs that step while
+  assembling a folder; `mycore/__init__.py` adds the bundled site-packages
+  path before submodule imports, including Windows' `Lib/site-packages`.
+- `mycore.stt.install()` still downloads the official SenseVoice archive
+  first. When GitHub's release-assets host is blocked, it falls back to the
+  same model files from `hf-mirror.com` (tokens first, then the ONNX weight);
+  a failed mirror is removed and leaves any prior model untouched.
+- The console's Media card offers a one-click **Download voice pack** button
+  backed by `POST /api/stt/install` (Bearer-gated, detached child, progress
+  from state JSON). The old copy-command door remains for operators who
+  prefer a terminal.
+- `mycore/tts.py` uses the bundled `edge_tts` module when no PATH binary
+  exists; on macOS the console falls back to the built-in `say` command and
+  returns WAV (`audio/wav`) when the online engine is unavailable.

@@ -28,7 +28,7 @@ tier of any kind is touched — no auto-update service, no telemetry).
 ```
   Electron shell  (desktop/main.js)
   +--------------------------------------------------------------+
-  | main window 1280x860  -->  http://127.0.0.1:19167/  (console) |
+  | main window 1282x860  -->  http://127.0.0.1:19167/  (console) |
   | HUD window 460x64     -->  /static/hud.html (frameless,      |
   |                            transparent, always-on-top)       |
   | tray: open console / show HUD / pin / quit (only tray quits) |
@@ -426,7 +426,7 @@ console underneath was the 0.5.171 portable build (the window itself later updat
       bar is gone (`titleBarStyle: "hiddenInset"`), the page's own row is the
       title bar, `#winCtl` is `display:none` on darwin, and `#winLights` holds
       a 74 px empty reservation for the system's traffic lights. Before the
-      car the same 1280×860 window measured **82 px** of native chrome (the
+      car the same 1282×860 window measured **82 px** of native chrome (the
       second bar the owner saw) with three page-painted dots under it.
 - [x] **One click install** (car HUB-12): on a machine with no `~/AiDog` the
       install screen's first button downloads THIS machine's console artifact
@@ -475,3 +475,26 @@ the 74px traffic-light footprint on macOS (and provides drag plus real
 minimize/maximize/close-to-tray buttons on Windows/Linux where the window has
 no native frame), and offsets the sticky topbar/sidebar below it. A plain
 browser never sees the row.
+
+
+## Car VOICE-5 (0.5.190) — automatic product + shell upgrade, startup switch
+
+- `settings.update.auto` ships **true**; switches live in the console's
+  AiDog Desktop card and the Desktop settings sheet. When an update is
+  available at window open, the window stages the new folder, calls
+  `POST /api/update/activate` (same-path swap keeping settings/state/data/
+  profiles/secrets), waits for the new console on the same port, then asks the
+  Electron shell to self-update. Shell artifacts are replaced after process
+  exit by a detached helper (`desktop/selfupdate.js`): Windows portable exe or
+  macOS `.app`, then the new app is relaunched. Linux replaces the product
+  folder only. Old shells (<=0.5.189) lack the self-update IPC, so a one-time
+  manual Desktop install of 0.5.190 is required before future shell
+  self-updates can work.
+- The tray already had "Start with my computer"; the same OS login item is
+  now exposed as `#deskAutoStartRow` / `#bAutoStartRow` in the console and
+  Desktop settings when the shell bridge supports it.
+- Manual checklist additions for the next real-machine pass: exercise the
+  auto-upgrade switch on Windows/macOS, verify the progress bar and shell
+  relaunch, and verify the auto-start item survives a reboot. The previous
+  macOS manual status (functional legs executed; opacity visual and
+  multi-monitor optional items remain) is unchanged.

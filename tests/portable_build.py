@@ -215,6 +215,32 @@ def main() -> int:
         check("portable: the macOS launcher prefers the bundled runtime",
               "runtime/bin/python3" in mac and "python3 launch.py" in mac, mac)
 
+        # Voice runtime preparation is reproducible, not a hand-edited /tmp:
+        # pinned wheels include PyAV (decode), targets map by build name, and
+        # the Windows embeddable site-packages path is part of the contract.
+        import importlib.util as _ilu
+        _vs = _ilu.spec_from_file_location(
+            "voice_runtime_test", ROOT / "deploy/portable/voice_runtime.py")
+        _vr = _ilu.module_from_spec(_vs)
+        _vs.loader.exec_module(_vr)
+        check("portable: voice runtime pins edge-tts/sherpa/numpy/av",
+              all(any(pkg.startswith(prefix) for pkg in _vr.PACKAGES)
+                  for prefix in ("edge-tts==", "sherpa-onnx==",
+                                 "numpy==", "av==")), str(_vr.PACKAGES))
+        check("portable: voice target follows the build name incl. Intel Mac",
+              _vr.target_for_name("aidog-portable-macos") == "macos-arm64"
+              and _vr.target_for_name("aidog-portable-macos-x64") == "macos-x64"
+              and _vr.target_for_name("aidog-portable-windows") == "windows-x64"
+              and _vr.target_for_name("aidog-portable-linux") == "linux-x64")
+        _wrt = Path(td) / "winrt"
+        (_wrt / "Lib").mkdir(parents=True)
+        check("portable: Windows runtime resolves Lib/site-packages",
+              _vr.runtime_site_packages(_wrt) == _wrt / "Lib/site-packages")
+        _initsrc = (ROOT / "mycore/__init__.py").read_text(encoding="utf-8")
+        check("portable: mycore bootstraps both runtime site-packages paths",
+              '"Lib" / "site-packages"' in _initsrc
+              and '"python3.12" / "site-packages"' in _initsrc)
+
         # nothing machine-local or maintainer-only may ride along
         bad: list[str] = []
         for root, dirs, files in os.walk(base):

@@ -41,11 +41,11 @@ die() { echo "DEPLOY_SITE: $*" >&2; exit 1; }
 cfjson() { # cfjson METHOD URL [token] [body]
   local method=$1 url=$2 token=${3:-$AIDOG_CF_API_TOKEN} body=${4:-}
   if [ -n "$body" ]; then
-    curl -s --noproxy '*' --max-time 20 -X "$method" \
+    curl -s --max-time 20 -X "$method" \
       -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
       -d "$body" "$url"
   else
-    curl -s --noproxy '*' --max-time 20 -X "$method" \
+    curl -s --max-time 20 -X "$method" \
       -H "Authorization: Bearer $token" "$url"
   fi
 }
@@ -62,8 +62,8 @@ request = urllib.request.Request(
     url, data=b'{"purge_everything":true}', method="POST",
     headers={"Authorization": "Bearer " + os.environ["AIDOG_CF_API_TOKEN"],
              "Content-Type": "application/json"})
-# Match the direct connection used by the other Cloudflare operations.
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# Follow the process environment's proxy settings, like the curl calls.
+opener = urllib.request.build_opener()
 for attempt in range(3):
     retryable = False
     try:
@@ -220,7 +220,7 @@ print(json.dumps({"deployment_configs": dc}))' "$dbid")
     # one-time visits migration: max-seed site_visits with the historical KV
     # count so the public number continues instead of restarting at zero.
     if [ -n "${kvid:-}" ]; then
-      kvcount=$(curl -s --noproxy '*' --max-time 20 \
+      kvcount=$(curl -s --max-time 20 \
         -H "Authorization: Bearer $AIDOG_CF_API_TOKEN" \
         "$API/accounts/$AIDOG_CF_ACCOUNT_ID/storage/kv/namespaces/$kvid/values/count" 2>/dev/null || true)
       if printf '%s' "$kvcount" | grep -Eq '^[0-9]+$'; then
@@ -350,7 +350,7 @@ import json, sys, subprocess, os
 name, target = sys.argv[1], sys.argv[2]
 zone = os.environ["AIDOG_CF_ZONE_ID"]; tok = os.environ["AIDOG_CF_DNS_TOKEN"]
 def req(method, url, body=None):
-    cmd = ["curl", "-s", "--noproxy", "*", "--max-time", "20", "-X", method,
+    cmd = ["curl", "-s", "--max-time", "20", "-X", method,
            "-H", f"Authorization: Bearer {tok}", "-H", "Content-Type: application/json"]
     if body is not None:
         cmd += ["-d", json.dumps(body)]
@@ -381,8 +381,8 @@ fi
 # ---- 4) verify public endpoints -------------------------------------------
 verify_dir=$(mktemp -d)
 trap 'rm -rf -- "$verify_dir"' EXIT
-# pget URL OUTFILE -> http status (always via direct connection, no proxy)
-pget() { curl -q -s --noproxy '*' --max-time 25 -o "$2" -w '%{http_code}' "$1" 2>/dev/null || echo failed; }
+# pget URL OUTFILE -> http status (honours HTTPS_PROXY/NO_PROXY like the rest)
+pget() { curl -q -s --max-time 25 -o "$2" -w '%{http_code}' "$1" 2>/dev/null || echo failed; }
 fail=0
 for url in https://aidog.im/ https://www.aidog.im/; do
   code=$(pget "$url" "$verify_dir/check.html")
@@ -548,7 +548,7 @@ if grep -q "## Product" "$verify_dir/llms.txt" \
    && grep -q "nine venues" "$verify_dir/llms.txt" \
    && grep -q "prepare → human console approval → execute" "$verify_dir/llms.txt" \
    && grep -q "ACTIVATION card" "$verify_dir/llms.txt" \
-   && grep -q "5909/5909" "$verify_dir/llms.txt" \
+   && grep -q "5912/5912" "$verify_dir/llms.txt" \
    && grep -q "aidog.im/#capabilities" "$verify_dir/llms.txt"; then
   echo "DEPLOY_SITE: VERIFY OK /llms.txt facts (capabilities, web3 gate, activation, gates)"
 else
@@ -634,7 +634,7 @@ fi
 # so a new release shows without waiting for this deploy. Same shape, plus
 # the x-pulse-source header (live|snapshot) captured for the log; a version
 # mismatch is a WARN (edge cache / release race), never a fake pass.
-gh_code=$(curl -q -s --noproxy '*' --max-time 25 -D "$verify_dir/gh_api.hdr" \
+gh_code=$(curl -q -s --max-time 25 -D "$verify_dir/gh_api.hdr" \
   -o "$verify_dir/gh_api.json" -w '%{http_code}' \
   https://aidog.im/api/gh 2>/dev/null || echo failed)
 gh_src=$(tr -d '\r' < "$verify_dir/gh_api.hdr" 2>/dev/null \

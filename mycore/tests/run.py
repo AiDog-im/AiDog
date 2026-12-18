@@ -11749,6 +11749,46 @@ def test_stt() -> None:
               and not (bad_root / stt.SENSEVOICE_NAME).with_suffix(".tmp").exists(),
               str(list(bad_root.glob("*")) if bad_root.exists() else []))
 
+        # Mirror fallback: GitHub release-assets blocked, file mirror answers.
+        mirror_env_root = tmp_path / "mirror_env"
+        old_env = os.environ.get("AIDOG_STT_DIR")
+        os.environ["AIDOG_STT_DIR"] = str(mirror_env_root)
+        saved_dl = stt._download
+
+        def fake_mirror_dl(url, dest, progress=None, expect=0):
+            if "github.com" in url:
+                raise stt.SttError("download failed: URLError")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            payload = b"a 1\nb 2\n" if dest.name == "tokens.txt" else b"\x08weights"
+            dest.write_bytes(payload)
+            return len(payload)
+
+        try:
+            stt._download = fake_mirror_dl
+            got = stt.install()
+            check("stt: github failure falls back to the file mirror",
+                  got["installed"] is True
+                  and got["files"] == ["model.int8.onnx", "tokens.txt"],
+                  str(got)[:160])
+            check("stt: the mirror leaves a ready model and no temp dir",
+                  stt.sensevoice_ready() is True
+                  and not (mirror_env_root / stt.SENSEVOICE_NAME).with_suffix(".tmp").exists())
+            def both_fail(url, dest, progress=None, expect=0):
+                raise stt.SttError("download failed: URLError")
+            stt._download = both_fail
+            try:
+                stt.install(force=True)
+                check("stt: both download roads failing is an honest SttError", False)
+            except stt.SttError as e:
+                check("stt: both download roads failing is an honest SttError",
+                      "github:" in str(e) and "mirror:" in str(e), str(e)[:160])
+        finally:
+            stt._download = saved_dl
+            if old_env is None:
+                os.environ.pop("AIDOG_STT_DIR", None)
+            else:
+                os.environ["AIDOG_STT_DIR"] = old_env
+
 
 def test_imagegen() -> None:
     """Car 4c: BYOK image generation — config precedence, outbox contract,

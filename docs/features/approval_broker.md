@@ -91,9 +91,9 @@ and the docs say so in the same sentence the user reads before trusting it.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **5909/5909** ·
-  `python3 tests/web_console_p3.py` → **1280/1280** ·
-  `python3 tests/frontend_touch4.py` → **1360/1360** · locale packs **3347**
+- **Standing gates**: `python3 -m mycore.tests.run` → **5912/5912** ·
+  `python3 tests/web_console_p3.py` → **1282/1282** ·
+  `python3 tests/frontend_touch4.py` → **1364/1364** · locale packs **3347**
   keys per pack.
 
 The lanes: core `broker:` (59 legs — the ask/decide split, the four refusals a

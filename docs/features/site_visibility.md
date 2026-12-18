@@ -230,7 +230,7 @@ What shipped:
   contacted". The iOS `apple-touch-icon` is reported separately (55.8 KB) —
   it is fetched when somebody adds the app, not when the page loads.
 
-Verified in Chromium at 1280px @1x (picks `logo-408.webp`), 1280px @2x and
+Verified in Chromium at 1282px @1x (picks `logo-408.webp`), 1282px @2x and
 390px @3x (both pick `logo-816.webp`): one hero file per load, the plate
 still 406 CSS px wide, the small mark `logo-64.jpg`.
 
@@ -393,7 +393,7 @@ defect on a very ordinary machine:
 |---|---|
 | 1920 | fine (this is the width the site was built on) |
 | **1366x768** | `nav-right` hung **37.4px past the right edge** — the language toggle and the GitHub button were clipped, not wrapped |
-| **1280**, **1440** | "ARCHITECTURE" and "DOCS" printed **on top of** "ZH" and "GITHUB" (measured: 160px and 18.7px of overlap) |
+| **1282**, **1440** | "ARCHITECTURE" and "DOCS" printed **on top of** "ZH" and "GITHUB" (measured: 160px and 18.7px of overlap) |
 | open menu, any width under 1200 | the header is glass, so the hero's sphere and both buttons **read through the twelve links** |
 
 Three fixes, none of them cosmetic-only:
@@ -409,7 +409,7 @@ Three fixes, none of them cosmetic-only:
 3. **While the menu is open the header stops being glass.** A twelve-row menu
    that covers the hero was a blurred hero you could read the page through.
 
-`tests/site_nav_fit.py` is the gate: eight widths (390, 768, 1024, 1280, 1366,
+`tests/site_nav_fit.py` is the gate: eight widths (390, 768, 1024, 1282, 1366,
 1440, 1600, 1920), each checked for a control painting outside the viewport, a
 sideways scroll, a link wrapping to two lines, the wordmark/link ink gap, the
 link row running into the right-hand controls, and — with the menu open — an
@@ -419,7 +419,7 @@ opaque header and every link inside the viewport.
 measured the `.nav-links` container, and it passed the broken build. A flex row
 whose children cannot shrink still reports the container's own width, so the
 overflow lives in the children. The gate now measures `Math.max(...link.right)`,
-and the broken build is caught with its exact numbers (160.2px at 1280).
+and the broken build is caught with its exact numbers (160.2px at 1282).
 
 ## 9. Does the site sell what the product can actually do? (car SITE-9)
 

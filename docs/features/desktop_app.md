@@ -563,8 +563,8 @@ and `.winctl` hidden there, the reverse everywhere else.
 **Measured on the real Mac** (`outerHeight - innerHeight` on the shipped build):
 
 ```
-before HUB-11   1280×860 window  →  innerHeight 778   native chrome 82 px
-after  HUB-11   1280×860 window  →  innerHeight 811   native chrome  0 px
+before HUB-11   1282×860 window  →  innerHeight 778   native chrome 82 px
+after  HUB-11   1282×860 window  →  innerHeight 811   native chrome  0 px
 documentElement.dataset.platform = "darwin", #winCtl display none,
 #winLights display block, width 74 px
 ```
@@ -1089,3 +1089,16 @@ Owner reports closed in this car:
 - **Language reaches the tray and menu.** Both `/app` and the HUD send
   `setTrayLang` with the current pack, and the HUD menu is resolved from the
   current pack each time it opens.
+
+
+## Automatic upgrade + startup controls (0.5.190) — car VOICE-5
+
+The Desktop settings sheet now carries "Update automatically when opened"
+(`#bAutoUpdate`, default ON) and "Start AiDog Desktop with my computer"
+(`#bAutoStart`, when the shell bridge is present). The console's AiDog Desktop
+card mirrors both (`#deskAutoUpdate` / `#deskAutoStartRow`). With auto-update
+enabled the window opens directly into the upgrade flow on a new release:
+download progress in the update panel, in-place product activation, then the
+Electron shell self-update helper relaunching the app. Manual progress shows
+the same phases with a percentage bar. See `desktop_client.md` for the shell
+helper contract and the one-time 0.5.190 bootstrap note for older shells.

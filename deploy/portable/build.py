@@ -232,6 +232,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="output root (default: <repo>/dist/portable)")
     ap.add_argument("--check", action="store_true",
                     help="run the launcher's --check against the built folder")
+    ap.add_argument("--voice", action="store_true",
+                    help="install the pinned voice runtime packages into "
+                         "the copied runtime (requires --runtime and network)")
     args = ap.parse_args(argv)
 
     osname = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
@@ -245,6 +248,16 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = (Path(args.out).resolve() if args.out else OUT_ROOT) / osname
     out_dir.mkdir(parents=True, exist_ok=True)
     base = build(runtime, name, out_dir)
+    if args.voice:
+        if runtime is None:
+            print("--voice requires --runtime for this machine", file=sys.stderr)
+            return 2
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import voice_runtime  # noqa: PLC0415 — sibling build helper
+        voice_runtime.install(base / "runtime",
+                              voice_runtime.target_for_name(name))
     print(f"built {base} ({'bundled runtime' if runtime else 'system python'})")
     if args.check:
         launcher = base / ("runtime/python.exe" if (base / "runtime" /

@@ -107,14 +107,14 @@ The board says what it can see:
     no link, no extra button;
   - only `GET /api/fleet` and `GET /api/fleet/plans` are requested, and
     **no write request** is ever made;
-  - the layout holds at **320, 390 and 1280 px** with no horizontal overflow
+  - the layout holds at **320, 390 and 1282 px** with no horizontal overflow
     (each card fits its container), the zh pack repaints both sections, the
     REVIEW deep link focuses the existing sign-off card, and the empty and
     failing states render their honest lines.
-- **Standing gates**: `python3 -m mycore.tests.run` → **5909/5909** (the
+- **Standing gates**: `python3 -m mycore.tests.run` → **5912/5912** (the
   fleet ledger's cross-process daily cap is covered by the core
   `test_fleet_daily_cap` leg) · `python3 tests/web_console_p3.py` →
-  **1280/1280** · locale packs **3347** keys per pack.
+  **1282/1282** · locale packs **3347** keys per pack.
 
 ## Honest limits
 

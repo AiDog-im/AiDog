@@ -160,7 +160,7 @@ the save has not happened.
 - `python3 -m mycore.tests.run` → **5738/5738** (`test_eyes` 42 legs,
   `test_pointer` 22 legs, `test_hands` 30 legs, `test_routines` 44 legs)
 - `python3 tests/web_console_p3.py` → **1238/1238** (V-5 +7)
-- `python3 tests/frontend_touch4.py` → **1360/1360** (`test_eyes` EY-1…EY-13,
+- `python3 tests/frontend_touch4.py` → **1364/1364** (`test_eyes` EY-1…EY-13,
   `test_pointer_ask` PT-1…PT-10, `test_routine_card` RC-1…RC-10)
 - locale packs **3132** keys per pack
 

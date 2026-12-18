@@ -2778,6 +2778,13 @@ def mutating_suite(*, report=True) -> int:
         s, _b = post("/api/stt/install", {}, None)
         check("POST /api/stt/install without a Bearer -> 401", s == 401,
               f"got {s}")
+        s, _b = post("/api/update/activate", {}, None)
+        check("POST /api/update/activate without a Bearer -> 401", s == 401,
+              f"got {s}")
+        s, body = post("/api/update/activate", {}, token)
+        check("POST /api/update/activate without a staged folder -> 409",
+              s == 409 and isinstance(body, dict)
+              and "staged" in str(body.get("error", "")), f"got {s} {str(body)[:120]}")
 
     # the app is served from the SAME loopback origin, so it shares the token,
     # the locale packs and every /api route with the console (the module's own
