@@ -38079,6 +38079,7 @@ def main() -> int:
         test_home,
         test_homeact,
         test_studio_preview,
+        test_aipay,
     ]
     rows = []
     for fn in suites:
@@ -42310,6 +42311,614 @@ def test_homeact() -> None:
             os.environ.pop("AIDOG_MC_STATE", None)
         else:
             os.environ["AIDOG_MC_STATE"] = saved_state
+
+
+
+
+def test_aipay() -> None:
+    """AI wallet (AIPAY + TokensHubs): strict settings, secret-free bridge,
+    bounded state machine with idempotent retries, holds and no double order."""
+    import json as _json
+    from pathlib import Path as _Path
+    import tempfile as _tempfile
+    from mycore import aipay as A
+
+    # ------------------------------------------------ settings grammar ----
+    base = {"enabled": True, "auto_topup": {
+        "enabled": True, "low_balance_cents": 200, "tier_cents": 1000,
+        "daily_cap_cents": 1000, "monthly_cap_cents": 5000},
+        "receiving": {"enabled": False, "shop_name": "", "chain": "bsc",
+                      "recipient_address": "", "cloud_orders": False}}
+    clean, err = A.settings_block(base)
+    check("aipay: valid block round-trips", err == "" and clean["enabled"] is True, err)
+    clean0, err0 = A.settings_block(None)
+    check("aipay: shipped defaults are OFF with zero caps",
+          err0 == "" and clean0["enabled"] is False
+          and clean0["auto_topup"]["enabled"] is False
+          and clean0["auto_topup"]["daily_cap_cents"] == 0
+          and clean0["receiving"]["enabled"] is False, str(clean0))
+    bad = dict(base, nope=1)
+    check("aipay: unknown top key refused by name",
+          "unknown aipay key" in A.settings_block(bad)[1])
+    check("aipay: non-boolean master refused",
+          "aipay.enabled" in A.settings_block(dict(base, enabled="yes"))[1])
+    check("aipay: enabling auto requires the master switch",
+          "requires aipay.enabled" in A.settings_block(dict(base, enabled=False))[1])
+    a_bad = {"enabled": True, "auto_topup": dict(base["auto_topup"], enabled=True,
+                                                 daily_cap_cents=0)}
+    check("aipay: auto without caps refused",
+          "greater than zero" in A.settings_block(a_bad)[1])
+    a_bad = {"enabled": True, "auto_topup": dict(base["auto_topup"], enabled=True,
+                                                 monthly_cap_cents=500)}
+    check("aipay: monthly below daily refused",
+          "monthly_cap_cents" in A.settings_block(a_bad)[1])
+    a_bad = {"enabled": True, "auto_topup": dict(base["auto_topup"], enabled=True,
+                                                 daily_cap_cents=500,
+                                                 monthly_cap_cents=5000)}
+    check("aipay: daily below one tier refused",
+          "cover one tier" in A.settings_block(a_bad)[1])
+    a_bad = {"enabled": True, "auto_topup": dict(base["auto_topup"], enabled=True,
+                                                 tier_cents=700)}
+    check("aipay: tier outside the fixed set refused",
+          "tier_cents" in A.settings_block(a_bad)[1])
+    a_bad = {"enabled": True, "auto_topup": dict(base["auto_topup"], enabled=True,
+                                                 low_balance_cents=True)}
+    check("aipay: boolean money field refused",
+          "low_balance_cents" in A.settings_block(a_bad)[1])
+    r_bad = {"enabled": True, "auto_topup": {"enabled": False},
+             "receiving": {"enabled": True, "shop_name": "S",
+                           "chain": "bsc", "recipient_address": "0x" + "1" * 40}}
+    check("aipay: enabling receiving needs a shop? (filled passes)",
+          A.settings_block(r_bad)[1] == "")
+    r_bad2 = {"enabled": True, "auto_topup": {"enabled": False},
+              "receiving": {"enabled": True, "shop_name": "",
+                            "chain": "bsc", "recipient_address": "0x" + "1" * 40}}
+    check("aipay: enabling receiving without shop refused",
+          "shop_name" in A.settings_block(r_bad2)[1])
+    r_bad3 = {"enabled": True, "receiving": {"enabled": True, "shop_name": "S",
+                                             "chain": "bsc", "recipient_address": "short"}}
+    check("aipay: malformed receiving address refused",
+          "recipient_address" in A.settings_block(r_bad3)[1])
+    check("aipay: unknown receiving key refused",
+          "unknown aipay.receiving key" in A.settings_block(
+              {"enabled": True, "receiving": {"nope": 1}})[1])
+
+    # ------------------------------------ runtime bridge: no secret argv ---
+    with _tempfile.TemporaryDirectory() as td:
+        tp = _Path(td)
+        cli = tp / "runtime" / "package" / "agent" / "cli.mjs"
+        cli.parent.mkdir(parents=True)
+        cli.write_text("// fake\\n", encoding="utf-8")
+        seen = {}
+
+        def runner(argv, env):
+            seen["argv"] = list(argv)
+            seen["env"] = dict(env)
+            return 0, _json.dumps({"ok": True}), ""
+
+        saved_env = {k: os.environ.get(k) for k in (
+            "AIPAY_AGENT_APPROVAL_PASSPHRASE", "AIPAY_AGENT_PASSPHRASE",
+            "AIPAY_AGENT_MNEMONIC")}
+        os.environ["AIPAY_AGENT_APPROVAL_PASSPHRASE"] = "SECRET-APPROVAL"
+        os.environ["AIPAY_AGENT_MNEMONIC"] = "SECRET-PHRASE"
+        try:
+            rt = A.AipayRuntime(home=tp / "home", cli_path=cli, node="/fake/node",
+                                runner=runner, passphrase="SECRET-SUBWALLET")
+            out = rt.call("aipay_policy_status", {"k": 1})
+            check("aipay: runtime bridge calls an allowlisted tool and parses JSON",
+                  out == {"ok": True} and "aipay_policy_status" in seen["argv"], str(seen)[:200])
+            check("aipay: passphrase travels in env, never argv",
+                  "SECRET-SUBWALLET" not in " ".join(seen["argv"])
+                  and seen["env"].get("AIPAY_AGENT_SUBWALLET_PASSPHRASE") == "SECRET-SUBWALLET",
+                  "argv or env mismatch")
+            check("aipay: approval/main/mnemonic env is stripped from the child",
+                  "AIPAY_AGENT_APPROVAL_PASSPHRASE" not in seen["env"]
+                  and "AIPAY_AGENT_PASSPHRASE" not in seen["env"]
+                  and "AIPAY_AGENT_MNEMONIC" not in seen["env"],
+                  "forbidden env present")
+            try:
+                rt.call("aipay_capability_grant", {})
+                check("aipay: grant/approval tools are not callable through the bridge", False)
+            except A.AipayError as e:
+                check("aipay: grant/approval tools are not callable through the bridge",
+                      e.code == "tool_not_allowed", e.code)
+        finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        check("aipay: human wrapper refuses a passphrase in argv",
+              A._human_runtime_invoke(["--passphrase", "SECRET"], passphrase_env="X",
+                                      prompt="p: ", home=tp) == 2)
+        check("aipay: grant command carries no passphrase and uses the signed caps",
+              "passphrase" not in A._grant_command(
+                  clean, {"amount": "10", "chain_key": "bsc", "asset": "USDC",
+                          "recipient_address": "0x" + "a" * 40}, 1800000000.0).lower()
+              and "--per-window 10" in A._grant_command(
+                  clean, {"amount": "10", "chain_key": "bsc", "asset": "USDC",
+                          "recipient_address": "0x" + "a" * 40}, 1800000000.0))
+        check("aipay: grant command refused when quote exceeds the configured tier",
+              A._grant_command(clean, {"amount": "50", "chain_key": "bsc",
+                                       "asset": "USDC",
+                                       "recipient_address": "0x" + "a" * 40},
+                               1800000000.0) == "")
+
+    # ---------------------------------------------- fake stack helpers ----
+    class FakeRuntime:
+        def __init__(self):
+            self.calls = []
+            self.policy = {"killSwitch": {"killed": False}, "capabilities": [],
+                           "pendingEscalations": 0}
+            self.quote_decision = "deny"
+            self.quote_reason = "capability_missing"
+            self.preflight_ok = True
+            self.preflight_reason = "insufficient_native_for_gas"
+            self.pay_ok = True
+            self.pay_code = "state_unavailable"
+            self.subs = [{"family": "evm", "address": "0x" + "1" * 40}]
+
+        def info(self):
+            return {"installed": True, "node_found": True, "version": "1.67.0",
+                    "ready": True}
+
+        def call(self, name, args=None):
+            self.calls.append((name, dict(args or {})))
+            if name == "aipay_subwallet_list":
+                return {"subWallets": self.subs}
+            if name == "aipay_policy_status":
+                return self.policy
+            if name == "aipay_merchant_profile_get":
+                return {"profile": {"shopName": "Shop", "recipientAddress": "0x" + "2" * 40}}
+            if name == "aipay_quote":
+                return {"chainKey": "bsc", "recipientAddress": "0x" + "a" * 40,
+                        "symbol": "USDC", "amount": "10",
+                        "preflight": {"ok": self.preflight_ok,
+                                      "reason": "" if self.preflight_ok else self.preflight_reason},
+                        "policy": {"decision": self.quote_decision,
+                                   "reason": self.quote_reason}}
+            if name == "aipay_pay":
+                if not self.pay_ok:
+                    raise A.AipayError(self.pay_code)
+                return {"txHash": "0x" + "b" * 64, "chainKey": "bsc"}
+            if name == "aipay_merchant_profile_set":
+                return {"profile": {"shopName": args.get("shopName"),
+                                    "recipientAddress": args.get("recipientAddress")}}
+            raise A.AipayError("unknown_tool")
+
+    class FakeTH:
+        def __init__(self, now=0.0):
+            self.bal = 1_000_000
+            self.orders = {}
+            self.idem = {}
+            self.credited = False
+            self.next = 0
+            self.now = now
+            self.create_error = None
+            self.get_error = None
+            self.verify_error = None
+            self.cancel_error = None
+            self.calls = []
+            self.expire_after = 3600
+
+        def transport(self, method, url, headers, body, timeout):
+            path = url.split("api.tokenshubs.com", 1)[1]
+            self.calls.append((method, path, headers.get("Idempotency-Key", "")))
+            if method == "GET" and path == "/v1/balance":
+                return 200, {}, _json.dumps({"data": {"personal_balance": self.bal,
+                                                      "active_status": "active"}})
+            if method == "POST" and path == "/agent/v1/recharge/orders":
+                if self.create_error:
+                    return self.create_error[0], {}, _json.dumps(
+                        {"error": {"code": self.create_error[1], "message": "x"}})
+                data = _json.loads(body)
+                idem = headers.get("Idempotency-Key", "")
+                if idem in self.idem:
+                    return 200, {}, _json.dumps(self.idem[idem])
+                self.next += 1
+                no = "ord%d" % self.next
+                doc = {"order_no": no, "status": "pending",
+                       "amount_usd_cents": data["tier_cents"],
+                       "credits_to_mint": data["tier_cents"] * 10000,
+                       "checkout_url": "https://tokenshubs.com/checkout/" + no,
+                       "expires_at": __import__("time").strftime(
+                           "%Y-%m-%dT%H:%M:%SZ",
+                           __import__("time").gmtime(self.now + self.expire_after)),
+                       "credited": False}
+                self.orders[no] = {"order": doc}
+                self.idem[idem] = doc
+                return 201, {}, _json.dumps(doc)
+            if method in ("GET", "POST") and path.startswith("/agent/v1/recharge/orders/"):
+                parts = path.split("/")
+                no = parts[-1]
+                action = None
+                if no == "verify":
+                    action = "verify"
+                    no = parts[-2]
+                elif no == "cancel":
+                    action = "cancel"
+                    no = parts[-2]
+                if no not in self.orders:
+                    return 404, {}, _json.dumps({"error": {"code": "TH-ORDER-NOT-FOUND",
+                                                           "message": "no"}})
+                o = self.orders[no]["order"]
+                if action == "verify":
+                    if self.verify_error:
+                        return self.verify_error[0], {}, _json.dumps(
+                            {"error": {"code": self.verify_error[1], "message": "x"}})
+                    o["status"] = "paid"
+                    o["credited"] = self.credited
+                    return 200, {}, _json.dumps({"order": o})
+                if action == "cancel":
+                    if self.cancel_error:
+                        return self.cancel_error[0], {}, _json.dumps(
+                            {"error": {"code": self.cancel_error[1], "message": "x"}})
+                    o["status"] = "cancelled"
+                    return 200, {}, _json.dumps({"order": o})
+                if self.get_error:
+                    return self.get_error[0], {}, _json.dumps(
+                        {"error": {"code": self.get_error[1], "message": "x"}})
+                return 200, {}, _json.dumps(o)
+            return 404, {}, _json.dumps({"error": {"code": "TH-ORDER-NOT-FOUND",
+                                                   "message": "no"}})
+
+    acct = {"ok": True, "key_slot": "MODEL_API_KEY", "key": "sk-TH-fixture"}
+
+    def policy_cap():
+        return {"killSwitch": {"killed": False},
+                "capabilities": [{"capability": {"id": "cap1",
+                                                 "expiry": 9_000_000_000.0},
+                                  "signed": True, "trusted": True,
+                                  "expired": False, "revoked": False,
+                                  "remaining": [{"asset": "USDC", "window": "200",
+                                                 "total": "5000"}]}],
+                "pendingEscalations": 0}
+
+    # -------------------------------------------------- full happy path ---
+    rt = FakeRuntime()
+    t0 = 1_797_570_000.0
+    th = FakeTH(t0)
+    day_key, month_key = A._utc_keys(t0)
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+
+        def tick(now_off, **kw):
+            return A.tick({"aipay": clean}, state_dir=sd, runtime=rt,
+                          account=acct, transport=th.transport,
+                          now=t0 + now_off, **kw)
+
+        st_dict, serr = A.load_state(sd)
+        check("aipay: fresh state file is absent and reads clean",
+              serr == "" and st_dict["attempt"] is None, serr)
+        r = tick(0)
+        check("aipay: low balance creates one order and asks for a signed limit",
+              r.get("action") == "needs_policy"
+              and r.get("reason") == "capability_missing", str(r))
+        state, _ = A.load_state(sd)
+        att = state["attempt"]
+        check("aipay: prepared order is unpaid and persists its key + reservation",
+              att["status"] == "needs_policy" and att["order_no"] == "ord1"
+              and att["caps_reserved"] is True
+              and state["caps"]["months"].get(month_key) == 1000,
+              str(state["caps"])[:120])
+        pub = A.collect_status({"aipay": clean}, state_dir=sd, runtime=rt,
+                               account=acct, transport=th.transport, now=t0 + 1)
+        att_pub = pub["auto"]["attempt"]
+        check("aipay: status exposes the grant command but never the checkout URL or key",
+              att_pub and att_pub["grant_command"].startswith("python3 -m mycore.aipay grant")
+              and "sk-TH-fixture" not in _json.dumps(pub)
+              and "checkout_url" not in _json.dumps(pub)
+              and "order_key" not in _json.dumps(pub), _json.dumps(att_pub)[:200])
+        check("aipay: status carries wallet, balance and receipts shape",
+              pub["wallet"]["ready"] is True and pub["tokenshubs"]["state"] == "ok"
+              and pub["tokenshubs"]["balance_usd"] == "1.00"
+              and pub["auto"]["state"] == "needs_policy"
+              and isinstance(pub["auto"]["receipts"], list), str(pub["wallet"])[:160])
+        r = tick(2)
+        check("aipay: an unchanged policy/settings fingerprint does not re-quote or re-pay",
+              r.get("action") == "waiting" and r.get("reason") == "needs_policy"
+              and sum(1 for c in rt.calls if c[0] == "aipay_quote") == 1
+              and sum(1 for c in rt.calls if c[0] == "aipay_pay") == 0, str(r))
+        rt.policy = policy_cap()
+        rt.quote_decision = "allow"
+        rt.quote_reason = ""
+        r = tick(3)
+        state, _ = A.load_state(sd)
+        att = state["attempt"]
+        check("aipay: new signed policy triggers quote and one payment",
+              r.get("action") == "waiting"
+              and att["status"] == "awaiting_provider"
+              and att["tx_hash"] == "0x" + "b" * 64, str(r))
+        pay_calls = [c for c in rt.calls if c[0] == "aipay_pay"]
+        check("aipay: payment uses a stable order-bound idempotency key",
+              len(pay_calls) == 1
+              and pay_calls[0][1].get("idempotencyKey") == A._pay_idem("ord1"),
+              str(pay_calls))
+        r = tick(4)
+        check("aipay: paid but not yet credited stays awaiting_provider",
+              r.get("action") == "waiting" and "awaiting_provider" in str(r), str(r))
+        th.credited = True
+        r = tick(5)
+        check("aipay: credited order moves to awaiting_balance (no done yet)",
+              r.get("action") == "waiting" and r.get("reason") == "awaiting_balance",
+              str(r))
+        th.bal = 11_000_000
+        r = tick(6)
+        state, _ = A.load_state(sd)
+        check("aipay: higher balance marks the receipt done and clears the attempt",
+              r.get("action") == "done" and state["attempt"] is None
+              and len(state["history"]) == 1
+              and state["history"][0]["status"] == "done"
+              and state["history"][0]["tx_hash"].startswith("0x" + "b" * 8),
+              str(r))
+        check("aipay: committed caps are retained after a completed top-up",
+              state["caps"]["months"].get(month_key) == 1000
+              and state["caps"]["days"].get(day_key) == 1000,
+              str(state["caps"]))
+
+        # --------------------------------------- daily cap blocks before order
+        orders_before = len(th.orders)
+        th.bal = 100_000
+        r = tick(7)
+        state, _ = A.load_state(sd)
+        check("aipay: daily cap stops a second purchase with no new order",
+              r.get("action") == "blocked" and r.get("reason") == "daily_cap"
+              and state["attempt"] is None
+              and len(th.orders) == orders_before, str(r))
+
+    # ------------------------------------------ preflight hold + resume ---
+    rt = FakeRuntime(); th = FakeTH(t0); rt.policy = policy_cap()
+    rt.quote_decision = "allow"; rt.quote_reason = ""
+    rt.preflight_ok = False
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+                   transport=th.transport, now=t0)
+        state, _ = A.load_state(sd)
+        check("aipay: failed preflight holds instead of signing",
+              r.get("action") == "held"
+              and "preflight_insufficient_native_for_gas" == state["hold"]
+              and not any(c[0] == "aipay_pay" for c in rt.calls), str(r))
+        bad = A.clear_hold(state_dir=sd, confirm="yes", now=t0 + 1)
+        check("aipay: clearing a hold requires the explicit checked word",
+              bad.get("ok") is False and bad.get("reason") == "confirm_required",
+              str(bad))
+        ok = A.clear_hold(state_dir=sd, confirm="checked", now=t0 + 1)
+        state, _ = A.load_state(sd)
+        check("aipay: checked clears the hold but keeps the same attempt",
+              ok.get("ok") is True and state["hold"] == ""
+              and state["attempt"]["status"] == "needs_policy"
+              and state["attempt"]["order_no"] == "ord1", str(ok))
+        rt.preflight_ok = True
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+                   transport=th.transport, now=t0 + 2)
+        check("aipay: after resume the same order is quoted and paid once",
+              r.get("action") == "waiting"
+              and sum(1 for c in rt.calls if c[0] == "aipay_pay") == 1
+              and len(th.orders) == 1, str(r))
+
+    # ------------------------------------ pay failure holds, retry same key
+    rt = FakeRuntime(); th = FakeTH(t0); rt.policy = policy_cap()
+    rt.quote_decision = "allow"; rt.quote_reason = ""
+    rt.pay_ok = False; rt.pay_code = "state_unavailable"
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+                   transport=th.transport, now=t0)
+        state, _ = A.load_state(sd)
+        check("aipay: a pay error holds and moves no second order",
+              r.get("action") == "held" and state["hold"] == "pay_state_unavailable"
+              and state["attempt"]["status"] == "ready"
+              and state["attempt"]["tx_hash"] == ""
+              and len(th.orders) == 1, str(r))
+        rt.pay_ok = True
+        A.clear_hold(state_dir=sd, confirm="checked", now=t0 + 1)
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+                   transport=th.transport, now=t0 + 2)
+        state, _ = A.load_state(sd)
+        keys = [c[1].get("idempotencyKey") for c in rt.calls if c[0] == "aipay_pay"]
+        check("aipay: resuming after a pay error replays the same pay key",
+              state["attempt"]["status"] == "awaiting_provider"
+              and len(keys) == 2 and keys[0] == keys[1] == A._pay_idem("ord1")
+              and len(th.orders) == 1, str(keys))
+
+    # ----------------------------- delayed credits + missing balance rise --
+    rt = FakeRuntime(); th = FakeTH(t0); rt.policy = policy_cap()
+    rt.quote_decision = "allow"; rt.quote_reason = ""
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+        A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+               transport=th.transport, now=t0)
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+                   transport=th.transport, now=t0 + A.PROVIDER_WAIT_SEC + 1)
+        state, _ = A.load_state(sd)
+        check("aipay: uncredited payment times out into credits_timeout",
+              r.get("action") == "held" and state["hold"] == "credits_timeout",
+              str(r))
+        check("aipay: timeout did not create a second order",
+              len(th.orders) == 1 and len(th.idem) == 1)
+    rt = FakeRuntime(); th = FakeTH(t0); rt.policy = policy_cap()
+    rt.quote_decision = "allow"; rt.quote_reason = ""
+    th.credited = True
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+        A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+               transport=th.transport, now=t0)
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+                   transport=th.transport, now=t0 + A.BALANCE_WAIT_SEC + 1)
+        state, _ = A.load_state(sd)
+        check("aipay: credited but unchanged balance holds, never re-buys",
+              r.get("action") == "held" and state["hold"] == "balance_timeout"
+              and len(th.orders) == 1, str(r))
+
+    # ----------------------------- create 4xx/429 and cancel/expire paths ---
+    rt = FakeRuntime(); th = FakeTH(t0); rt.policy = policy_cap()
+    th.create_error = (409, "TH-CONFLICT")
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+                   transport=th.transport, now=t0)
+        state, _ = A.load_state(sd)
+        check("aipay: order conflict releases the reservation and holds",
+              r.get("action") == "held" and state["hold"].startswith("create_th_conflict")
+              and state["attempt"] is None
+              and state["caps"]["months"].get(month_key, 0) == 0, str(r))
+    rt = FakeRuntime(); th = FakeTH(t0); rt.policy = policy_cap()
+    th.create_error = (429, "TH-RATE-LIMITED")
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+                   transport=th.transport, now=t0)
+        state, _ = A.load_state(sd)
+        check("aipay: rate-limited order try releases cap and does not hold",
+              r.get("action") == "waiting" and r.get("reason") == "rate_limited"
+              and state["hold"] == "" and state["attempt"] is None
+              and state["caps"]["months"].get(month_key, 0) == 0, str(r))
+
+    rt = FakeRuntime(); th = FakeTH(t0); rt.policy = policy_cap()
+    rt.quote_decision = "allow"; rt.quote_reason = ""
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+        A.tick({"aipay": clean}, state_dir=sd, runtime=rt, account=acct,
+               transport=th.transport, now=t0)
+        # prepare a second scenario: cancel before paying is allowed
+        rt2 = FakeRuntime(); th2 = FakeTH(t0); rt2.policy = policy_cap()
+        with _tempfile.TemporaryDirectory() as td2:
+            sd2 = _Path(td2)
+            A.tick({"aipay": clean}, state_dir=sd2, runtime=rt2, account=acct,
+                   transport=th2.transport, now=t0)
+            res = A.cancel_attempt(state_dir=sd2, account=acct,
+                                   transport=th2.transport, now=t0 + 1)
+            state2, _ = A.load_state(sd2)
+            check("aipay: cancelling a pending unpaid order releases its cap",
+                  res.get("ok") is True and state2["attempt"] is None
+                  and state2["history"][-1]["status"] == "cancelled"
+                  and state2["caps"]["months"].get("2026-12", 0) == 0, str(res))
+            # paid attempt cannot be cancelled
+            rt2.quote_decision = "allow"
+            rt2.quote_reason = ""
+            th2.credited = True
+            rpaid = A.tick({"aipay": clean}, state_dir=sd2, runtime=rt2, account=acct,
+                           transport=th2.transport, now=t0 + 2)
+            res = A.cancel_attempt(state_dir=sd2, account=acct,
+                                   transport=th2.transport, now=t0 + 3)
+            check("aipay: cancellation refuses a possibly paid attempt",
+                  rpaid.get("action") == "waiting"
+                  and res.get("ok") is False
+                  and res.get("reason") == "payment_maybe_sent",
+                  str(rpaid) + " / " + str(res))
+        # expiry closes an unpaid order on provider evidence
+        rt2 = FakeRuntime(); th2 = FakeTH(now=t0); rt2.policy = policy_cap()
+        th2.expire_after = 10
+        with _tempfile.TemporaryDirectory() as td2:
+            sd2 = _Path(td2)
+            A.tick({"aipay": clean}, state_dir=sd2, runtime=rt2, account=acct,
+                   transport=th2.transport, now=t0)
+            r = A.tick({"aipay": clean}, state_dir=sd2, runtime=rt2, account=acct,
+                       transport=th2.transport, now=t0 + 11)
+            check("aipay: an expired unpaid order is cancelled and its cap released",
+                  r.get("action") == "closed"
+                  and th2.orders["ord1"]["order"]["status"] == "cancelled"
+                  and A.load_state(sd2)[0]["caps"]["months"].get(month_key, 0) == 0,
+                  str(r))
+
+    # ---------------------------------- corrupt state, receiving, status ---
+    with _tempfile.TemporaryDirectory() as td:
+        sd = _Path(td)
+        (sd / A.STATE_FILE).write_text("{not json", encoding="utf-8")
+        r = A.tick({"aipay": clean}, state_dir=sd, runtime=FakeRuntime(),
+                   account=acct, transport=FakeTH(t0).transport, now=t0)
+        doc = A.collect_status({"aipay": clean}, state_dir=sd, runtime=FakeRuntime(),
+                               account=acct, transport=FakeTH(t0).transport, now=t0)
+        check("aipay: corrupt state reads as a hold and never starts an order",
+              r.get("action") == "held" and r.get("reason") == "state_unreadable"
+              and doc["auto"]["state"] == "held"
+              and doc["auto"]["hold"] == "state_unreadable", str(r))
+        check("aipay: hold cannot be cleared while the state file is unreadable",
+              A.clear_hold(state_dir=sd, confirm="checked").get("ok") is False)
+
+    class RecvRuntime(FakeRuntime):
+        def call(self, name, args=None):
+            self.calls.append((name, dict(args or {})))
+            if name == "aipay_merchant_profile_set":
+                return {"profile": {"shopName": args.get("shopName"),
+                                    "recipientAddress": args.get("recipientAddress")}}
+            return super().call(name, args)
+
+    recv_block = {"enabled": True, "auto_topup": {"enabled": False},
+                  "receiving": {"enabled": True, "shop_name": "Shop",
+                                "chain": "bsc",
+                                "recipient_address": "0x" + "c" * 40,
+                                "cloud_orders": False}}
+    recv_clean, rerr = A.settings_block(recv_block)
+    rr = RecvRuntime()
+    out = A.apply_receiving({"aipay": recv_clean}, runtime=rr)
+    check("aipay: receiving apply writes the local merchant profile, moves no money",
+          rerr == "" and out.get("ok") is True
+          and any(c[0] == "aipay_merchant_profile_set" for c in rr.calls)
+          and not any(c[0] == "aipay_pay" for c in rr.calls), str(out))
+    out = A.apply_receiving({"aipay": clean}, runtime=rr)
+    check("aipay: receiving apply refuses while receiving is off",
+          out.get("ok") is False and out.get("reason") == "receiving_off", str(out))
+    cloud_block = json.loads(json.dumps(recv_clean))
+    cloud_block["receiving"]["cloud_orders"] = True
+    out = A.apply_receiving({"aipay": cloud_block}, runtime=rr)
+    check("aipay: cloud orders require AIPAY_API_KEY presence",
+          out.get("ok") is False and out.get("reason") == "cloud_key_missing", str(out))
+
+    # TokensHubs client wire rules + parsed errors (no key echo)
+    seen_req = {}
+
+    def tr(method, url, headers, body, timeout):
+        seen_req["method"] = method
+        seen_req["url"] = url
+        seen_req["headers"] = dict(headers)
+        seen_req["body"] = body
+        if url.endswith("/v1/balance"):
+            return 200, {}, _json.dumps({"data": {"personal_balance": 1234567}})
+        if url.endswith("/agent/v1/recharge/orders"):
+            return 201, {}, _json.dumps({"order_no": "O1", "status": "pending",
+                                         "amount_usd_cents": 1000,
+                                         "credits_to_mint": 10000000,
+                                         "checkout_url": "https://tokenshubs.com/pay/O1",
+                                         "expires_at": "2030-01-01T00:00:00Z"})
+        if "/verify" in url and "missing" not in url:
+            return 200, {}, _json.dumps({"ok": True})
+        return 404, {}, _json.dumps({"error": {"code": "TH-ORDER-NOT-FOUND",
+                                               "message": "x"}})
+
+    cl = A.TokensHubsClient("sk-TH-secret", transport=tr)
+    bal = cl.balance()
+    check("aipay: TokensHubs balance parses integer credits without charging",
+          bal == 1234567 and seen_req["headers"].get("Authorization") == "Bearer sk-TH-secret",
+          str(bal))
+    doc = cl.create_order(1000, "idem-1234")
+    f = A._parse_order_fields(doc)
+    check("aipay: order create sends only tier_cents and the idempotency key",
+          _json.loads(seen_req["body"]) == {"tier_cents": 1000}
+          and seen_req["headers"].get("Idempotency-Key") == "idem-1234"
+          and f.get("order_no") == "O1" and f.get("credits_to_mint") == 10000000
+          and f.get("checkout_url") == "https://tokenshubs.com/pay/O1", str(f))
+    try:
+        cl.verify_order("missing")
+        check("aipay: provider error code is mapped to a TH code", False)
+    except A.ThError as e:
+        check("aipay: provider error code is mapped to a TH code",
+              e.code == "TH-ORDER-NOT-FOUND" and e.status == 404, e.code)
+
+    # status with no runtime/token never invents a balance or a key
+    with _tempfile.TemporaryDirectory() as td:
+        off_doc = A.collect_status({"aipay": clean0}, state_dir=_Path(td),
+                                   runtime=A.AipayRuntime(home=_Path("/nonexistent-aipay-test"),
+                                                          cli_path=_Path("/nonexistent-cli"),
+                                                          node=""),
+                                   account={"ok": False, "reason": "not_tokenshubs",
+                                            "key_slot": ""}, probe=True, now=t0)
+    check("aipay: status without runtime/endpoint stays honest and secret-free",
+          off_doc["wallet"]["ready"] is False
+          and off_doc["tokenshubs"]["state"] == "not_tokenshubs"
+          and off_doc["auto"]["state"] == "off"
+          and "sk-TH" not in _json.dumps(off_doc), str(off_doc)[:200])
 
 
 if __name__ == "__main__":

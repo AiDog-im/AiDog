@@ -590,6 +590,7 @@ from mycore import route as route_mod  # noqa: E402  (car V-3: the router)
 from mycore import eyes as eyes_mod  # noqa: E402  (car V-7a: eyes, no hands)
 from mycore import routine as routine_mod  # noqa: E402  (car V-5: learned presses)
 from mycore import home as home_mod  # noqa: E402  (car HOME-1: the house, read only)
+from mycore import aipay as aipay_mod  # noqa: E402  (AI wallet: bounded auto top-up + receiving)
 from mycore import filepeek as filepeek_mod  # noqa: E402  (car STUDIO-1: one text file, one read)
 from mycore.service import (read_lang_file,  # noqa: E402  (0.5.122 bridge)
                             state_dir as mycore_state_dir,  # noqa: E402
@@ -1049,6 +1050,7 @@ DEFAULT_SETTINGS: dict = {
     # lives in the HA_TOKEN slot, so the settings file stays credential-free
     # (the `settings get` invariant) and the same slot feeds a SENSE source.
     "home": dict(home_mod.DEFAULT_SETTINGS),
+    "aipay": json.loads(json.dumps(aipay_mod.DEFAULT_SETTINGS)),
     # Car ANNOUNCE-1: which release note this person has already read. ONE
     # version string ("" = none), written when they close the banner or the
     # note itself. It lives in settings — not in the browser's session — so
@@ -1080,7 +1082,7 @@ ALLOWED_TOP = ("language", "refresh_sec", "sound", "voice_volume",
                "bridge", "guardrails", "obedience", "ledger", "extensions",
                "skills", "outbound_proxy", "region", "botmenu",
                "pipeline", "x402", "desktop", "away", "ladder", "broker",
-               "update", "route", "eyes", "home")
+               "update", "route", "eyes", "home", "aipay")
 # Car I: the only legal region.code values (explicit owner choice, never a
 # detected value — see the DEFAULT_SETTINGS note).
 REGION_CODES = ("global", "cn")
@@ -1276,6 +1278,10 @@ SECRET_GROUPS: dict = {
     # other row here; its VALUE never enters a response, a log line, argv or
     # the model context — mycore.ckxbackup hands it to ONE child environment.
     "backup": ("AIDOG_CKX_PASSWORD",),
+    # AI wallet: the sub-wallet package passphrase (presence-only everywhere)
+    # and the optional cloud-merchant API key. Approval-key material and
+    # wallet recovery phrases are deliberately absent from this catalogue.
+    "aipay": ("AIPAY_SUBWALLET_PASSPHRASE", "AIPAY_API_KEY"),
 }
 SECRET_SLOTS: dict = {name: group for group, names in SECRET_GROUPS.items()
                       for name in names}          # 39 editable slots
@@ -2756,6 +2762,14 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
             errors.append(hm_err)
         else:
             clean["home"] = hm_clean
+    if "aipay" in patch:
+        # AI wallet: strict grammar (unknown keys refused by name). The AIPAY
+        # runtime and TokensHubs checks resolve independently at call time.
+        ap_clean, ap_err = aipay_mod.settings_block(patch["aipay"])
+        if ap_err:
+            errors.append(ap_err)
+        else:
+            clean["aipay"] = ap_clean
     if "update" in patch:
         # Car ANNOUNCE-1: the banner's memory — ONE field, a version string.
         # Grammar: object shape, unknown keys refused, and the value must look
@@ -12132,6 +12146,11 @@ class Handler(BaseHTTPRequestHandler):
             # here: a page may ask what the eyes ARE, never what they saw. A
             # read happens only through the `eyes` tool, behind the switch.
             return self._handle_eyes_state()
+        if path == "/api/aipay":
+            # AI wallet read face: live READ-ONLY probes (runtime/tool status,
+            # TokensHubs balance) plus persisted never-secret receipt state.
+            # Bearer-gated like /api/security because it names wallet balances.
+            return self._handle_aipay_state()
         if path == "/api/home":
             # Car HOME-1: read face — what the house says right now, or why it
             # could not be read. There is no write route on purpose: turning a
@@ -12573,6 +12592,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_update_stage()
         if path == "/api/doctor/run":
             return self._handle_doctor_run()
+        if path == "/api/aipay/refresh":
+            return self._handle_aipay_state()
+        if path == "/api/aipay/topup":
+            return self._handle_aipay_topup()
+        if path == "/api/aipay/receiving/apply":
+            return self._handle_aipay_receiving_apply()
+        if path == "/api/aipay/attempt/cancel":
+            return self._handle_aipay_cancel()
+        if path == "/api/aipay/safety/resume":
+            return self._handle_aipay_resume()
         if path.startswith("/api/exchange/plans/"):
             return self._handle_exchange_plan_decide(
                 path[len("/api/exchange/plans/"):])
@@ -14747,6 +14776,91 @@ class Handler(BaseHTTPRequestHandler):
                      "max_elements": eyes_mod.MAX_ELEMENTS,
                      "default_limit": eyes_mod.DEFAULT_LIMIT}
         return self._json(facts)
+
+    # ---------------------------------------------------- AI wallet (AIPAY) ---
+    def _handle_aipay_state(self) -> None:
+        """GET /api/aipay and POST /api/aipay/refresh (Bearer WEB_TOKEN).
+
+        Read-only: probes the local AIPAY runtime, the signed-policy state and
+        the TokensHubs balance, then returns the cached attempt/receipt facts.
+        Slot names and presence only; never a key, passphrase, checkout URL,
+        approval token or raw provider body. Fail-soft: 503 with an exception
+        class name, never a stack trace."""
+        if not self._require_token():
+            return
+        try:
+            doc = aipay_mod.collect_status(load_settings())
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"aipay status failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "error": "aipay status unavailable",
+                               "reason": type(e).__name__}, 503)
+        return self._json(doc)
+
+    def _handle_aipay_topup(self) -> None:
+        """POST /api/aipay/topup (Bearer) — one bounded tick now.
+
+        Still bound by the signed AIPAY capability, low-water line, daily and
+        monthly caps and the held/safety rules; a button is not an approval."""
+        if not self._require_token():
+            return
+        try:
+            res = aipay_mod.run_topup(load_settings())
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"aipay topup failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "error": "aipay top-up unavailable",
+                               "reason": type(e).__name__}, 503)
+        sys.stderr.write("aipay topup action=" + str(res.get("action") or "?")[:32]
+                         + " reason=" + str(res.get("reason") or "")[:48] + "\n")
+        return self._json(res)
+
+    def _handle_aipay_receiving_apply(self) -> None:
+        """POST /api/aipay/receiving/apply (Bearer) — write the local AIPAY
+        merchant profile from SAVED settings. No funds move and no callback
+        is registered."""
+        if not self._require_token():
+            return
+        try:
+            res = aipay_mod.apply_receiving(load_settings())
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"aipay receiving apply failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "reason": "unavailable"}, 503)
+        sys.stderr.write("aipay receiving apply ok=" + str(bool(res.get("ok")))[:5]
+                         + " reason=" + str(res.get("reason") or "")[:48] + "\n")
+        return self._json(res, 200 if res.get("ok") else 400)
+
+    def _handle_aipay_cancel(self) -> None:
+        """POST /api/aipay/attempt/cancel (Bearer) — cancel only an unpaid
+        order the provider still reports pending; never a possibly-paid one."""
+        if not self._require_token():
+            return
+        try:
+            res = aipay_mod.cancel_attempt()
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"aipay cancel failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "reason": "unavailable"}, 503)
+        sys.stderr.write("aipay cancel ok=" + str(bool(res.get("ok")))[:5]
+                         + " reason=" + str(res.get("reason") or "")[:48] + "\n")
+        return self._json(res, 200 if res.get("ok") else 409)
+
+    def _handle_aipay_resume(self) -> None:
+        """POST /api/aipay/safety/resume (Bearer) {confirm:"checked"}.
+
+        Clearing a safety hold is an explicit owner act. The held attempt is
+        kept: the next tick resumes verification/idempotent replay, never a
+        second order."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        try:
+            res = aipay_mod.clear_hold(confirm=doc.get("confirm"))
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"aipay resume failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "reason": "unavailable"}, 503)
+        sys.stderr.write("aipay resume ok=" + str(bool(res.get("ok")))[:5]
+                         + " reason=" + str(res.get("reason") or "")[:48] + "\n")
+        return self._json(res, 200 if res.get("ok") else 400)
 
     def _handle_home_state(self) -> None:
         """GET /api/home — the read face (car HOME-1).

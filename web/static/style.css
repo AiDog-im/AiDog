@@ -3825,3 +3825,11 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
     padding-block: 12px;
   }
 }
+
+/* AI wallet (AIPAY + TokensHubs): commands and public addresses wrap inside
+   the card on a phone instead of creating a horizontal scroll. */
+#walletCard pre { margin: 6px 0; padding: 8px 10px; white-space: pre-wrap;
+  overflow-wrap: anywhere; word-break: break-word; }
+#walletCard .ladder-row .what { overflow-wrap: anywhere; min-width: 0; }
+#walletCard .ctl-row { flex-wrap: wrap; }
+#walletCard .toggle[disabled] { opacity: .45; cursor: not-allowed; }

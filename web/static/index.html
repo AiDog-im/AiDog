@@ -2560,6 +2560,129 @@
 
           </div>
 
+          <!-- AI wallet (owner-approved design docs/design/aipay_tokenshubs_autopay_ssot.md):
+               bounded model-credit top-up through an AIPAY sub-wallet, plus
+               optional receiving to an address the owner controls. Advanced
+               only; auto top-up and receiving ship OFF. No credential value is
+               ever written into settings: passphrases use the secret slot row
+               below, the approval key never enters this app. -->
+          <div class="card" data-setgroup="model creds" id="walletCard">
+            <h2 data-i18n="sec.wallet">AI wallet</h2>
+            <div class="stat-note" data-i18n="wallet.hint">A bounded AIPAY sub-wallet can pay your TokensHubs model credit bill inside the limit you signed. Setup stays in your hands: the encrypted key package and the approval key never enter AiDog.</div>
+            <div class="ctl-row">
+              <label data-i18n="wallet.master">Enable the AI wallet</label>
+              <button class="toggle" id="walletOn" type="button" aria-pressed="false"><span></span></button>
+            </div>
+            <div class="stat-note" id="walletStatus" role="status" aria-live="polite">–</div>
+            <div class="ladder-rows" id="walletRows"></div>
+
+            <details class="set-fold" id="walletSetupFold">
+              <summary data-i18n="wallet.setupTitle">Set up the AIPAY sub-wallet (you do this yourself)</summary>
+              <div class="stat-note" data-i18n="wallet.setupIntro">AiDog never creates, funds, sweeps or restores a sub-wallet. In your browser at aipay.im, create a sub-wallet, send it a small float and the chain's native coin for gas, and export the encrypted key package.</div>
+              <div class="stat-note" data-i18n="wallet.setupImport">Then run this in your AiDog install folder. It asks for the package passphrase without showing or saving it:</div>
+              <pre class="stat-note"><code id="walletImportCmd">python3 -m mycore.aipay import-subwallet --package &lt;your-package.json&gt;</code></pre>
+              <div class="ctl-actions">
+                <button class="btn" id="walletCopyImport" type="button" data-i18n="wallet.copyImport">COPY IMPORT COMMAND</button>
+                <span class="save-state" id="walletCopyMsg" role="status" aria-live="polite"></span>
+              </div>
+              <div class="ctl-row token-row">
+                <label for="walletPassInput" data-i18n="wallet.passLabel">Sub-wallet package passphrase</label>
+                <input type="password" id="walletPassInput" maxlength="256" autocomplete="off" spellcheck="false">
+                <button class="btn" id="walletPassSet" type="button" data-i18n="wallet.passSet">SET PASSPHRASE</button>
+                <button class="btn" id="walletPassClear" type="button" data-i18n="wallet.passClear">CLEAR</button>
+              </div>
+              <div class="stat-note" id="walletPassMsg" role="status" aria-live="polite"></div>
+              <div class="stat-note" data-i18n="wallet.passNote">Stored only if you want automatic top-up while you are away. It unlocks the imported sub-wallet key; it is never shown again. The mother-wallet phrase, wallet PIN and approval-key passphrase do not belong here.</div>
+              <div class="stat-note" data-i18n="wallet.setupApproval">If you do not have an approval key yet, run this once. It hides the approval passphrase and keeps the key in the AIPAY home; AiDog never reads it.</div>
+              <pre class="stat-note"><code id="walletApprovalCmd">python3 -m mycore.aipay approval-keygen</code></pre>
+            </details>
+
+            <h3 data-i18n="wallet.autoTitle">Model credit auto top-up (TokensHubs)</h3>
+            <div class="ctl-row">
+              <label data-i18n="wallet.autoOn">Enable auto top-up</label>
+              <button class="toggle" id="walletAutoOn" type="button" aria-pressed="false"><span></span></button>
+            </div>
+            <div class="ctl-row">
+              <label for="walletLow" data-i18n="wallet.lowLabel">When balance falls below ($)</label>
+              <input type="number" id="walletLow" min="0" max="1000000" step="0.01" inputmode="decimal" autocomplete="off">
+            </div>
+            <div class="ctl-row">
+              <label for="walletTier" data-i18n="wallet.tierLabel">Buy this credit tier</label>
+              <select id="walletTier">
+                <option value="500">$5</option>
+                <option value="1000">$10</option>
+                <option value="5000">$50</option>
+                <option value="10000">$100</option>
+              </select>
+            </div>
+            <div class="ctl-row">
+              <label for="walletDaily" data-i18n="wallet.dailyLabel">Daily cap ($)</label>
+              <input type="number" id="walletDaily" min="0" max="1000000" step="0.01" inputmode="decimal" autocomplete="off">
+            </div>
+            <div class="ctl-row">
+              <label for="walletMonthly" data-i18n="wallet.monthlyLabel">Monthly cap ($)</label>
+              <input type="number" id="walletMonthly" min="0" max="1000000" step="0.01" inputmode="decimal" autocomplete="off">
+            </div>
+            <div class="stat-note" data-i18n="wallet.autoHint">The signed AIPAY limit is the real ceiling. These numbers only make it narrower: if the quote says deny or escalate, nothing is paid automatically.</div>
+            <div class="stat-note" id="walletAutoState" role="status" aria-live="polite"></div>
+            <div class="ladder-rows" id="walletAttemptRows"></div>
+            <div id="walletGrantBox" hidden>
+              <div class="stat-note" data-i18n="wallet.grantHint">This order is prepared and unpaid. Run the command in a terminal to sign a bounded AIPAY spending limit for this TokensHubs payee, then press CHECK NOW. The approval passphrase is typed only in your terminal.</div>
+              <pre class="stat-note"><code id="walletGrantCmd"></code></pre>
+              <div class="ctl-actions">
+                <button class="btn" id="walletCopyGrant" type="button" data-i18n="wallet.copyGrant">COPY GRANT COMMAND</button>
+                <span class="save-state" id="walletGrantMsg" role="status" aria-live="polite"></span>
+              </div>
+            </div>
+            <div class="stat-note" id="walletHoldMsg" role="status" aria-live="polite" hidden></div>
+            <div class="ctl-actions">
+              <button class="btn" id="walletCheck" type="button" data-i18n="wallet.check">CHECK NOW</button>
+              <button class="btn primary" id="walletTopup" type="button" data-i18n="wallet.topupNow">TOP UP NOW</button>
+              <button class="btn" id="walletResume" type="button" data-i18n="wallet.resume" hidden>I CHECKED — RESUME</button>
+              <button class="btn" id="walletCancel" type="button" data-i18n="wallet.cancelOrder">CANCEL UNPAID ORDER</button>
+            </div>
+            <div class="stat-note" id="walletActionMsg" role="status" aria-live="polite"></div>
+            <div class="stat-note" id="walletSpentLine"></div>
+            <div class="stat-note" data-i18n="wallet.receiptsTitle">Recent top-ups</div>
+            <div class="ladder-rows" id="walletReceipts"></div>
+
+            <details class="set-fold" id="walletReceivingFold">
+              <summary data-i18n="wallet.receivingTitle">Receive payments (optional)</summary>
+              <div class="stat-note" data-i18n="wallet.receivingHint">Money settles directly to the address you enter. AiDog never holds or moves received funds, and this is separate from the sub-wallet that pays for credits. No callback or webhook is needed.</div>
+              <div class="ctl-row">
+                <label data-i18n="wallet.receivingOn">Enable receiving</label>
+                <button class="toggle" id="walletRecvOn" type="button" aria-pressed="false"><span></span></button>
+              </div>
+              <div class="ctl-row">
+                <label for="walletShop" data-i18n="wallet.shopLabel">Shop name</label>
+                <input type="text" id="walletShop" maxlength="80" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="ctl-row">
+                <label for="walletChain" data-i18n="wallet.chainLabel">Chain</label>
+                <select id="walletChain">
+                  <option value="bsc">BNB Chain</option>
+                  <option value="base">Base</option>
+                  <option value="ethereum">Ethereum</option>
+                  <option value="polygon">Polygon</option>
+                  <option value="arbitrum">Arbitrum</option>
+                  <option value="solana">Solana</option>
+                  <option value="tron">Tron</option>
+                </select>
+              </div>
+              <div class="ctl-row">
+                <label for="walletAddr" data-i18n="wallet.addressLabel">Receiving address (a wallet you control)</label>
+                <input type="text" id="walletAddr" maxlength="128" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="ctl-row">
+                <label class="bk-box"><input type="checkbox" id="walletCloud"><span data-i18n="wallet.cloudLabel">Also use cloud merchant orders (needs AIPAY_API_KEY)</span></label>
+              </div>
+              <div class="ctl-actions">
+                <button class="btn" id="walletApplyRecv" type="button" data-i18n="wallet.applyReceiving">APPLY RECEIVING PROFILE</button>
+                <span class="stat-note" id="walletRecvMsg" role="status" aria-live="polite"></span>
+              </div>
+            </details>
+          </div>
+
           <div class="card" data-setgroup="model">
             <h2 data-i18n="sec.media">Media</h2>
             <div class="stat-note" data-i18n="media.hint">voice and picture settings — how the dog hears you, answers out loud, and draws. The defaults work; change nothing here until you actually need to.</div>

@@ -2495,8 +2495,8 @@ def mutating_suite(*, report=True) -> int:
               f"got {s} {body}")
         s, secs = get("/api/secrets")
         _rows = secs.get("slots") if isinstance(secs, dict) else None
-        check("GET /api/secrets catalog UNCHANGED (40 rows, no model slots)",
-              isinstance(_rows, list) and len(_rows) == 40
+        check("GET /api/secrets catalog UNCHANGED (42 rows, no model slots)",
+              isinstance(_rows, list) and len(_rows) == 42
               and not any(str(r.get("name", "")).startswith("MODEL_UP_K")
                           for r in _rows),
               f"rows={len(_rows) if isinstance(_rows, list) else _rows}")
@@ -6878,7 +6878,7 @@ def mutating_suite(*, report=True) -> int:
                                 store_text()))   # E2: decrypted in memory
     _leak_vals = [v for v in _prod_map.values() if len(v.strip()) >= 6]
     _groups = {"core", "gateway", "web3", "channels", "media", "connectors",
-               "connections", "backup"}
+               "connections", "backup", "aipay"}
 
     # --- 1.1 GET /api/secrets: catalog shape, presence only, no values ----
     s, secs = get("/api/secrets")
@@ -6890,10 +6890,10 @@ def mutating_suite(*, report=True) -> int:
         and isinstance(r.get("set"), bool)
         and isinstance(r.get("writable"), bool)
         for r in _rows)
-    check("GET /api/secrets shape (40 rows, name/group/set/length/writable)",
+    check("GET /api/secrets shape (42 rows, name/group/set/length/writable)",
           s == 200 and isinstance(secs, dict)
-          and isinstance(_rows, list) and len(_rows) == 40
-          and len(set(_row_names)) == 40 and _row_keys_ok
+          and isinstance(_rows, list) and len(_rows) == 42
+          and len(set(_row_names)) == 42 and _row_keys_ok
           and isinstance(secs.get("writable"), bool),
           f"s={s} rows={len(_rows) if isinstance(_rows, list) else _rows} "
           f"keys_ok={_row_keys_ok}")
@@ -7109,7 +7109,7 @@ def mutating_suite(*, report=True) -> int:
         _grows = _g[1].get("slots") if _g else None
         check("secrets GET (in-process, temp file) reports presence, no values",
               _g is not None and _g[0] == 200
-              and isinstance(_grows, list) and len(_grows) == 40
+              and isinstance(_grows, list) and len(_grows) == 42
               and all(r.get("length") is None for r in _grows)
               and _g[1].get("writable") is True
               and "p3-again" not in json.dumps(_g[1])
@@ -9147,9 +9147,9 @@ def mutating_suite(*, report=True) -> int:
             if isinstance(_rows_all, list) else []
         _live_levels = {x.get("name") for x in (_rows_all or [])
                         if isinstance(x, dict) and x.get("level") == "live"}
-        check("in-process verify all -> 40 rows (39 editable + WEB_TOKEN)",
-              _r is not None and _r[0] == 200 and len(_rows_all) == 40
-              and len(set(_all_names)) == 40, f"n={len(_rows_all or [])}")
+        check("in-process verify all -> 42 rows (41 editable + WEB_TOKEN)",
+              _r is not None and _r[0] == 200 and len(_rows_all) == 42
+              and len(set(_all_names)) == 42, f"n={len(_rows_all or [])}")
         check("in-process verify all -> only probe slots claim live",
               {"AIDOG_COMMUNITY_PAT", "AIDOG_GH_PAT", "MYCORE_TG_TOKEN",
                "MODEL_API_KEY"} <= _live_levels
@@ -9799,6 +9799,137 @@ def mutating_suite(*, report=True) -> int:
           rt.get("armed") is False
           and rt.get("why") == "no-cheaper-model", str(rt)[:200])
     _rt.save(_rt.empty(), _rst)
+
+    # ---- AI wallet (AIPAY + TokensHubs): console contract over HTTP ----
+    # The live runtime is absent in this disposable fixture, so the read face
+    # must stay honest (runtime not installed, endpoint not TokensHubs) while
+    # the routes, auth, settings grammar, secret slots and zero-echo rules are
+    # all real. No external network is reachable in this sandbox.
+    s, _ = get("/api/aipay")
+    check("GET /api/aipay without a token -> 401", s == 401, f"got {s}")
+    s, _ = post("/api/aipay/topup", {}, None)
+    check("POST /api/aipay/topup without a token -> 401", s == 401, f"got {s}")
+    s, _ = post("/api/aipay/receiving/apply", {}, None)
+    check("POST /api/aipay/receiving/apply without a token -> 401", s == 401, f"got {s}")
+    s, _ = post("/api/aipay/attempt/cancel", {}, None)
+    check("POST /api/aipay/attempt/cancel without a token -> 401", s == 401, f"got {s}")
+    s, _ = post("/api/aipay/safety/resume", {"confirm": "checked"}, None)
+    check("POST /api/aipay/safety/resume without a token -> 401", s == 401, f"got {s}")
+    s, _ap = get_auth("/api/aipay", token)
+    check("GET /api/aipay with a token answers the read model", s == 200
+          and isinstance(_ap, dict) and _ap.get("ok") is True
+          and isinstance(_ap.get("wallet"), dict)
+          and isinstance(_ap.get("tokenshubs"), dict)
+          and isinstance(_ap.get("auto"), dict)
+          and isinstance(_ap.get("receiving"), dict),
+          f"got {s} {str(_ap)[:200]}")
+    _ap_text = json.dumps(_ap, ensure_ascii=False)
+    check("AI wallet status ships OFF by default with no invented balance",
+          _ap.get("settings", {}).get("enabled") is False
+          and _ap.get("auto", {}).get("state") == "off"
+          and _ap.get("wallet", {}).get("ready") is False
+          and _ap.get("tokenshubs", {}).get("state") == "not_tokenshubs"
+          and _ap.get("tokenshubs", {}).get("balance_usd") is None,
+          str(_ap.get("auto"))[:120])
+    check("AI wallet status echoes no credential, checkout URL or passphrase",
+          "fixture-model-key" not in _ap_text
+          and "sk-TH-" not in _ap_text
+          and "checkout_url" not in _ap_text
+          and "AIPAY_SUBWALLET_PASSPHRASE=" not in _ap_text,
+          "secret-shaped content in status")
+    s, _ref = post("/api/aipay/refresh", {}, token)
+    check("POST /api/aipay/refresh is the same read-only status face",
+          s == 200 and isinstance(_ref, dict) and _ref.get("ok") is True,
+          f"got {s}")
+    s, _off = post("/api/aipay/topup", {}, token)
+    check("POST /api/aipay/topup while off answers action=off",
+          s == 200 and isinstance(_off, dict) and _off.get("action") == "off",
+          f"got {s} {str(_off)[:120]}")
+    s, _cancel = post("/api/aipay/attempt/cancel", {}, token)
+    check("POST /api/aipay/attempt/cancel with no attempt -> 409 no_attempt",
+          s == 409 and isinstance(_cancel, dict)
+          and _cancel.get("reason") == "no_attempt", f"got {s} {str(_cancel)[:120]}")
+    s, _res = post("/api/aipay/safety/resume", {"confirm": "yes"}, token)
+    check("POST /api/aipay/safety/resume requires confirm=checked",
+          s == 400 and isinstance(_res, dict)
+          and _res.get("reason") == "confirm_required", f"got {s} {str(_res)[:120]}")
+    s, _res = post("/api/aipay/safety/resume", {"confirm": "checked"}, token)
+    check("POST /api/aipay/safety/resume with no hold -> 400 no_hold",
+          s == 400 and isinstance(_res, dict)
+          and _res.get("reason") == "no_hold", f"got {s} {str(_res)[:120]}")
+    s, _body = post("/api/aipay/receiving/apply", {}, token)
+    check("POST /api/aipay/receiving/apply while receiving is off -> 400",
+          s == 400 and isinstance(_body, dict)
+          and _body.get("reason") == "receiving_off", f"got {s} {str(_body)[:120]}")
+
+    # settings grammar through the ONE settings route
+    s, _b = post("/api/settings", {"aipay": {"nope": 1}}, token)
+    check("settings: unknown aipay key refused by name",
+          s == 400 and "unknown aipay key" in json.dumps(_b), f"got {s} {_b}")
+    _bad_auto = {"enabled": True, "auto_topup": {"enabled": True,
+                "low_balance_cents": 200, "tier_cents": 1000,
+                "daily_cap_cents": 0, "monthly_cap_cents": 0},
+                "receiving": {"enabled": False, "shop_name": "", "chain": "bsc",
+                              "recipient_address": "", "cloud_orders": False}}
+    s, _b = post("/api/settings", {"aipay": _bad_auto}, token)
+    check("settings: auto top-up without caps refused by name",
+          s == 400 and "greater than zero" in json.dumps(_b), f"got {s} {_b}")
+    _good = {"enabled": True, "auto_topup": {"enabled": True,
+             "low_balance_cents": 200, "tier_cents": 1000,
+             "daily_cap_cents": 1000, "monthly_cap_cents": 5000},
+             "receiving": {"enabled": True, "shop_name": "Shop",
+                           "chain": "bsc", "recipient_address": "0x" + "c" * 40,
+                           "cloud_orders": False}}
+    s, _b = post("/api/settings", {"aipay": _good}, token)
+    check("settings: valid aipay block saves", s == 200, f"got {s} {str(_b)[:160]}")
+    s, _st = get("/api/settings")
+    _apb = _st.get("aipay") if isinstance(_st, dict) else None
+    check("settings: saved aipay block round-trips without secrets",
+          s == 200 and isinstance(_apb, dict)
+          and _apb.get("enabled") is True
+          and _apb.get("auto_topup", {}).get("tier_cents") == 1000
+          and "0x" + "c" * 40 == _apb.get("receiving", {}).get("recipient_address"),
+          str(_apb)[:160])
+    s, _app = post("/api/aipay/receiving/apply", {}, token)
+    check("POST /api/aipay/receiving/apply with runtime absent fails honestly",
+          s == 400 and isinstance(_app, dict)
+          and _app.get("reason") == "runtime_missing", f"got {s} {str(_app)[:120]}")
+    # restore OFF defaults so later/next fixture runs stay hermetic
+    _restore = {"enabled": False, "auto_topup": {"enabled": False,
+                "low_balance_cents": 200, "tier_cents": 1000,
+                "daily_cap_cents": 0, "monthly_cap_cents": 0},
+                "receiving": {"enabled": False, "shop_name": "", "chain": "bsc",
+                              "recipient_address": "", "cloud_orders": False}}
+    s, _b = post("/api/settings", {"aipay": _restore}, token)
+    check("settings: aipay block restores to the shipped OFF default",
+          s == 200, f"got {s} {_b}")
+    # new secret slots are allowlisted, write-only, zero-echo
+    _sent = "pass-sentinel-AIPAY-7f3a"
+    s, _sb = post("/api/secrets",
+                       {"name": "AIPAY_SUBWALLET_PASSPHRASE", "value": _sent}, token)
+    check("POST /api/secrets accepts AIPAY_SUBWALLET_PASSPHRASE without echo",
+          s == 200 and isinstance(_sb, dict)
+          and _sb.get("slot", {}).get("group") == "aipay"
+          and _sent not in json.dumps(_sb), f"got {s} {str(_sb)[:120]}")
+    s, _sec = get("/api/secrets")
+    _row = next((r for r in (_sec.get("slots") or []) if isinstance(r, dict)
+                 and r.get("name") == "AIPAY_SUBWALLET_PASSPHRASE"), None)
+    check("GET /api/secrets lists the new slot presence-only",
+          s == 200 and _row is not None and _row.get("set") is True
+          and _row.get("group") == "aipay" and _sent not in json.dumps(_sec),
+          str(_row))
+    s, _csb = post("/api/secrets",
+                        {"name": "AIPAY_SUBWALLET_PASSPHRASE", "value": ""}, token)
+    check("clearing AIPAY_SUBWALLET_PASSPHRASE succeeds without echo",
+          s == 200 and _sent not in json.dumps(_csb), f"got {s}")
+    s, _cloudb = post("/api/secrets", {"name": "AIPAY_API_KEY", "value": "th-fixture"},
+                           token)
+    _row2 = next((r for r in (get("/api/secrets")[1].get("slots") or [])
+                  if isinstance(r, dict) and r.get("name") == "AIPAY_API_KEY"), None)
+    check("AIPAY_API_KEY is a writable aipay slot",
+          s == 200 and _row2 is not None and _row2.get("set") is True
+          and _row2.get("group") == "aipay", str(_row2))
+    post("/api/secrets", {"name": "AIPAY_API_KEY", "value": ""}, token)
 
     check("hub10: the switch never echoes a key or a path",
           "secrets" not in json.dumps(health_doc), "answer names a file")

@@ -158,8 +158,8 @@ the rule, never the content.
   the admission refusal, ledger hygiene, per-store scope, the curated filter,
   the memory view, restore filtering with a traveling set, and idempotent
   repeats.
-- **Standing gates**: `python3 -m mycore.tests.run` → **5836/5836** ·
-  `python3 tests/web_console_p3.py` → **1238/1238** · locale packs **3159** keys
+- **Standing gates**: `python3 -m mycore.tests.run` → **5893/5893** ·
+  `python3 tests/web_console_p3.py` → **1262/1262** · locale packs **3269** keys
   per pack.
 
 ## Stage 3 — the owner-facing control

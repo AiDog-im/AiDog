@@ -182,6 +182,7 @@ async function loadLang(lang) {
   renderControl();             // tail chip + guardrail stats (car 7)
   paintDecisionStatus();       // decision status row (car 4)
   if (homeData) paintHomeState();
+  if (aipayData) paintAipay();
   if (eyesData) paintEyesState();
   if (homePlans) paintHomePlans();
   if (ladderData) paintLadderStatus();
@@ -6333,6 +6334,557 @@ async function updateApply() {
 }
 
 /* -------------------------------------------------------------- settings -- */
+/* ---------------------------------------------------------- AI wallet ---
+   Bounded model-credit top-up through an AIPAY sub-wallet (design SSOT:
+   docs/design/aipay_tokenshubs_autopay_ssot.md) and optional receiving.
+   All reads and writes go through the Bearer-gated server routes: the browser
+   never holds a wallet key or talks to TokensHubs/AIPAY directly. The card is
+   Advanced-only (not in GUIDED_CARDS) and ships OFF. */
+let aipayData = null;
+let aipayDirty = false;
+let aipayBusy = false;
+let aipayError = "";
+
+function aipayToken() {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+function aipayUsd(cents) {
+  const n = Number(cents);
+  return "$" + (isFinite(n) ? n / 100 : 0).toFixed(2);
+}
+
+function aipayDollarsToCents(id) {
+  const el = document.getElementById(id);
+  const v = el ? parseFloat(el.value) : NaN;
+  return isFinite(v) && v >= 0 ? Math.round(v * 100) : 0;
+}
+
+function aipayCentsToField(id, cents) {
+  const el = document.getElementById(id);
+  if (el) el.value = (Math.max(0, Number(cents) || 0) / 100).toFixed(2);
+}
+
+function aipayShortAddr(text) {
+  const s = String(text || "");
+  return s.length > 18 ? s.slice(0, 10) + "\u2026" + s.slice(-6) : s;
+}
+
+function aipaySetMsg(id, key, subs, err) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  let text = key ? t(key) : "";
+  if (subs) Object.keys(subs).forEach(k => {
+    text = text.split("{" + k + "}").join(String(subs[k]));
+  });
+  el.className = "stat-note" + (err ? " err" : "");
+  el.textContent = text;
+  el.dataset.i18nKey = key || "";
+}
+
+function aipaySetAction(key, subs, err) {
+  aipaySetMsg("walletActionMsg", key, subs, err);
+}
+
+function aipayRow(label, value, title) {
+  const titleAttr = title ? ' title="' + escapeHtml(String(title)) + '"' : "";
+  return '<div class="ladder-row"><span>' + escapeHtml(label) +
+    '</span><span class="what"' + titleAttr + '>' + escapeHtml(value) + '</span></div>';
+}
+
+function aipayStateWord(key, fallbackKey) {
+  const k = "wallet.autoState." + String(key || "off");
+  const v = t(k);
+  return v === k ? t(fallbackKey || "wallet.autoState.off") : v;
+}
+
+function aipayControls() {
+  const master = document.getElementById("walletOn");
+  const on = !!(master && master.getAttribute("aria-pressed") === "true");
+  const auto = document.getElementById("walletAutoOn");
+  const recv = document.getElementById("walletRecvOn");
+  [auto, recv].forEach(el => {
+    if (!el) return;
+    el.disabled = !on;
+    if (!on) el.setAttribute("aria-pressed", "false");
+  });
+  const d = aipayData;
+  const canTop = !!(d && d.auto && d.auto.can_topup);
+  const check = document.getElementById("walletCheck");
+  if (check) check.disabled = aipayBusy;
+  const top = document.getElementById("walletTopup");
+  if (top) top.disabled = aipayBusy || !canTop;
+  const cancel = document.getElementById("walletCancel");
+  if (cancel) cancel.disabled = aipayBusy || !(d && d.auto && d.auto.can_cancel);
+  const resume = document.getElementById("walletResume");
+  if (resume) {
+    resume.hidden = !(d && d.auto && d.auto.can_resume);
+    resume.disabled = aipayBusy;
+  }
+}
+
+function aipayPolicyText(pol) {
+  const p = pol || {};
+  if (p.state === "ready") {
+    let text = t("wallet.policyReady").split("{n}").join(String(p.capabilities || 0));
+    if (p.expires_at) text += " (" + t("wallet.policyExpires").split("{e}").join(String(p.expires_at)) + ")";
+    return text;
+  }
+  if (p.state === "missing") return t("wallet.policyMissing");
+  if (p.state === "unsigned") return t("wallet.policyUnsigned");
+  if (p.state === "kill_switch") return t("wallet.policyKill");
+  return t("wallet.policyUnavailable").split("{r}").join(String(p.reason || t("wallet.unknownReason")));
+}
+
+function aipayEndpointText(ts) {
+  const x = ts || {};
+  if (x.state === "not_tokenshubs") return t("wallet.epNot");
+  if (x.state === "key_missing") return t("wallet.epKeyMissing");
+  if (x.state === "key_ambiguous") return t("wallet.epKeyAmbiguous");
+  if (x.state === "key_invalid") return t("wallet.epKeyInvalid");
+  return t("wallet.epOk").split("{slot}").join(String(x.key_slot || "MODEL_API_KEY"));
+}
+
+function aipayBalanceText(ts) {
+  const x = ts || {};
+  if (x.state === "ok" && x.balance_usd != null) {
+    return t("wallet.balOk").split("{v}").join("$" + String(x.balance_usd));
+  }
+  if (x.state === "unauth") return t("wallet.balUnauth");
+  return t("wallet.balNot").split("{r}").join(String(x.reason || t("wallet.unknownReason")));
+}
+
+function aipayReceiptRow(r) {
+  const st = String(r.status || "");
+  const stKey = "wallet.receipt." + st;
+  const stTxt = t(stKey);
+  const word = stTxt === stKey ? st : stTxt;
+  const dollars = aipayUsd(r.tier_cents || 0);
+  const when = r.at ? new Date(Number(r.at) * 1000).toLocaleString() : "";
+  const tx = r.tx_hash ? " \u00b7 " + aipayShortAddr(r.tx_hash) : "";
+  return aipayRow((r.order_no || "?") + " \u00b7 " + word,
+                  dollars + tx + (when ? " \u00b7 " + when : ""), r.tx_hash || "");
+}
+
+function paintAipay() {
+  const card = document.getElementById("walletCard");
+  if (!card) return;
+  const d = aipayData;
+  const statusEl = document.getElementById("walletStatus");
+  const rows = document.getElementById("walletRows");
+  const wEl = document.getElementById("walletAutoState");
+  const attemptRows = document.getElementById("walletAttemptRows");
+  if (!statusEl || !rows || !wEl || !attemptRows) return;
+  aipayControls();
+  const master = document.getElementById("walletOn");
+  const masterOn = !!(master && master.getAttribute("aria-pressed") === "true");
+  let statusText = "";
+  if (aipayError === "needToken") statusText = t("wallet.needToken");
+  else if (aipayDirty) statusText = t("wallet.dirty");
+  else if (!d) statusText = "\u2013";
+  else if (!masterOn || !(d.settings && d.settings.enabled)) statusText = t("wallet.off");
+  else statusText = aipayStateWord(d.auto && d.auto.state, "wallet.autoState.off");
+  statusEl.textContent = statusText;
+  statusEl.className = "stat-note";
+  if (!d) {
+    rows.innerHTML = "";
+    attemptRows.innerHTML = "";
+    wEl.textContent = "";
+    const receipts = document.getElementById("walletReceipts");
+    if (receipts) receipts.innerHTML = "";
+    return;
+  }
+  const wal = d.wallet || {};
+  const ts = d.tokenshubs || {};
+  const auto = d.auto || {};
+  const att = auto.attempt || null;
+  rows.innerHTML = "";
+  const rtTxt = wal.ready
+    ? t("wallet.rtReady").split("{v}").join(String(wal.runtime_version || "?"))
+    : (!wal.node_found && wal.runtime_installed ? t("wallet.rtNoNode").split("{v}").join(String(wal.runtime_version || "?"))
+      : (wal.runtime_installed ? t("wallet.rtNoNode").split("{v}").join(String(wal.runtime_version || "?"))
+        : t("wallet.rtMissing")));
+  let html = "";
+  html += aipayRow(t("wallet.stRuntime"), rtTxt);
+  const sws = Array.isArray(wal.subwallets) ? wal.subwallets : [];
+  if (sws.length) {
+    html += sws.slice(0, 2).map(s =>
+      aipayRow(t("wallet.stSubwallet") + (s.family ? " (" + s.family + ")" : ""),
+        aipayShortAddr(s.address), s.address)).join("");
+  } else {
+    html += aipayRow(t("wallet.stSubwallet"), t("wallet.stSubwalletNone"));
+  }
+  html += aipayRow(t("wallet.stPolicy"), aipayPolicyText(wal.policy));
+  html += aipayRow(t("wallet.stPassphrase"),
+    wal.passphrase_set ? t("wallet.passSetYes") : t("wallet.passSetNo"));
+  html += aipayRow(t("wallet.stEndpoint"), aipayEndpointText(ts));
+  html += aipayRow(t("wallet.stBalance"), aipayBalanceText(ts));
+  rows.innerHTML = html;
+  // Auto section state + order, grant box, hold, spent, receipts.
+  wEl.textContent = aipayStateWord(auto.state, "wallet.autoState.off");
+  wEl.className = "stat-note";
+  if (att) {
+    const tier = aipayUsd(att.tier_cents || 0);
+    let aHtml = aipayRow(t("wallet.stOrder"),
+      String(att.order_no || "?") + " \u00b7 " + aipayStateWord(att.status) + " \u00b7 " + tier);
+    if (att.tx_hash) {
+      aHtml += aipayRow(t("wallet.stTx"), aipayShortAddr(att.tx_hash), att.tx_hash);
+    }
+    attemptRows.innerHTML = aHtml;
+  } else {
+    attemptRows.innerHTML = aipayRow(t("wallet.stOrder"), t("wallet.noOrder"));
+  }
+  const gbox = document.getElementById("walletGrantBox");
+  const gcmd = document.getElementById("walletGrantCmd");
+  const gms = document.getElementById("walletGrantMsg");
+  if (gbox && gcmd) {
+    const grant = att && att.grant_command ? String(att.grant_command) : "";
+    gbox.hidden = !grant;
+    gcmd.textContent = grant;
+    if (gms) { gms.textContent = ""; }
+  }
+  const holdEl = document.getElementById("walletHoldMsg");
+  if (holdEl) {
+    if (auto.hold) {
+      holdEl.hidden = false;
+      holdEl.className = "stat-note err";
+      holdEl.textContent = t("wallet.holdHint").split("{r}").join(String(auto.hold));
+    } else {
+      holdEl.hidden = true;
+      holdEl.textContent = "";
+    }
+  }
+  const spentEl = document.getElementById("walletSpentLine");
+  if (spentEl) {
+    spentEl.textContent = t("wallet.spentLine")
+      .split("{d}").join(aipayUsd(auto.spent_today_cents || 0))
+      .split("{m}").join(aipayUsd(auto.spent_month_cents || 0));
+  }
+  const receiptsEl = document.getElementById("walletReceipts");
+  if (receiptsEl) {
+    const rs = Array.isArray(auto.receipts) ? auto.receipts : [];
+    receiptsEl.innerHTML = rs.length
+      ? rs.map(aipayReceiptRow).join("")
+      : '<div class="ladder-row"><span class="what">' + escapeHtml(t("wallet.receiptsNone")) + '</span></div>';
+  }
+  // Receiving status line (fields stay as the owner typed them).
+  const recv = d.receiving || {};
+  const rState = String(recv.state || "off");
+  const rKey = rState === "ready" ? "wallet.receivingApplied"
+    : rState === "saved" ? "wallet.receivingSaved"
+      : rState === "off" ? "wallet.receivingOff" : "";
+  const rMsg = document.getElementById("walletRecvMsg");
+  if (rMsg && !aipayDirty && rKey) {
+    rMsg.className = "stat-note";
+    rMsg.textContent = t(rKey);
+  }
+}
+
+function aipayPayload() {
+  const pressed = id => {
+    const el = document.getElementById(id);
+    return !!(el && el.getAttribute("aria-pressed") === "true");
+  };
+  const checked = id => {
+    const el = document.getElementById(id);
+    return !!(el && el.checked);
+  };
+  const val = id => String((document.getElementById(id) || {}).value || "").trim();
+  const tierEl = document.getElementById("walletTier");
+  return {
+    enabled: pressed("walletOn"),
+    auto_topup: {
+      enabled: pressed("walletAutoOn"),
+      low_balance_cents: aipayDollarsToCents("walletLow"),
+      tier_cents: parseInt((tierEl || {}).value, 10) || 1000,
+      daily_cap_cents: aipayDollarsToCents("walletDaily"),
+      monthly_cap_cents: aipayDollarsToCents("walletMonthly"),
+    },
+    receiving: {
+      enabled: pressed("walletRecvOn"),
+      shop_name: val("walletShop"),
+      chain: val("walletChain") || "bsc",
+      recipient_address: val("walletAddr"),
+      cloud_orders: checked("walletCloud"),
+    },
+  };
+}
+
+async function aipayRequest(method, path, body) {
+  const token = aipayToken();
+  if (!token) return { ok: false, status: 401, body: {}, reason: "needToken" };
+  const headers = { "Authorization": "Bearer " + token };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  try {
+    const res = await fetch(path, {
+      method, headers, cache: "no-store",
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let doc = {};
+    try { doc = await res.json(); } catch (e) { doc = {}; }
+    return { ok: res.ok, status: res.status, body: doc,
+             reason: String((doc && (doc.reason || doc.error)) || "") };
+  } catch (e) {
+    return { ok: false, status: 0, body: {}, reason: "network" };
+  }
+}
+
+function aipayReasonText(reason) {
+  return String(reason || t("wallet.unknownReason"));
+}
+
+function aipayToastResult(res) {
+  const b = res && res.body ? res.body : {};
+  const action = String(b.action || "");
+  const reason = aipayReasonText(b.reason || res.reason);
+  if (action === "done") return ["wallet.actDone", {}, false];
+  if (action === "idle") return ["wallet.actAbove", {}, false];
+  if (action === "waiting") return ["wallet.actWaiting", {}, false];
+  if (action === "needs_policy") return ["wallet.actNeedsPolicy", {}, false];
+  if (action === "held") return ["wallet.actHeld", { r: reason }, true];
+  if (action === "blocked") return ["wallet.actBlocked", { r: reason }, true];
+  if (action === "off") return ["wallet.topupOff", {}, false];
+  return ["wallet.actBlocked", { r: reason }, true];
+}
+
+async function loadAipayStatus() {
+  if (!aipayToken()) {
+    aipayData = null;
+    aipayError = "needToken";
+    paintAipay();
+    return;
+  }
+  const res = await aipayRequest("GET", "/api/aipay");
+  if (res.ok && res.body && res.body.ok) {
+    aipayData = res.body;
+    aipayError = "";
+  } else {
+    aipayError = res.status === 401 ? "needToken" : (res.reason || "unavailable");
+  }
+  paintAipay();
+}
+
+async function aipayDo(kind) {
+  if (aipayBusy) return;
+  if (!aipayToken()) {
+    aipayError = "needToken";
+    paintAipay();
+    return;
+  }
+  if (aipayDirty && kind !== "pass-set" && kind !== "pass-clear") {
+    aipaySetAction("wallet.saveFirst", {}, true);
+    return;
+  }
+  aipayBusy = true;
+  aipaySetAction("wallet.actWorking", {}, false);
+  paintAipay();
+  let res;
+  if (kind === "check") {
+    res = await aipayRequest("POST", "/api/aipay/refresh", {});
+    aipayBusy = false;
+    await loadAipayStatus();
+    aipaySetAction("wallet.actChecked", {}, false);
+    paintAipay();
+    return;
+  }
+  if (kind === "topup") {
+    res = await aipayRequest("POST", "/api/aipay/topup", {});
+    const r = aipayToastResult(res);
+    aipayBusy = false;
+    await loadAipayStatus();
+    aipaySetAction(r[0], r[1], r[2]);
+  } else if (kind === "cancel") {
+    res = await aipayRequest("POST", "/api/aipay/attempt/cancel", {});
+    aipayBusy = false;
+    await loadAipayStatus();
+    if (res.ok && res.body && res.body.ok) aipaySetAction("wallet.actCancelled", {}, false);
+    else if (["payment_maybe_sent", "create_unresolved", "no_attempt"].indexOf(res.reason) >= 0)
+      aipaySetAction("wallet.cancelRefused", {}, true);
+    else aipaySetAction("wallet.actFailed", { r: aipayReasonText(res.reason) }, true);
+  } else if (kind === "resume") {
+    res = await aipayRequest("POST", "/api/aipay/safety/resume", { confirm: "checked" });
+    aipayBusy = false;
+    await loadAipayStatus();
+    if (res.ok && res.body && res.body.ok) aipaySetAction("wallet.actResumed", {}, false);
+    else aipaySetAction("wallet.actResumedFail", { r: aipayReasonText(res.reason) }, true);
+  } else if (kind === "receiving") {
+    res = await aipayRequest("POST", "/api/aipay/receiving/apply", {});
+    aipayBusy = false;
+    await loadAipayStatus();
+    if (res.ok && res.body && res.body.ok) aipaySetAction("wallet.receivingApplied", {}, false);
+    else if (res.reason === "receiving_incomplete") aipaySetAction("wallet.receivingNeedFields", {}, true);
+    else if (res.reason === "receiving_off") aipaySetAction("wallet.receivingOff", {}, true);
+    else if (res.reason === "cloud_key_missing") aipaySetAction("wallet.cloudKeyMissing", {}, true);
+    else if (res.reason === "settings_invalid") aipaySetAction("wallet.dirty", {}, true);
+    else aipaySetAction("wallet.actFailed", { r: aipayReasonText(res.reason) }, true);
+  } else if (kind === "pass-set" || kind === "pass-clear") {
+    const input = document.getElementById("walletPassInput");
+    const value = kind === "pass-clear" ? "" : String((input || {}).value || "");
+    if (!aipayToken()) {
+      aipayBusy = false;
+      aipaySetMsg("walletPassMsg", "wallet.needToken", {}, true);
+      return;
+    }
+    try {
+      const rr = await fetch("/api/secrets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json",
+          "Authorization": "Bearer " + aipayToken() },
+        body: JSON.stringify({ name: "AIPAY_SUBWALLET_PASSPHRASE", value }),
+      });
+      let doc = {};
+      try { doc = await rr.json(); } catch (e2) { doc = {}; }
+      aipayBusy = false;
+      if (rr.ok) {
+        if (input) input.value = "";
+        aipaySetMsg("walletPassMsg", kind === "pass-clear" ? "wallet.passCleared" : "wallet.passSaved", {}, false);
+        await loadAipayStatus();
+      } else {
+        const reason = String((doc && (doc.error || (doc.details && doc.details[0]))) || ("HTTP " + rr.status));
+        aipaySetMsg("walletPassMsg", "wallet.actFailed", { r: reason }, true);
+      }
+    } catch (e2) {
+      aipayBusy = false;
+      aipaySetMsg("walletPassMsg", "wallet.actFailed", { r: "network" }, true);
+    }
+  }
+  aipayBusy = false;
+  aipayControls();
+  scheduleRefresh();
+}
+
+async function aipayCopy(text, msgId) {
+  const msg = document.getElementById(msgId);
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(String(text || ""));
+      ok = true;
+    }
+  } catch (e) { ok = false; }
+  if (!ok) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = String(text || "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand ? document.execCommand("copy") : false;
+      document.body.removeChild(ta);
+    } catch (e) { ok = false; }
+  }
+  if (msg) {
+    msg.textContent = t(ok ? "wallet.copied" : "wallet.copyFailed");
+    msg.className = "save-state" + (ok ? "" : " err");
+  }
+}
+
+function wireAipay() {
+  const card = document.getElementById("walletCard");
+  if (!card || card.dataset.wired) return;
+  card.dataset.wired = "1";
+  const mark = () => {
+    aipayDirty = true;
+    const el = document.getElementById("walletStatus");
+    if (el) el.textContent = t("wallet.dirty");
+  };
+  const wireToggle = (id, extra) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("click", () => {
+      if (extra === "master") {
+        const master = document.getElementById("walletOn");
+        const now = !(master && master.getAttribute("aria-pressed") === "true");
+        if (master) master.setAttribute("aria-pressed", String(now));
+        if (!now) {
+          ["walletAutoOn", "walletRecvOn"].forEach(k => {
+            const tEl = document.getElementById(k);
+            if (tEl) tEl.setAttribute("aria-pressed", "false");
+          });
+        }
+      } else {
+        const master = document.getElementById("walletOn");
+        if (master && master.getAttribute("aria-pressed") !== "true") return;
+        const now = el.getAttribute("aria-pressed") === "true";
+        el.setAttribute("aria-pressed", String(!now));
+      }
+      mark();
+      paintAipay();
+    });
+  };
+  wireToggle("walletOn", "master");
+  wireToggle("walletAutoOn");
+  wireToggle("walletRecvOn");
+  ["walletLow", "walletTier", "walletDaily", "walletMonthly",
+   "walletShop", "walletChain", "walletAddr", "walletCloud"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const ev = id === "walletCloud" || el.tagName === "SELECT" ? "change" : "input";
+    el.addEventListener(ev, mark);
+    if (ev === "input") el.addEventListener("change", mark);
+  });
+  const bind = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("click", fn);
+  };
+  bind("walletCheck", () => aipayDo("check"));
+  bind("walletTopup", () => aipayDo("topup"));
+  bind("walletCancel", () => aipayDo("cancel"));
+  bind("walletResume", () => aipayDo("resume"));
+  bind("walletApplyRecv", () => aipayDo("receiving"));
+  bind("walletPassSet", () => aipayDo("pass-set"));
+  bind("walletPassClear", () => aipayDo("pass-clear"));
+  bind("walletCopyImport", () => {
+    const el = document.getElementById("walletImportCmd");
+    aipayCopy(el ? el.textContent : "", "walletCopyMsg");
+  });
+  bind("walletCopyGrant", () => {
+    const el = document.getElementById("walletGrantCmd");
+    aipayCopy(el ? el.textContent : "", "walletGrantMsg");
+  });
+}
+
+function aipayPrefill() {
+  const card = document.getElementById("walletCard");
+  if (!card) return;
+  wireAipay();
+  const block = (settings && settings.aipay && typeof settings.aipay === "object")
+    ? settings.aipay : {};
+  const auto = (block.auto_topup && typeof block.auto_topup === "object")
+    ? block.auto_topup : {};
+  const recv = (block.receiving && typeof block.receiving === "object")
+    ? block.receiving : {};
+  const setPressed = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute("aria-pressed", val === true ? "true" : "false");
+  };
+  setPressed("walletOn", block.enabled === true);
+  setPressed("walletAutoOn", block.enabled === true && auto.enabled === true);
+  setPressed("walletRecvOn", block.enabled === true && recv.enabled === true);
+  aipayCentsToField("walletLow", auto.low_balance_cents == null ? 200 : auto.low_balance_cents);
+  const tierEl = document.getElementById("walletTier");
+  if (tierEl) tierEl.value = String(auto.tier_cents || 1000);
+  aipayCentsToField("walletDaily", auto.daily_cap_cents || 0);
+  aipayCentsToField("walletMonthly", auto.monthly_cap_cents || 0);
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val == null ? "" : String(val);
+  };
+  setVal("walletShop", recv.shop_name);
+  setVal("walletChain", recv.chain || "bsc");
+  setVal("walletAddr", recv.recipient_address);
+  const cloud = document.getElementById("walletCloud");
+  if (cloud) cloud.checked = recv.cloud_orders === true;
+  aipayDirty = false;
+  const action = document.getElementById("walletActionMsg");
+  if (action) action.textContent = "";
+  const passMsg = document.getElementById("walletPassMsg");
+  if (passMsg) passMsg.textContent = "";
+  paintAipay();
+  loadAipayStatus();
+}
+
 async function loadSettings() {
   try {
     const s = await fetch("/api/settings").then(r => r.json());
@@ -6454,6 +7006,16 @@ const FIELD_ERROR_KEYS = [
   ["currency", "curSelect"],
   ["fx_rate", "fxInput"],
   ["region", "regionSel"],
+  ["aipay.auto_topup.low_balance_cents", "walletLow"],
+  ["aipay.auto_topup.tier_cents", "walletTier"],
+  ["aipay.auto_topup.daily_cap_cents", "walletDaily"],
+  ["aipay.auto_topup.monthly_cap_cents", "walletMonthly"],
+  ["aipay.receiving.shop_name", "walletShop"],
+  ["aipay.receiving.chain", "walletChain"],
+  ["aipay.receiving.recipient_address", "walletAddr"],
+  ["aipay.auto_topup.enabled", "walletAutoOn"],
+  ["aipay.receiving.enabled", "walletRecvOn"],
+  ["aipay.enabled", "walletOn"],
 ].map(([key, id]) => [
   new RegExp("(^|[^A-Za-z0-9_.-])"
     + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![A-Za-z0-9_.-])"),
@@ -6703,6 +7265,9 @@ async function saveSettings() {
     const regSel = document.getElementById("regionSel");
     payload.region = { code: (regSel && regSel.value === "cn") ? "cn" : "global" };
   }
+  if (aipayDirty) {
+    payload.aipay = aipayPayload();
+  }
   // Discoverability car: the TG command menu — {enabled} always rides with
   // the block and `commands` is the CHECKED subset (empty = publish every
   // command, exactly the server grammar and the service read).
@@ -6865,6 +7430,10 @@ async function saveSettings() {
       const rm = document.getElementById("regionMsg");
       if (rm) { rm.className = "save-state"; rm.textContent = ""; }
       applyRegion();                 // engine repaints the tier immediately
+    }
+    if (payload.aipay) {
+      aipayDirty = false;
+      loadAipayStatus();
     }
     if (payload.botmenu) {
       const bmm = document.getElementById("bmMsg");
@@ -11833,6 +12402,7 @@ function initSettingsPanels() {
   wireHomePlans();
   loadHomeStatus();
   loadHomePlans();
+  aipayPrefill();
   // Car I: region select prefill + immediate cn-note preview; the change
   // marks dirty like every other block (sticky bar owns the write)
   const regSel = document.getElementById("regionSel");
@@ -11922,7 +12492,7 @@ function initSettingsPanels() {
 const SAVE_BAR_SKIP = "#credList, #tokenInput, #profCreate, #chanTestText, "
   + "#chanTestTarget, #chanTestRoute, #backupCard, #bridgeCard, "
   + "#proxyCard, #connectionsCard, #fedCard, #missionCard, #orchCard, "
-  + "#migCard, #discPanel, #mycModelAdd, #modelKeyList";
+  + "#migCard, #discPanel, #mycModelAdd, #modelKeyList, #walletPassInput";
 let saveBarCardEl = null;
 
 function saveBarPaint(text, kind) {

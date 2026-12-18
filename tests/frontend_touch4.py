@@ -431,6 +431,12 @@ class Api:
             "max_elements": 200, "default_limit": 40}
         self.eyes_gets = 0
         self.eyes_writes: list[str] = []
+        # AI wallet (AIPAY + TokensHubs): GET/POST /api/aipay fixtures.
+        self.aipay_doc: dict | None = None
+        self.aipay_gets = 0
+        self.aipay_posts: list[dict] = []
+        self.aipay_auth: list[str] = []
+        self.aipay_topup_doc: dict | None = None
         # Car HOME-1: GET /api/home (the house read model, OFF by default) and
         # the count of reads, so a leg can prove the page asks on purpose.
         self.home_doc: dict | None = {
@@ -833,6 +839,30 @@ class Api:
             self.eyes_gets += 1
             return route.fulfill(json=dict(self.eyes_doc)
                                  if self.eyes_doc is not None else {})
+        if path == "/api/aipay" or path.startswith("/api/aipay/"):
+            # AI wallet: read face plus explicit action posts. Auth header is
+            # recorded so a leg can prove the page never calls it tokenless.
+            self.aipay_auth.append(route.request.headers.get("authorization") or "")
+            if method == "GET" and path == "/api/aipay":
+                self.aipay_gets += 1
+                return route.fulfill(json=dict(self.aipay_doc)
+                                     if self.aipay_doc is not None else {})
+            if method == "POST":
+                try:
+                    doc = json.loads(route.request.post_data or "{}")
+                except ValueError:
+                    doc = {}
+                self.aipay_posts.append({"path": path, "body": doc})
+                if path == "/api/aipay/topup":
+                    return route.fulfill(json=dict(self.aipay_topup_doc)
+                                         if self.aipay_topup_doc is not None
+                                         else {"ok": True, "action": "idle",
+                                               "reason": "above_low"})
+                if path == "/api/aipay/refresh":
+                    return route.fulfill(json=dict(self.aipay_doc)
+                                         if self.aipay_doc is not None else {})
+                return route.fulfill(json={"ok": True, "reason": "ok"})
+            return route.fulfill(status=404, json={"error": "not found"})
         if path == "/api/home":
             # Car HOME-1: read face only — the page may ask what the house is
             # doing, never ask it to do anything (a POST is answered the way
@@ -3819,11 +3849,200 @@ GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
 # car HOME-1 added the HOME card: 34 -> 35). Kept as a literal for the same
 # reason: a card silently vanishing must trip this leg instead of quietly
 # shrinking it.
-SETTINGS_CARD_IDS = 35
+SETTINGS_CARD_IDS = 36
+
+
+def test_aipay_card(browser, api: Api | None = None) -> list[str]:
+    """AI wallet card: Advanced-only, real prefill, grant command, zh
+    repaint, phone fit, and one save that carries only the owner's settings
+    (never the password field). The fixture is the server's own JSON shape."""
+    block = {"enabled": True, "auto_topup": {
+        "enabled": True, "low_balance_cents": 200, "tier_cents": 1000,
+        "daily_cap_cents": 1000, "monthly_cap_cents": 5000},
+        "receiving": {"enabled": False, "shop_name": "", "chain": "bsc",
+                      "recipient_address": "", "cloud_orders": False}}
+    grant = ("python3 -m mycore.aipay grant --chain bsc --asset USDC "
+             "--to 0x" + "a" * 40 + " --per-payment 10 --per-window 10 "
+             "--window-seconds 86400 --total 50 --approval-mode auto "
+             "--escalate-above 10.01 --expiry 2027-01-17T00:00:00Z")
+    doc = {
+        "ok": True, "settings": block,
+        "wallet": {
+            "runtime_installed": True, "node_found": True,
+            "runtime_version": "1.67.0", "ready": True,
+            "subwallets": [{"family": "evm", "address": "0x" + "1" * 40}],
+            "passphrase_set": True,
+            "policy": {"state": "ready", "reason": "", "capabilities": 1,
+                       "unsigned": 0, "pending_escalations": 0,
+                       "expires_at": "2027-01-17T00:00:00Z"},
+            "setup": {"import_command": "python3 -m mycore.aipay import-subwallet --package <your-package.json>",
+                      "grant_example": "python3 -m mycore.aipay grant --chain <chain> --asset <asset> --to <recipient> ..."}
+        },
+        "tokenshubs": {"state": "ok", "reason": "", "key_slot": "MODEL_API_KEY",
+                       "balance_credits": 500000, "balance_usd": "0.50"},
+        "auto": {
+            "state": "needs_policy", "enabled": True, "hold": "",
+            "attempt": {"order_no": "ord1", "status": "needs_policy",
+                        "tier_cents": 1000, "tier_usd": "10.00",
+                        "created_at": 1797570000, "expires_at": 1797656400,
+                        "credits_to_mint": 10000000, "tx_hash": "",
+                        "chain_key": "", "provider_status": "pending",
+                        "credited": False,
+                        "quote": {"chain_key": "bsc", "asset": "USDC",
+                                  "recipient_address": "0x" + "a" * 40,
+                                  "amount": "10", "policy_decision": "deny",
+                                  "policy_reason": "capability_missing",
+                                  "preflight_ok": True, "preflight_reason": ""},
+                        "grant_command": grant, "can_cancel": True,
+                        "needs_attention": True},
+            "receipts": [{"order_no": "old1", "status": "done", "reason": "",
+                          "tier_cents": 1000, "credits": 10000000,
+                          "tx_hash": "0x" + "d" * 64, "at": 1797570000}],
+            "spent_today_cents": 1000, "spent_month_cents": 1000,
+            "last_notice": {}, "can_resume": False, "can_topup": True,
+            "can_cancel": True},
+        "receiving": {"saved": block["receiving"], "enabled": False,
+                      "applied_profile": None, "applied": False,
+                      "state": "off", "error": ""},
+        "state_error": "",
+    }
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    a = Api()
+    a.settings_doc = dict(SETTINGS, aipay=block)
+    a.aipay_doc = doc
+    page, errors = open_console(browser, a, view="settings", width=1280)
+    try:
+        check("AW-0 the Guided tier hides the AI wallet card",
+              page.evaluate("() => document.getElementById('walletCard')"
+                            ".classList.contains('is-filtered')") is True, "")
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_timeout(300)
+        page.wait_for_function("() => document.querySelectorAll('#walletRows .ladder-row').length >= 4", timeout=5000)
+        page.wait_for_timeout(150)
+        snap = page.evaluate("""() => {
+          const card = document.getElementById('walletCard');
+          const rowTxt = card.querySelector('#walletRows').textContent;
+          const gcmd = document.getElementById('walletGrantCmd').textContent;
+          return {
+            visible: card.offsetParent !== null,
+            title: card.querySelector('h2').textContent,
+            norows: card.querySelectorAll('#walletRows .ladder-row').length,
+            rowTxt, gcmd,
+            grantHidden: document.getElementById('walletGrantBox').hidden,
+            master: document.getElementById('walletOn').getAttribute('aria-pressed'),
+            auto: document.getElementById('walletAutoOn').getAttribute('aria-pressed'),
+            low: document.getElementById('walletLow').value,
+            daily: document.getElementById('walletDaily').value,
+            monthly: document.getElementById('walletMonthly').value,
+            state: document.getElementById('walletAutoState').textContent,
+            receipts: document.querySelectorAll('#walletReceipts .ladder-row').length,
+            spent: document.getElementById('walletSpentLine').textContent,
+            topupDisabled: document.getElementById('walletTopup').disabled,
+            auth: null
+          };
+        }""")
+        check("AW-1 Advanced shows the AI wallet with its English title",
+              snap["visible"] is True and snap["title"] == packs["en"]["sec.wallet"], str(snap)[:200])
+        check("AW-2 saved toggles and dollar fields are prefilled",
+              snap["master"] == "true" and snap["auto"] == "true"
+              and snap["low"] == "2.00" and snap["daily"] == "10.00"
+              and snap["monthly"] == "50.00", str(snap)[:240])
+        check("AW-3 wallet rows show runtime, address, policy, passphrase, endpoint and balance",
+              snap["norows"] >= 6 and "1.67.0" in snap["rowTxt"]
+              and "0x1111111" in snap["rowTxt"] and "MODEL_API_KEY" in snap["rowTxt"]
+              and "$0.50" in snap["rowTxt"], str(snap["rowTxt"])[:240])
+        check("AW-4 an unpaid order exposes the human-only grant command",
+              snap["grantHidden"] is False
+              and snap["gcmd"].startswith("python3 -m mycore.aipay grant")
+              and snap["state"] == packs["en"]["wallet.autoState.needs_policy"],
+              str(snap["gcmd"])[:120])
+        check("AW-5 receipts and committed spend render from the server facts",
+              snap["receipts"] == 1 and "old1" in page.text_content("#walletReceipts")
+              and "$10.00" in snap["spent"], str(snap)[:200])
+        check("AW-6 top-up button is enabled when the server says can_topup",
+              snap["topupDisabled"] is False, str(snap["topupDisabled"]))
+        check("AW-7 the status read carried the Bearer token",
+              a.aipay_auth and all(x.startswith("Bearer ") and len(x) > 12
+                                   for x in a.aipay_auth), str(a.aipay_auth[:2]))
+        # button action sends exactly one POST and repaints from its result
+        a.aipay_topup_doc = {"ok": True, "action": "waiting",
+                             "reason": "awaiting_provider"}
+        page.click("#walletTopup")
+        page.wait_for_function(
+            "() => document.getElementById('walletActionMsg').textContent"
+            ".indexOf('Waiting for confirmation') >= 0", timeout=5000)
+        check("AW-8 TOP UP NOW posts once with auth and shows the result sentence",
+              any(p["path"] == "/api/aipay/topup" for p in a.aipay_posts)
+              and a.aipay_auth[-1].startswith("Bearer "), str(a.aipay_posts)[:120])
+        # save carries the whole aipay block and never the password field
+        page.evaluate("""() => {
+          document.getElementById('walletPassInput').value = 'secret-pass-x';
+          document.getElementById('walletOn').click();
+        }""")
+        page.wait_for_timeout(150)
+        page.click("#saveBtn")
+        page.wait_for_timeout(400)
+        saved = [p for p in a.settings_posts if "aipay" in p]
+        check("AW-9 SAVE posts the whole aipay block once and never the password",
+              len(saved) == 1 and saved[0]["aipay"]["enabled"] is False
+              and saved[0]["aipay"]["auto_topup"]["enabled"] is False
+              and saved[0]["aipay"]["receiving"]["enabled"] is False
+              and "secret-pass-x" not in json.dumps(saved[0]),
+              str(saved)[:260])
+        check("AW-10 the card raised zero page errors", not errors, str(errors[:2]))
+    finally:
+        page.close()
+    # Chinese repaint of static and dynamic strings
+    z = Api()
+    z.settings_doc = dict(SETTINGS, aipay=block)
+    z.aipay_doc = doc
+    page, errors = open_console(browser, z, view="settings", lang="zh", width=1280)
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_function("() => document.querySelectorAll('#walletRows .ladder-row').length >= 4", timeout=5000)
+        page.wait_for_timeout(200)
+        zh = page.evaluate("""() => ({
+          title: document.querySelector('#walletCard h2').textContent,
+          auto: document.getElementById('walletAutoState').textContent,
+          hint: document.querySelector('#walletCard .stat-note').textContent,
+          grant: document.getElementById('walletGrantBox').textContent,
+          master: document.getElementById('walletMasterLabel') ? '' : document.getElementById('walletOn').closest('.ctl-row').querySelector('label').textContent
+        })""")
+        check("AW-11 a Chinese console paints the title, status and grant hint in Chinese",
+              zh["title"] == packs["zh"]["sec.wallet"]
+              and zh["auto"] == packs["zh"]["wallet.autoState.needs_policy"]
+              and zh["hint"] == packs["zh"]["wallet.hint"]
+              and packs["zh"]["wallet.grantHint"] in zh["grant"], str(zh)[:220])
+        check("AW-12 the zh card raises zero page errors", not errors, str(errors[:2]))
+    finally:
+        page.close()
+    # phone width: commands and rows wrap, the page never scrolls sideways
+    m = Api()
+    m.settings_doc = dict(SETTINGS, aipay=block)
+    m.aipay_doc = doc
+    page, errors = open_console(browser, m, view="settings", width=390)
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_function("() => document.querySelectorAll('#walletRows .ladder-row').length >= 4", timeout=5000)
+        page.wait_for_timeout(200)
+        fit = page.evaluate("""() => {
+          const de = document.documentElement;
+          const c = document.getElementById('walletCard');
+          return {ds: de.scrollWidth, dc: de.clientWidth,
+                  cs: c.scrollWidth, cc: c.clientWidth};
+        }""")
+        check("AW-13 at 390px the card and page do not scroll sideways",
+              fit["ds"] <= fit["dc"] + 1 and fit["cs"] <= fit["cc"] + 1, str(fit))
+        check("AW-14 the phone card raises zero page errors", not errors, str(errors[:2]))
+    finally:
+        page.close()
+    return []
 
 
 def test_settings_tier(browser, api: Api) -> list[str]:
-    """Pass 2 of the novice-usability run: the Settings wall (35 cards).
+    """Pass 2 of the novice-usability run: the Settings wall (36 cards).
 
     A fresh browser must land on GUIDED — the six cards a newcomer touches,
     group chips folded away — never on the wall. ADVANCED is one click or
@@ -9514,6 +9733,7 @@ def main() -> int:
             errors += test_banner_default_and_packs(browser, Api())
             errors += test_write_banner_disclosure(browser, Api())
             errors += test_settings_tier(browser, Api())
+            errors += test_aipay_card(browser)
             errors += test_welcome_banner(browser, Api())
             errors += test_help_start_here(browser, Api())
             errors += test_help_is_plain_language(browser, Api())

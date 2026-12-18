@@ -1036,6 +1036,8 @@ class ChatService:
         self._chan_check = 0.0          # last channel inbound poll (clock)
         self._sniff_check = 0.0         # last SENSE sweep/delivery evaluation
         self._away_check = 0.0          # car V-4: last away spool drain (clock)
+        self._aipay_check = 0.0         # AI wallet auto top-up pass (clock)
+        self._aipay_note: tuple[str, str] | None = None  # last AIPAY log line
         self._checkin_check = 0.0       # last daily check-in leg evaluation
         self._checkin_reason = ""       # last check-in hold reason (log dedupe)
         self._profiling_check = 0.0     # last owner-profiling leg evaluation
@@ -1339,6 +1341,7 @@ class ChatService:
                 self._maybe_auto_update(once=once)  # G2: daily auto-apply (off by default, skipped in --once)
                 self._maybe_poll_channels()    # channel leg (throttled, fail-soft)
                 self._maybe_away()            # car V-4: away spool -> the phone
+                self._maybe_aipay()           # AI wallet: bounded auto top-up pass
                 self._maybe_sweep_fleets()     # car A-2: dead-owner run rows
                 if once and not updates:
                     break                          # nothing pending: exit 0
@@ -2527,6 +2530,34 @@ class ChatService:
                  "callback_data": away_mod.press_data(kind, pid, "r")},
             ])
         return {"inline_keyboard": rows} if rows else None
+
+    def _maybe_aipay(self) -> None:
+        """AI wallet: run one bounded auto top-up pass when the owner enabled
+        it and five minutes have passed. Disabled by default; tick never
+        raises and never writes a secret into the log or state file. Only a
+        change of outcome is logged (action + sanitized reason)."""
+        try:
+            from . import aipay as aipay_mod
+            cfg = self._settings_doc()
+            raw = cfg.get("aipay") if isinstance(cfg, dict) else None
+            block, err = aipay_mod.settings_block(raw)
+            if err or not block.get("enabled") or not block["auto_topup"].get("enabled"):
+                return
+            nowt = self._now()
+            if nowt - self._aipay_check < aipay_mod.CHECK_INTERVAL_SEC:
+                return
+            self._aipay_check = nowt
+            res = aipay_mod.tick(cfg, state_dir=self.state, now=nowt)
+            act = str(res.get("action") or "unknown")[:32]
+            reason = str(res.get("reason") or "")[:48]
+            if self._aipay_note != (act, reason):
+                self._aipay_note = (act, reason)
+                self.log.write("AIPAY", f"action={act}", f"reason={reason}")
+        except Exception as e:  # noqa: BLE001 -- wallet leg never kills the loop
+            note = ("error", type(e).__name__)
+            if self._aipay_note != note:
+                self._aipay_note = note
+                self.log.write("AIPAY_ERR", f"err={type(e).__name__}")
 
     def _maybe_away(self) -> None:
         """Car V-4: drain the console's away spool into the owner's phone.

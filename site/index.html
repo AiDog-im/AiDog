@@ -115,9 +115,9 @@
   </div>
   <div class="fact-strip" aria-label="verified facts">
     <div class="fact-strip-track" id="factTrack">
-      <span class="fact"><b>5836/5836</b> <span data-i18n="facts.core">core tests</span></span>
-      <span class="fact"><b>92</b> <span data-i18n="facts.modules">self-developed modules</span></span>
-      <span class="fact"><b>1238/1238</b> <span data-i18n="facts.smoke">console smoke</span></span>
+      <span class="fact"><b>5893/5893</b> <span data-i18n="facts.core">core tests</span></span>
+      <span class="fact"><b>93</b> <span data-i18n="facts.modules">self-developed modules</span></span>
+      <span class="fact"><b>1262/1262</b> <span data-i18n="facts.smoke">console smoke</span></span>
       <span class="fact"><b>37/37</b> <span data-i18n="facts.router">skill router</span></span>
       <span class="fact"><b>58/58</b> <span data-i18n="facts.memory">memory suite</span></span>
       <span class="fact"><b>0F/0W</b> <span data-i18n="facts.doctor">doctor check</span></span>
@@ -126,9 +126,9 @@
       <span class="fact"><b>63/63</b> <span data-i18n="facts.profiles">profile isolation</span></span>
       <span class="fact"><b>140/140</b> <span data-i18n="facts.desktop">desktop shell</span></span>
       <span class="fact"><b>36</b> <span data-i18n="facts.tools">registered tools</span></span>
-      <span class="fact"><a href="docs.html"><b>87</b> <span data-i18n="facts.docs">capability docs</span></a></span>
-      <span class="fact"><b>≈58.9k</b> <span data-i18n="facts.loc">lines of core code</span></span>
-      <span class="fact"><b>3159</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
+      <span class="fact"><a href="docs.html"><b>88</b> <span data-i18n="facts.docs">capability docs</span></a></span>
+      <span class="fact"><b>≈60.9k</b> <span data-i18n="facts.loc">lines of core code</span></span>
+      <span class="fact"><b>3269</b> <span data-i18n="facts.i18n">locale keys · en + zh each</span></span>
     </div>
   </div>
 </section>
@@ -325,7 +325,7 @@
   <div class="section-head reveal in">
     <span class="section-index">05</span>
     <h2 data-i18n="caps.title">Capabilities</h2>
-    <p class="section-sub" data-i18n="caps.sub">What the product actually does, card by card — every line comes from the release gates and the capability docs, 87 of them in the repository today, nothing invented.</p>
+    <p class="section-sub" data-i18n="caps.sub">What the product actually does, card by card — every line comes from the release gates and the capability docs, 88 of them in the repository today, nothing invented.</p>
   </div>
 
   <div class="feature-grid caps-grid reveal in" id="capsGrid">
@@ -642,10 +642,30 @@
   </div>
 </section>
 
+<!-- ============================================ AI WALLET -->
+<section class="section" id="wallet">
+  <div class="section-head reveal">
+    <span class="section-index">08</span>
+    <h2 data-i18n="wallet.title">It can pay its own model bill.</h2>
+    <p class="section-sub" data-i18n="wallet.sub">Point AiDog's model endpoint at TokensHubs and give it a bounded AIPAY sub-wallet. When the balance drops below the line you set, it buys the next credit tier — only inside the spending limit you signed — then waits for TokensHubs to verify the payment and for the credits to appear. Every step is on the console with the order and transaction hash. If anything is unclear, it stops and asks you.</p>
+  </div>
+  <div class="feature-grid reveal">
+    <div class="feature"><h4 data-i18n="wallet.f1T">A limit you signed</h4><p data-i18n="wallet.f1B">The encrypted key package stays on this machine; the spending scope, amount and expiry are signed in your own terminal. The approval key never enters AiDog.</p></div>
+    <div class="feature"><h4 data-i18n="wallet.f2T">Paid only after both sides agree</h4><p data-i18n="wallet.f2B">A top-up is marked done only after TokensHubs confirms the AIPAY payment and the new credit balance is actually higher. If the outcome is unclear, it stops and asks you.</p></div>
+    <div class="feature"><h4 data-i18n="wallet.f3T">Collect to a wallet you control</h4><p data-i18n="wallet.f3B">Optionally set a receiving profile so payment requests settle straight to your own address. AiDog never holds or moves received funds, and no callback is needed.</p></div>
+  </div>
+  <div class="empty-card reveal">
+    <h3 class="empty-title" data-i18n="wallet.where">Settings → AI wallet (Advanced) connects the pieces and shows balances, holds, receipts and the exact command to sign a spending limit.</h3>
+    <p class="arch-note" data-i18n="wallet.integ">Works with AIPAY sub-wallets and TokensHubs.</p>
+    <p class="arch-note" data-i18n="wallet.integBody">Both are optional; you keep your own accounts and keys. AiDog is free and takes no cut.</p>
+    <p class="arch-note" data-i18n="wallet.boundary">Prepaid service credits: there is no cash-out or refund path. A confirmed payment does not prove delivery, and a sub-wallet is not a piggy bank — its balance is the hard limit.</p>
+  </div>
+</section>
+
 <!-- ============================================ SNIFF -->
 <section class="section" id="sniff">
   <div class="section-head reveal">
-    <span class="section-index">08</span>
+    <span class="section-index">09</span>
     <h2 data-i18n="sniff.title">Sniff — the nose that speaks first</h2>
     <p class="section-sub" data-i18n="sniff.sub">A read-only sweep smells health, home, vehicle and web signals, turns them into findings with provenance, and speaks first only when one earns it.</p>
     <p class="smell-line" data-i18n="sniff.smellLine">Sniffing the room — the part of a dog that notices before you do.</p>
@@ -689,7 +709,7 @@
 <!-- ============================================ MODELS -->
 <section class="section" id="models">
   <div class="section-head reveal">
-    <span class="section-index">09</span>
+    <span class="section-index">10</span>
     <h2 data-i18n="models.title">Models &amp; Transparency</h2>
     <p class="section-sub" data-i18n="models.sub">We will publish how this product actually runs — which models serve it and how much compute it consumes. No estimates, no marketing charts: only what the software itself reports.</p>
   </div>
@@ -755,7 +775,7 @@
   </div>
 <section class="section" id="security">
   <div class="section-head reveal">
-    <span class="section-index">10</span>
+    <span class="section-index">11</span>
     <h2 data-i18n="security.title">Security &amp; Trust</h2>
     <p class="section-sub" data-i18n="security.sub">Local-first by construction — the quiet guarantees, stated plainly.</p>
   </div>
@@ -835,7 +855,7 @@
   <div class="arch-flow reveal">
     <div class="arch-band">
       <div class="arch-tag"><span class="arch-drop" aria-hidden="true"></span><h4 data-i18n="arch.kT">Kernel</h4></div>
-      <p data-i18n="arch.kB">The self-developed core runs today — 92 modules, ~58.9k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.</p>
+      <p data-i18n="arch.kB">The self-developed core runs today — 93 modules, ~60.9k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.</p>
     </div>
     <div class="arch-arrow" aria-hidden="true">▾</div>
     <div class="arch-band">
@@ -856,7 +876,7 @@
 <!-- ============================================ GITHUB PULSE (car G, #7) -->
 <section class="section" id="pulse">
   <div class="section-head reveal">
-    <span class="section-index">11</span>
+    <span class="section-index">12</span>
     <h2 data-i18n="gh.title">GitHub pulse</h2>
     <p class="section-sub" data-i18n="gh.sub">The repository behind the product — release, stars, forks, watchers and discussions, from a dated snapshot taken when this site was deployed. A missing snapshot hides this card; it never shows a made-up number.</p>
   </div>

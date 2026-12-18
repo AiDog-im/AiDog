@@ -87,9 +87,9 @@ working switch.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **5836/5836** ·
-  `python3 tests/web_console_p3.py` → **1238/1238** ·
-  `python3 tests/frontend_touch4.py` → **1204/1204** · locale packs **3159**
+- **Standing gates**: `python3 -m mycore.tests.run` → **5893/5893** ·
+  `python3 tests/web_console_p3.py` → **1262/1262** ·
+  `python3 tests/frontend_touch4.py` → **1204/1204** · locale packs **3269**
   keys per pack.
 
 The lanes: smoke +14 (both note fields in every shape the version read can answer, the
