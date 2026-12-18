@@ -2579,15 +2579,15 @@
             <details class="set-fold" id="walletSetupFold">
               <summary data-i18n="wallet.setupTitle">Set up the AIPAY sub-wallet (you do this yourself)</summary>
               <div class="stat-note" data-i18n="wallet.setupIntro">AiDog never creates, funds, sweeps or restores a sub-wallet. In your browser at aipay.im, create a sub-wallet, send it a small float and the chain's native coin for gas, and export the encrypted key package.</div>
-              <div class="stat-note" data-i18n="wallet.setupImport">Then run this in your AiDog install folder. It asks for the package passphrase without showing or saving it:</div>
-              <pre class="stat-note"><code id="walletImportCmd">python3 -m mycore.aipay import-subwallet --package &lt;your-package.json&gt;</code></pre>
-              <div class="ctl-actions">
-                <button class="btn" id="walletCopyImport" type="button" data-i18n="wallet.copyImport">COPY IMPORT COMMAND</button>
-                <span class="save-state" id="walletCopyMsg" role="status" aria-live="polite"></span>
+              <div class="ctl-row">
+                <label for="walletPackage" data-i18n="wallet.packageLabel">Encrypted key package (JSON) — paste here, never shown again</label>
+                <textarea id="walletPackage" maxlength="65536" rows="3" autocomplete="off" spellcheck="false"></textarea>
               </div>
+              <div class="stat-note" data-i18n="wallet.importHint">Paste the encrypted key package JSON exported from AIPAY and its passphrase. They go only to the local AIPAY runtime over loopback, are never echoed or logged, and the passphrase is stored write-only so auto top-up can unlock the sub-wallet.</div>
               <div class="ctl-row token-row">
                 <label for="walletPassInput" data-i18n="wallet.passLabel">Sub-wallet package passphrase</label>
                 <input type="password" id="walletPassInput" maxlength="256" autocomplete="off" spellcheck="false">
+                <button class="btn" id="walletImportBtn" type="button" data-i18n="wallet.importBtn">IMPORT PACKAGE &amp; SAVE PASSPHRASE</button>
                 <button class="btn" id="walletPassSet" type="button" data-i18n="wallet.passSet">SET PASSPHRASE</button>
                 <button class="btn" id="walletPassClear" type="button" data-i18n="wallet.passClear">CLEAR</button>
               </div>
@@ -2597,7 +2597,15 @@
               <pre class="stat-note"><code id="walletApprovalCmd">python3 -m mycore.aipay approval-keygen</code></pre>
             </details>
 
-            <h3 data-i18n="wallet.autoTitle">Model credit auto top-up (TokensHubs)</h3>
+            <h3><span data-i18n="wallet.autoTitle">Model credit auto top-up (TokensHubs)</span> <a class="wallet-badge" id="walletTokenshubsLink" href="https://tokenshubs.com/docs#agent-recharge" target="_blank" rel="noopener noreferrer" data-i18n="wallet.thBadge">TokensHubs guide</a></h3>
+            <details class="set-fold" id="walletTokenshubsFold">
+              <summary data-i18n="wallet.thSetupTitle">First time with TokensHubs? Get the base URL and API key first</summary>
+              <div class="stat-note" data-i18n="wallet.thStep1">1. Open tokenshubs.com in your browser and sign in or create an account there (email sign-in on their site). Keep your own password, email code and 2FA out of chat.</div>
+              <div class="stat-note" data-i18n="wallet.thStep2">2. In the TokensHubs console create a standard API key (starts with sk-TH-). The OpenAI-compatible base URL is https://api.tokenshubs.com/v1.</div>
+              <div class="stat-note" data-i18n="wallet.thStep3">3. In this console open the Model card, click the TokensHubs preset (it fills the endpoint), paste the key into the model key slot there, pick a model and press SAVE. Auto top-up then reads this active endpoint and this key automatically.</div>
+              <div class="stat-note" data-i18n="wallet.thShadowNote">Email-only recharge (TokensHubs shadow account) needs you to click an email approval link and claim the account before an API key exists; AiDog never reads your mailbox or email codes, so automatic top-up uses only your own sk-TH- key.</div>
+              <div class="stat-note"><a href="https://tokenshubs.com/docs#agent-recharge" target="_blank" rel="noopener noreferrer" data-i18n="wallet.thLink">Read the TokensHubs agent recharge guide</a></div>
+            </details>
             <div class="ctl-row">
               <label data-i18n="wallet.autoOn">Enable auto top-up</label>
               <button class="toggle" id="walletAutoOn" type="button" aria-pressed="false"><span></span></button>
@@ -2675,6 +2683,18 @@
               </div>
               <div class="ctl-row">
                 <label class="bk-box"><input type="checkbox" id="walletCloud"><span data-i18n="wallet.cloudLabel">Also use cloud merchant orders (needs AIPAY_API_KEY)</span></label>
+              </div>
+              <div id="walletCloudFields" hidden>
+                <div class="ctl-row">
+                  <label for="walletWebhookUrl" data-i18n="wallet.webhookLabel">Callback URL (HTTPS forwarding to /api/aipay/webhook)</label>
+                  <input type="text" id="walletWebhookUrl" maxlength="500" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="stat-note" data-i18n="wallet.webhookHint">Optional for cloud orders. Enter a public HTTPS URL that forwards to this console's /api/aipay/webhook (AiDog has no public ingress itself). AIPAY will send a signed test request; AiDog verifies the HMAC and answers 2xx only when it checks out. Saving a callback may rotate the webhook signing secret once and stores it write-only.</div>
+                <div class="ctl-actions">
+                  <button class="btn" id="walletVerifyWebhook" type="button" data-i18n="wallet.verifyWebhook">SAVE CALLBACK &amp; TEST</button>
+                  <span class="stat-note" id="walletWebhookMsg" role="status" aria-live="polite"></span>
+                </div>
+                <div class="stat-note" id="walletWebhookState" role="status" aria-live="polite"></div>
               </div>
               <div class="ctl-actions">
                 <button class="btn" id="walletApplyRecv" type="button" data-i18n="wallet.applyReceiving">APPLY RECEIVING PROFILE</button>

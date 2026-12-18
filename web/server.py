@@ -1281,7 +1281,7 @@ SECRET_GROUPS: dict = {
     # AI wallet: the sub-wallet package passphrase (presence-only everywhere)
     # and the optional cloud-merchant API key. Approval-key material and
     # wallet recovery phrases are deliberately absent from this catalogue.
-    "aipay": ("AIPAY_SUBWALLET_PASSPHRASE", "AIPAY_API_KEY"),
+    "aipay": ("AIPAY_SUBWALLET_PASSPHRASE", "AIPAY_API_KEY", "AIPAY_WEBHOOK_SECRET"),
 }
 SECRET_SLOTS: dict = {name: group for group, names in SECRET_GROUPS.items()
                       for name in names}          # 39 editable slots
@@ -12484,9 +12484,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
     def do_POST(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path == "/api/aipay/webhook":
+            # AIPAY's signed callback may arrive through an owner-run public
+            # tunnel with a public Host header. The HMAC over the raw body is
+            # the authentication; no console token rides to a third party.
+            return self._handle_aipay_webhook()
         if not self._host_ok():
             return self._json({"error": "forbidden host"}, 403)
-        path = self.path.split("?", 1)[0]
         if path == "/api/setup/token":
             return self._handle_setup_token()
         if path == "/api/settings":
@@ -12602,6 +12607,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_aipay_cancel()
         if path == "/api/aipay/safety/resume":
             return self._handle_aipay_resume()
+        if path == "/api/aipay/subwallet/import":
+            return self._handle_aipay_subwallet_import()
+        if path == "/api/aipay/cloud/webhook":
+            return self._handle_aipay_cloud_webhook()
         if path.startswith("/api/exchange/plans/"):
             return self._handle_exchange_plan_decide(
                 path[len("/api/exchange/plans/"):])
@@ -14841,6 +14850,97 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("aipay cancel ok=" + str(bool(res.get("ok")))[:5]
                          + " reason=" + str(res.get("reason") or "")[:48] + "\n")
         return self._json(res, 200 if res.get("ok") else 409)
+
+    def _handle_aipay_subwallet_import(self) -> None:
+        """POST /api/aipay/subwallet/import (Bearer) {package, passphrase}.
+
+        Both values are write-only: the package JSON is validated/written to a
+        0600 temp file for the local runtime and removed; the passphrase goes
+        to the child environment and then the write-only secret slot. Neither
+        is echoed, logged, or returned."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(limit=131072)
+        if doc is None:
+            return
+        package = doc.get("package")
+        passphrase = doc.get("passphrase")
+        try:
+            aipay_mod.validate_import_package(package, passphrase)
+        except aipay_mod.AipayError as e:
+            sys.stderr.write("aipay import rejected reason=" + e.code + "\n")
+            return self._json({"ok": False, "reason": e.code}, 400)
+        try:
+            write_env_slot(aipay_mod.PASSPHRASE_SLOT, str(passphrase))
+        except Exception:  # noqa: BLE001 -- never echo the passphrase
+            sys.stderr.write("aipay import passphrase store failed\n")
+            return self._json({"ok": False, "reason": "passphrase_save_failed"}, 409)
+        try:
+            res = aipay_mod.import_subwallet(package, passphrase)
+        except aipay_mod.AipayError as e:
+            sys.stderr.write("aipay import failed reason=" + e.code + "\n")
+            return self._json({"ok": False, "reason": e.code}, 400)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("aipay import failed err=" + type(e).__name__ + "\n")
+            return self._json({"ok": False, "reason": "import_failed"}, 500)
+        sub = res.get("subwallet") if isinstance(res, dict) else None
+        sys.stderr.write("aipay subwallet imported passphrase_saved=1\n")
+        return self._json({"ok": True, "imported": True,
+                           "passphrase_saved": True,
+                           "subwallet": sub if isinstance(sub, dict) else None})
+
+    def _handle_aipay_cloud_webhook(self) -> None:
+        """POST /api/aipay/cloud/webhook (Bearer): configure the hosted
+        merchant callback URL for SAVED settings and run AIPAY's signed
+        self-test. The returned document carries the diagnostic and whether a
+        write-only signing secret was stored; never the secret or API key."""
+        if not self._require_token():
+            return
+        def store_secret(value: str) -> None:
+            write_env_slot(aipay_mod.WEBHOOK_SECRET_SLOT, str(value))
+        try:
+            res = aipay_mod.configure_cloud_webhook(
+                load_settings(), store_secret=store_secret,
+                state_dir=mycore_state_dir())
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("aipay cloud webhook failed err=" + type(e).__name__ + "\n")
+            return self._json({"ok": False, "reason": "unavailable"}, 503)
+        sys.stderr.write("aipay cloud webhook ok=" + str(bool(res.get("ok")))[:5]
+                         + " reason=" + str(res.get("reason") or "")[:48]
+                         + " secret_saved=" + str(bool(res.get("secret_saved")))[:5] + "\n")
+        return self._json(res)
+
+    def _handle_aipay_webhook(self) -> None:
+        """POST /api/aipay/webhook — AIPAY signed callback receiver.
+
+        No Bearer token: authentication is the HMAC-SHA256 signature over the
+        raw body with AIPAY_WEBHOOK_SECRET (fail-closed when that slot is
+        unset). Reachable through an owner-run HTTPS tunnel. Never logs the
+        body, signature, secret or payload contents."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except (TypeError, ValueError):
+            return self._json({"ok": False, "error": "bad_length"}, 400)
+        if length <= 0:
+            return self._json({"ok": False, "error": "empty_body"}, 400)
+        if length > aipay_mod.WEBHOOK_BODY_MAX:
+            return self._json({"ok": False, "error": "body_size"}, 413)
+        try:
+            raw = self.rfile.read(length)
+        except OSError:
+            return self._json({"ok": False, "error": "bad_body"}, 400)
+        if len(raw) != length:
+            return self._json({"ok": False, "error": "bad_body"}, 400)
+        hdrs = {str(k).lower(): str(v) for k, v in self.headers.items()}
+        try:
+            secret = read_env_slot(aipay_mod.WEBHOOK_SECRET_SLOT) or ""
+            status, body = aipay_mod.receive_webhook(
+                raw, hdrs, secret=secret, state_dir=mycore_state_dir())
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("aipay webhook failed err=" + type(e).__name__ + "\n")
+            return self._json({"ok": False, "error": "unavailable"}, 500)
+        sys.stderr.write("aipay webhook status=" + str(int(status)) + "\n")
+        return self._json(body, int(status))
 
     def _handle_aipay_resume(self) -> None:
         """POST /api/aipay/safety/resume (Bearer) {confirm:"checked"}.

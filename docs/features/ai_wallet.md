@@ -1,6 +1,6 @@
 # AI wallet — bounded model-credit top-up and optional receiving
 
-Status: implemented in v0.5.186. Module `mycore/aipay.py`; contract routes
+Status: implemented in v0.5.186; console key-package import and cloud callback verification added in v0.5.187. Module `mycore/aipay.py`; contract routes
 `GET /api/aipay`, `POST /api/aipay/refresh`, `POST /api/aipay/topup`,
 `POST /api/aipay/receiving/apply`, `POST /api/aipay/attempt/cancel`,
 `POST /api/aipay/safety/resume` (all Bearer `WEB_TOKEN`); settings block
@@ -134,3 +134,82 @@ suites.
 - Cloud merchant orders need the optional `AIPAY_API_KEY`; no webhook is
   supported in this car. Owner authorization for capability scope still needs
   Phase-0 live verification against the current TokensHubs checkout recipient.
+
+## Console key-package import (v0.5.186 UX revision)
+
+The owner no longer needs a terminal helper for the key package. Inside
+Settings → AI wallet → AIPAY sub-wallet:
+
+1. paste the encrypted `aipay-subaccount-key-v1` JSON into a write-only
+   textarea (it is cleared on success and never echoed back);
+2. type the package passphrase in the write-only password field;
+3. press **IMPORT PACKAGE & SAVE PASSPHRASE**.
+
+`POST /api/aipay/subwallet/import` (Bearer) validates the JSON and passphrase,
+writes the passphrase to the `AIPAY_SUBWALLET_PASSPHRASE` slot, then hands the
+package to the local runtime through a `0600` temporary file under the private
+`AIPAY_AGENT_HOME`; the passphrase goes only through the child environment, the
+temporary file is removed in a `finally` block, and the response contains only
+`{ok, imported, passphrase_saved, subwallet:{family,address}}`. The automatic
+top-up loop reads the saved slot at signing time, so the owner does not have to
+retype it. The old terminal helper remains only as an advanced fallback path.
+
+## TokensHubs onboarding for a beginner
+
+The auto-top-up heading carries a **TokensHubs guide** badge linking to
+`https://tokenshubs.com/docs#agent-recharge`, plus a collapsed first-time
+checklist:
+
+1. open `tokenshubs.com` in a browser and sign in / create an account (keep the
+   password, email code and 2FA out of chat);
+2. create a standard `sk-TH-` API key in their console; the compatible base
+   URL is `https://api.tokenshubs.com/v1`;
+3. in Settings → Model, press the TokensHubs preset (it fills the endpoint),
+   paste the key into the model-key slot, pick a model and save. The wallet
+   card reads the active endpoint and that key automatically.
+
+The AIPAY email-only recharge path (TokensHubs shadow accounts / Mode L4:
+`POST /agent/v1/recharge/intents`, then a human opens the emailed approval
+link, and a shadow account must be claimed before it can log in or hold an API
+key) is **not** called by AiDog. It cannot be unattended, would require mailbox
+or one-time-code access (a credential this product refuses to ask for), and
+would still leave the account unable to use the normal API key until claimed.
+The card states this in plain words; the supported path is the owner's own
+`sk-TH-` key.
+
+## Cloud merchant callback + verification (v0.5.186 UX revision)
+
+When **Also use cloud merchant orders** is ticked, the receiving fold reveals a
+**Callback URL** field and **SAVE CALLBACK & TEST** button. AIPAY production
+requires HTTPS (plain HTTP is only for loopback in non-production), so the
+owner enters an HTTPS address that forwards to this console's
+`POST /api/aipay/webhook` through their own tunnel/reverse proxy; AiDog itself
+has no public ingress.
+
+The action is `POST /api/aipay/cloud/webhook` (Bearer). It reads the SAVED
+`aipay.receiving.webhook_url`, calls
+`PATCH https://api.aipay.im/v1/merchants/me {"webhookUrl": ...}` with
+`AIPAY_API_KEY` (never in a query or argv), stores any one-time
+`webhookSecret` in the write-only `AIPAY_WEBHOOK_SECRET` slot and, if AIPAY
+does not return one because a callback already existed, performs one
+`PATCH {"rotateWebhookSecret": true}` to obtain one for this install. It then
+calls `POST /v1/merchants/me/notifications/test {"channel":"webhook"}` — a
+real signed test delivery with `test:true` and no sale behind it — and returns
+only `{ok, reason, callback:{ok,status,error,duration_ms}, secret_saved}`.
+The latest result is stored without secrets in the wallet state and shown on
+the card. No API key, signing secret, response preview or raw provider body
+ever comes back to the page.
+
+`POST /api/aipay/webhook` accepts AIPAY deliveries even when a tunnel presents
+a public Host header (the route runs before the loopback-Host guard; the HMAC
+is the authentication). It verifies `X-AIPAY-Signature` over the exact raw
+body as `sha256=HMAC-SHA256(secret, "<X-AIPAY-Timestamp>.<raw body>")`, rejects
+timestamps outside five minutes, admits only `order.confirmed`,
+`order.expired`, `order.cancelled`, `payout.confirmed`, `payout.failed` and
+`webhook.test`, acknowledges self-tests, and records a bounded, idempotent
+receipt ledger by `X-AIPAY-Delivery` (`data/mycore_service/aipay_webhook.json`,
+mode 0600). It returns 503 when `AIPAY_WEBHOOK_SECRET` is unset, 401 on a bad
+or stale signature, 400 on bad input/event and 500 on a failed receipt write
+so AIPAY retries. No body, signature or secret is logged. The referenced flow
+and signature formula come from AIPAY's published docs
+(`merchant-order-service.md` §5.1, `integration.md`).

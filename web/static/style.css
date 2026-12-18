@@ -3833,3 +3833,10 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 #walletCard .ladder-row .what { overflow-wrap: anywhere; min-width: 0; }
 #walletCard .ctl-row { flex-wrap: wrap; }
 #walletCard .toggle[disabled] { opacity: .45; cursor: not-allowed; }
+.wallet-badge { display: inline-block; margin-left: 8px; padding: 2px 8px;
+  border: 1px solid var(--line); border-radius: 999px; font-size: 12px;
+  font-weight: 500; color: var(--navy); text-decoration: none;
+  white-space: nowrap; vertical-align: middle; }
+.wallet-badge:hover, .wallet-badge:focus-visible { text-decoration: underline; }
+#walletCard textarea { width: 100%; min-height: 64px; resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }

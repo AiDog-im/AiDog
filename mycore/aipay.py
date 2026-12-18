@@ -82,6 +82,13 @@ GRANT_DAYS = 30
 PASSPHRASE_SLOT = "AIPAY_SUBWALLET_PASSPHRASE"
 RUNTIME_PASSPHRASE_ENV = "AIPAY_AGENT_SUBWALLET_PASSPHRASE"
 CLOUD_KEY_SLOT = "AIPAY_API_KEY"
+WEBHOOK_SECRET_SLOT = "AIPAY_WEBHOOK_SECRET"
+AIPAY_API_BASE = "https://api.aipay.im"
+WEBHOOK_BODY_MAX = 16384
+WEBHOOK_MAX_AGE_SEC = 300
+PACKAGE_MAX_CHARS = 65536
+WEBHOOK_EVENTS = frozenset({"order.confirmed", "order.expired", "order.cancelled",
+                           "payout.confirmed", "payout.failed", "webhook.test"})
 TIER_SET = frozenset(TIERS_CENTS)
 
 DEFAULT_SETTINGS: dict = {
@@ -99,6 +106,7 @@ DEFAULT_SETTINGS: dict = {
         "chain": "bsc",
         "recipient_address": "",
         "cloud_orders": False,
+        "webhook_url": "",
     },
 }
 SETTINGS_KEYS = tuple(DEFAULT_SETTINGS)
@@ -126,6 +134,21 @@ SAFE_REASON_RE = re.compile(r"^[a-z0-9_]{1,48}$")
 
 
 # --------------------------------------------------------------- settings ---
+def _clean_https_url(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text or len(text) > 500:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(text)
+    except ValueError:
+        return ""
+    if (parts.scheme.lower() != "https" or not parts.netloc or not parts.hostname
+            or parts.username or parts.password or parts.query or parts.fragment
+            or any(ord(c) < 33 or ord(c) == 127 for c in text)):
+        return ""
+    return text
+
+
 def _bad(msg: str) -> tuple[dict, str]:
     return json.loads(json.dumps(DEFAULT_SETTINGS)), msg
 
@@ -216,10 +239,23 @@ def settings_block(raw: object) -> tuple[dict, str]:
             if len(val) > cap or any(ord(c) < 32 or ord(c) == 127 for c in val):
                 return clean, f"aipay.receiving.{key} is too long or contains a control character"
             recv[key] = val
+    if "webhook_url" in recv_raw:
+        val = recv_raw["webhook_url"]
+        if not isinstance(val, str):
+            return clean, "aipay.receiving.webhook_url must be a string"
+        val = val.strip()
+        if val:
+            parsed = _clean_https_url(val)
+            if not parsed:
+                return clean, "aipay.receiving.webhook_url must be an https URL with a host, no login and no query"
+            val = parsed
+        recv["webhook_url"] = val
     if recv["chain"] and not CHAIN_RE.match(recv["chain"]):
         return clean, "aipay.receiving.chain must be a short lowercase chain key"
     if recv["recipient_address"] and not ADDRESS_RE.match(recv["recipient_address"]):
         return clean, "aipay.receiving.recipient_address must be one address without spaces"
+    if recv["webhook_url"] and not recv["cloud_orders"]:
+        return clean, "aipay.receiving.webhook_url requires aipay.receiving.cloud_orders=true"
     if recv["enabled"]:
         if not clean["enabled"]:
             return clean, ("aipay.receiving.enabled requires aipay.enabled=true "
@@ -293,6 +329,14 @@ def runtime_cli_path(home: Path | None = None) -> Path | None:
     return None
 
 
+def _slot_secret(name: str) -> str:
+    try:
+        val = os.environ.get(name) or envslots.slot_value(name) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+    return val.strip()
+
+
 # -------------------------------------------------------------- state I/O ---
 def _new_state() -> dict:
     return {
@@ -302,6 +346,7 @@ def _new_state() -> dict:
         "history": [],
         "caps": {"days": {}, "months": {}},
         "last_notice": {},
+        "webhook": {},
     }
 
 
@@ -358,6 +403,7 @@ def load_state(state_dir: str | Path | None = None) -> tuple[dict, str]:
                        if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0},
         },
         "last_notice": doc.get("last_notice") if isinstance(doc.get("last_notice"), dict) else {},
+        "webhook": doc.get("webhook") if isinstance(doc.get("webhook"), dict) else {},
     }, ""
 
 
@@ -793,6 +839,42 @@ def _runtime_env(home: Path, *, extra_slot: tuple[str, str] | None = None) -> di
     return env
 
 
+def _error_code_from_stderr(err: str) -> str:
+    m = ERR_CODE_RE.search(err or "")
+    return m.group(1) if m else "runtime_error"
+
+
+def validate_import_package(package_text: object, passphrase: object) -> str:
+    """Validate and return canonical package JSON text; never echoes contents."""
+    if not isinstance(passphrase, str) or len(passphrase) < 8 or len(passphrase) > 256:
+        raise AipayError("passphrase_invalid")
+    if any(ord(c) < 32 or ord(c) == 127 for c in passphrase):
+        raise AipayError("passphrase_invalid")
+    if isinstance(package_text, dict):
+        raw = package_text
+    elif isinstance(package_text, str):
+        if not package_text.strip() or len(package_text) > PACKAGE_MAX_CHARS:
+            raise AipayError("package_invalid")
+        try:
+            raw = json.loads(package_text)
+        except ValueError:
+            raise AipayError("package_invalid") from None
+    else:
+        raise AipayError("package_invalid")
+    if not isinstance(raw, dict):
+        raise AipayError("package_invalid")
+    text = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
+    if len(text) > PACKAGE_MAX_CHARS:
+        raise AipayError("package_invalid")
+    return text
+
+
+def import_subwallet(package_text: object, passphrase: object, *, runtime=None) -> dict:
+    runtime = runtime if runtime is not None else AipayRuntime()
+    validate_import_package(package_text, passphrase)
+    return runtime.import_subwallet(package_text, passphrase)
+
+
 class AipayRuntime:
     """Thin bridge to the operator-installed official `aipay-agent` CLI.
 
@@ -820,6 +902,84 @@ class AipayRuntime:
         return {"installed": installed, "node_found": bool(self.node),
                 "version": version, "ready": bool(installed and self.node),
                 "home": str(self.home)}
+
+    def import_subwallet(self, package_text: str, passphrase: str) -> dict:
+        """Import an encrypted AIPAY key package without echoing it.
+
+        The package is written to a 0600 temp file under the private runtime
+        home, handed to the official CLI through its path argument, and the
+        passphrase travels only in the child environment. The temp directory is
+        removed in a finally block. Returns public sub-wallet metadata only."""
+        text = validate_import_package(package_text, passphrase)
+        if not (self.cli_path and self.cli_path.is_file()):
+            raise AipayError("runtime_missing")
+        if not self.node:
+            raise AipayError("node_missing")
+        try:
+            self.home.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(self.home, 0o700)
+            except OSError:
+                pass
+            tmpdir = tempfile.mkdtemp(prefix=".import-", dir=str(self.home))
+        except OSError:
+            raise AipayError("runtime_home_unwritable") from None
+        pkgfile = Path(tmpdir) / "package.json"
+        try:
+            try:
+                os.chmod(tmpdir, 0o700)
+            except OSError:
+                pass
+            pkgfile.write_text(text, encoding="utf-8")
+            try:
+                os.chmod(pkgfile, 0o600)
+            except OSError:
+                pass
+            env = _runtime_env(self.home, extra_slot=(RUNTIME_PASSPHRASE_ENV, passphrase))
+            argv = [self.node, str(self.cli_path), "subwallet", "import",
+                    "--package", str(pkgfile)]
+            if self._runner is not None:
+                rc, out, err = self._runner(argv, env)
+            else:
+                try:
+                    proc = subprocess.run(argv, env=env, cwd=str(self.home),
+                                          capture_output=True, text=True,
+                                          timeout=RUNTIME_TIMEOUT)
+                    rc, out, err = proc.returncode, proc.stdout, proc.stderr
+                except subprocess.TimeoutExpired:
+                    raise AipayError("runtime_timeout") from None
+                except OSError:
+                    raise AipayError("runtime_spawn_failed") from None
+            if int(rc) != 0:
+                raise AipayError(_error_code_from_stderr(err))
+        finally:
+            try:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+            except OSError:
+                pass
+        try:
+            before = self._subwallet_rows()
+        except AipayError:
+            before = []
+        try:
+            after = self._subwallet_rows()
+        except AipayError:
+            after = []
+        known = {(r.get("family"), r.get("address")) for r in before}
+        new_rows = [r for r in after if (r.get("family"), r.get("address")) not in known]
+        chosen = new_rows[-1] if new_rows else (after[-1] if after else None)
+        return {"ok": True, "subwallet": chosen, "subwallets": after}
+
+    def _subwallet_rows(self) -> list[dict]:
+        raw = self.call("aipay_subwallet_list", {})
+        rows = raw.get("subWallets") if isinstance(raw, dict) else None
+        out = []
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and isinstance(row.get("address"), str):
+                    out.append({"family": str(row.get("family") or "")[:16],
+                                "address": row["address"][:MAX_ADDRESS]})
+        return out
 
     def call(self, name: str, args: dict | None = None) -> object:
         if name not in ALLOWED_TOOLS:
@@ -1239,13 +1399,10 @@ def collect_status(settings: object = None, *, state_dir: str | Path | None = No
                                or envslots.slot_value(PASSPHRASE_SLOT) or "").strip())
     except Exception:  # noqa: BLE001
         passphrase_set = False
-    cloud_key_set = False
-    try:
-        cloud_key_set = bool((os.environ.get(CLOUD_KEY_SLOT)
-                              or envslots.slot_value(CLOUD_KEY_SLOT) or "").strip())
-    except Exception:  # noqa: BLE001
-        cloud_key_set = False
+    cloud_key_set = bool(_slot_secret(CLOUD_KEY_SLOT))
+    webhook_secret_set = bool(_slot_secret(WEBHOOK_SECRET_SLOT))
     recv = block.get("receiving", {})
+    webhook_last = st.get("webhook") if isinstance(st, dict) and isinstance(st.get("webhook"), dict) else {}
     recv_applied = bool(merchant and merchant.get("recipient_address") == recv.get("recipient_address")
                         and merchant.get("shop_name") == recv.get("shop_name"))
     return {
@@ -1260,6 +1417,7 @@ def collect_status(settings: object = None, *, state_dir: str | Path | None = No
             "subwallets": subwallets[:8],
             "passphrase_set": passphrase_set,
             "cloud_key_set": cloud_key_set,
+            "webhook_secret_set": webhook_secret_set,
             "policy": {
                 "state": policy.get("state", "unavailable"),
                 "reason": policy.get("reason", ""),
@@ -1297,9 +1455,257 @@ def collect_status(settings: object = None, *, state_dir: str | Path | None = No
             "state": ("off" if not (block.get("enabled") and recv.get("enabled"))
                       else "ready" if recv_applied else "saved"),
             "error": merchant_error,
+            "webhook_secret_set": webhook_secret_set,
+            "webhook_test": {
+                "ok": bool(webhook_last.get("ok")),
+                "status": webhook_last.get("status") if isinstance(webhook_last.get("status"), int) else None,
+                "reason": str(webhook_last.get("reason") or "")[:64],
+                "at": int(webhook_last.get("at") or 0),
+            } if webhook_last else None,
         },
         "state_error": st_err,
     }
+
+
+# ------------------------------------------------------ cloud merchant ----
+class CloudError(Exception):
+    def __init__(self, code: str, status: int = 0):
+        self.code = _safe_reason(code, "cloud_error")
+        self.status = int(status or 0)
+        super().__init__(self.code)
+
+
+def _cloud_reason_from_status(status: int) -> str:
+    if status == 401:
+        return "cloud_unauthorized"
+    if status == 403:
+        return "cloud_forbidden"
+    if status == 429:
+        return "cloud_rate_limited"
+    if 400 <= status < 500:
+        return "cloud_validation_failed"
+    if status >= 500:
+        return "cloud_upstream_error"
+    return "cloud_error"
+
+
+def _cloud_call(method: str, path: str, key: str, body: dict | None = None, *,
+                transport=None, settings: dict | None = None) -> dict:
+    url = AIPAY_API_BASE + path
+    headers = {"Authorization": "Bearer " + key, "Accept": "application/json",
+               "User-Agent": "aidog-aipay/1"}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+    status, _hdrs, text = _outbound_open(method, url, headers, data,
+                                          HTTP_TIMEOUT, settings, transport)
+    if status == 0:
+        raise CloudError("cloud_network", 0)
+    try:
+        doc = json.loads(text) if text else None
+    except ValueError:
+        doc = None
+    if not (200 <= status < 300):
+        code = _cloud_reason_from_status(status)
+        if isinstance(doc, dict) and isinstance(doc.get("error"), dict):
+            c = doc["error"].get("code")
+            if isinstance(c, str) and re.match(r"^[a-z][a-z0-9_]{0,40}$", c):
+                code = "cloud_" + c
+        raise CloudError(code, status)
+    if not isinstance(doc, dict):
+        raise CloudError("cloud_bad_json", status)
+    return doc
+
+
+def _clean_cloud_test_error(raw: object) -> str:
+    if raw is None or raw == "":
+        return ""
+    text = str(raw).strip().lower()
+    if text.startswith("network_error"):
+        return "network_error"
+    if text.startswith("timeout"):
+        return "timeout"
+    m = re.match(r"^[a-z][a-z0-9_]{0,40}$", text)
+    if m:
+        return text
+    m = re.match(r"^(http_[0-9]{3})$", text)
+    return m.group(1) if m else "callback_rejected"
+
+
+def configure_cloud_webhook(settings: object = None, *, store_secret=None,
+                            transport=None, state_dir: str | Path | None = None,
+                            now: float | None = None, cloud_key: str | None = None) -> dict:
+    """Save the owner's HTTPS callback URL on the cloud merchant and send
+    AIPAY's signed self-test (`POST /v1/merchants/me/notifications/test`).
+
+    The response never carries the API key, the webhook secret or the raw
+    provider error body. `store_secret` receives the one-time secret so the
+    caller can write it to the write-only slot; it is never placed in the
+    returned document."""
+    now = time.time() if now is None else float(now)
+    block, err = _block_from(settings)
+    if err:
+        return {"ok": False, "reason": "settings_invalid", "callback": None,
+                "secret_saved": False}
+    recv = block["receiving"]
+    if not (block.get("enabled") and recv.get("enabled") and recv.get("cloud_orders")):
+        return {"ok": False, "reason": "cloud_orders_off", "callback": None,
+                "secret_saved": False}
+    url = _clean_https_url(str(recv.get("webhook_url") or ""))
+    if not url:
+        return {"ok": False, "reason": "webhook_url_missing", "callback": None,
+                "secret_saved": False}
+    key = str(cloud_key if cloud_key is not None else _slot_secret(CLOUD_KEY_SLOT))
+    if not key:
+        return {"ok": False, "reason": "cloud_key_missing", "callback": None,
+                "secret_saved": False}
+    secret_saved = False
+    try:
+        doc = _cloud_call("PATCH", "/v1/merchants/me", key,
+                          {"webhookUrl": url}, transport=transport,
+                          settings=settings)
+    except CloudError as e:
+        return {"ok": False, "reason": e.code, "callback": None,
+                "secret_saved": False}
+    secret = doc.get("webhookSecret") or doc.get("webhook_secret")
+    if not isinstance(secret, str) or not secret:
+        m = doc.get("merchant") if isinstance(doc.get("merchant"), dict) else {}
+        secret = m.get("webhookSecret") if isinstance(m, dict) else None
+    if (not isinstance(secret, str) or not secret) and not _slot_secret(WEBHOOK_SECRET_SLOT):
+        # AIPAY only shows a newly generated secret once; rotating is the one
+        # way to obtain it when the merchant already had a callback URL but
+        # this install has never stored the secret.
+        try:
+            rot = _cloud_call("PATCH", "/v1/merchants/me", key,
+                              {"rotateWebhookSecret": True}, transport=transport,
+                              settings=settings)
+            secret = rot.get("webhookSecret") or rot.get("webhook_secret")
+        except CloudError:
+            secret = None
+    if isinstance(secret, str) and secret:
+        if store_secret is not None:
+            try:
+                store_secret(secret)
+                secret_saved = True
+            except Exception:  # noqa: BLE001
+                return {"ok": False, "reason": "webhook_secret_store_failed",
+                        "callback": None, "secret_saved": False}
+    cb = {"ok": False, "status": None, "error": "", "duration_ms": None}
+    try:
+        test = _cloud_call("POST", "/v1/merchants/me/notifications/test", key,
+                           {"channel": "webhook"}, transport=transport,
+                           settings=settings)
+        st = _int_field(test.get("status"))
+        dur = _int_field(test.get("durationMs"))
+        if dur is None:
+            dur = _int_field(test.get("duration_ms"))
+        cb = {"ok": test.get("ok") is True,
+              "status": st if st is not None and st >= 0 else None,
+              "error": "" if test.get("ok") is True else (
+                  _clean_cloud_test_error(test.get("error")) or "callback_rejected"),
+              "duration_ms": dur if dur is not None and dur >= 0 else None}
+    except CloudError as e:
+        cb = {"ok": False, "status": e.status or None, "error": e.code,
+              "duration_ms": None}
+    result = {"ok": cb["ok"], "reason": "" if cb["ok"] else cb["error"],
+              "callback": cb, "secret_saved": secret_saved}
+    sd = state_dir or pp.state_dir(REPO)
+    try:
+        st_doc, st_err = load_state(sd)
+        if not st_err:
+            st_doc["webhook"] = {"ok": cb["ok"], "status": cb["status"],
+                                 "reason": cb["error"], "at": int(now)}
+            if _lock_acquire(sd, now):
+                try:
+                    save_state(st_doc, sd)
+                finally:
+                    _lock_release(sd)
+    except OSError:
+        pass
+    return result
+
+
+def receive_webhook(raw_body: bytes, headers: dict, *, secret: str | None = None,
+                    state_dir: str | Path | None = None,
+                    now: float | None = None) -> tuple[int, dict]:
+    """Verify one AIPAY signed webhook over the RAW body.
+
+    Status codes: 200 accepted (test or stored/deduplicated receipt), 400 bad
+    body/event, 401 bad signature/timestamp, 413 too large, 503 secret not
+    configured or durable receipt write failed (so AIPAY retries)."""
+    now = time.time() if now is None else float(now)
+    h = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    raw = raw_body if isinstance(raw_body, (bytes, bytearray)) else b""
+    if len(raw) == 0 or len(raw) > WEBHOOK_BODY_MAX:
+        return (413 if len(raw) > WEBHOOK_BODY_MAX else 400,
+                {"ok": False, "error": "body_size"})
+    sec = str(secret if secret is not None else _slot_secret(WEBHOOK_SECRET_SLOT))
+    if not sec:
+        return 503, {"ok": False, "error": "webhook_secret_missing"}
+    ts = h.get("x-aipay-timestamp", "").strip()
+    sig = h.get("x-aipay-signature", "").strip()
+    if not ts.isdigit():
+        return 401, {"ok": False, "error": "bad_timestamp"}
+    if abs(now - int(ts)) > WEBHOOK_MAX_AGE_SEC:
+        return 401, {"ok": False, "error": "stale_timestamp"}
+    expected = "sha256=" + hmac.new(sec.encode("utf-8"),
+                                    f"{ts}.".encode("utf-8") + bytes(raw),
+                                    hashlib.sha256).hexdigest()
+    if not sig or not hmac.compare_digest(expected, sig):
+        return 401, {"ok": False, "error": "bad_signature"}
+    try:
+        doc = json.loads(bytes(raw).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return 400, {"ok": False, "error": "bad_json"}
+    if not isinstance(doc, dict):
+        return 400, {"ok": False, "error": "bad_json"}
+    event = h.get("x-aipay-event") or doc.get("event") or ""
+    if event not in WEBHOOK_EVENTS:
+        return 400, {"ok": False, "error": "unknown_event"}
+    if event == "webhook.test" or doc.get("test") is True:
+        return 200, {"ok": True, "test": True}
+    delivery = h.get("x-aipay-delivery", "")[:96]
+    sd = state_dir or pp.state_dir(REPO)
+    if not _lock_acquire(sd, now):
+        return 503, {"ok": False, "error": "busy"}
+    try:
+        wpath = Path(sd) / "aipay_webhook.json"
+        docst: dict = {"deliveries": {}, "receipts": []}
+        try:
+            old = json.loads(wpath.read_text(encoding="utf-8"))
+            if isinstance(old, dict) and isinstance(old.get("deliveries"), dict) \
+                    and isinstance(old.get("receipts"), list):
+                docst = old
+        except (OSError, ValueError):
+            pass
+        if delivery and delivery in docst["deliveries"]:
+            return 200, {"ok": True, "duplicate": True}
+        order = doc.get("order") if isinstance(doc.get("order"), dict) else {}
+        payout = doc.get("payout") if isinstance(doc.get("payout"), dict) else {}
+        row = {
+            "event": event,
+            "reference": str(order.get("reference") or payout.get("reference") or "")[:96],
+            "status": str(order.get("status") or payout.get("status") or "")[:24],
+            "confirmed_source": str(order.get("confirmedSource") or "")[:32],
+            "tx_hash": str(order.get("txHash") or payout.get("txHash") or "")[:128],
+            "delivery": delivery,
+            "at": int(now),
+        }
+        if delivery:
+            docst["deliveries"][delivery] = int(now)
+        docst["receipts"].append(row)
+        docst["receipts"] = docst["receipts"][-50:]
+        if len(docst["deliveries"]) > 200:
+            keep = sorted(docst["deliveries"].items(), key=lambda kv: kv[1], reverse=True)[:100]
+            docst["deliveries"] = dict(keep)
+        wpath.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(wpath, (json.dumps(docst, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+    except OSError:
+        return 500, {"ok": False, "error": "state_write_failed"}
+    finally:
+        _lock_release(sd)
+    return 200, {"ok": True}
 
 
 # --------------------------------------------------------------- helpers ----

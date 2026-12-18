@@ -214,7 +214,7 @@
   "arch.title": "Architecture",
   "arch.sub": "Three layers, strictly separated — so the core underneath can be swapped without losing who you are.",
   "arch.kT": "Kernel",
-  "arch.kB": "The self-developed core runs today — 93 modules, ~60.9k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.",
+  "arch.kB": "The self-developed core runs today — 93 modules, ~61.3k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.",
   "arch.bT": "Body",
   "arch.bB": "Constitution · curated memory · skills · stance · persona — owned by this repo, independent of any kernel.",
   "arch.cT": "Business",
@@ -505,5 +505,6 @@
   "wallet.where": "Settings → AI wallet (Advanced) connects the pieces and shows balances, holds, receipts and the exact command to sign a spending limit.",
   "wallet.integ": "Works with AIPAY sub-wallets and TokensHubs.",
   "wallet.integBody": "Both are optional; you keep your own accounts and keys. AiDog is free and takes no cut.",
-  "wallet.boundary": "Prepaid service credits: there is no cash-out or refund path. A confirmed payment does not prove delivery, and a sub-wallet is not a piggy bank — its balance is the hard limit."
+  "wallet.boundary": "Prepaid service credits: there is no cash-out or refund path. A confirmed payment does not prove delivery, and a sub-wallet is not a piggy bank — its balance is the hard limit.",
+  "wallet.thLink": "Read the TokensHubs agent recharge guide"
 }

@@ -42920,6 +42920,161 @@ def test_aipay() -> None:
           and off_doc["auto"]["state"] == "off"
           and "sk-TH" not in _json.dumps(off_doc), str(off_doc)[:200])
 
+    # ------------------------------------ console key-package import -------
+    with _tempfile.TemporaryDirectory() as td:
+        tp = _Path(td)
+        cli = tp / "runtime" / "package" / "agent" / "cli.mjs"
+        cli.parent.mkdir(parents=True)
+        cli.write_text("// fake\n", encoding="utf-8")
+        captured = {}
+        pkg_text = _json.dumps({"schema": "aipay-subaccount-key-v1",
+                                "ciphertext": "PKG-SENTINEL-7f3a"})
+
+        def imp_runner(argv, env):
+            if "subwallet" in argv:
+                captured["argv"] = list(argv)
+                captured["env"] = dict(env)
+                path = argv[argv.index("--package") + 1]
+                captured["path"] = path
+                captured["file"] = _Path(path).read_text(encoding="utf-8")
+                captured["mode"] = oct(_Path(path).stat().st_mode & 0o777)
+                return 0, "{}", ""
+            if "aipay_subwallet_list" in argv:
+                return 0, _json.dumps({"subWallets": [
+                    {"family": "evm", "address": "0x" + "e" * 40}]}), ""
+            return 1, "", "aipay-agent: runtime_error: x"
+
+        rtimp = A.AipayRuntime(home=tp / "home", cli_path=cli, node="/fake/node",
+                               runner=imp_runner)
+        res = A.import_subwallet(pkg_text, "PASS-SENTINEL-7f3a", runtime=rtimp)
+        check("aipay: console import returns public sub-wallet metadata only",
+              res.get("ok") is True
+              and res["subwallet"]["address"] == "0x" + "e" * 40
+              and "PKG-SENTINEL" not in _json.dumps(res)
+              and "PASS-SENTINEL" not in _json.dumps(res), str(res))
+        check("aipay: package goes through a 0600 temp file and is deleted",
+              _json.loads(captured.get("file", "{}")).get("ciphertext")
+              == "PKG-SENTINEL-7f3a"
+              and captured.get("mode") == "0o600"
+              and not _Path(captured.get("path", "/")).exists(), str(captured)[:200])
+        check("aipay: package passphrase rides env only, never argv",
+              "PASS-SENTINEL-7f3a" not in " ".join(captured.get("argv", []))
+              and captured.get("env", {}).get("AIPAY_AGENT_SUBWALLET_PASSPHRASE")
+              == "PASS-SENTINEL-7f3a", str(captured.get("argv"))[:160])
+        for bad_pkg, bad_pw, why in (({"bad": 1}, "short", "passphrase_invalid"),
+                                      ("{not json", "long-enough-pass", "package_invalid")):
+            try:
+                A.validate_import_package(bad_pkg, bad_pw)
+                check("aipay: invalid import refused (" + why + ")", False)
+            except A.AipayError as e:
+                check("aipay: invalid import refused (" + why + ")", e.code == why, e.code)
+
+    # ------------------------------------ cloud callback config + verify --
+    cloud_block = {"enabled": True, "auto_topup": {"enabled": False},
+                   "receiving": {"enabled": True, "shop_name": "Shop",
+                                 "chain": "bsc",
+                                 "recipient_address": "0x" + "c" * 40,
+                                 "cloud_orders": True,
+                                 "webhook_url": "https://shop.example/aipay/webhook"}}
+    cb_clean, cberr = A.settings_block(cloud_block)
+    check("aipay: cloud callback URL needs cloud_orders and https",
+          cberr == "" and A.settings_block({"enabled": True,
+              "receiving": {"enabled": True, "shop_name": "S", "chain": "bsc",
+                            "recipient_address": "0x" + "c" * 40,
+                            "cloud_orders": False,
+                            "webhook_url": "https://x.example/hook"}})[1] != ""
+          and A.settings_block({"enabled": True,
+              "receiving": {"enabled": True, "shop_name": "S", "chain": "bsc",
+                            "recipient_address": "0x" + "c" * 40,
+                            "cloud_orders": True,
+                            "webhook_url": "http://x.example/hook"}})[1] != "", cberr)
+    cloud_calls = []
+    stored_secret = []
+
+    def cloud_tr(method, url, headers, body, timeout):
+        cloud_calls.append((method, url, headers, body))
+        if url.endswith("/v1/merchants/me") and method == "PATCH":
+            sent = _json.loads(body or b"{}")
+            if "webhookUrl" in sent:
+                return 200, {}, _json.dumps({"merchant": {"webhookUrl": sent["webhookUrl"]},
+                                             "webhookSecret": "aipay_whsec_FIXTURE"})
+            return 200, {}, _json.dumps({"merchant": {},
+                                         "webhookSecret": "aipay_whsec_ROTATED"})
+        if url.endswith("/v1/merchants/me/notifications/test"):
+            return 200, {}, _json.dumps({"channel": "webhook", "ok": True,
+                                         "status": 200, "durationMs": 14,
+                                         "responsePreview": "ok"})
+        return 500, {}, "{}"
+
+    with _tempfile.TemporaryDirectory() as td:
+        cres = A.configure_cloud_webhook({"aipay": cb_clean}, transport=cloud_tr,
+                                         store_secret=stored_secret.append,
+                                         cloud_key="aipay_sk_FIXTURE", state_dir=_Path(td),
+                                         now=t0)
+        check("aipay: cloud callback saves URL, stores secret silently, tests delivery",
+              cres.get("ok") is True and cres["secret_saved"] is True
+              and stored_secret == ["aipay_whsec_FIXTURE"]
+              and cres["callback"]["status"] == 200
+              and "aipay_whsec_FIXTURE" not in _json.dumps(cres)
+              and "aipay_sk_FIXTURE" not in _json.dumps(cres), str(cres))
+        st_after, _ = A.load_state(_Path(td))
+        check("aipay: cloud callback test persists a secret-free result",
+              st_after.get("webhook", {}).get("ok") is True
+              and "aipay_whsec" not in _json.dumps(st_after), str(st_after.get("webhook")))
+        check("aipay: cloud API receives the bearer key only in its header",
+              all(c[2].get("Authorization") == "Bearer aipay_sk_FIXTURE"
+                  for c in cloud_calls), str(cloud_calls)[:160])
+
+    # ------------------------------------ signed webhook receiver ---------
+    import hmac as _hmac
+    import hashlib as _hashlib
+    secret = "aipay_whsec_RECEIVER"
+    raw = _json.dumps({"event": "order.confirmed", "order": {
+        "reference": "ap_ref1", "status": "confirmed", "txHash": "0xabc",
+        "confirmedSource": "chain"}, "merchant": {"shopName": "Shop"}}).encode()
+    ts = str(int(t0))
+    sig = "sha256=" + _hmac.new(secret.encode(), f"{ts}.".encode() + raw,
+                                _hashlib.sha256).hexdigest()
+    headers = {"x-aipay-timestamp": ts, "x-aipay-signature": sig,
+               "x-aipay-event": "order.confirmed", "x-aipay-delivery": "12"}
+    with _tempfile.TemporaryDirectory() as td:
+        code, body = A.receive_webhook(raw, headers, secret=secret,
+                                       state_dir=_Path(td), now=t0)
+        check("aipay: signed webhook accepted and receipt stored",
+              code == 200 and body.get("ok") is True, str((code, body)))
+        code2, body2 = A.receive_webhook(raw, headers, secret=secret,
+                                         state_dir=_Path(td), now=t0)
+        check("aipay: duplicate delivery is acknowledged once",
+              code2 == 200 and body2.get("duplicate") is True, str((code2, body2)))
+        wdoc = _json.loads((_Path(td) / "aipay_webhook.json").read_text(encoding="utf-8"))
+        check("aipay: webhook receipt carries no secret or raw body",
+              wdoc["receipts"][0]["reference"] == "ap_ref1"
+              and secret not in _json.dumps(wdoc)
+              and "merchant" not in _json.dumps(wdoc), str(wdoc)[:200])
+        stale = dict(headers, **{"x-aipay-timestamp": str(int(t0 - 301))})
+        code3, body3 = A.receive_webhook(raw, stale, secret=secret,
+                                         state_dir=_Path(td), now=t0)
+        check("aipay: stale webhook refused", code3 == 401
+              and body3.get("error") == "stale_timestamp", str((code3, body3)))
+        bad = dict(headers, **{"x-aipay-signature": "sha256=" + "0" * 64})
+        code4, body4 = A.receive_webhook(raw, bad, secret=secret,
+                                         state_dir=_Path(td), now=t0)
+        check("aipay: bad webhook signature refused", code4 == 401
+              and body4.get("error") == "bad_signature", str((code4, body4)))
+        code5, body5 = A.receive_webhook(raw, headers, secret="",
+                                         state_dir=_Path(td), now=t0)
+        check("aipay: webhook with no configured secret fails closed",
+              code5 == 503 and body5.get("error") == "webhook_secret_missing",
+              str((code5, body5)))
+        test_raw = _json.dumps({"event": "webhook.test", "test": True}).encode()
+        test_sig = "sha256=" + _hmac.new(secret.encode(), f"{ts}.".encode() + test_raw,
+                                         _hashlib.sha256).hexdigest()
+        code6, body6 = A.receive_webhook(test_raw, {
+            "x-aipay-timestamp": ts, "x-aipay-signature": test_sig,
+            "x-aipay-event": "webhook.test"}, secret=secret, state_dir=_Path(td), now=t0)
+        check("aipay: signed self-test acknowledged without becoming a sale",
+              code6 == 200 and body6.get("test") is True, str((code6, body6)))
+
 
 if __name__ == "__main__":
     sys.exit(main())

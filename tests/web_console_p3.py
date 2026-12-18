@@ -2495,8 +2495,8 @@ def mutating_suite(*, report=True) -> int:
               f"got {s} {body}")
         s, secs = get("/api/secrets")
         _rows = secs.get("slots") if isinstance(secs, dict) else None
-        check("GET /api/secrets catalog UNCHANGED (42 rows, no model slots)",
-              isinstance(_rows, list) and len(_rows) == 42
+        check("GET /api/secrets catalog UNCHANGED (43 rows, no model slots)",
+              isinstance(_rows, list) and len(_rows) == 43
               and not any(str(r.get("name", "")).startswith("MODEL_UP_K")
                           for r in _rows),
               f"rows={len(_rows) if isinstance(_rows, list) else _rows}")
@@ -6890,10 +6890,10 @@ def mutating_suite(*, report=True) -> int:
         and isinstance(r.get("set"), bool)
         and isinstance(r.get("writable"), bool)
         for r in _rows)
-    check("GET /api/secrets shape (42 rows, name/group/set/length/writable)",
+    check("GET /api/secrets shape (43 rows, name/group/set/length/writable)",
           s == 200 and isinstance(secs, dict)
-          and isinstance(_rows, list) and len(_rows) == 42
-          and len(set(_row_names)) == 42 and _row_keys_ok
+          and isinstance(_rows, list) and len(_rows) == 43
+          and len(set(_row_names)) == 43 and _row_keys_ok
           and isinstance(secs.get("writable"), bool),
           f"s={s} rows={len(_rows) if isinstance(_rows, list) else _rows} "
           f"keys_ok={_row_keys_ok}")
@@ -7109,7 +7109,7 @@ def mutating_suite(*, report=True) -> int:
         _grows = _g[1].get("slots") if _g else None
         check("secrets GET (in-process, temp file) reports presence, no values",
               _g is not None and _g[0] == 200
-              and isinstance(_grows, list) and len(_grows) == 42
+              and isinstance(_grows, list) and len(_grows) == 43
               and all(r.get("length") is None for r in _grows)
               and _g[1].get("writable") is True
               and "p3-again" not in json.dumps(_g[1])
@@ -9147,9 +9147,9 @@ def mutating_suite(*, report=True) -> int:
             if isinstance(_rows_all, list) else []
         _live_levels = {x.get("name") for x in (_rows_all or [])
                         if isinstance(x, dict) and x.get("level") == "live"}
-        check("in-process verify all -> 42 rows (41 editable + WEB_TOKEN)",
-              _r is not None and _r[0] == 200 and len(_rows_all) == 42
-              and len(set(_all_names)) == 42, f"n={len(_rows_all or [])}")
+        check("in-process verify all -> 43 rows (42 editable + WEB_TOKEN)",
+              _r is not None and _r[0] == 200 and len(_rows_all) == 43
+              and len(set(_all_names)) == 43, f"n={len(_rows_all or [])}")
         check("in-process verify all -> only probe slots claim live",
               {"AIDOG_COMMUNITY_PAT", "AIDOG_GH_PAT", "MYCORE_TG_TOKEN",
                "MODEL_API_KEY"} <= _live_levels
@@ -9930,6 +9930,91 @@ def mutating_suite(*, report=True) -> int:
           s == 200 and _row2 is not None and _row2.get("set") is True
           and _row2.get("group") == "aipay", str(_row2))
     post("/api/secrets", {"name": "AIPAY_API_KEY", "value": ""}, token)
+
+    # ---- AI wallet UX: console package import + cloud callback testing ----
+    s, _b = post("/api/aipay/subwallet/import",
+                 {"package": "{}", "passphrase": "12345678"}, None)
+    check("POST /api/aipay/subwallet/import without a token -> 401",
+          s == 401, f"got {s}")
+    _pkg = {"schema": "aipay-subaccount-key-v1", "ciphertext": "PKG-SMOKE-SENTINEL"}
+    _pw = "PASS-SMOKE-SENTINEL-7f3a"
+    s, _b = post("/api/aipay/subwallet/import", {"package": _pkg, "passphrase": _pw}, token)
+    check("subwallet import with no runtime fails honestly and never echoes secrets",
+          s == 400 and isinstance(_b, dict) and _b.get("reason") == "runtime_missing"
+          and "PKG-SMOKE-SENTINEL" not in json.dumps(_b)
+          and _pw not in json.dumps(_b), f"got {s} {str(_b)[:160]}")
+    s, _sec = get("/api/secrets")
+    _prow = next((r for r in (_sec.get("slots") or [])
+                  if isinstance(r, dict) and r.get("name") == "AIPAY_SUBWALLET_PASSPHRASE"), None)
+    check("console import stored the write-only passphrase slot",
+          s == 200 and _prow is not None and _prow.get("set") is True
+          and _pw not in json.dumps(_sec), str(_prow))
+    post("/api/secrets", {"name": "AIPAY_SUBWALLET_PASSPHRASE", "value": ""}, token)
+    s, _b = post("/api/aipay/subwallet/import", {"package": "not json", "passphrase": "12345678"}, token)
+    check("subwallet import invalid package refused without echo",
+          s == 400 and _b.get("reason") == "package_invalid", f"got {s} {str(_b)[:120]}")
+    s, _b = post("/api/aipay/cloud/webhook", {}, None)
+    check("POST /api/aipay/cloud/webhook without a token -> 401", s == 401, f"got {s}")
+    s, _b = post("/api/aipay/cloud/webhook", {}, token)
+    check("cloud webhook test while cloud orders are off reports it honestly",
+          s == 200 and isinstance(_b, dict) and _b.get("ok") is False
+          and _b.get("reason") == "cloud_orders_off", f"got {s} {str(_b)[:160]}")
+    _cloud = {"enabled": True, "auto_topup": {"enabled": False},
+              "receiving": {"enabled": True, "shop_name": "Shop", "chain": "bsc",
+                            "recipient_address": "0x" + "c" * 40,
+                            "cloud_orders": True,
+                            "webhook_url": "https://shop.example/aipay/webhook"}}
+    s, _b = post("/api/settings", {"aipay": _cloud}, token)
+    check("settings: cloud callback URL saves with cloud orders on", s == 200, f"got {s} {_b}")
+    _restore2 = {"enabled": False, "auto_topup": {"enabled": False,
+                 "low_balance_cents": 200, "tier_cents": 1000,
+                 "daily_cap_cents": 0, "monthly_cap_cents": 0},
+                 "receiving": {"enabled": False, "shop_name": "", "chain": "bsc",
+                               "recipient_address": "", "cloud_orders": False,
+                               "webhook_url": ""}}
+    post("/api/settings", {"aipay": _restore2}, token)
+    _badcloud = {"enabled": True, "receiving": {"enabled": True, "shop_name": "Shop",
+                 "chain": "bsc", "recipient_address": "0x" + "c" * 40,
+                 "cloud_orders": False, "webhook_url": "https://shop.example/hook"}}
+    s, _b = post("/api/settings", {"aipay": _badcloud}, token)
+    check("settings: callback URL without cloud orders refused",
+          s == 400 and "webhook_url" in json.dumps(_b), f"got {s} {_b}")
+    # Signed webhook receiver: HMAC over the raw body, no console token.
+    import hashlib as _hl, hmac as _hm, time as _tm, urllib.request as _ur
+    _whsec = "aipay_whsec_smoke_fixture_7f3a"
+    post("/api/secrets", {"name": "AIPAY_WEBHOOK_SECRET", "value": _whsec}, token)
+    _raw = json.dumps({"event": "order.confirmed", "order": {
+        "reference": "ap_smoke1", "status": "confirmed", "txHash": "0xabc",
+        "confirmedSource": "chain"}, "merchant": {"shopName": "Shop"}}).encode()
+    _ts = str(int(_tm.time()))
+    _sig = "sha256=" + _hm.new(_whsec.encode(), f"{_ts}.".encode() + _raw, _hl.sha256).hexdigest()
+
+    def _whreq(headers):
+        req = _ur.Request(BASE + "/api/aipay/webhook", data=_raw, method="POST",
+                          headers={"Content-Type": "application/json", **headers})
+        try:
+            with _ur.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read().decode() or "{}")
+        except _ur.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode() or "{}")
+            except Exception:
+                return e.code, {}
+
+    _wh = _whreq({"X-AIPAY-Timestamp": _ts, "X-AIPAY-Signature": _sig,
+                  "X-AIPAY-Event": "order.confirmed", "X-AIPAY-Delivery": "smoke-delivery-1",
+                  "Host": "shop.example"})
+    check("signed webhook accepted through a public Host header",
+          _wh[0] == 200 and _wh[1].get("ok") is True, str(_wh)[:180])
+    _wh2 = _whreq({"X-AIPAY-Timestamp": _ts, "X-AIPAY-Signature": _sig,
+                   "X-AIPAY-Event": "order.confirmed", "X-AIPAY-Delivery": "smoke-delivery-1"})
+    check("duplicate webhook delivery acknowledged idempotently",
+          _wh2[0] == 200 and _wh2[1].get("duplicate") is True, str(_wh2)[:160])
+    _bad = _whreq({"X-AIPAY-Timestamp": _ts, "X-AIPAY-Signature": "sha256=" + "0" * 64,
+                   "X-AIPAY-Event": "order.confirmed"})
+    check("bad webhook signature refused",
+          _bad[0] == 401 and _bad[1].get("error") == "bad_signature", str(_bad)[:160])
+    post("/api/secrets", {"name": "AIPAY_WEBHOOK_SECRET", "value": ""}, token)
 
     check("hub10: the switch never echoes a key or a path",
           "secrets" not in json.dumps(health_doc), "answer names a file")

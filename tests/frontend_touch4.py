@@ -3976,6 +3976,30 @@ def test_aipay_card(browser, api: Api | None = None) -> list[str]:
         check("AW-8 TOP UP NOW posts once with auth and shows the result sentence",
               any(p["path"] == "/api/aipay/topup" for p in a.aipay_posts)
               and a.aipay_auth[-1].startswith("Bearer "), str(a.aipay_posts)[:120])
+        extra = page.evaluate("""() => ({
+          badge: (document.getElementById('walletTokenshubsLink') || {}).href || '',
+          badgeText: (document.getElementById('walletTokenshubsLink') || {}).textContent || '',
+          pkg: !!document.getElementById('walletPackage'),
+          oldImport: !!document.getElementById('walletCopyImport'),
+          cloudHidden: (document.getElementById('walletCloudFields') || {}).hidden === true,
+          webhookInput: !!document.getElementById('walletWebhookUrl'),
+        })""")
+        check("AW-8b the TokensHubs badge opens its agent-recharge guide",
+              extra["badge"] == "https://tokenshubs.com/docs#agent-recharge"
+              and extra["badgeText"] == packs["en"]["wallet.thBadge"], str(extra))
+        check("AW-8c the package is pasted into a write-only textarea; no CLI copy button",
+              extra["pkg"] is True and extra["oldImport"] is False, str(extra))
+        page.click("#walletReceivingFold summary")
+        page.wait_for_timeout(120)
+        page.click("#walletCloud")
+        page.wait_for_timeout(120)
+        cloud_shown = page.evaluate(
+            "() => document.getElementById('walletCloudFields').hidden === false"
+            " && !!document.getElementById('walletWebhookUrl')")
+        check("AW-8d ticking cloud orders reveals the callback URL field",
+              cloud_shown is True, str(extra))
+        page.click("#walletCloud")
+        page.wait_for_timeout(120)
         # save carries the whole aipay block and never the password field
         page.evaluate("""() => {
           document.getElementById('walletPassInput').value = 'secret-pass-x';

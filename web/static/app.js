@@ -6412,6 +6412,10 @@ function aipayControls() {
   const canTop = !!(d && d.auto && d.auto.can_topup);
   const check = document.getElementById("walletCheck");
   if (check) check.disabled = aipayBusy;
+  ["walletImportBtn", "walletVerifyWebhook"].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.disabled = aipayBusy;
+  });
   const top = document.getElementById("walletTopup");
   if (top) top.disabled = aipayBusy || !canTop;
   const cancel = document.getElementById("walletCancel");
@@ -6569,6 +6573,9 @@ function paintAipay() {
   }
   // Receiving status line (fields stay as the owner typed them).
   const recv = d.receiving || {};
+  const cloudBox = document.getElementById("walletCloud");
+  const cloudFields = document.getElementById("walletCloudFields");
+  if (cloudBox && cloudFields) cloudFields.hidden = !cloudBox.checked;
   const rState = String(recv.state || "off");
   const rKey = rState === "ready" ? "wallet.receivingApplied"
     : rState === "saved" ? "wallet.receivingSaved"
@@ -6577,6 +6584,21 @@ function paintAipay() {
   if (rMsg && !aipayDirty && rKey) {
     rMsg.className = "stat-note";
     rMsg.textContent = t(rKey);
+  }
+  const whState = document.getElementById("walletWebhookState");
+  if (whState) {
+    const wt = recv.webhook_test && typeof recv.webhook_test === "object" ? recv.webhook_test : null;
+    const sec = !!recv.webhook_secret_set;
+    let line = "";
+    if (wt) {
+      if (wt.ok) line = t("wallet.webhookLastOk").split("{status}").join(String(wt.status == null ? "2xx" : wt.status));
+      else line = t("wallet.webhookLastFail").split("{r}").join(aipayReasonText(wt.reason));
+      line += " \u00b7 " + t(sec ? "wallet.webhookSecretSet" : "wallet.webhookSecretUnset");
+    } else if (recv.saved && recv.saved.cloud_orders) {
+      line = t("wallet.webhookNotTested") + " \u00b7 " + t(sec ? "wallet.webhookSecretSet" : "wallet.webhookSecretUnset");
+    }
+    whState.textContent = line;
+    whState.className = "stat-note";
   }
 }
 
@@ -6606,6 +6628,7 @@ function aipayPayload() {
       chain: val("walletChain") || "bsc",
       recipient_address: val("walletAddr"),
       cloud_orders: checked("walletCloud"),
+      webhook_url: val("walletWebhookUrl"),
     },
   };
 }
@@ -6671,8 +6694,37 @@ async function aipayDo(kind) {
     paintAipay();
     return;
   }
-  if (aipayDirty && kind !== "pass-set" && kind !== "pass-clear") {
+  if (aipayDirty && ["topup", "cancel", "resume", "receiving", "webhook"].indexOf(kind) >= 0) {
     aipaySetAction("wallet.saveFirst", {}, true);
+    return;
+  }
+  if (kind === "import") {
+    const pkgEl = document.getElementById("walletPackage");
+    const passEl = document.getElementById("walletPassInput");
+    const pkg = String((pkgEl || {}).value || "").trim();
+    const pass = String((passEl || {}).value || "");
+    if (!pkg || !pass) {
+      aipaySetMsg("walletPassMsg", "wallet.importEmpty", {}, true);
+      return;
+    }
+    aipayBusy = true;
+    aipaySetMsg("walletPassMsg", "wallet.actWorking", {}, false);
+    paintAipay();
+    const ires = await aipayRequest("POST", "/api/aipay/subwallet/import",
+                                    { package: pkg, passphrase: pass });
+    if (passEl) passEl.value = "";
+    if (ires.ok && ires.body && ires.body.ok) {
+      if (pkgEl) pkgEl.value = "";
+      const sw = ires.body.subwallet && ires.body.subwallet.address
+        ? aipayShortAddr(ires.body.subwallet.address) : "\u2013";
+      aipaySetMsg("walletPassMsg", "wallet.importOk", { a: sw }, false);
+      await loadAipayStatus();
+    } else {
+      aipaySetMsg("walletPassMsg", "wallet.importFail",
+                  { r: aipayReasonText(ires.reason) }, true);
+    }
+    aipayBusy = false;
+    aipayControls();
     return;
   }
   aipayBusy = true;
@@ -6717,6 +6769,18 @@ async function aipayDo(kind) {
     else if (res.reason === "cloud_key_missing") aipaySetAction("wallet.cloudKeyMissing", {}, true);
     else if (res.reason === "settings_invalid") aipaySetAction("wallet.dirty", {}, true);
     else aipaySetAction("wallet.actFailed", { r: aipayReasonText(res.reason) }, true);
+  } else if (kind === "webhook") {
+    res = await aipayRequest("POST", "/api/aipay/cloud/webhook", {});
+    await loadAipayStatus();
+    const b = res.body || {};
+    const cb = b.callback && typeof b.callback === "object" ? b.callback : {};
+    if (res.ok && b.ok) {
+      const st = cb.status == null ? "2xx" : String(cb.status);
+      aipaySetMsg("walletWebhookMsg", "wallet.webhookOk", { status: st }, false);
+    } else {
+      const rr = aipayReasonText(b.reason || cb.error || res.reason);
+      aipaySetMsg("walletWebhookMsg", "wallet.webhookFail", { r: rr }, true);
+    }
   } else if (kind === "pass-set" || kind === "pass-clear") {
     const input = document.getElementById("walletPassInput");
     const value = kind === "pass-clear" ? "" : String((input || {}).value || "");
@@ -6817,11 +6881,18 @@ function wireAipay() {
   wireToggle("walletAutoOn");
   wireToggle("walletRecvOn");
   ["walletLow", "walletTier", "walletDaily", "walletMonthly",
-   "walletShop", "walletChain", "walletAddr", "walletCloud"].forEach(id => {
+   "walletShop", "walletChain", "walletAddr", "walletCloud",
+   "walletWebhookUrl"].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     const ev = id === "walletCloud" || el.tagName === "SELECT" ? "change" : "input";
-    el.addEventListener(ev, mark);
+    el.addEventListener(ev, () => {
+      if (id === "walletCloud") {
+        const box = document.getElementById("walletCloudFields");
+        if (box) box.hidden = !el.checked;
+      }
+      mark();
+    });
     if (ev === "input") el.addEventListener("change", mark);
   });
   const bind = (id, fn) => {
@@ -6833,12 +6904,10 @@ function wireAipay() {
   bind("walletCancel", () => aipayDo("cancel"));
   bind("walletResume", () => aipayDo("resume"));
   bind("walletApplyRecv", () => aipayDo("receiving"));
+  bind("walletImportBtn", () => aipayDo("import"));
   bind("walletPassSet", () => aipayDo("pass-set"));
   bind("walletPassClear", () => aipayDo("pass-clear"));
-  bind("walletCopyImport", () => {
-    const el = document.getElementById("walletImportCmd");
-    aipayCopy(el ? el.textContent : "", "walletCopyMsg");
-  });
+  bind("walletVerifyWebhook", () => aipayDo("webhook"));
   bind("walletCopyGrant", () => {
     const el = document.getElementById("walletGrantCmd");
     aipayCopy(el ? el.textContent : "", "walletGrantMsg");
@@ -6874,13 +6943,20 @@ function aipayPrefill() {
   setVal("walletShop", recv.shop_name);
   setVal("walletChain", recv.chain || "bsc");
   setVal("walletAddr", recv.recipient_address);
+  setVal("walletWebhookUrl", recv.webhook_url);
   const cloud = document.getElementById("walletCloud");
   if (cloud) cloud.checked = recv.cloud_orders === true;
+  const cloudFields = document.getElementById("walletCloudFields");
+  if (cloudFields) cloudFields.hidden = !(cloud && cloud.checked);
+  const pkgTmp = document.getElementById("walletPackage");
+  if (pkgTmp) pkgTmp.value = "";
   aipayDirty = false;
   const action = document.getElementById("walletActionMsg");
   if (action) action.textContent = "";
   const passMsg = document.getElementById("walletPassMsg");
   if (passMsg) passMsg.textContent = "";
+  const whMsg = document.getElementById("walletWebhookMsg");
+  if (whMsg) whMsg.textContent = "";
   paintAipay();
   loadAipayStatus();
 }
@@ -12492,7 +12568,7 @@ function initSettingsPanels() {
 const SAVE_BAR_SKIP = "#credList, #tokenInput, #profCreate, #chanTestText, "
   + "#chanTestTarget, #chanTestRoute, #backupCard, #bridgeCard, "
   + "#proxyCard, #connectionsCard, #fedCard, #missionCard, #orchCard, "
-  + "#migCard, #discPanel, #mycModelAdd, #modelKeyList, #walletPassInput";
+  + "#migCard, #discPanel, #mycModelAdd, #modelKeyList, #walletPassInput, #walletPackage";
 let saveBarCardEl = null;
 
 function saveBarPaint(text, kind) {

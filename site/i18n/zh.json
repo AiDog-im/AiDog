@@ -505,5 +505,6 @@
   "wallet.where": "设置 → AI 钱包（高级）里串起整条链，显示余额、暂停、回执，以及签名额度所需的准确命令。",
   "wallet.integ": "可配合 AIPAY 子钱包与 TokensHubs 使用。",
   "wallet.integBody": "两者都可选；账户和密钥都由你自己掌握。AiDog 免费，不抽成。",
-  "wallet.boundary": "这是预付服务积分：没有提现或退款通道。付款确认不等于对方已交付，子钱包也不是存钱罐 —— 里面的余额才是硬上限。"
+  "wallet.boundary": "这是预付服务积分：没有提现或退款通道。付款确认不等于对方已交付，子钱包也不是存钱罐 —— 里面的余额才是硬上限。",
+  "wallet.thLink": "查看 TokensHubs AI 代理充值指南"
 }
