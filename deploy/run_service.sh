@@ -23,6 +23,7 @@
 # English comments per repo i18n policy.
 set -u
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+PY="${AIDOG_PYTHON:-$(command -v python3)}"
 
 SECRETS="$REPO/secrets.env"
 if [ -n "${AIDOG_PROFILE:-}" ]; then
@@ -41,7 +42,7 @@ if [ -f "$SECRETS" ] && [ "$(head -c 4 "$SECRETS")" = "SAFE" ]; then
   # through the store helper (stdout captured into these vars; values never
   # in argv, never printed). Fail-closed: an unreadable store exits like an
   # absent slot would (--check 3 / launch refuse).
-  _aidog_slots="$(python3 "$REPO/deploy/aidog_secrets.py" shell-env \
+  _aidog_slots="$("$PY" "$REPO/deploy/aidog_secrets.py" shell-env \
     AIDOG_TG_ALLOWED_USERS MYCORE_TG_TOKEN)" || exit 3
   eval "$_aidog_slots"
   unset _aidog_slots
@@ -67,7 +68,7 @@ if [ "${1:-}" = "--check" ]; then
   if [ -n "${AIDOG_TG_ALLOWED_USERS:-}" ] && [ -n "${MYCORE_TG_TOKEN:-}" ]; then
     exit 0
   fi
-  if (cd "$REPO" && python3 -m mycore.service --channel-only-check >/dev/null 2>&1); then
+  if (cd "$REPO" && "$PY" -m mycore.service --channel-only-check >/dev/null 2>&1); then
     exit 0
   fi
   [ -z "${AIDOG_TG_ALLOWED_USERS:-}" ] && exit 3
@@ -79,4 +80,4 @@ cd "$REPO" || exit 2
 if [ -n "${AIDOG_PROFILE:-}" ] && [ -n "${AIDOG_MC_STATE:-}" ]; then
   mkdir -p "$AIDOG_MC_STATE" || exit 2
 fi
-exec python3 -m mycore.service
+exec "$PY" -m mycore.service

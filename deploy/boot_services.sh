@@ -56,6 +56,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "boot_services: FAIL - python3 not found on PATH (install Python 3 first)" >&2
   exit 1
 fi
+PYTHON_BIN="$(command -v python3)"
 
 if [ -f "$REPO/deploy/upstream_shim.env" ]; then
   PHASE=transition
@@ -173,6 +174,43 @@ our_pgrep() {  # pids matching pattern, excluding the tmux SERVER: its argv quot
 }
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
+
+proc_age_s() {  # portable process age in seconds (Linux etimes; macOS etime)
+  local pid="$1" raw
+  raw=$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+  case "$raw" in
+    ''|*[!0-9]*) ;;
+    *) printf '%s\n' "$raw"; return 0 ;;
+  esac
+  raw=$(ps -o etime= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+  case "$raw" in
+    ''|*[!0-9:-]*) return 0 ;;
+  esac
+  python3 - "$raw" <<'PY' 2>/dev/null || true
+import sys
+s = sys.argv[1]
+days = 0
+if "-" in s:
+    d, s = s.split("-", 1)
+    days = int(d)
+parts = [int(x) for x in s.split(":")]
+while len(parts) < 3:
+    parts.insert(0, 0)
+h, m, sec = parts[-3:]
+print(days * 86400 + h * 3600 + m * 60 + sec)
+PY
+}
+
+file_mtime_s() {  # GNU stat -c (Linux) vs BSD/macOS stat -f (seconds)
+  local f="$1" m=0
+  if [ "$(uname -s)" = Darwin ]; then
+    m=$(stat -f %m "$f" 2>/dev/null) || m=0
+  else
+    m=$(stat -c %Y "$f" 2>/dev/null) || m=0
+  fi
+  case "$m" in ''|*[!0-9]*) m=0 ;; esac
+  printf '%s\n' "$m"
+}
 
 session_exists() { tmux has-session -t "$1" 2>/dev/null; }
 
@@ -362,7 +400,7 @@ start_web() {
   if session_exists aidog_web || web_up; then
     log "aidog_web: already running"
   else
-    tmux new -d -s aidog_web "cd $(shq "$REPO")/web && $PROXY_ENV python3 server.py > $(shq "$WEB_LOG") 2>&1"
+    tmux new -d -s aidog_web "cd $(shq "$REPO")/web && $PROXY_ENV $(shq "$PYTHON_BIN") server.py > $(shq "$WEB_LOG") 2>&1"
     log "aidog_web: started"
   fi
 }
@@ -374,7 +412,7 @@ start_svc() {
     log "aidog_svc: already running"
   elif bash "$REPO/deploy/run_service.sh" --check; then
     mkdir -p "$REPO/data/mycore_service"
-    tmux new -d -s aidog_svc "cd $(shq "$REPO") && $PROXY_ENV bash deploy/run_service.sh > data/mycore_service/boot.log 2>&1"
+    tmux new -d -s aidog_svc "cd $(shq "$REPO") && $PROXY_ENV AIDOG_PYTHON=$(shq "$PYTHON_BIN") bash deploy/run_service.sh > data/mycore_service/boot.log 2>&1"
     log "aidog_svc: started"
   else
     log "aidog_svc: skipped (fail-closed: allowlist/token not provisioned — awaiting dedicated bot)"
@@ -395,9 +433,13 @@ start_mwd() {
       case "$comm" in python*) pid=$p; break ;; esac
     done
     if [ -n "$pid" ]; then
-      etimes=$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')
-      cfg_age=$(( $(date +%s) - $(stat -c %Y "$REPO/deploy/watchdog.mycore.local" 2>/dev/null || echo 0) ))
-      if [ -n "$etimes" ] && [ "$cfg_age" -lt "$etimes" ]; then
+      etimes=$(proc_age_s "$pid")
+      cfg_mtime=$(file_mtime_s "$REPO/deploy/watchdog.mycore.local")
+      now=$(date +%s)
+      case "$now" in ''|*[!0-9]*) now=0 ;; esac
+      case "$cfg_mtime" in ''|*[!0-9]*) cfg_mtime=0 ;; esac
+      cfg_age=$(( now - cfg_mtime ))
+      if [ -n "$etimes" ] && [ "$cfg_mtime" -gt 0 ] && [ "$cfg_age" -lt "$etimes" ]; then
         log "aidog_mwd: config newer than the process (stale snapshot) — recycling"
         tmux kill-session -t aidog_mwd 2>/dev/null
         # kill ONLY python processes: a bare pattern match would also reap
@@ -412,7 +454,7 @@ start_mwd() {
           sleep 1; i=$((i+1))
         done
         mkdir -p "$REPO/data"
-        tmux new -d -s aidog_mwd "cd $(shq "$REPO") && $PROXY_ENV python3 -m mycore.watchdog --config deploy/watchdog.mycore.local --execute > data/mycore_watchdog.log 2>&1"
+        tmux new -d -s aidog_mwd "cd $(shq "$REPO") && $PROXY_ENV $(shq "$PYTHON_BIN") -m mycore.watchdog --config deploy/watchdog.mycore.local --execute > data/mycore_watchdog.log 2>&1"
         log "aidog_mwd: restarted with the fresh config (--execute per owner authorization)"
         return 0
       fi
@@ -420,7 +462,7 @@ start_mwd() {
     log "aidog_mwd: already running"
   else
     mkdir -p "$REPO/data"
-    tmux new -d -s aidog_mwd "cd $(shq "$REPO") && $PROXY_ENV python3 -m mycore.watchdog --config deploy/watchdog.mycore.local --execute > data/mycore_watchdog.log 2>&1"
+    tmux new -d -s aidog_mwd "cd $(shq "$REPO") && $PROXY_ENV $(shq "$PYTHON_BIN") -m mycore.watchdog --config deploy/watchdog.mycore.local --execute > data/mycore_watchdog.log 2>&1"
     log "aidog_mwd: started (--execute per owner authorization)"
   fi
 }
