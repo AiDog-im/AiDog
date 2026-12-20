@@ -226,7 +226,8 @@ def ledger_path(repo: Path | None = None, state: Path | str | None = None) -> Pa
 
 def _open_nonblocking(path: str, flags: int) -> int:
     # Opening a non-regular path must not bypass the bounded lock wait.
-    return os.open(path, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o666)
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0)
+                   | getattr(os, "O_NOFOLLOW", 0), 0o666)
 
 
 @contextmanager
@@ -393,7 +394,8 @@ def load_set(repo: Path | None = None,
     path = ledger_path(repo, state)
     try:
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                         | getattr(os, "O_NOFOLLOW", 0))
         except FileNotFoundError:
             # A missing directory is normal on a fresh profile, but a
             # dangling symlink is not evidence that the ledger is empty.

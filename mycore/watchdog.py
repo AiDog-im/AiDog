@@ -73,6 +73,13 @@ ESC_JOURNAL_MAX = 20               # journal records kept in the state file
 MISSION_WATCH_STATES = ("running", "degraded", "paused_approve")
 
 
+def _hidden_process_kwargs() -> dict:
+    """Never pop a console window from the background watchdog on Windows."""
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
 class WatchConfigError(ValueError):
     pass
 
@@ -185,7 +192,8 @@ def probe_target(t: dict) -> bool:
         pattern = str(t["value"])
         try:
             out = subprocess.run(["pgrep", "-f", pattern], capture_output=True,
-                                 text=True, timeout=10)
+                                 text=True, timeout=10,
+                                 **_hidden_process_kwargs())
             return out.returncode == 0 and bool(out.stdout.strip())
         except (OSError, subprocess.TimeoutExpired):
             return False
@@ -207,7 +215,8 @@ def pending_expected(t: dict) -> bool:
     if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) for c in cmd):
         return False
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=10)
+        proc = subprocess.run(cmd, capture_output=True, timeout=10,
+                              **_hidden_process_kwargs())
     except (subprocess.TimeoutExpired, OSError):
         return False
     return proc.returncode in (3, 4)
@@ -220,7 +229,8 @@ def run_restart(t: dict, timeout: int = RESTART_TIMEOUT) -> tuple[bool, str]:
     if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) for c in cmd):
         return False, "no restart command configured"
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                              **_hidden_process_kwargs())
     except subprocess.TimeoutExpired:
         return False, f"restart timed out after {timeout}s"
     except OSError as e:

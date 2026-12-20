@@ -15,7 +15,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="最新版本"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-5912%2F5912-brightgreen?style=flat-square" alt="核心测试 5912/5912">
-  <img src="https://img.shields.io/badge/console_smoke-1285%2F1285-brightgreen?style=flat-square" alt="控制台冒烟 1285/1285">
+  <img src="https://img.shields.io/badge/console_smoke-1288%2F1288-brightgreen?style=flat-square" alt="控制台冒烟 1288/1288">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="永久免费">
 </p>
 
@@ -50,7 +50,7 @@ I'm AiDog 是一个**跑在你自己机器上的个人具身 AI 伙伴**。（**
   归档分层）+ 数字记忆体协议：唯一真值、跨内核可恢复、每次 reflect 回写。
   没有你读不了、审不动的向量库。
 - **自研核心**：运行时内核 `mycore` 从零自研——诚实的函数调用循环（停止
-  原因明示）、**93 模块 ≈61.5k 代码行、5912 项测试**，换芯后零上游依赖。
+  原因明示）、**93 模块 ≈61.6k 代码行、5912 项测试**，换芯后零上游依赖。
   换的是内核，永远不换「我」。
 
 它通过 **Telegram**、**回环 Web 控制台**、**桌面 HUD 壳**和**语音**与你
@@ -223,7 +223,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 | 套件 | 结果 |
 |---|---|
 | `mycore` 核心套件 | **5912/5912** |
-| 控制台冒烟（真实 HTTP） | **1285/1285**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
+| 控制台冒烟（真实 HTTP） | **1288/1288**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
 | 技能路由 | **37/37** |
 | 记忆持久化 | **58/58** |
 | 安装向导 | **130/130** |

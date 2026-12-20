@@ -74,11 +74,13 @@ def _save(path: Path, plans: list[dict]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(name, path)
-        dirfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
+        if os.name != "nt":
+            dirfd = os.open(path.parent, os.O_RDONLY
+                            | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(dirfd)
+            finally:
+                os.close(dirfd)
     finally:
         Path(name).unlink(missing_ok=True)
 

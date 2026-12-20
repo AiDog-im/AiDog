@@ -205,6 +205,7 @@ async function ensureConsole(opts = {}) {
         cwd: spec.cwd,
         env: childEnv,
         stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
       });
     } catch (err) {
       failures.push(`${spec.name || spec.cmd}: ${err.message}`);

@@ -7972,6 +7972,49 @@ def mutating_suite(*, report=True) -> int:
         check("POST /api/update/stage no token -> 401", s == 401, f"got {s}")
         s, body = post("/api/doctor/run", {}, None)
         check("POST /api/doctor/run no token -> 401", s == 401, f"got {s}")
+        # STACK-3: stale foreign watchdog config (bash/tmux from a Linux
+        # checkout) is rewritten natively and its old state cleared; a valid
+        # native config is reused untouched.
+        import importlib as _importlib
+        import tempfile as _tempfile
+        if str(REPO) not in sys.path:
+            sys.path.insert(0, str(REPO))
+        _sa = _importlib.import_module("lib.stack_activate")
+        with _tempfile.TemporaryDirectory(prefix="aidog_stackcfg_") as _td:
+            _trepo = Path(_td)
+            (_trepo / "deploy").mkdir()
+            (_trepo / "data").mkdir()
+            _cfg = _trepo / "deploy" / "watchdog.mycore.local"
+            _cfg.write_text(json.dumps({
+                "dry_run": True, "interval_sec": 60, "throttle_sec": 300,
+                "targets": [
+                    {"name": "service", "kind": "process",
+                     "value": "python3 -m mycore.service",
+                     "pending_if": ["bash", "deploy/run_service.sh", "--check"],
+                     "restart": ["bash", "deploy/boot_services.sh"]},
+                    {"name": "console", "kind": "http",
+                     "value": "http://127.0.0.1:19167/api/health",
+                     "restart": ["bash", "-c", "tmux kill-session -t aidog_web"]},
+                ],
+            }), encoding="utf-8")
+            _state = Path(str(_cfg) + ".state.json")
+            _state.write_text('{"targets": {"service": {"state": "down"}}}',
+                              encoding="utf-8")
+            _got, _made = _sa._watchdog_config(_trepo, 19167, sys.executable)
+            check("stack config: foreign bash/tmux config is rewritten natively",
+                  _made is True and _got == _cfg
+                  and _sa._watchdog_config_ok(_cfg, _trepo, 19167, sys.executable)
+                  and "bash" not in _cfg.read_text(encoding="utf-8")
+                  and "tmux" not in _cfg.read_text(encoding="utf-8")
+                  and not _state.exists(), _cfg.read_text(encoding="utf-8")[:240])
+            _before = _cfg.read_bytes()
+            _got2, _made2 = _sa._watchdog_config(_trepo, 19167, sys.executable)
+            check("stack config: a valid native config is reused untouched",
+                  _made2 is False and _got2 == _cfg
+                  and _cfg.read_bytes() == _before, f"made={_made2}")
+            check("stack config: a different runtime/python invalidates it",
+                  _sa._watchdog_config_ok(_cfg, _trepo, 19167,
+                                          sys.executable + "x") is False)
         s, stk = get("/api/stack")
         check("GET /api/stack read face exposes healthy + three component states",
               s == 200 and isinstance(stk, dict)

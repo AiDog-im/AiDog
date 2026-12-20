@@ -17,7 +17,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="latest release"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-5912%2F5912-brightgreen?style=flat-square" alt="core tests 5912/5912">
-  <img src="https://img.shields.io/badge/console_smoke-1285%2F1285-brightgreen?style=flat-square" alt="console smoke 1285/1285">
+  <img src="https://img.shields.io/badge/console_smoke-1288%2F1288-brightgreen?style=flat-square" alt="console smoke 1288/1288">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="permanently free">
 </p>
 
@@ -58,7 +58,7 @@ run locally, and its console listens on `127.0.0.1` only.) It is built around th
   No vector store you cannot read or audit.
 - **A self-developed core.** The runtime kernel (`mycore`) is written from
   scratch in this repository — an honest function-calling loop with explicit
-  stop reasons, **93 modules ≈ 61.5k LOC, 5,912 tests**, and zero upstream
+  stop reasons, **93 modules ≈ 61.6k LOC, 5,912 tests**, and zero upstream
   dependencies after the core swap. Swap the kernel, never swap "me".
 
 It talks to you over **Telegram**, a **loopback web console**, a
@@ -247,7 +247,7 @@ Every release is cut only after these run green on a clean tree:
 | Suite | Result |
 |---|---|
 | `mycore` core suite | **5912/5912** |
-| Console smoke (live HTTP) | **1285/1285** (disposable offline console with local model and speech fixtures) |
+| Console smoke (live HTTP) | **1288/1288** (disposable offline console with local model and speech fixtures) |
 | Skill router | **37/37** |
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |

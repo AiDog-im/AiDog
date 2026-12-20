@@ -294,7 +294,8 @@ def lock_path_for(target: Path | str, repo: Path = REPO) -> Path:
 
 def _open_nonblocking(path: str, flags: int) -> int:
     # Opening a non-regular path must not bypass the bounded lock wait.
-    return os.open(path, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o666)
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0)
+                   | getattr(os, "O_NOFOLLOW", 0), 0o666)
 
 
 @contextmanager

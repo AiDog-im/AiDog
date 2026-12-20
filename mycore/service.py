@@ -672,6 +672,24 @@ def _inbound_kind(msg: dict) -> str:
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if os.name == "nt":
+        # Windows has no POSIX signal 0: os.kill(pid, 0) is a termination
+        # request there, so liveness uses the process handle instead.
+        try:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(
+                        h, ctypes.byref(code)):
+                    return False
+                return code.value == 259
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:  # noqa: BLE001
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

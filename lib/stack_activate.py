@@ -16,11 +16,21 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+WATCHDOG_FORMAT = 2
+_ACTIVATE_LOCK = threading.RLock()
+
+
+def _hidden_kwargs() -> dict:
+    """No console window for background children on Windows."""
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
 
 
 def resolve_port(repo: Path, explicit: int | str | None = None) -> int:
@@ -101,7 +111,8 @@ def service_check(repo: Path) -> tuple[bool, int]:
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "mycore.service", "--channel-only-check"],
-            cwd=str(repo), env=env, capture_output=True, timeout=20)
+            cwd=str(repo), env=env, capture_output=True, timeout=20,
+            **_hidden_kwargs())
         if proc.returncode == 0:
             return True, 0
     except Exception:  # noqa: BLE001
@@ -170,7 +181,8 @@ def _watchdog_pid(repo: Path) -> int | None:
         return pid
     try:
         out = subprocess.run(["pgrep", "-f", "mycore.watchdog"],
-                             capture_output=True, text=True, timeout=5)
+                             capture_output=True, text=True, timeout=5,
+                             **_hidden_kwargs())
         if out.returncode == 0:
             for line in out.stdout.splitlines():
                 if not line.strip().isdigit():
@@ -186,7 +198,8 @@ def _watchdog_pid(repo: Path) -> int | None:
                     else:
                         cmd = subprocess.run(
                             ["ps", "-p", str(candidate), "-o", "command="],
-                            capture_output=True, text=True, timeout=5).stdout
+                            capture_output=True, text=True, timeout=5,
+                            **_hidden_kwargs()).stdout
                 except Exception:  # noqa: BLE001
                     continue
                 if (" -m mycore.watchdog" in cmd
@@ -214,7 +227,7 @@ def _spawn(cmd: list[str], cwd: Path, env: dict, log_path: Path):
     if os.name == "nt":
         kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0))
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
         kwargs["start_new_session"] = True
     try:
@@ -226,14 +239,65 @@ def _spawn(cmd: list[str], cwd: Path, env: dict, log_path: Path):
             pass
 
 
+def _watchdog_config_ok(cfg: Path, repo: Path, port: int,
+                        python: str) -> bool:
+    """True only when the local watchdog config is native to THIS folder,
+    runtime and platform. A stale config from another OS (the old bash/tmux
+    Linux file sharing a dual-boot checkout) must never launch WSL windows."""
+    if not cfg.is_file():
+        return False
+    try:
+        doc = json.loads(cfg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    if doc.get("aidog_watchdog_format") != WATCHDOG_FORMAT:
+        return False
+    if doc.get("dry_run") is not False:
+        return False
+    if str(doc.get("python") or "") != str(python):
+        return False
+    try:
+        if int(doc.get("port") or 0) != int(port):
+            return False
+    except (TypeError, ValueError):
+        return False
+    raw = json.dumps(doc).lower()
+    if '"bash"' in raw or "tmux" in raw:
+        return False
+    script = str(Path(repo) / "deploy" / "aidog_activate.py")
+    restart = [str(python), script, "start"]
+    targets = [t for t in (doc.get("targets") or []) if isinstance(t, dict)]
+    by_name = {t.get("name"): t for t in targets}
+    console = by_name.get("console")
+    service = by_name.get("service")
+    if not isinstance(console, dict) or not isinstance(service, dict):
+        return False
+    if (console.get("kind") != "http"
+            or console.get("value") != f"http://127.0.0.1:{int(port)}/api/health"
+            or console.get("restart") != restart):
+        return False
+    if (service.get("kind") != "process"
+            or service.get("pidfile") != str(_state_dir(repo) / "mycore_service.pid")
+            or service.get("pending_if") != [str(python), script, "check-service"]
+            or service.get("restart") != restart):
+        return False
+    return True
+
+
 def _watchdog_config(repo: Path, port: int, python: str) -> tuple[Path, bool]:
     cfg = Path(repo) / "deploy" / "watchdog.mycore.local"
-    if cfg.is_file():
+    python = str(python)
+    if _watchdog_config_ok(cfg, repo, port, python):
         return cfg, False
     script = str(Path(repo) / "deploy" / "aidog_activate.py")
     pidfile = str(_state_dir(repo) / "mycore_service.pid")
     restart = [python, script, "start"]
     doc = {
+        "aidog_watchdog_format": WATCHDOG_FORMAT,
+        "python": python,
+        "port": int(port),
         "dry_run": False,
         "interval_sec": 60,
         "throttle_sec": 300,
@@ -253,6 +317,12 @@ def _watchdog_config(repo: Path, port: int, python: str) -> tuple[Path, bool]:
         tmp = cfg.with_name(cfg.name + ".tmp")
         tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, cfg)
+        # A stale state file from a foreign config would resurrect old outage
+        # escalations; the rewritten native watchdog starts a clean journal.
+        try:
+            Path(str(cfg) + ".state.json").unlink()
+        except OSError:
+            pass
         return cfg, True
     except OSError:
         return cfg, False
@@ -285,11 +355,65 @@ def status(repo: Path | None = None, port: int | None = None,
     }
 
 
+def _acquire_file_lock(repo: Path, wait: float = 28.0) -> Path | None:
+    path = Path(repo) / "data" / ".stack_activate.lock"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"{os.getpid()}\n")
+            return path
+        except FileExistsError:
+            try:
+                if time.time() - path.stat().st_mtime > 120:
+                    path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)
+        except OSError:
+            return None
+
+
+def _release_file_lock(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _busy_result(repo: Path, port: int, python: str) -> dict:
+    res = status(repo, port=port, python=python)
+    res.update({"ok": False, "errors": ["activate:busy"], "actions": []})
+    return res
+
+
 def activate(repo: Path | None = None, port: int | None = None,
              python: str | None = None, start_console: bool = True) -> dict:
     repo = Path(repo or ROOT)
     python = python or sys.executable
     port = resolve_port(repo, port)
+    with _ACTIVATE_LOCK:
+        lock = _acquire_file_lock(repo)
+        if lock is None:
+            return _busy_result(repo, port, python)
+        try:
+            return _activate_locked(repo, port, python, start_console)
+        finally:
+            _release_file_lock(lock)
+
+
+def _activate_locked(repo: Path, port: int, python: str,
+                     start_console: bool) -> dict:
     env = service_env(repo)
     actions: list[str] = []
     errors: list[str] = []
@@ -341,12 +465,18 @@ def activate(repo: Path | None = None, port: int | None = None,
                 service = {"state": "stopped", "reason": type(e).__name__}
                 errors.append(f"service:{type(e).__name__}")
 
-    # Watchdog: starts when missing; generated config is local to this folder.
+    # Watchdog: generated native config; a config from another OS/runtime is
+    # replaced and its old process stopped so no WSL/tmux command windows run.
+    cfg = Path(repo) / "deploy" / "watchdog.mycore.local"
     wpid = _watchdog_pid(repo)
+    if wpid and not _watchdog_config_ok(cfg, repo, port, python):
+        _terminate_pid(wpid)
+        wpid = None
+        actions.append("watchdog_replaced")
+    cfg, made = _watchdog_config(repo, port, python)
     if wpid:
         watchdog = {"state": "running", "pid": wpid}
     else:
-        cfg, made = _watchdog_config(repo, port, python)
         if not cfg.is_file():
             watchdog = {"state": "stopped", "reason": "config_unavailable"}
             errors.append("watchdog:config_unavailable")
@@ -401,7 +531,7 @@ def _terminate_pid(pid: int) -> bool:
     if os.name == "nt":
         try:
             subprocess.run(["taskkill", "/PID", str(int(pid)), "/T", "/F"],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10, **_hidden_kwargs())
         except Exception:  # noqa: BLE001
             pass
     else:
@@ -427,13 +557,22 @@ def restart_service(repo: Path | None = None, port: int | None = None,
     repo = Path(repo or ROOT)
     python = python or sys.executable
     port = resolve_port(repo, port)
-    old = _service_pid(repo)
-    if old and not _terminate_pid(old):
-        cur = status(repo, port=port, python=python)
-        cur.update({"ok": False, "error": "service still running",
-                    "target": "service", "restarted": False})
-        return cur
-    res = dict(activate(repo, port=port, python=python, start_console=False))
-    res["target"] = "service"
-    res["restarted"] = bool(old)
-    return res
+    with _ACTIVATE_LOCK:
+        lock = _acquire_file_lock(repo)
+        if lock is None:
+            res = _busy_result(repo, port, python)
+            res.update({"target": "service", "restarted": False})
+            return res
+        try:
+            old = _service_pid(repo)
+            if old and not _terminate_pid(old):
+                cur = status(repo, port=port, python=python)
+                cur.update({"ok": False, "error": "service still running",
+                            "target": "service", "restarted": False})
+                return cur
+            res = dict(_activate_locked(repo, port, python, False))
+            res["target"] = "service"
+            res["restarted"] = bool(old)
+            return res
+        finally:
+            _release_file_lock(lock)
