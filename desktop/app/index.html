@@ -65,6 +65,17 @@
     </span>
   </header>
 
+  <!-- STACK-2: always-visible one-click activation when this folder's
+       console, chat service and watchdog are not all running. Healthy state
+       hides the strip completely; the console's RESTORE button uses the same
+       /api/stack truth. -->
+  <div class="stack-alert" id="stackAlert" role="status" aria-live="polite" hidden>
+    <span class="sa-dot" aria-hidden="true"></span>
+    <span class="sa-text" id="stackAlertText" data-i18n="act.stackBanner">AiDog services are not fully running — one click restores them</span>
+    <button class="sa-btn" id="stackAlertBtn" type="button"
+            data-i18n="act.stackBtn">ACTIVATE AIDOG</button>
+  </div>
+
   <!-- ==================================================================== A · cockpit -->
   <section class="scene" data-scene="cockpit">
     <div class="app">

@@ -119,7 +119,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     if pwf.is_file():
         mode = stat.S_IMODE(pwf.stat().st_mode)
         say(f"passphrase file: {pwf} (mode {mode:04o}, out-of-tree)")
-        if mode & 0o077:
+        if os.name != "nt" and mode & 0o077:
             say("  WARNING: group/other accessible — `chmod 600` it "
                 "(unlock refuses it as-is)")
     else:
@@ -155,7 +155,7 @@ def cmd_enable(_args: argparse.Namespace) -> int:
     created = False
     if pwf.is_file():
         mode = stat.S_IMODE(pwf.stat().st_mode)
-        if mode & 0o077:
+        if os.name != "nt" and mode & 0o077:
             say(f"FAIL: passphrase file mode {mode:04o} is group/other "
                 f"accessible — `chmod 600 {pwf}` first (refusing)")
             return 1

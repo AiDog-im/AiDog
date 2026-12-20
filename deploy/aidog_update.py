@@ -176,6 +176,53 @@ def origin_repo() -> tuple[str, str] | None:
     return (m.group(1), m.group(2)) if m else None
 
 
+def _net_open(req: urllib.request.Request, timeout: float):
+    """Open an external request honoring deploy/proxy.local (the product's
+    proxy switch): non-empty pins the URL, empty forces direct, absent keeps
+    the process environment's proxy chain. Falls back to urllib.request.urlopen
+    when no proxy.local exists so existing offline tests can patch it."""
+    pf = REPO / "deploy" / "proxy.local"
+    if not pf.is_file():
+        return urllib.request.urlopen(req, timeout=timeout)
+    try:
+        proxy = (pf.read_text(encoding="utf-8").splitlines() or [""])[0].strip()
+    except OSError:
+        proxy = ""
+    if proxy:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    else:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return opener.open(req, timeout=timeout)
+
+
+def _fetch_raw_manifest(owner: str, name: str) -> dict:
+    """Public raw fallback for the manifest (avoids GitHub API rate limits)."""
+    pat = env_slot("AIDOG_GH_PAT") or env_slot("GITHUB_PAT")
+    last: Exception | None = None
+    for branch in ("main", "master"):
+        url = (f"https://raw.githubusercontent.com/{owner}/{name}/"
+               f"{branch}/{MANIFEST_PATH}")
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/json", "User-Agent": "aidog-update"})
+        if pat:
+            req.add_header("Authorization", f"Bearer {pat}")
+        try:
+            with _net_open(req, 15) as r:
+                manifest = json.loads(r.read().decode())
+            if not isinstance(manifest, dict):
+                raise RuntimeError("manifest is not an object")
+            return manifest
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code == 404:
+                continue
+            raise
+    if last:
+        raise last
+    raise RuntimeError("manifest unavailable")
+
+
 def _fetch_repo_manifest(owner: str, name: str) -> dict:
     """One repository's root release.json (raises on failure)."""
     url = f"https://api.github.com/repos/{owner}/{name}/contents/{MANIFEST_PATH}"
@@ -185,19 +232,29 @@ def _fetch_repo_manifest(owner: str, name: str) -> dict:
     if pat:
         req.add_header("Authorization", f"Bearer {pat}")
     last: Exception | None = None
-    for attempt in (0, 1):  # fresh-process / egress flakes: retry once (observed P3)
+    try:
+        for attempt in (0, 1):  # fresh-process / egress flakes: retry once (observed P3)
+            try:
+                with _net_open(req, 15) as r:
+                    doc = json.loads(r.read().decode())
+                break
+            except Exception as e:  # noqa: BLE001
+                last = e
+                # a 404 is a verdict, not a flake — never retried on the same repo
+                if attempt == 0 and not (isinstance(e, urllib.error.HTTPError)
+                                         and e.code == 404):
+                    time.sleep(0.8)
+                else:
+                    raise last from None
+    except Exception as api_err:  # noqa: BLE001
         try:
-            with urllib.request.urlopen(req, timeout=15) as r:
-                doc = json.loads(r.read().decode())
-            break
-        except Exception as e:  # noqa: BLE001
-            last = e
-            # a 404 is a verdict, not a flake — never retried on the same repo
-            if attempt == 0 and not (isinstance(e, urllib.error.HTTPError)
-                                     and e.code == 404):
-                time.sleep(0.8)
-            else:
-                raise last from None
+            return _fetch_raw_manifest(owner, name)
+        except urllib.error.HTTPError as raw_err:
+            if isinstance(api_err, urllib.error.HTTPError):
+                raise api_err from None
+            raise raw_err from None
+        except Exception:
+            raise api_err from None
     import base64
     content = doc.get("content") or ""
     decoded = base64.b64decode(content or "").decode("utf-8")
@@ -532,7 +589,7 @@ def _download_asset(asset: str, dest: Path, progress=None) -> Path:
         req = urllib.request.Request(url, headers=dict(headers or {}))
         if pat:
             req.add_header("Authorization", f"Bearer {pat}")
-        with urllib.request.urlopen(req, timeout=60) as res, open(dest, "wb") as fh:
+        with _net_open(req, 60) as res, open(dest, "wb") as fh:
             _stream(res, fh, progress)
 
     errors = []
@@ -546,11 +603,11 @@ def _download_asset(asset: str, dest: Path, progress=None) -> Path:
         except OSError:
             pass
     try:
-        with urllib.request.urlopen(urllib.request.Request(
+        with _net_open(urllib.request.Request(
                 f"https://api.github.com/repos/{repo}/releases/latest",
                 headers={"Accept": "application/vnd.github+json",
                          **({"Authorization": f"Bearer {pat}"} if pat else {})}),
-                timeout=30) as res:
+                30) as res:
             doc = json.loads(res.read().decode())
         hit = next((a for a in doc.get("assets") or [] if a.get("name") == asset), None)
         if not hit:

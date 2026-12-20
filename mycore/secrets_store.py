@@ -218,7 +218,8 @@ def forget() -> None:
 def _passphrase() -> str | None:
     """Source-A passphrase for a WRITE path: the cached one when this
     process already unlocked, else a fresh read of the out-of-tree file
-    (0600 enforced — a world-readable file is refused). Never logged,
+    (POSIX 0600 enforced — a world-readable file is refused; on Windows the
+    user-profile ACL is the guard and st_mode is synthetic). Never logged,
     never argv; the caller hands it to the child as an env value."""
     with _LOCK:
         if _CACHE["pw"]:
@@ -229,7 +230,7 @@ def _passphrase() -> str | None:
         pw = pw_file.read_text(encoding="utf-8").strip()
     except OSError:
         return None
-    if not pw or (mode & 0o077):
+    if not pw or (os.name != "nt" and (mode & 0o077)):
         return None
     return pw
 

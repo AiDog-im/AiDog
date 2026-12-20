@@ -7972,6 +7972,14 @@ def mutating_suite(*, report=True) -> int:
         check("POST /api/update/stage no token -> 401", s == 401, f"got {s}")
         s, body = post("/api/doctor/run", {}, None)
         check("POST /api/doctor/run no token -> 401", s == 401, f"got {s}")
+        s, stk = get("/api/stack")
+        check("GET /api/stack read face exposes healthy + three component states",
+              s == 200 and isinstance(stk, dict)
+              and isinstance(stk.get("healthy"), bool)
+              and isinstance(stk.get("console"), dict)
+              and isinstance(stk.get("service"), dict)
+              and isinstance(stk.get("watchdog"), dict),
+              f"got {s} {str(stk)[:200]}")
         s, ver = get("/api/version?fresh=1")
         check("GET /api/version?fresh=1 shape (additive cache bypass)",
               s == 200 and isinstance(ver, dict)
@@ -8153,6 +8161,26 @@ def mutating_suite(*, report=True) -> int:
             check("service restart: session absent -> honest 409, no tmux touch",
                   _r is not None and _r[0] == 409
                   and _r[1].get("error") == "chat service not running under tmux"
+                  and _r[1].get("target") == "service",
+                  f"res={_r}")
+            # Native fallback for Windows/macOS folders without tmux: the
+            # handler calls stack_activate.restart_service instead of 409.
+            _srv._tmux_session_exists = lambda name: False
+            try:
+                with _patch.object(_srv.shutil, "which", return_value=None), \
+                     _patch("lib.stack_activate.restart_service",
+                            return_value={"ok": True, "target": "service",
+                                          "healthy": True, "pending": False,
+                                          "console": {"state": "running"},
+                                          "service": {"state": "running"},
+                                          "watchdog": {"state": "running"}}):
+                    _r = _srv_call("_handle_service_restart",
+                                   {"target": "service"}, token)
+            finally:
+                _srv._tmux_session_exists = _keep[3]
+            check("service restart: no tmux -> native restart path returns 200",
+                  _r is not None and _r[0] == 200
+                  and _r[1].get("ok") is True
                   and _r[1].get("target") == "service",
                   f"res={_r}")
 

@@ -3351,5 +3351,11 @@
   "act.stackOk": "AiDog is active — console, chat service and watchdog are running",
   "act.stackPending": "core is ready; the bot service waits for its Bot Token and allowlist",
   "act.stackNoToken": "activating AiDog needs the console access token first",
-  "act.stackFail": "could not activate AiDog: {e}"
+  "act.stackFail": "could not activate AiDog: {e}",
+  "act.stackBanner": "AiDog services are not fully running — one click restores them",
+  "act.restoreBtn": "RESTORE",
+  "act.restoreTitle": "Restore AiDog: start the chat service and watchdog",
+  "act.storeLocked": "secrets.env is locked — restore the passphrase file for this computer, then try again",
+  "upd.checkHttp": "GitHub refused the update check (HTTP {code}) — try again in a moment",
+  "upd.checkNet": "could not reach GitHub for an update check — check network or proxy"
 }

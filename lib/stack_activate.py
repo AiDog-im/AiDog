@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -274,6 +275,7 @@ def status(repo: Path | None = None, port: int | None = None,
                if not ready else {"state": "stopped"})
     return {
         "ok": c_up and svc["state"] in ("running", "pending"),
+        "healthy": bool(c_up and spid and wpid),
         "pending": svc["state"] == "pending",
         "actions": [],
         "console": {"state": "running" if c_up else "stopped", "port": port},
@@ -372,6 +374,7 @@ def activate(repo: Path | None = None, port: int | None = None,
           and not errors)
     return {
         "ok": ok,
+        "healthy": bool(ok and service["state"] == "running"),
         "pending": service["state"] == "pending",
         "actions": actions,
         "errors": errors,
@@ -380,3 +383,57 @@ def activate(repo: Path | None = None, port: int | None = None,
         "watchdog": watchdog,
         "config_generated": bool(made),
     }
+
+
+def _terminate_pid(pid: int) -> bool:
+    """Ask one owned child to exit, escalating only after a grace window."""
+    if not pid_alive(pid):
+        return True
+    try:
+        os.kill(int(pid), signal.SIGTERM)
+    except OSError:
+        pass
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if not pid_alive(pid):
+            return True
+        time.sleep(0.2)
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/PID", str(int(pid)), "/T", "/F"],
+                           capture_output=True, timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        try:
+            os.kill(int(pid), signal.SIGKILL)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if not pid_alive(pid):
+            return True
+        time.sleep(0.2)
+    return not pid_alive(pid)
+
+
+def restart_service(repo: Path | None = None, port: int | None = None,
+                    python: str | None = None) -> dict:
+    """Restart the native chat service in this folder (no tmux needed).
+
+    Stops only the owned service PID from the folder's pidfile, then runs the
+    same idempotent activation path as the one-click button. Credential-pending
+    remains an honest state; a refusal to die is reported, never covered up."""
+    repo = Path(repo or ROOT)
+    python = python or sys.executable
+    port = resolve_port(repo, port)
+    old = _service_pid(repo)
+    if old and not _terminate_pid(old):
+        cur = status(repo, port=port, python=python)
+        cur.update({"ok": False, "error": "service still running",
+                    "target": "service", "restarted": False})
+        return cur
+    res = dict(activate(repo, port=port, python=python, start_console=False))
+    res["target"] = "service"
+    res["restarted"] = bool(old)
+    return res

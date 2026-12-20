@@ -7788,6 +7788,8 @@ def _collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
                     "notes_zh": _version_note(remote.get("notes_zh"))}
         except Exception as e:  # noqa: BLE001
             data["error"] = type(e).__name__  # offline/honest: update state unknown
+            if isinstance(e, urllib.error.HTTPError):
+                data["error_status"] = e.code
         _version_cache["ts"], _version_cache["data"] = now, data
         return data
 
@@ -11684,6 +11686,24 @@ def restart_chat_service() -> tuple[int, dict]:
         return 503, {"error": f"profile resolution failed: {type(e).__name__}"}
     session = f"aidog_svc_{profile}" if profile else "aidog_svc"
     if not _tmux_session_exists(session):
+        # Native mode (Windows/macOS portable folders without tmux): restart
+        # the folder's own detached service process instead of refusing.
+        if os.name == "nt" or not shutil.which("tmux"):
+            try:
+                from lib import stack_activate  # noqa: PLC0415
+                res = stack_activate.restart_service(
+                    REPO, port=PORT, python=sys.executable)
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"service restart native failed "
+                                 f"err={type(e).__name__}\n")
+                return 500, {"error": "service restart failed",
+                             "target": "service"}
+            ok = bool(res.get("ok"))
+            sys.stderr.write(
+                f"service restart native ok={ok} "
+                f"service={(res.get('service') or {}).get('state')} "
+                f"pending={bool(res.get('pending'))}\n")
+            return (200 if ok else 409), res
         return 409, {"error": "chat service not running under tmux",
                      "target": "service"}
     try:
@@ -12265,6 +12285,18 @@ class Handler(BaseHTTPRequestHandler):
             # in mycore/filepeek.py so the suite can test every refusal without
             # a socket. Read-only by construction: there is no POST sibling.
             return self._handle_studio_file()
+        if path == "/api/stack":
+            # Local stack state for the visible one-click restore affordance:
+            # {console, service, watchdog, healthy, ok, pending}. Read-only,
+            # loopback, no secrets — same contract as /api/status.
+            try:
+                from lib import stack_activate  # noqa: PLC0415
+                payload = stack_activate.status(
+                    REPO, port=PORT, python=sys.executable)
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": "stack status unavailable",
+                                   "reason": type(e).__name__}, 503)
+            return self._json(payload)
         if path == "/api/status":
             payload = collect_status()
             # P1-1: the config view is a tokenless read — project the base_url

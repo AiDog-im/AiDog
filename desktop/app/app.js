@@ -104,6 +104,7 @@ const state = {
   // person has already closed its note. `updDismissedNow` is only the
   // in-session copy for a write that could not be saved.
   version: {},
+  stack: null,
   updDismissedNow: null,
   updRunning: false,
   updStatus: "",
@@ -144,6 +145,7 @@ function applyI18n() {
   }
   document.documentElement.lang = state.lang;
   trayLangSync();
+  paintStackAlert();
 }
 
 /* Car HUB-28/29: the tray and the HUD's menu words come from the same locale
@@ -821,11 +823,28 @@ async function refreshCore() {
     // Car ANNOUNCE-1: the same version answer the console reads (it is cached
     // server-side for 300s, so this poll costs nothing upstream).
     api("/api/version").then(readJson).then((d) => { state.version = d || {}; }),
+    api("/api/stack").then(readJson).then((d) => { state.stack = d || null; }),
   ]);
   if (lang !== null) followLang(lang);
   paintTop();
   paintPresence();
   paintPending();
+  paintStackAlert();
+}
+
+function paintStackAlert() {
+  const bar = $("stackAlert");
+  if (!bar) return;
+  const d = state.stack;
+  const show = !!(d && d.healthy === false);
+  bar.hidden = !show;
+  if (!show) return;
+  const txt = $("stackAlertText");
+  if (!txt) return;
+  const pending = !!(d.service && d.service.state === "pending");
+  txt.textContent = pending
+    ? t("act.stackPending", "core is ready; the bot service waits for its Bot Token and allowlist")
+    : t("act.stackBanner", "AiDog services are not fully running \u2014 one click restores them");
 }
 
 /* The window's language is a VIEW of the console's setting, never a private
@@ -993,6 +1012,7 @@ function paintAll() {
   paintDrawer();
   paintStudioInspector();
   paintSettingsAuto();
+  paintStackAlert();
 }
 
 function paintClock() {
@@ -2817,6 +2837,21 @@ function paintSettingsVersion() {
   el.textContent = v ? "v" + v : "\u2014";
 }
 
+function updateErrLine(d) {
+  const err = String((d && d.error) || "unknown error");
+  if (err === "HTTPError") {
+    const code = (d && d.error_status != null) ? String(d.error_status) : "?";
+    return t("upd.checkHttp",
+      "GitHub refused the update check (HTTP {code}) — try again in a moment")
+      .replace("{code}", code);
+  }
+  if (err === "URLError" || err === "TimeoutError" || /timeout/i.test(err)) {
+    return t("upd.checkNet",
+      "could not reach GitHub for an update check — check network or proxy");
+  }
+  return t("upd.checkFail", "update check failed: {e}").replace("{e}", err);
+}
+
 async function checkForUpdatesDesktop() {
   const btn = $("bUpdateCheck");
   if (btn) btn.disabled = true;
@@ -2834,8 +2869,7 @@ async function checkForUpdatesDesktop() {
       toast(t("hub.upd.latest", "you are up to date (v{v})")
         .replace("{v}", String(d.installed || "")));
     } else {
-      toast(t("upd.checkFail", "update check failed: {e}")
-        .replace("{e}", t("err.network", "cannot reach the local console")));
+      toast(updateErrLine(d));
     }
   } catch (e) {
     toast(t("upd.checkFail", "update check failed: {e}")
@@ -2899,8 +2933,11 @@ async function activateStack(silent) {
     try { await refreshCore(); paintAll(); } catch (e) { /* keep */ }
     return doc;
   } catch (e) {
-    const text = t("act.stackFail", "could not activate AiDog: {e}")
-      .replace("{e}", String((e && e.message) || e).slice(0, 120));
+    const raw = String((e && e.message) || e).slice(0, 120);
+    const text = /store locked/i.test(raw)
+      ? t("act.storeLocked",
+          "secrets.env is locked \u2014 restore the passphrase file for this computer, then try again")
+      : t("act.stackFail", "could not activate AiDog: {e}").replace("{e}", raw);
     if (msg) msg.textContent = text;
     if (!silent) toast(text);
     return null;
@@ -3057,6 +3094,11 @@ function bind() {
   if ($("bAutoUpdate")) $("bAutoUpdate").addEventListener("change", (e) => saveAutoUpdateDesktop(e.target.checked));
   if ($("bAutoStart")) $("bAutoStart").addEventListener("change", (e) => saveAutoStartDesktop(e.target.checked));
   if ($("bActivate")) $("bActivate").addEventListener("click", () => activateStack(false));
+  if ($("stackAlertBtn")) $("stackAlertBtn").addEventListener("click", async () => {
+    const b = $("stackAlertBtn");
+    if (b) b.disabled = true;
+    try { await activateStack(false); } finally { if (b) b.disabled = false; }
+  });
   if (window.aidogShell && typeof window.aidogShell.onUpdateProgress === "function") {
     window.aidogShell.onUpdateProgress(paintShellUpdateProgress);
   }

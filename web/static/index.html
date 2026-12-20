@@ -115,6 +115,12 @@
               data-i18n-t="cmdk.open" title="open the command palette">⌘K</button>
       <button class="btn" id="updateCheckBtn" type="button"
               data-i18n="upd.check">CHECK</button>
+      <!-- STACK-2: shown beside CHECK only while this folder's console, chat
+           service and watchdog are not all running; hidden when healthy. -->
+      <button class="btn primary" id="stackRestoreBtn" type="button" hidden
+              data-i18n="act.restoreBtn"
+              data-i18n-t="act.restoreTitle"
+              title="Restore AiDog: start the chat service and watchdog">RESTORE</button>
       <!-- car I18N-1: rendered 中文 (the target language names itself); entities keep
          this file free of CJK so the source-language gate stays strict -->
       <button class="btn" id="langBtn" title="Switch the interface to Chinese">&#20013;&#25991;</button>

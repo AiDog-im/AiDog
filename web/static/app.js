@@ -6315,6 +6315,21 @@ function updToast(text, isErr) {
   updToastTimer = setTimeout(() => { el.hidden = true; }, 8000);
 }
 
+function updateErrLine(d) {
+  const err = String((d && d.error) || "unknown error");
+  if (err === "HTTPError") {
+    const code = (d && d.error_status != null) ? String(d.error_status) : "?";
+    return t("upd.checkHttp",
+      "GitHub refused the update check (HTTP {code}) — try again in a moment")
+      .replace("{code}", code);
+  }
+  if (err === "URLError" || err === "TimeoutError" || /timeout/i.test(err)) {
+    return t("upd.checkNet",
+      "could not reach GitHub for an update check — check network or proxy");
+  }
+  return t("upd.checkFail", "update check failed: {e}").replace("{e}", err);
+}
+
 async function updateCheck() {
   const btn = document.getElementById("updateCheckBtn");
   if (btn) btn.disabled = true;
@@ -6333,8 +6348,7 @@ async function updateCheck() {
       updToast(t("upd.latest", "checked — you are up to date (v{v})")
         .replace("{v}", String(versionData.installed || "")), false);
     } else {
-      updToast(t("upd.checkFail", "update check failed: {e}")
-        .replace("{e}", String(versionData.error || "unknown error")), true);
+      updToast(updateErrLine(versionData), true);
     }
   } catch (e) {
     updToast(t("upd.checkFail", "update check failed: {e}")
@@ -14549,6 +14563,16 @@ function actFix(id) {
    card #tgRestartBtn): confirm -> POST /api/service/restart {target:
    "service"} -> poll /api/status up to 20s. Behavior for the Overview face
    is byte-for-byte the pre-existing one (activation E2E U2 depends on it). */
+function apiErrLine(body, status) {
+  const raw = (body && (body.error || (Array.isArray(body.details) &&
+    body.details.length && body.details.join("; ")))) || ("HTTP " + status);
+  if (/store locked/i.test(String(raw))) {
+    return t("act.storeLocked",
+      "secrets.env is locked — restore the passphrase file for this computer, then try again");
+  }
+  return String(raw);
+}
+
 function stackResultText(doc) {
   if (doc && doc.pending) return t("act.stackPending",
     "core is ready; the bot service waits for its Bot Token and allowlist");
@@ -14589,17 +14613,74 @@ async function stackActivateWith(btn, msg) {
       btn.disabled = false;
       return;
     }
+    if (!res.ok && body && /store locked/i.test(String(body.error || ""))) {
+      msg.className = "save-state err";
+      msg.textContent = apiErrLine(body, res.status);
+      btn.disabled = false;
+      return;
+    }
     const ok = !!(body && body.ok);
     msg.className = "save-state" + (ok ? "" : " err");
     msg.textContent = stackResultText(body);
     if (typeof refreshSetup === "function") refreshSetup();
     if (typeof refreshStatus === "function") refreshStatus();
+    if (typeof refreshStackState === "function") refreshStackState();
   } catch (e) {
     msg.className = "save-state err";
     msg.textContent = t("act.stackFail", "could not activate AiDog: {e}")
       .replace("{e}", String(e).slice(0, 120));
   }
   btn.disabled = false;
+}
+
+let stackState = null;
+
+async function refreshStackState() {
+  const btn = document.getElementById("stackRestoreBtn");
+  try {
+    const res = await fetch("/api/stack");
+    if (!res.ok) { if (btn) btn.hidden = true; return; }
+    const d = await res.json();
+    stackState = (d && typeof d === "object") ? d : null;
+    if (btn) btn.hidden = !(stackState && stackState.healthy === false);
+  } catch (e) {
+    if (btn) btn.hidden = true;
+  }
+}
+
+async function stackRestoreTop() {
+  const btn = document.getElementById("stackRestoreBtn");
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { updToast(t("act.stackNoToken",
+    "activating AiDog needs the console access token first"), true); return; }
+  if (btn) btn.disabled = true;
+  updToast(t("act.stackBusy", "starting AiDog services…"), false);
+  try {
+    const res = await fetch("/api/services/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: "{}",
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) {
+      updToast(badTokenText(), true);
+    } else if (!res.ok && body && /store locked/i.test(String(body.error || ""))) {
+      updToast(apiErrLine(body, res.status), true);
+    } else {
+      const ok = !!(body && body.ok);
+      updToast(stackResultText(body), !ok);
+    }
+    if (typeof refreshSetup === "function") refreshSetup();
+    if (typeof refreshStatus === "function") refreshStatus();
+    await refreshStackState();
+  } catch (e) {
+    updToast(t("act.stackFail", "could not activate AiDog: {e}")
+      .replace("{e}", String(e).slice(0, 120)), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function svcRestartWith(btn, msg) {
@@ -14632,14 +14713,16 @@ async function svcRestartWith(btn, msg) {
       return;
     }
     if (!res.ok) {
-      const err = (body && (body.error || (Array.isArray(body.details) &&
-        body.details.length && body.details.join("; ")))) || ("HTTP " + res.status);
+      const err = apiErrLine(body, res.status);
       msg.className = "save-state err";
       msg.textContent = (res.status === 409
         ? t("act.restartNoTmux", "no service session to restart (tmux) — start it first")
-        : t("act.restartFail", "restart failed")) + " · " + String(err);
+        : t("act.restartFail", "restart failed")) + " · " + err;
       btn.disabled = false;
       refreshSetup();
+      if (res.status === 503 && /store locked/i.test(String(body && body.error || ""))) {
+        refreshStackState();
+      }
       return;
     }
     // restart accepted: poll /api/status up to 20s for state "running"
@@ -21171,6 +21254,8 @@ const tgRestartBtnEl = document.getElementById("tgRestartBtn");
 if (tgRestartBtnEl) tgRestartBtnEl.addEventListener("click", tgRestart);
 const updCheckEl = document.getElementById("updateCheckBtn");
 if (updCheckEl) updCheckEl.addEventListener("click", updateCheck);
+const stackRestoreEl = document.getElementById("stackRestoreBtn");
+if (stackRestoreEl) stackRestoreEl.addEventListener("click", stackRestoreTop);
 const updApplyEl = document.getElementById("updateApplyBtn");
 if (updApplyEl) updApplyEl.addEventListener("click", updateApply);
 /* Car HUB-17: the folder install's button — prepare the new folder here. */
@@ -23698,6 +23783,8 @@ refreshCheckpoints();    // X10: checkpoint catalog (Overview, metadata only)
 refreshProfiles();       // X11: profile catalog (Settings, read-only)
 refreshMission();        // mission board: honest idle until the first probe
 refreshSetup();          // activation car: Overview checklist (hidden if 404)
+refreshStackState();     // STACK-2: visible one-click restore when services are down
+setInterval(() => { if (!document.hidden) refreshStackState(); }, 15000);
 loadChatHistory();   // console session restored at boot (read-only route)
 refreshCompanion();  // A-6: the companion chip's first honest reading
 setInterval(refreshCompanion, 20000);   // presence follows the turn cadence
