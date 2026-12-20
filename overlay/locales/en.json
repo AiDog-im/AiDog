@@ -3345,5 +3345,11 @@
   "upd.shellRestart": "restarting Desktop into the new version…",
   "upd.shellFail": "product updated, but the Desktop shell could not update: {e}",
   "upd.shellDone": "all done — Desktop is restarting",
-  "upd.stageActivateFail": "the new version was prepared but could not be switched in — reopen the app and try again"
+  "upd.stageActivateFail": "the new version was prepared but could not be switched in — reopen the app and try again",
+  "act.stackBtn": "ACTIVATE AIDOG",
+  "act.stackBusy": "starting AiDog services…",
+  "act.stackOk": "AiDog is active — console, chat service and watchdog are running",
+  "act.stackPending": "core is ready; the bot service waits for its Bot Token and allowlist",
+  "act.stackNoToken": "activating AiDog needs the console access token first",
+  "act.stackFail": "could not activate AiDog: {e}"
 }

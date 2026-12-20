@@ -142,10 +142,46 @@ class WatchConfig:
 
 # --------------------------------------------------------------- probes -----
 
+def _pid_alive(pid: int) -> bool:
+    """Cross-platform liveness for a pid read from a pidfile."""
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return False
+                return code.value == 259
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def probe_target(t: dict) -> bool:
     """True = healthy, False = down; unexpected probe errors -> False
     (honest: an unreadable target is treated as down and will alert)."""
     if t["kind"] == "process":
+        # New stack configs carry a pidfile so Windows (no pgrep) can probe
+        # the chat service too. Older configs keep the pgrep path unchanged.
+        pidfile = t.get("pidfile")
+        if isinstance(pidfile, str) and pidfile.strip():
+            try:
+                from pathlib import Path as _P
+                pid = int(_P(pidfile).read_text(encoding="utf-8").split()[0])
+            except (OSError, ValueError, IndexError):
+                return False
+            return _pid_alive(pid)
         pattern = str(t["value"])
         try:
             out = subprocess.run(["pgrep", "-f", pattern], capture_output=True,

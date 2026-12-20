@@ -193,3 +193,20 @@ test('start-with-my-computer points at the exe a person actually has', () => {
   assert.equal(portable.openAtLogin, true);
   assert.equal(loginItem({ isPackaged: false, execPath: EXE }).path, undefined);
 });
+
+
+test('a shortcut to an older version or wrong icon is refreshed in place', () => {
+  const link = `${DESKTOP}/AiDog Desktop.lnk`;
+  const oldExe = 'C:/Users/ada/Downloads/aidog-desktop-0.5.191-win-x64.exe';
+  const newExe = 'C:/Users/ada/Downloads/aidog-desktop-0.5.192-win-x64.exe';
+  const shell = fakeShell({ reads: { [link]: {
+    target: oldExe, icon: 'C:/Temp/x/resources/app.asar/assets/icon.ico' } } });
+  const fs = fakeFs({ [link]: 'binary', [oldExe]: 'binary' });
+  const r = syncDoor({ platform: 'win32', isPackaged: true, desktopDir: DESKTOP,
+    execPath: 'C:/Temp/x/aidog-desktop.exe', portableFile: newExe,
+    iconPath: 'C:/Users/ada/AppData/Roaming/aidog-desktop/icon.ico', shell, fs });
+  assert.equal(r.action, 'replace');
+  assert.equal(shell.calls[0].options.icon,
+    'C:/Users/ada/AppData/Roaming/aidog-desktop/icon.ico');
+  assert.equal(shell.calls[0].options.target, newExe);
+});

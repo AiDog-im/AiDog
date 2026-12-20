@@ -645,8 +645,11 @@
           <div class="stat-note" id="actStart" hidden></div>
           <div id="actList"></div>
           <div class="ctl-actions" style="margin-top:12px;">
+            <button class="btn primary" id="stackActivateBtn" type="button"
+                    data-i18n="act.stackBtn">ACTIVATE AIDOG</button>
             <button class="btn" id="actRecheck" type="button"
                     data-i18n="act.recheck">RE-CHECK</button>
+            <span class="save-state" id="stackActivateMsg" role="status"></span>
             <span class="save-state" id="actMsg" role="status"></span>
           </div>
           <!-- bot block: token / allowlist presence + format chips, service

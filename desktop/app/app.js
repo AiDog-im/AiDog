@@ -348,6 +348,11 @@ async function boot() {
   setInterval(refreshLists, 30000);
   setInterval(paintClock, 20000);
   maybeAutoUpdateDesktop();
+  // Car STACK-1: a Desktop launch after a reboot gets the whole local stack
+  // back automatically (chat service + watchdog), not just the console URL.
+  if (window.aidogShell && localStorage.getItem(TOKEN_KEY)) {
+    setTimeout(() => { void activateStack(true); }, 1400);
+  }
 }
 
 function paintStatic() {
@@ -2854,6 +2859,56 @@ async function saveAutoUpdateDesktop(on) {
   }
 }
 
+function stackResultTextDesktop(doc) {
+  if (doc && doc.pending) return t("act.stackPending",
+    "core is ready; the bot service waits for its Bot Token and allowlist");
+  if (doc && doc.ok) return t("act.stackOk",
+    "AiDog is active — console, chat service and watchdog are running");
+  const parts = [];
+  if (doc && doc.error) parts.push(String(doc.error));
+  if (doc && Array.isArray(doc.errors) && doc.errors.length)
+    parts.push(doc.errors.join(", "));
+  return t("act.stackFail", "could not activate AiDog: {e}")
+    .replace("{e}", parts.join(" · ") || "unknown error");
+}
+
+async function activateStack(silent) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  const msg = $("bActivateMsg");
+  const btn = $("bActivate");
+  if (!token) {
+    if (!silent && msg) {
+      msg.textContent = t("act.stackNoToken",
+        "activating AiDog needs the console access token first");
+    }
+    return null;
+  }
+  if (btn) btn.disabled = true;
+  if (msg && !silent) msg.textContent = t("act.stackBusy", "starting AiDog services…");
+  try {
+    const res = await api("/api/services/activate", { method: "POST", json: {} });
+    const doc = await readJson(res);
+    if (!res.ok && (!doc || (!doc.console && !doc.errors))) {
+      throw new Error((doc && doc.error) || ("HTTP " + res.status));
+    }
+    const text = stackResultTextDesktop(doc);
+    if (msg) msg.textContent = text;
+    if (!silent || (doc && Array.isArray(doc.actions) && doc.actions.length)) {
+      toast(text);
+    }
+    try { await refreshCore(); paintAll(); } catch (e) { /* keep */ }
+    return doc;
+  } catch (e) {
+    const text = t("act.stackFail", "could not activate AiDog: {e}")
+      .replace("{e}", String((e && e.message) || e).slice(0, 120));
+    if (msg) msg.textContent = text;
+    if (!silent) toast(text);
+    return null;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function paintSettingsAuto() {
   const u = (state.settings && state.settings.update) || {};
   const box = $("bAutoUpdate");
@@ -3001,6 +3056,7 @@ function bind() {
   if ($("bUpdateCheck")) $("bUpdateCheck").addEventListener("click", checkForUpdatesDesktop);
   if ($("bAutoUpdate")) $("bAutoUpdate").addEventListener("change", (e) => saveAutoUpdateDesktop(e.target.checked));
   if ($("bAutoStart")) $("bAutoStart").addEventListener("change", (e) => saveAutoStartDesktop(e.target.checked));
+  if ($("bActivate")) $("bActivate").addEventListener("click", () => activateStack(false));
   if (window.aidogShell && typeof window.aidogShell.onUpdateProgress === "function") {
     window.aidogShell.onUpdateProgress(paintShellUpdateProgress);
   }

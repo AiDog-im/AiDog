@@ -2781,6 +2781,9 @@ def mutating_suite(*, report=True) -> int:
         s, _b = post("/api/update/activate", {}, None)
         check("POST /api/update/activate without a Bearer -> 401", s == 401,
               f"got {s}")
+        s, _b = post("/api/services/activate", {}, None)
+        check("POST /api/services/activate without a Bearer -> 401", s == 401,
+              f"got {s}")
         s, body = post("/api/update/activate", {}, token)
         check("POST /api/update/activate without a staged folder -> 409",
               s == 409 and isinstance(body, dict)

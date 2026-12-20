@@ -2152,14 +2152,44 @@ def _read_pid(path: Path) -> int | None:
 
 def _pid_live(pid: int | None, marker: str) -> bool:
     """Liveness via /proc with an identity check (guards against pid reuse).
-    Read-only observation: nothing is ever restarted from this module."""
+    Read-only observation: nothing is ever restarted from this module.
+    On platforms without /proc (macOS/Windows) fall back to ps/ctypes so the
+    status panel reflects a natively-started service too."""
     if not pid or pid <= 1:
         return False
+    if Path("/proc").is_dir():
+        try:
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace")
+        except OSError:
+            return False
+        return marker in cmd
+    if os.name == "nt":
+        try:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return False
+                return code.value == 259
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:  # noqa: BLE001
+            return False
     try:
-        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace")
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                             capture_output=True, text=True, timeout=5)
+        if out.returncode == 0 and marker in out.stdout:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        os.kill(int(pid), 0)
+        return True
     except OSError:
         return False
-    return marker in cmd
 
 
 def _service_provisioned() -> bool:
@@ -2357,10 +2387,19 @@ def _telegram_panel(svc: dict) -> dict:
     return {"id": "telegram", "state": state, "detail": detail[:240]}
 
 
+def _watchdog_pidfile_alive() -> bool:
+    try:
+        pid = int((REPO / "data" / "mycore_watchdog.pid").read_text(encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        return False
+    return _pid_live(pid, "mycore.watchdog")
+
+
 def mycore_watchdog_facts() -> dict:
     """Watchdog observability: process liveness, state-file freshness
     (< MYCORE_WD_FRESH_SEC), per-target verdicts, last sanitized log line."""
-    facts: dict = {"process": proc_alive(MYCORE_WD_PROC), "state": "unknown",
+    facts: dict = {"process": bool(proc_alive(MYCORE_WD_PROC) or _watchdog_pidfile_alive()),
+                   "state": "unknown",
                    "targets": {}, "age_sec": None, "last": None, "detail": "",
                    "escalation": {"level": 0, "target": "", "reason": ""}}
     try:
@@ -12571,6 +12610,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_stt_install()
         if path == "/api/update/activate":
             return self._handle_update_activate()
+        if path == "/api/services/activate":
+            return self._handle_services_activate()
         if path == "/api/image":
             return self._handle_image()
         if path == "/api/learn":
@@ -13322,6 +13363,40 @@ class Handler(BaseHTTPRequestHandler):
                            "note": "applies on the next service restart — "
                                    "RESTART CHAT SERVICE (or boot_services.sh "
                                    "restart for the whole stack)"})
+
+    def _handle_services_activate(self) -> None:
+        """POST /api/services/activate — one-click restore of the local stack.
+
+        Bearer-gated. Starts the chat service (when provisioned) and the
+        watchdog beside the already-running console, using detached native
+        processes so it works on Windows/macOS portable folders without tmux.
+        Returns the same state words the status panel uses; pending bot
+        credentials are reported honestly, never as a fake success.
+        """
+        if not self._require_token():
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length > MAX_BODY:
+            return self._json({"error": f"body too large (max {MAX_BODY} bytes)"},
+                              413)
+        if length:
+            self.rfile.read(length)
+        try:
+            from lib import stack_activate  # noqa: PLC0415
+            res = stack_activate.activate(REPO, port=PORT, python=sys.executable,
+                                          start_console=False)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"services activate failed err={type(e).__name__}\n")
+            return self._json({"error": "activation failed",
+                               "detail": type(e).__name__}, 500)
+        sys.stderr.write(
+            f"services activate actions={','.join(res.get('actions') or [])} "
+            f"service={((res.get('service') or {}).get('state'))} "
+            f"watchdog={((res.get('watchdog') or {}).get('state'))}\n")
+        return self._json(res, 200 if res.get("ok") else 500)
 
     def _handle_update_activate(self) -> None:
         """POST /api/update/activate — swap a ready staged folder into place.

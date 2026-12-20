@@ -592,6 +592,7 @@ function createMainWindow(url) {
     // bridge, so CSS decides the look — no per-layout branching.
     // (Which platforms this chooses between is explained in chrome.js.)
     ...chromeOptions(process.platform),
+    ...(appIcon() ? { icon: appIcon() } : {}),
     webPreferences: commonWebPrefs(),
   });
   win._aidogOpacity = 1.0;
@@ -712,6 +713,7 @@ function createHudWindow(url) {
     skipTaskbar: true,
     show: false,
     alwaysOnTop: true,
+    ...(appIcon() ? { icon: appIcon() } : {}),
     webPreferences: commonWebPrefs(),
     // vibrancy only affects macOS; every other platform falls back to plain
     // alpha transparency from `transparent: true` (honest, no fake claim).
@@ -838,12 +840,35 @@ function desktopDir() {
 
 function doorIcon() {
   // Windows takes the .ico, everything else the PNG; both ship in assets/.
+  // A packaged app lives inside app.asar, and Windows Explorer cannot read an
+  // icon out of an asar path. Copy the real bytes beside userData and point
+  // the shortcut at that stable on-disk file (car ICON-1).
   const file = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
-  const p = path.join(__dirname, 'assets', file);
+  const src = path.join(__dirname, 'assets', file);
   try {
-    return fs.existsSync(p) ? p : '';
+    if (!fs.existsSync(src)) return '';
+    const dir = app.getPath('userData');
+    const dst = path.join(dir, file);
+    const data = fs.readFileSync(src);
+    let same = false;
+    try { same = Buffer.compare(fs.readFileSync(dst), data) === 0; } catch { same = false; }
+    if (!same) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(dst, data);
+    }
+    return dst;
   } catch {
     return '';
+  }
+}
+
+function appIcon() {
+  try {
+    const p = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+    const img = nativeImage.createFromPath(p);
+    return img && !img.isEmpty() ? img : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -1157,6 +1182,10 @@ async function boot() {
       });
     }
   }
+}
+
+if (process.platform === 'win32') {
+  try { app.setAppUserModelId('im.aidog.desktop'); } catch { /* best effort */ }
 }
 
 app.whenReady().then(() => {

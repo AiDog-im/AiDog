@@ -14549,6 +14549,59 @@ function actFix(id) {
    card #tgRestartBtn): confirm -> POST /api/service/restart {target:
    "service"} -> poll /api/status up to 20s. Behavior for the Overview face
    is byte-for-byte the pre-existing one (activation E2E U2 depends on it). */
+function stackResultText(doc) {
+  if (doc && doc.pending) return t("act.stackPending",
+    "core is ready; the bot service waits for its Bot Token and allowlist");
+  if (doc && doc.ok) return t("act.stackOk",
+    "AiDog is active — console, chat service and watchdog are running");
+  const parts = [];
+  if (doc && doc.error) parts.push(String(doc.error));
+  if (doc && Array.isArray(doc.errors) && doc.errors.length)
+    parts.push(doc.errors.join(", "));
+  return t("act.stackFail", "could not activate AiDog: {e}")
+    .replace("{e}", parts.join(" · ") || "unknown error");
+}
+
+async function stackActivateWith(btn, msg) {
+  if (!btn || !msg) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    msg.className = "save-state err";
+    msg.textContent = t("act.stackNoToken",
+      "activating AiDog needs the console access token first");
+    return;
+  }
+  btn.disabled = true;
+  msg.className = "save-state";
+  msg.textContent = t("act.stackBusy", "starting AiDog services…");
+  try {
+    const res = await fetch("/api/services/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: "{}",
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) {
+      msg.className = "save-state err";
+      msg.textContent = badTokenText();
+      btn.disabled = false;
+      return;
+    }
+    const ok = !!(body && body.ok);
+    msg.className = "save-state" + (ok ? "" : " err");
+    msg.textContent = stackResultText(body);
+    if (typeof refreshSetup === "function") refreshSetup();
+    if (typeof refreshStatus === "function") refreshStatus();
+  } catch (e) {
+    msg.className = "save-state err";
+    msg.textContent = t("act.stackFail", "could not activate AiDog: {e}")
+      .replace("{e}", String(e).slice(0, 120));
+  }
+  btn.disabled = false;
+}
+
 async function svcRestartWith(btn, msg) {
   if (!btn || !msg) return;
   if (!window.confirm(t("act.restartConfirm",
@@ -21109,6 +21162,11 @@ if (recProxyToggleEl) recProxyToggleEl.addEventListener("click", () => {
 });
 const svcRestartBtnEl = document.getElementById("svcRestartBtn");
 if (svcRestartBtnEl) svcRestartBtnEl.addEventListener("click", svcRestart);
+const stackActivateBtnEl = document.getElementById("stackActivateBtn");
+if (stackActivateBtnEl) stackActivateBtnEl.addEventListener("click", () => {
+  stackActivateWith(stackActivateBtnEl,
+                    document.getElementById("stackActivateMsg"));
+});
 const tgRestartBtnEl = document.getElementById("tgRestartBtn");
 if (tgRestartBtnEl) tgRestartBtnEl.addEventListener("click", tgRestart);
 const updCheckEl = document.getElementById("updateCheckBtn");

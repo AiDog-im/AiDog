@@ -3345,5 +3345,11 @@
   "upd.shellRestart": "正在重启桌面端并切换到新版本…",
   "upd.shellFail": "产品已升级，但桌面端外壳未能升级：{e}",
   "upd.shellDone": "全部完成 — 桌面端正在重启",
-  "upd.stageActivateFail": "新版本已下载，但切换失败 — 请重新打开应用再试"
+  "upd.stageActivateFail": "新版本已下载，但切换失败 — 请重新打开应用再试",
+  "act.stackBtn": "激活 AiDog",
+  "act.stackBusy": "正在启动 AiDog 服务…",
+  "act.stackOk": "AiDog 已激活 — 控制台、聊天服务与看门狗已运行",
+  "act.stackPending": "核心已就绪；Bot 服务等待 Bot Token 与允许用户配置",
+  "act.stackNoToken": "激活 AiDog 前需要先设置控制台访问令牌",
+  "act.stackFail": "激活 AiDog 失败：{e}"
 }

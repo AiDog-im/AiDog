@@ -138,6 +138,7 @@ function syncDoor(opts) {
   // What is already there?
   let exists = false;
   let current = '';
+  let currentIcon = '';
   try {
     exists = !!fs.existsSync(p);
   } catch {
@@ -148,6 +149,7 @@ function syncDoor(opts) {
       if (platform === 'win32' && opts.shell && opts.shell.readShortcutLink) {
         const link = opts.shell.readShortcutLink(p);
         current = (link && (link.target || link.path)) || '';
+        currentIcon = (link && link.icon) || '';
       } else {
         current = desktopEntryExec(fs.readFileSync(p, 'utf8'));
       }
@@ -161,12 +163,18 @@ function syncDoor(opts) {
       } catch {
         alive = false;
       }
-      if (alive) {
+      const oldPortable = /(^|[\\/])aidog-desktop-\d[^\\/]*\.exe$/i.test(current)
+        && current !== target.target;
+      const iconDiffers = platform === 'win32' && !!currentIcon
+        && !!target.icon
+        && String(currentIcon).toLowerCase() !== String(target.icon).toLowerCase();
+      if (alive && !oldPortable && !iconDiffers) {
         return done('keep', current, 'a working door is already there — it stays where the person put it', p);
       }
     }
-    // Either it points at a file an upgrade deleted, or it cannot be read.
-    // Both mean the door stopped opening; the person still wanted a door.
+    // Either it points at a file an upgrade deleted, an older versioned
+    // launcher, or a shortcut whose icon file no longer resolves; replace it
+    // in place so the same desktop icon opens the current version.
   }
 
   try {

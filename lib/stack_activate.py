@@ -1,0 +1,382 @@
+"""AiDog stack activation — ensure console, chat service and watchdog run.
+
+Beginner path: after a reboot a person double-clicks the Desktop app (or opens
+the console). The Desktop already starts/attaches to the console; this module
+starts the remaining local services in the same folder without tmux or bash:
+`mycore.service` (only when credentials/channel-only readiness is real) and
+`mycore.watchdog`. All processes are detached children of the current
+interpreter (portable runtime on a green folder), logs stay inside the folder,
+and every failure is reported as a short state word, never a guessed success.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_port(repo: Path, explicit: int | str | None = None) -> int:
+    if explicit is not None:
+        try:
+            n = int(explicit)
+            if 1024 <= n <= 65535:
+                return n
+        except (TypeError, ValueError):
+            pass
+    raw = str(os.environ.get("AIDOG_WEB_PORT") or "").strip()
+    if raw.isdigit() and 1024 <= int(raw) <= 65535:
+        return int(raw)
+    try:
+        n = int((Path(repo) / "web" / "port.local").read_text(encoding="utf-8").strip())
+        if 1024 <= n <= 65535:
+            return n
+    except (OSError, ValueError):
+        pass
+    return 19167
+
+
+def _state_dir(repo: Path) -> Path:
+    try:
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        from lib import profile_paths  # noqa: PLC0415
+        return Path(profile_paths.state_dir(repo))
+    except Exception:  # noqa: BLE001
+        raw = os.environ.get("AIDOG_MC_STATE", "").strip()
+        return Path(raw) if raw else Path(repo) / "data" / "mycore_service"
+
+
+def read_slots(repo: Path) -> dict[str, str]:
+    """Presence/value reader for the two service slots (never logged)."""
+    text = ""
+    try:
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        from mycore import secrets_store  # noqa: PLC0415
+        text = secrets_store.secrets_text(Path(repo) / "secrets.env")
+    except Exception:  # noqa: BLE001
+        try:
+            raw = (Path(repo) / "secrets.env").read_bytes()
+            if not raw.startswith(b"SAFE"):
+                text = raw.decode("utf-8", "replace")
+        except OSError:
+            text = ""
+    out: dict[str, str] = {}
+    for key in ("AIDOG_TG_ALLOWED_USERS", "MYCORE_TG_TOKEN"):
+        m = re.search(rf"(?m)^{key}=(\S[^\r\n]*)$", text)
+        out[key] = m.group(1).strip() if m else ""
+    return out
+
+
+def service_env(repo: Path, base: dict | None = None) -> dict:
+    env = dict(base if base is not None else os.environ)
+    slots = read_slots(repo)
+    for key, val in slots.items():
+        if val and not str(env.get(key) or "").strip():
+            env[key] = val
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.pop("PYTHONHOME", None)
+    return env
+
+
+def service_check(repo: Path) -> tuple[bool, int]:
+    """(ready, rc) mirroring deploy/run_service.sh --check (3 allowlist, 4 token).
+
+    Pure Python so Windows portable folders work without bash. Channel-only
+    installs are judged by the service's own `--channel-only-check`."""
+    env = service_env(repo)
+    allow = str(env.get("AIDOG_TG_ALLOWED_USERS") or "").strip()
+    token = str(env.get("MYCORE_TG_TOKEN") or "").strip()
+    if allow and token:
+        return True, 0
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "mycore.service", "--channel-only-check"],
+            cwd=str(repo), env=env, capture_output=True, timeout=20)
+        if proc.returncode == 0:
+            return True, 0
+    except Exception:  # noqa: BLE001
+        pass
+    if not allow:
+        return False, 3
+    if not token:
+        return False, 4
+    return False, 3
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED = 0x1000
+            STILL_ACTIVE = 259
+            h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED, False, pid)
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return False
+                return code.value == STILL_ACTIVE
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _read_pid(path: Path) -> int | None:
+    try:
+        return int(path.read_text(encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _write_pid(path: Path, pid: int) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{pid}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _service_pid(repo: Path) -> int | None:
+    pid = _read_pid(_state_dir(repo) / "mycore_service.pid")
+    return pid if pid_alive(pid) else None
+
+
+def _watchdog_pidfile(repo: Path) -> Path:
+    return Path(repo) / "data" / "mycore_watchdog.pid"
+
+
+def _watchdog_pid(repo: Path) -> int | None:
+    pid = _read_pid(_watchdog_pidfile(repo))
+    if pid and pid_alive(pid):
+        return pid
+    try:
+        out = subprocess.run(["pgrep", "-f", "mycore.watchdog"],
+                             capture_output=True, text=True, timeout=5)
+        if out.returncode == 0:
+            for line in out.stdout.splitlines():
+                if not line.strip().isdigit():
+                    continue
+                candidate = int(line.strip())
+                if candidate == os.getpid():
+                    continue
+                cmd = ""
+                try:
+                    if Path("/proc").is_dir():
+                        cmd = Path(f"/proc/{candidate}/cmdline").read_bytes().replace(
+                            b"\x00", b" ").decode("utf-8", "replace")
+                    else:
+                        cmd = subprocess.run(
+                            ["ps", "-p", str(candidate), "-o", "command="],
+                            capture_output=True, text=True, timeout=5).stdout
+                except Exception:  # noqa: BLE001
+                    continue
+                if (" -m mycore.watchdog" in cmd
+                        and "aidog_activate" not in cmd):
+                    return candidate
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _console_up(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{int(port)}/api/health", timeout=2) as res:
+            return res.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _spawn(cmd: list[str], cwd: Path, env: dict, log_path: Path):
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(log_path, "ab")
+    kwargs = dict(cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                  stdout=fh, stderr=subprocess.STDOUT, close_fds=True)
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0))
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        return subprocess.Popen(cmd, **kwargs)
+    finally:
+        try:
+            fh.close()
+        except OSError:
+            pass
+
+
+def _watchdog_config(repo: Path, port: int, python: str) -> tuple[Path, bool]:
+    cfg = Path(repo) / "deploy" / "watchdog.mycore.local"
+    if cfg.is_file():
+        return cfg, False
+    script = str(Path(repo) / "deploy" / "aidog_activate.py")
+    pidfile = str(_state_dir(repo) / "mycore_service.pid")
+    restart = [python, script, "start"]
+    doc = {
+        "dry_run": False,
+        "interval_sec": 60,
+        "throttle_sec": 300,
+        "heartbeat_bj": "09:00",
+        "targets": [
+            {"name": "console", "kind": "http",
+             "value": f"http://127.0.0.1:{int(port)}/api/health",
+             "restart": restart},
+            {"name": "service", "kind": "process", "value": "mycore.service",
+             "pidfile": pidfile,
+             "pending_if": [python, script, "check-service"],
+             "restart": restart},
+        ],
+    }
+    try:
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cfg.with_name(cfg.name + ".tmp")
+        tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, cfg)
+        return cfg, True
+    except OSError:
+        return cfg, False
+
+
+def status(repo: Path | None = None, port: int | None = None,
+           python: str | None = None) -> dict:
+    repo = Path(repo or ROOT)
+    python = python or sys.executable
+    port = resolve_port(repo, port)
+    spid = _service_pid(repo)
+    wpid = _watchdog_pid(repo)
+    c_up = _console_up(port)
+    if spid:
+        svc = {"state": "running", "pid": spid}
+    else:
+        ready, code = service_check(repo)
+        svc = ({"state": "pending", "reason": "bot_not_configured",
+                "missing": "allowlist" if code == 3 else "token"}
+               if not ready else {"state": "stopped"})
+    return {
+        "ok": c_up and svc["state"] in ("running", "pending"),
+        "pending": svc["state"] == "pending",
+        "actions": [],
+        "console": {"state": "running" if c_up else "stopped", "port": port},
+        "service": svc,
+        "watchdog": {"state": "running", "pid": wpid} if wpid else {"state": "stopped"},
+        "python": Path(python).name,
+    }
+
+
+def activate(repo: Path | None = None, port: int | None = None,
+             python: str | None = None, start_console: bool = True) -> dict:
+    repo = Path(repo or ROOT)
+    python = python or sys.executable
+    port = resolve_port(repo, port)
+    env = service_env(repo)
+    actions: list[str] = []
+    errors: list[str] = []
+    made = False
+
+    # Console: already running when called from the server endpoint.
+    if not _console_up(port) and start_console:
+        log = Path(repo) / "deploy" / "web_console.log"
+        try:
+            _spawn([python, "server.py"], Path(repo) / "web", env, log)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and not _console_up(port):
+                time.sleep(0.4)
+            if _console_up(port):
+                actions.append("console")
+        except OSError as e:
+            errors.append(f"console:{type(e).__name__}")
+    console = {"state": "running" if _console_up(port) else "stopped", "port": port}
+
+    # Chat service: fail-closed pending is a state, never a fake start.
+    spid = _service_pid(repo)
+    if spid:
+        service = {"state": "running", "pid": spid}
+    else:
+        ready, code = service_check(repo)
+        if not ready:
+            service = {"state": "pending", "reason": "bot_not_configured",
+                       "missing": "allowlist" if code == 3 else "token"}
+        else:
+            state_dir = _state_dir(repo)
+            state_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                _spawn([python, "-m", "mycore.service"], repo, env,
+                       state_dir / "activate_service.log")
+                deadline = time.monotonic() + 8
+                pid = None
+                while time.monotonic() < deadline:
+                    pid = _service_pid(repo)
+                    if pid:
+                        break
+                    time.sleep(0.25)
+                if pid:
+                    service = {"state": "running", "pid": pid}
+                    actions.append("service")
+                else:
+                    service = {"state": "stopped", "reason": "did_not_start"}
+                    errors.append("service:did_not_start")
+            except OSError as e:
+                service = {"state": "stopped", "reason": type(e).__name__}
+                errors.append(f"service:{type(e).__name__}")
+
+    # Watchdog: starts when missing; generated config is local to this folder.
+    wpid = _watchdog_pid(repo)
+    if wpid:
+        watchdog = {"state": "running", "pid": wpid}
+    else:
+        cfg, made = _watchdog_config(repo, port, python)
+        if not cfg.is_file():
+            watchdog = {"state": "stopped", "reason": "config_unavailable"}
+            errors.append("watchdog:config_unavailable")
+        else:
+            try:
+                proc = _spawn(
+                    [python, "-m", "mycore.watchdog",
+                     "--config", str(cfg), "--execute"],
+                    repo, env, Path(repo) / "data" / "mycore_watchdog.log")
+                _write_pid(_watchdog_pidfile(repo), proc.pid)
+                time.sleep(0.8)
+                if pid_alive(proc.pid):
+                    watchdog = {"state": "running", "pid": proc.pid}
+                    actions.append("watchdog")
+                else:
+                    watchdog = {"state": "stopped", "reason": "did_not_start"}
+                    errors.append("watchdog:did_not_start")
+            except OSError as e:
+                watchdog = {"state": "stopped", "reason": type(e).__name__}
+                errors.append(f"watchdog:{type(e).__name__}")
+
+    ok = (console["state"] == "running"
+          and service["state"] in ("running", "pending")
+          and watchdog["state"] == "running"
+          and not errors)
+    return {
+        "ok": ok,
+        "pending": service["state"] == "pending",
+        "actions": actions,
+        "errors": errors,
+        "console": console,
+        "service": service,
+        "watchdog": watchdog,
+        "config_generated": bool(made),
+    }
