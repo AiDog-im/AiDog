@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('aidogShell', {
   openConsole: () => ipcRenderer.invoke('shell:open-console'),
 
   hideWindow: () => ipcRenderer.invoke('shell:hide-window'),
+  quitApp: () => ipcRenderer.invoke('shell:quit'),
   minimize: () => ipcRenderer.invoke('shell:minimize'),
   toggleMaximize: () => ipcRenderer.invoke('shell:toggle-maximize'),
   collapseToHud: () => ipcRenderer.invoke('shell:collapse-to-hud'),

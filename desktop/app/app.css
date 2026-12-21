@@ -499,7 +499,9 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
   box-shadow:0 24px 60px rgba(0,22,51,.22),0 0 0 1px #fff inset;
   opacity:0;transform:translate(-50%,-6px);pointer-events:none;transition:.16s}
 .b-palette{top:86px}
-.b-settings{top:104px;width:520px}
+.b-settings{top:104px;width:min(520px,calc(100vw - 24px));max-height:calc(100vh - 128px);
+  overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  scrollbar-color:rgba(165,183,202,.6) transparent;scroll-padding-top:48px}
 .b-palette.on,.b-settings.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 .b-pal-head{display:flex;align-items:center;gap:9px;height:46px;padding:0 12px 0 14px;border-bottom:1px solid var(--line-solid)}
 .b-pal-head svg{color:var(--muted);flex:none}
@@ -524,7 +526,8 @@ html[data-mode="studio"] .scene[data-scene="studio"]{display:flex}
 .b-pal-foot .b-ft-r{margin-left:auto;color:#8b9dae}
 
 /* 6 设置覆盖层 */
-.b-set-head{display:flex;align-items:center;gap:8px;padding:12px 14px 11px;border-bottom:1px solid var(--line-solid)}
+.b-set-head{display:flex;align-items:center;gap:8px;padding:12px 14px 11px;border-bottom:1px solid var(--line-solid);
+  position:sticky;top:0;z-index:2;background:var(--panel);border-radius:14px 14px 0 0}
 .b-set-head b{font-size:13.5px;color:var(--navy)}
 .b-set-head .b-set-sub{font-size:11.5px;color:var(--muted)}
 .b-set-x{width:24px;height:24px;margin-left:auto;border:0;border-radius:6px;background:transparent;color:var(--muted);

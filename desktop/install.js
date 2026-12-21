@@ -75,17 +75,30 @@ function candidateRoots(opts = {}) {
     if (v) list.push(v);
   }
 
-  // 2. the folder this window used last time (chosen by hand or discovered)
+  // 2. the folders this window used last time (file picker/install + console cache)
   if (opts.userData) {
     const remembered = readRemembered(opts.userData, fsLike);
     if (remembered) list.push(remembered);
+    const cached = readRepoCache(opts.userData, fsLike);
+    if (cached) list.push(cached);
   }
 
-  // 3. a folder beside the executable (a person who unzipped next to it)
-  if (opts.exeDir) {
-    list.push(path.join(opts.exeDir, 'AiDog'));
-    list.push(path.join(opts.exeDir, 'console'));
-    list.push(...portableChildren(opts.exeDir, fsLike));
+  // 2b. the original portable exe location (electron-builder extracts the
+  // running app to %TEMP%; these env vars still name where the .exe lives).
+  const pExe = joinEnv(env, 'PORTABLE_EXECUTABLE_FILE');
+  const pDir = joinEnv(env, 'PORTABLE_EXECUTABLE_DIR') || (pExe ? path.dirname(pExe) : '');
+  for (const base of [pDir, opts.exeDir]) {
+    if (!base) continue;
+    let cur = base;
+    for (let i = 0; i < 3; i += 1) {
+      list.push(path.join(cur, 'AiDog'));
+      list.push(path.join(cur, 'console'));
+      list.push(...portableChildren(cur, fsLike));
+      list.push(cur);
+      const up = path.dirname(cur);
+      if (!up || up === cur) break;
+      cur = up;
+    }
   }
 
   // 4. the conventional place for a per-user app on this platform
@@ -139,6 +152,18 @@ function consoleCommand(dir, opts = {}) {
   return { cmd, args: ['server.py'], cwd: path.join(dir, 'web'), runtime: 'system' };
 }
 
+// The console resolver writes repo-cache.json; discovery kept a second
+// memory (install.json). Read both so the two can never disagree.
+function readRepoCache(userData, fsLike) {
+  const f = fsLike || fs;
+  try {
+    const parsed = JSON.parse(f.readFileSync(path.join(userData, 'repo-cache.json'), 'utf8'));
+    return typeof parsed.repo === 'string' && parsed.repo ? parsed.repo : '';
+  } catch {
+    return '';
+  }
+}
+
 // The remembered folder is a convenience, never a promise: a stale one is
 // skipped by isInstall() like any other candidate.
 function rememberedPath(userData) {
@@ -174,6 +199,7 @@ module.exports = {
   discoverInstall,
   consoleCommand,
   rememberedPath,
+  readRepoCache,
   readRemembered,
   rememberInstall,
 };

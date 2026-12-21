@@ -37,3 +37,33 @@ test('console topbar restore button sits beside CHECK and follows /api/stack', (
   assert.match(js, /fetch\("\/api\/stack"\)/);
   assert.match(js, /async function stackRestoreTop\(\)/);
 });
+
+test('settings sheet scrolls vertically on short screens with a sticky header', () => {
+  const css = source('../app/app.css');
+  const rule = (sel) => {
+    const i = css.indexOf(sel);
+    assert.ok(i >= 0, 'missing rule ' + sel);
+    const open = css.indexOf('{', i);
+    return css.slice(i, css.indexOf('}', open) + 1);
+  };
+  const sheet = rule('.b-settings{top:104px');
+  const head = rule('.b-set-head{display:flex');
+  assert.match(sheet, /max-height:calc\(100vh - 128px\)/);
+  assert.match(sheet, /overflow-y:auto/);
+  assert.match(sheet, /overscroll-behavior:contain/);
+  assert.match(sheet, /width:min\(520px,calc\(100vw - 24px\)\)/);
+  assert.match(head, /position:sticky/);
+  assert.match(head, /top:0/);
+  assert.match(head, /background:var\(--panel\)/);
+});
+
+test('Windows taskbar icon uses the real on-disk copy and app details', () => {
+  const js = source('../main.js');
+  assert.match(js, /function appIcon\(\)/);
+  assert.match(js, /const disk = doorIcon\(\)/);
+  assert.match(js, /function applyTaskbarIdentity\(win\)/);
+  assert.match(js, /win\.setAppDetails\(/);
+  assert.match(js, /appId: 'im\.aidog\.desktop'/);
+  assert.match(js, /appIconPath: iconPath/);
+  assert.match(js, /win\.setIcon\(icon\)/);
+});

@@ -3350,7 +3350,7 @@
   "act.stackBusy": "starting AiDog services…",
   "act.stackOk": "AiDog is active — console, chat service and watchdog are running",
   "act.stackPending": "core is ready; the bot service waits for its Bot Token and allowlist",
-  "act.stackNoToken": "activating AiDog needs the console access token first",
+  "act.stackNoToken": "This browser has no console token yet — if this folder already has one, paste it in Settings → Access (no need to create another); otherwise use CREATE MY KEY",
   "act.stackFail": "could not activate AiDog: {e}",
   "act.stackBanner": "AiDog services are not fully running — one click restores them",
   "act.restoreBtn": "RESTORE",

@@ -3350,7 +3350,7 @@
   "act.stackBusy": "正在启动 AiDog 服务…",
   "act.stackOk": "AiDog 已激活 — 控制台、聊天服务与看门狗已运行",
   "act.stackPending": "核心已就绪；Bot 服务等待 Bot Token 与允许用户配置",
-  "act.stackNoToken": "激活 AiDog 前需要先设置控制台访问令牌",
+  "act.stackNoToken": "这个浏览器还没有控制台访问令牌：本目录已有令牌时，请到 设置 → 访问令牌 粘贴现有令牌（无需重新生成）；没有时点「帮我生成钥匙」",
   "act.stackFail": "激活 AiDog 失败：{e}",
   "act.stackBanner": "AiDog 服务未全部启动 — 一键恢复全部功能",
   "act.restoreBtn": "一键恢复",

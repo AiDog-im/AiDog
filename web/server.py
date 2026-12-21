@@ -18296,7 +18296,30 @@ def main() -> None:
     _seed_lang_from_console()
     from mycore import fleet as fleet_module
     fleet_module.activate()
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    global PORT
+    try:
+        srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as bind_err:
+        # A Windows port reservation (WinError 10013/10048) can leave the
+        # preferred loopback port unavailable to this process while a local
+        # loopback forward still publishes it. Try the next few loopback ports
+        # so the console still starts; the Desktop health probe uses the
+        # forwarded port and everything stays reachable at the configured URL.
+        code = getattr(bind_err, "winerror", None) or bind_err.errno
+        if os.name != "nt" or code not in (10013, 10048, 13, 48, 98):
+            raise
+        fallback = None
+        for cand in range(int(PORT) + 1, min(65535, int(PORT) + 10) + 1):
+            try:
+                fallback = ThreadingHTTPServer((HOST, cand), Handler)
+                sys.stderr.write(f"console port {PORT} unavailable; bound fallback {cand}\n")
+                PORT = cand
+                break
+            except OSError:
+                continue
+        if fallback is None:
+            raise
+        srv = fallback
     # car E (#6): the startup security self-check — six read-only probes,
     # ONE sanitized line (states + ids only, never a value), and a daemon
     # thread so a slow backend can never delay boot (fail-soft by contract).

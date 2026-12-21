@@ -346,6 +346,10 @@ function setupIpc() {
     await boot();
     return { ok: isAlive(state.mainWin) && !state.setupOpen };
   });
+  ipcMain.handle('shell:quit', async () => {
+    quitApp();
+    return { ok: true };
+  });
 
   // Car HUB-12: the window installs the product itself.
   //
@@ -371,6 +375,11 @@ function setupIpc() {
       if (payload && payload.stage === 'download-bytes') progress(payload);
       else progress.flush(payload);
     };
+    if (isInstall(target.dir, fs)) {
+      rememberInstall(app.getPath('userData'), target.dir);
+      setTimeout(() => { boot().catch((err) => log(`install boot failed: ${err.message}`)); }, 120);
+      return { ok: true, dir: target.dir, reused: true };
+    }
     const result = await installProduct({ plan: target, onStage });
     if (!result.ok) return result;
     rememberInstall(app.getPath('userData'), result.dir);
@@ -597,15 +606,25 @@ function createMainWindow(url) {
   });
   win._aidogOpacity = 1.0;
   win.on('close', (event) => {
-    // Closing the main window hides it to the tray instead of quitting.
-    // State is remembered; reopen from the tray menu.
+    // The setup screen has no app behind it: closing it must quit, not
+    // disappear into a tray icon a beginner will never find.
     if (!state.quitting) {
+      if (state.setupOpen) {
+        event.preventDefault();
+        quitApp();
+        return;
+      }
+      // Closing the main window hides it to the tray instead of quitting.
       event.preventDefault();
       win.hide();
-      // Car HUB-27: the window that does not go away says why, once.
       tellStillRunning();
     }
   });
+  const icon = appIcon();
+  if (icon) {
+    try { win.setIcon(icon); } catch { /* older Electron */ }
+  }
+  applyTaskbarIdentity(win);
   if (url) trackLoad(win, 'main').catch((err) => log(err.message));
   state.mainWin = win;
   return win;
@@ -768,14 +787,18 @@ async function pickInstallFolder() {
 // The install screen: a real page, not an error dialog. It states the one
 // rule of this build (a local install is required), shows the supervisor's
 // own sentence, and offers the two moves that can actually succeed.
-function showSetupPage(detail, hint) {
+function showSetupPage(detail, hint, opts = {}) {
   state.setupOpen = true;
-  const win = createMainWindow();
+  // Reuse the one setup window. A failed boot after "install" used to create
+  // a second identical window while the first stayed open.
+  let win = isAlive(state.mainWin) ? state.mainWin : createMainWindow();
+  if (!isAlive(state.mainWin)) state.mainWin = win;
   win.loadFile(path.join(__dirname, 'setup.html')).then(() => {
     const payload = JSON.stringify({
       detail: String(detail || ''),
       hint: String(hint || ''),
       remembered: String(readRemembered(app.getPath('userData')) || ''),
+      installed: opts.installed === true,
       platform: process.platform,
     });
     win.webContents
@@ -784,6 +807,30 @@ function showSetupPage(detail, hint) {
   });
   win.show();
   return win;
+}
+
+// Self-heal the native stack on every Desktop launch, regardless of whether
+// the browser has a token in localStorage: the Python activation script reads
+// the folder's own store and starts console/service/watchdog idempotently.
+function activateStackNative() {
+  if (!state.repo || !state.base) return;
+  try {
+    const cmd = consoleCommand(state.repo, { platform: process.platform });
+    const script = path.join(state.repo, 'deploy', 'aidog_activate.py');
+    if (!fs.existsSync(script)) return;
+    let port = '';
+    try { port = new URL(state.base).port || ''; } catch { /* keep default */ }
+    const env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+    delete env.PYTHONHOME;
+    if (port) env.AIDOG_WEB_PORT = port;
+    const child = spawn(cmd.cmd, [script, 'start'], {
+      cwd: state.repo, env, stdio: 'ignore', windowsHide: true,
+    });
+    child.on('error', (err) => log(`native activate failed: ${err.message}`));
+    try { child.unref(); } catch { /* keep */ }
+  } catch (err) {
+    log(`native activate failed: ${err.message}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -863,12 +910,39 @@ function doorIcon() {
 }
 
 function appIcon() {
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const disk = doorIcon();
+    if (disk) candidates.push(disk);
+  }
+  candidates.push(path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'));
+  for (const p of candidates) {
+    try {
+      const img = nativeImage.createFromPath(p);
+      if (img && !img.isEmpty()) return img;
+    } catch { /* try the next source */ }
+  }
+  return undefined;
+}
+
+// Windows taskbar identity: the AppUserModelID must match the icon resource,
+// and the icon must be a real on-disk file (Explorer cannot read app.asar).
+function applyTaskbarIdentity(win) {
+  if (process.platform !== 'win32' || !isAlive(win)) return;
   try {
-    const p = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
-    const img = nativeImage.createFromPath(p);
-    return img && !img.isEmpty() ? img : undefined;
-  } catch {
-    return undefined;
+    const iconPath = doorIcon();
+    if (typeof win.setAppDetails === 'function') {
+      const cmd = portableFile() || process.execPath;
+      win.setAppDetails({
+        appId: 'im.aidog.desktop',
+        appIconPath: iconPath || undefined,
+        appIconIndex: 0,
+        relaunchCommand: `"${cmd}"`,
+        relaunchDisplayName: 'AiDog Desktop',
+      });
+    }
+  } catch (err) {
+    log(`taskbar identity failed: ${err.message}`);
   }
 }
 
@@ -1090,7 +1164,8 @@ async function boot() {
   if (!state.repo && !found) {
     showSetupPage(
       'No local I\'m AiDog install found.',
-      'The folder is wherever you unzipped the product (it contains web/server.py).'
+      'The folder is wherever you unzipped the product (it contains web/server.py).',
+      { installed: false }
     );
     createTray();
     if (SELFTEST) {
@@ -1111,7 +1186,8 @@ async function boot() {
       err.message,
       err.code === 'no-install'
         ? 'Install the product first, then point this window at its folder.'
-        : 'The install was found but its console did not answer. Its log is in state/console.log.'
+        : 'The install was found but its console did not answer. Its log is in state/console.log.',
+      { installed: !!(state.repo || found) }
     );
     createTray();
     if (SELFTEST) {
@@ -1121,6 +1197,7 @@ async function boot() {
   }
   state.console = consoleState;
   state.base = consoleState.base;
+  activateStackNative();
 
   // A retry from the install screen replaces that screen with the app.
   if (state.setupOpen && isAlive(state.mainWin)) {

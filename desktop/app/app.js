@@ -2911,10 +2911,10 @@ async function activateStack(silent) {
   const msg = $("bActivateMsg");
   const btn = $("bActivate");
   if (!token) {
-    if (!silent && msg) {
-      msg.textContent = t("act.stackNoToken",
-        "activating AiDog needs the console access token first");
-    }
+    const note = t("act.stackNoToken",
+      "This browser has no console token yet — if this folder already has one, paste it in Settings → Access (no need to create another); otherwise use CREATE MY KEY");
+    if (msg) msg.textContent = note;
+    if (!silent) toast(note);
     return null;
   }
   if (btn) btn.disabled = true;

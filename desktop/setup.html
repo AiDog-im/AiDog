@@ -118,6 +118,10 @@
       <span data-lang="zh">重试</span>
       <span data-lang="en">Retry</span>
     </button>
+    <button id="close" type="button">
+      <span data-lang="zh">退出</span>
+      <span data-lang="en">Quit</span>
+    </button>
   </div>
 
   <div class="status" id="status" role="status" aria-live="polite"></div>
@@ -150,6 +154,13 @@
 
     window.aidogSetup = function (payload) {
       var d = payload || {};
+      if (d.installed) {
+        var hz = document.querySelector('h1 [data-lang="zh"]');
+        var he = document.querySelector('h1 [data-lang="en"]');
+        if (hz) hz.textContent = 'AiDog 已安装，但控制台没有启动';
+        if (he) he.textContent = 'AiDog is installed, but its console did not start';
+        installBtn.hidden = true;
+      }
       document.getElementById('detail').textContent = d.detail || '';
       document.getElementById('hint').textContent = d.hint || '';
       document.getElementById('remembered').textContent = d.remembered
@@ -247,6 +258,10 @@
       if (!bridge) return say(t('这个窗口没有桌面桥。', 'No desktop bridge in this window.'));
       say(t('正在重试…', 'Trying again…'));
       bridge.retryBoot().catch(function (err) { say(String(err && err.message || err)); });
+    });
+    document.getElementById('close').addEventListener('click', function () {
+      if (bridge && bridge.quitApp) return bridge.quitApp();
+      window.close();
     });
   })();
 </script>

@@ -14592,7 +14592,7 @@ async function stackActivateWith(btn, msg) {
   if (!token) {
     msg.className = "save-state err";
     msg.textContent = t("act.stackNoToken",
-      "activating AiDog needs the console access token first");
+      "This browser has no console token yet — if this folder already has one, paste it in Settings → Access (no need to create another); otherwise use CREATE MY KEY");
     return;
   }
   btn.disabled = true;
@@ -14652,7 +14652,7 @@ async function stackRestoreTop() {
   const btn = document.getElementById("stackRestoreBtn");
   const token = localStorage.getItem(TOKEN_KEY) || "";
   if (!token) { updToast(t("act.stackNoToken",
-    "activating AiDog needs the console access token first"), true); return; }
+    "This browser has no console token yet — if this folder already has one, paste it in Settings → Access (no need to create another); otherwise use CREATE MY KEY"), true); return; }
   if (btn) btn.disabled = true;
   updToast(t("act.stackBusy", "starting AiDog services…"), false);
   try {
