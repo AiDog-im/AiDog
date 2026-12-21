@@ -67,3 +67,19 @@ test('Windows taskbar icon uses the real on-disk copy and app details', () => {
   assert.match(js, /appIconPath: iconPath/);
   assert.match(js, /win\.setIcon\(icon\)/);
 });
+
+test('HUD right-click menu uses the auto-hide label key, never a blank row', () => {
+  const js = source('../main.js');
+  assert.match(js, /label: copy\.autoHideLabel/);
+  assert.doesNotMatch(js, /label: copy\.autoHide,/);
+});
+
+test('setup reuses one window, quits on close, and Desktop self-activates natively', () => {
+  const js = source('../main.js');
+  assert.match(js, /let win = isAlive\(state\.mainWin\) \? state\.mainWin : createMainWindow\(\)/);
+  assert.match(js, /if \(state\.setupOpen\) \{[\s\S]{0,220}quitApp\(\)/);
+  assert.match(js, /function activateStackNative\(\)/);
+  assert.match(js, /activateStackNative\(\);/);
+  assert.match(js, /if \(isInstall\(target\.dir, fs\)\)/);
+  assert.match(js, /ipcMain\.handle\('shell:quit'/);
+});

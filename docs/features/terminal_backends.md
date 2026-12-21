@@ -125,4 +125,4 @@ reason>` — the server never re-implements the grammar.
   `tmp/e2e_frontend_ui.js` `U1` (field → Bearer read-back) — see
   [frontend_coverage.md](frontend_coverage.md).
 
-Suite totals after car G (v0.5.32): core **1020/1020**, smoke **154/154**.
+Suite totals after car G (v0.5.32): core **1020/1020**, smoke **158/158**.

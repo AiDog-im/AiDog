@@ -274,7 +274,7 @@ function setupIpc() {
       { label: copy.modeRest, type: 'radio', checked: cur.mode === 'rest', click: pick('mode:rest') },
       { label: copy.modeDot, type: 'radio', checked: cur.mode === 'dot', click: pick('mode:dot') },
       { type: 'separator' },
-      { label: copy.autoHide, type: 'checkbox', checked: cur.autoHide, click: pick('autoHide:toggle') },
+      { label: copy.autoHideLabel, type: 'checkbox', checked: cur.autoHide, click: pick('autoHide:toggle') },
       { type: 'separator' },
       { label: copy.openConsole, click: pick('open-console') },
       { label: copy.hideHud, click: pick('hide-hud') },

@@ -151,7 +151,7 @@ credentials** and is not claimed anywhere in the product surface.
 
 (Phase C counts at v0.5.25; the D car added `test_channels_domestic`, the
 G car (v0.5.32) added `test_channels_wa_signal` — current run.py total
-**1020/1020**, console smoke **154/154**.)
+**1020/1020**, console smoke **158/158**.)
 
 - `mycore.tests.run::test_channels` — 50 checks (four-route send shapes,
   Authorization header vs. zero-leak assertions, cursor incrementality,
