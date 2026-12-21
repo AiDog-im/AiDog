@@ -928,19 +928,14 @@ function appIcon() {
 // Windows taskbar identity: the AppUserModelID must match the icon resource,
 // and the icon must be a real on-disk file (Explorer cannot read app.asar).
 function applyTaskbarIdentity(win) {
+  // No explicit AppUserModelID: on Windows an explicit AUMID without a
+  // matching Start Menu shortcut makes the taskbar button render a blank
+  // page icon even though the window HICON is correct. The portable exe
+  // carries the real embedded AiDog icon, so the default identity uses it.
   if (process.platform !== 'win32' || !isAlive(win)) return;
   try {
     const iconPath = doorIcon();
-    if (typeof win.setAppDetails === 'function') {
-      const cmd = portableFile() || process.execPath;
-      win.setAppDetails({
-        appId: 'im.aidog.desktop',
-        appIconPath: iconPath || undefined,
-        appIconIndex: 0,
-        relaunchCommand: `"${cmd}"`,
-        relaunchDisplayName: 'AiDog Desktop',
-      });
-    }
+    if (iconPath) win.setIcon(iconPath);
   } catch (err) {
     log(`taskbar identity failed: ${err.message}`);
   }
@@ -1261,9 +1256,6 @@ async function boot() {
   }
 }
 
-if (process.platform === 'win32') {
-  try { app.setAppUserModelId('im.aidog.desktop'); } catch { /* best effort */ }
-}
 
 app.whenReady().then(() => {
   setupIpc();

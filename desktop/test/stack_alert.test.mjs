@@ -62,9 +62,9 @@ test('Windows taskbar icon uses the real on-disk copy and app details', () => {
   assert.match(js, /function appIcon\(\)/);
   assert.match(js, /const disk = doorIcon\(\)/);
   assert.match(js, /function applyTaskbarIdentity\(win\)/);
-  assert.match(js, /win\.setAppDetails\(/);
-  assert.match(js, /appId: 'im\.aidog\.desktop'/);
-  assert.match(js, /appIconPath: iconPath/);
+  assert.doesNotMatch(js, /setAppUserModelId\('im\.aidog\.desktop'\)/);
+  assert.doesNotMatch(js, /win\.setAppDetails\(/);
+  assert.match(js, /win\.setIcon\(iconPath\)/);
   assert.match(js, /win\.setIcon\(icon\)/);
 });
 
