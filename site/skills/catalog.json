@@ -348,6 +348,20 @@
         "chain_read"
       ],
       "install_status": "bundled"
+    },
+    {
+      "slug": "short-video-studio",
+      "name": "short-video-studio",
+      "category": "content",
+      "description": "Use when the user explicitly asks to turn a topic or script into a finished short video locally (9:16/16:9/1:1, narration, subtitles, background music) using a user-approved local MoneyPrinterTurbo installation. Not for uploading/publishing to social platforms, not for automatic paid generation, and not for promising copyright-free assets or income.",
+      "version": "1.0.0",
+      "requires": [
+        "run_bash",
+        "http_fetch",
+        "PEXELS_API_KEY",
+        "MPT_LLM_API_KEY"
+      ],
+      "install_status": "catalog"
     }
   ]
 }

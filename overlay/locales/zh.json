@@ -3357,5 +3357,7 @@
   "act.restoreTitle": "一键恢复：启动聊天服务与看门狗",
   "act.storeLocked": "密钥库已锁定：请把密钥口令文件放回当前电脑的用户目录后重试",
   "upd.checkHttp": "GitHub 拒绝了更新检查（HTTP {code}），请稍后重试",
-  "upd.checkNet": "无法连接 GitHub 检查更新，请检查网络或代理"
+  "upd.checkNet": "无法连接 GitHub 检查更新，请检查网络或代理",
+  "cred.slot.PEXELS_API_KEY": "Pexels API Key（库存视频素材）",
+  "cred.slot.MPT_LLM_API_KEY": "MoneyPrinterTurbo 视频脚本 LLM API Key"
 }

@@ -506,5 +506,6 @@
   "wallet.integ": "可配合 AIPAY 子钱包与 TokensHubs 使用。",
   "wallet.integBody": "两者都可选；账户和密钥都由你自己掌握。AiDog 免费，不抽成。",
   "wallet.boundary": "这是预付服务积分：没有提现或退款通道。付款确认不等于对方已交付，子钱包也不是存钱罐 —— 里面的余额才是硬上限。",
-  "wallet.thLink": "查看 TokensHubs AI 代理充值指南"
+  "wallet.thLink": "查看 TokensHubs AI 代理充值指南",
+  "skills.card.short-video-studio": "用主题或脚本在本地生成成品短视频（9:16 / 16:9 / 1:1、旁白、字幕、背景音乐），经用户批准使用本地 MoneyPrinterTurbo、Pexels 素材与 LLM/TTS；不会未经批准上传或付费，不承诺版权或收益。"
 }

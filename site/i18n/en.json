@@ -506,5 +506,6 @@
   "wallet.integ": "Works with AIPAY sub-wallets and TokensHubs.",
   "wallet.integBody": "Both are optional; you keep your own accounts and keys. AiDog is free and takes no cut.",
   "wallet.boundary": "Prepaid service credits: there is no cash-out or refund path. A confirmed payment does not prove delivery, and a sub-wallet is not a piggy bank — its balance is the hard limit.",
-  "wallet.thLink": "Read the TokensHubs agent recharge guide"
+  "wallet.thLink": "Read the TokensHubs agent recharge guide",
+  "skills.card.short-video-studio": "Create a finished local short video from a topic or script (9:16 / 16:9 / 1:1, narration, subtitles, background music) with a user-approved local MoneyPrinterTurbo install, Pexels footage and LLM/TTS. Never uploads or spends without approval; not for automatic publishing or copyright/income promises."
 }

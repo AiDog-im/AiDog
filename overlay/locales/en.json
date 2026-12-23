@@ -3357,5 +3357,7 @@
   "act.restoreTitle": "Restore AiDog: start the chat service and watchdog",
   "act.storeLocked": "secrets.env is locked — restore the passphrase file for this computer, then try again",
   "upd.checkHttp": "GitHub refused the update check (HTTP {code}) — try again in a moment",
-  "upd.checkNet": "could not reach GitHub for an update check — check network or proxy"
+  "upd.checkNet": "could not reach GitHub for an update check — check network or proxy",
+  "cred.slot.PEXELS_API_KEY": "Pexels API key (stock video)",
+  "cred.slot.MPT_LLM_API_KEY": "MoneyPrinterTurbo LLM API key"
 }

@@ -1258,7 +1258,7 @@ SECRET_GROUPS: dict = {
                  "CHANNEL_FEISHU_APP_ID", "CHANNEL_FEISHU_APP_SECRET",
                  "CHANNEL_WECHAT_APPID", "CHANNEL_WECHAT_APP_SECRET",
                  "CHANNEL_WHATSAPP_TOKEN", "CHANNEL_SIGNAL_TOKEN"),
-    "media": ("TTS_API_KEY", "IMAGE_API_KEY"),
+    "media": ("TTS_API_KEY", "IMAGE_API_KEY", "PEXELS_API_KEY", "MPT_LLM_API_KEY"),
     "connectors": ("LINEAR_API_KEY", "NOTION_API_KEY"),
     # Car 6 (D10): the Connections card — provider tokens with a READ-ONLY
     # default posture. Named after the upstream's own env-var names so an
@@ -1364,6 +1364,8 @@ SLOT_WRITE_PATTERNS: dict = {
     # model-key rule it used to inherit (a write refuses a value with
     # whitespace; the value itself is never echoed).
     "OPENAI_API_TOKEN": r"^\S+$",
+    "PEXELS_API_KEY": r"^\S+$",
+    "MPT_LLM_API_KEY": r"^\S+$",
 }
 # Env-var NAMES the operator may export into the console process; only the
 # names ever serialize into /api/capabilities (the value may be a URL with
