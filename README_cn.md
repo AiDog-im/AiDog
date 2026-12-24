@@ -58,22 +58,24 @@ I'm AiDog 是一个**跑在你自己机器上的个人具身 AI 伙伴**。（**
 子代理、MCP，以及制度化的自进化闭环（`/learn`、`/reflect`、lint 把关写入）
 ——成熟度随使用积累。
 
-**平台矩阵。** Linux 走 `install.sh`（参考路径，完整实测，含 Windows 上的
-WSL2），Windows 同一条 WSL2 命令**外加原生便携壳**（GitHub Release 上的
-zip，附着到 WSL2 控制台，selftest 实证），macOS 已在 arm64 实测可用
-（2026-11-12：Miniconda + conda tmux，不用 Homebrew/sudo），
-iOS/Android
+**平台矩阵。** Linux 与 macOS 终端走 `install.sh`（原始参考路径）；
+**Windows 10/11 原生路线**走便携 zip（`aidog-portable-windows.zip`，内置
+Python 与语音运行时，**不需要 WSL2、系统 Python、Node 或管理员权限**）或
+官方 PowerShell 安装器（`deploy/install.ps1`，按用户安装、创建开始菜单
+快捷方式、升级保留数据）；macOS 已在 arm64 实测可用
+（2026-11-12：Miniconda + conda tmux，不用 Homebrew/sudo）；iOS/Android
 走聊天通道加官网——控制台只绑定在你自己机器的回环地址上，手机
-访问走 SSH 隧道，设计上就没有云端控制台（[移动访问](docs/features/mobile_pwa.md)：可直接复制的配方、装到主屏的 HTTPS 前提、令牌从哪取）。诚实矩阵见官网 Platforms 段，
+访问走 SSH 隧道，设计上就没有云端控制台（[移动访问](docs/features/mobile_pwa.md)：可直接复制的配方、装到主屏的 HTTPS 前提、令牌从哪取）。WSL2 只是 Windows 上可选的 Linux 风格开发环境，不再是原生 Windows 产品的前置条件。诚实矩阵见官网 Platforms 段，
 指南见 [docs/installation.md](docs/installation.md)。
 
 **桌面 HUD 壳。** 无边框 Electron 浮层（透明度滑杆、始终置顶、托盘）以
 便携归档形式发在 [GitHub Releases 页](https://github.com/AiDog-im/AiDog/releases)
-—— 无安装器、无注册表项、无自动更新、无遥测 —— 而且**只附着**到你已在运行的
-控制台，绝不另起一套运行栈。平台状态如实列出：**Linux** 已构建 + `--selftest`
-跑绿；**Windows** 已构建 + `--selftest` 跑绿（便携 zip、附着 WSL2 控制台、
-设计上不签名）；**macOS** 外壳尚未构建 —— 但产品本体已在 macOS 上运行
-（2026-11-12 实测）。细节与真机测试清单见
+—— 无安装器、无注册表项、无遥测 —— Windows 上它是原生桌面客户端：自动发现
+本地安装，原生启动该文件夹的控制台、服务与 watchdog，并在应用内自更新
+（不需要 WSL2）。平台状态如实列出：**Windows** 原生桌面 exe 与便携 zip 均
+已验证（含原生服务激活与任务栏图标）；**Linux** 已构建 + `--selftest` 跑绿；
+**macOS** 桌面外壳已构建（未签名，首次需右键 → 打开），产品本体已在 macOS
+上实测（2026-11-12）。细节与真机测试清单见
 [docs/features/desktop_client.md](docs/features/desktop_client.md)。
 
 **Web3，人在闸上。** 自 v0.5.38 起，9 家场所一表打尽，挂在六个
@@ -106,7 +108,7 @@ iOS/Android
 | ⚡ | **纯本地·可移植** | 核心仅用标准库（语音/图像为懒加载可选件），服务绑本地回环，SSE 流式贯穿全程，`execute_code` 把多步执行折叠成一轮往返 |
 | 🖥️ | **回环 Web 控制台** | 十个视图——总览 · 聊天 · 技能 · 实时流 · Sniff · 交易所 · 社区 · 自进化 · 帮助 · 设置（用量与语音是卡片）：带修复深链的激活清单、凭据槽编辑器（37 槽——只显槽名与长度，绝不渲染值）、可删除的 cron 列表、能力总览网格、渠道表单带发信测试、钩子编辑器、自进化排程、Web3 帽、**连接**卡（Cloudflare + GitHub 令牌槽、逐条 scope 清单只读为默认姿态、真实只读测试调用）、**桥接**卡（你自己部署在自己账号上的反向代理——显式目标白名单、一键急停、每个被代理请求一行审计），另有**备份与恢复**卡（口令保护的 `.ckx` 导出：凭据 · 设置 · 记忆，浏览器内加密、下载前先做往返自检），其**智能体备份**分区把同一次加密运行交给内置 CKX CLI 定时执行——Node 探测、口令槽在场状态、本地调用计数与一键 MCP 开关全部读自服务端——默认绑 `127.0.0.1`，写操作需令牌 |
 | 🖼️ | **媒体内建** | 本地 STT 语音会话 + 模糊唤醒、TTS 播报、BYOK 图像生成、Telegram 发图 |
-| 🖥️ | **桌面 HUD 壳** | Electron 无边框壳：透明度滑杆、置顶、托盘——Linux 与 Windows 便携包均已验证（两端 selftest 全绿；Windows 为附着 WSL2 控制台），macOS 暂未构建 |
+| 🖥️ | **桌面 HUD 壳** | Electron 无边框壳：透明度滑杆、置顶、托盘——Windows 原生 exe 可原生启动控制台、服务与 watchdog（无需 WSL2）；Linux 打包已验证；macOS 外壳未签名 |
 | 👥 | **多 profile 全隔离** | `AIDOG_PROFILE` 选择完全隔离的档案（设置/密钥/状态/身体层）——隔离闸 63/63 + 真机 E2E 18 腿 |
 | 🩺 | **自愈运维** | `aidog doctor` 体检 + 控制台一键 **Run doctor** 按钮、重启看门狗、带脏树守卫的一键升级，另有控制台内**重启 / 检查更新 / 应用更新**控件 |
 | 🆓 | **永久免费** | 永久承诺：产品/文档/打包零付费触点——出现任何收费即视为缺陷 |

@@ -126,7 +126,7 @@ window can find them without a directory listing):
 
 | Machine | Asset | Size (0.5.172) |
 |---|---|---|
-| Windows x64 | `aidog-portable-windows.zip` | 14 MB |
+| Windows x64 | `aidog-portable-windows.zip` | ~82 MB with voice runtime (embedded Python; no WSL2, no admin) |
 | macOS Apple Silicon | `aidog-portable-macos.zip` | 20 MB |
 | macOS Intel | `aidog-portable-macos-x64.zip` | 20 MB |
 | Linux x64 | `aidog-portable-linux.zip` | 131 MB |

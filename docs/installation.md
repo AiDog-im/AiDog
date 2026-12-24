@@ -8,9 +8,10 @@ you — by **name**, never by value — exactly what still needs a human.
 
 | Need | Why | Notes |
 |---|---|---|
-| Linux (or WSL) + bash | runtime (tmux sessions, watchdog) | **clone inside WSL's native filesystem** (e.g. `~/aidog`) — a Windows-drive mount (9p/CIFS) rejects `chmod` and breaks tmux; do NOT copy a Windows-side clone in (CRLF breaks the `.sh` scripts — re-clone inside WSL instead) |
-| Python **3.10+** | console, services, quality gates | `python3 --version`; Apple's stock interpreter is 3.9 — use Miniconda (see [macOS](#macos)) |
-| `tmux` | process supervision | **auto-bootstrapped by `install.sh` when missing** — a user-space copy under `~/.local` with no administrator rights (Debian/Ubuntu/WSL; manual fallback: `sudo apt-get install tmux`) · macOS: `conda install -y -c conda-forge tmux` (no sudo) |
+| **Windows 10/11 (x64, native)** | **no prerequisites** | Use the portable zip, the official PowerShell installer (`deploy/install.ps1`), or the native desktop exe. Embedded Python and voice runtime are bundled; **no WSL2, no system Python, no Node, no administrator rights, no reboot**. |
+| Linux (or optional WSL2 dev) + bash | runtime (tmux sessions, watchdog) | On Linux/macOS clone normally; if you deliberately use WSL2 for development, clone inside WSL's native filesystem (e.g. `~/aidog`) — a Windows-drive mount rejects `chmod` and breaks tmux. Windows users do **not** need WSL2 for AiDog. |
+| Python **3.10+** (Linux/macOS source route only) | console, services, quality gates | `python3 --version`; Apple's stock interpreter is 3.9 — use Miniconda (see [macOS](#macos)). Windows native packages already include Python. |
+| `tmux` (Linux/macOS source route only) | process supervision | **auto-bootstrapped by `install.sh` when missing** — a user-space copy under `~/.local` with no administrator rights (Debian/Ubuntu/WSL; manual fallback: `sudo apt-get install tmux`) · macOS: `conda install -y -c conda-forge tmux` (no sudo). Not needed on native Windows. |
 | `git` | clone + version updates | optional; archives can run without it |
 | A model endpoint | chat/brain | any OpenAI-compatible endpoint — see [Model backend](#model-backend); Zhipu's base ends in `/api/paas/v4` (not `/v1`, no trailing slash) |
 | A Telegram bot token | chat channel | from @BotFather — see [Credential slots](#credential-slots); **optional for a channel-only install** (no TG token + ≥1 enabled non-TG channel, e.g. Feishu — see [channels.md §10](features/channels.md)) |
@@ -62,46 +63,82 @@ Non-interactive variants (CI / scripted):
 A non-TTY `aidog setup` (no flags) falls back to `--yes`, so scripts keep the
 old provision + boot + verify behavior without ever blocking on a prompt.
 
-## Windows (native shell over the WSL2 console)
+## Windows (native — no WSL2 required)
 
-The console itself runs in WSL2 with the same `install.sh` command as
-Linux — that is where Python, tmux and the watchdog live. On top of it you
-can run the **native portable shell**:
+Windows 10/11 x64 runs **natively**. You do not need WSL2, a Linux distro,
+system Python, Node.js, administrator rights, or a reboot.
 
-1. Install and boot the console in WSL2 (the Quick start above).
-2. Download `aidog-desktop-<version>-win.zip` from the
-   [GitHub Releases page](https://github.com/AiDog-im/AiDog/releases),
-   extract it anywhere — no installer, no registry entries.
-3. Start `aidog-desktop.exe`. The shell probes `http://127.0.0.1:19167`
-   (WSL2 forwards localhost) and attaches to the running console. If it
-   cannot find your install, set `AIDOG_REPO` to the clone path — the
-   shell's error page says the same thing.
+### Option A — official PowerShell installer (recommended for managed installs)
 
-Once the shell has found the console, this install path ends with the
-same four lines every install path ends with (the shell prints them on
-its own terminal output; `desktop/README.md` carries the same card):
+`deploy/install.ps1` installs or upgrades AiDog per-user (default
+`%LOCALAPPDATA%\Programs\AiDog`), preserves `state/`, `profiles/`, `data/`,
+`secrets.env`, `web/settings.json` and `*.local`, creates a Start Menu
+shortcut, and verifies the bundled console:
 
-```
-console:   http://127.0.0.1:19167
-first:     open the console and send one message in Chat
-bot:       Settings -> Telegram (token + allowlist) — or run:  aidog setup
-status:    aidog setup --check
+```powershell
+# From a source checkout (or download the pinned script from the release tag):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Version 0.5.199
+
+# AiBOX-style offline/cached install with a pinned archive hash:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 `
+  -Version 0.5.199 -ZipPath "$env:USERPROFILE\.aibox\cache\downloads\<sha256>.zip" -Sha256 <sha256>
+
+# Verify an existing install without changing anything:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Check
 ```
 
-On screen the first thing to do is the console's own first-run checklist
-(Model reachable → first reply in Chat → a bot on your phone).
+The script writes only inside your user profile and the install folder, never
+requests elevation, never calls WSL, and exits with `0` on success. It uses the
+bundled `runtime\python.exe launch.py --check --no-browser` as its verify
+step (`-NoVerify` skips it; `-NoShortcut` skips the shortcut; `-Launch` starts
+the console afterwards).
 
-Honest boundaries: the Windows shell is **attach-only** — it never spawns
-the console (there is no python3/tmux stack to spawn on Windows); the
-artifact is **unsigned**; no macOS build is published. Verified 2026-11-03
-with the shell's own `--selftest` on Windows (attach + HUD bridge + IPC
-roundtrip green).
+### Option B — portable folder (zero installation)
+
+1. Download `aidog-portable-windows.zip` from the
+   [GitHub Releases page](https://github.com/AiDog-im/AiDog/releases).
+2. Unzip it anywhere and double-click **`Start AiDog.cmd`**.
+3. The embedded Python runtime starts the console on a free loopback port and
+   opens your browser; everything (`state/`, settings, logs) stays inside that
+   folder.
+
+### Option C — native desktop window
+
+Download `aidog-desktop-<version>-win-x64.exe` from the same release page. On
+first launch it can download the product folder for you; afterwards it
+discovers the local install, starts that folder's console, chat service and
+watchdog natively, shows the HUD/tray, and offers in-app updates. This gives the
+same one-click native client experience as other desktop agents.
+
+### Verify
+
+```powershell
+# From inside the installed folder:
+.\runtime\python.exe launch.py --check --no-browser
+# Or with the installer:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Check
+```
+
+Expected output includes `check: ok` (or `AIDOG_INSTALL_CHECK ok=true`) and the
+installed version. Then open the console URL; the first checklist is
+**connect a model → send one message in Chat → (optional) add a bot channel**.
+
+### Honest notes
+
+- The Windows binaries are **unsigned**; SmartScreen may show “unknown
+  publisher” (More info → Run anyway).
+- If port `19167` is reserved by Windows, the console automatically tries the
+  next free loopback port and logs the fallback; it never silently changes
+  `web/port.local`.
+- **WSL2 is optional**: only Linux-style development on Windows uses it, never
+  the native product.
+- Full local voice/STT works with the bundled voice runtime; a one-click
+  SenseVoice model download is available in settings.
 
 ## macOS
 
 **Verified end to end on macOS 26 (arm64), 2026-11-12** — console healthy,
-channel-only service polling, model turns completing. The runtime is pure
-Python + tmux, so a Mac runs it exactly like Linux; what a Mac usually
+channel-only service polling, model turns completing. The native portable folder and source runtime are pure Python, so a Mac runs it like Linux; what a Mac usually
 lacks out of the box is a **Python 3.10+** (Apple's stock `python3` is
 3.9) and **tmux**, and Homebrew may be unavailable (new OS, no sudo). Use
 Miniconda instead — it lives entirely inside your home directory:

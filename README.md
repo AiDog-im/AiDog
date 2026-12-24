@@ -67,27 +67,32 @@ skills with a deterministic pre-router, natural-language scheduling,
 subagents, MCP, and an institutional self-evolution loop (`/learn`,
 `/reflect`, lint-gated writes) whose maturity grows with use.
 
-**Platforms.** Linux via `install.sh` (the reference path, fully tested,
-including WSL2 on Windows), Windows through the same WSL2 command **plus a
-native portable shell** (zip on the GitHub Release, attach-only to the
-WSL2 console, selftest-verified), macOS verified on arm64 (2026-11-12: Miniconda
-+ conda tmux, no Homebrew/sudo), and
-iOS/Android through the chat channel plus the website — the console binds
-loopback-only on your own machine, so phone access is an SSH tunnel, never a
-cloud console ([mobile access](docs/features/mobile_pwa.md): the copy-paste
-recipe, the HTTPS condition for the home-screen install, and the token).
-The honest matrix lives on the site's Platforms section; the guide is [docs/installation.md](docs/installation.md).
+**Platforms.** Linux and macOS terminals via `install.sh` (the original
+reference path), **native Windows 10/11** via the portable zip
+(`aidog-portable-windows.zip`, embedded Python + voice runtime, no WSL2, no
+system Python, no Node, no administrator rights) or the official PowerShell
+installer (`deploy/install.ps1`, per-user install with Start Menu shortcut
+and data-preserving upgrades), macOS verified on arm64 (2026-11-12: Miniconda
++ conda tmux, no Homebrew/sudo), and iOS/Android through the chat channel plus
+the website — the console binds loopback-only on your own machine, so phone
+access is an SSH tunnel, never a cloud console
+([mobile access](docs/features/mobile_pwa.md): the copy-paste recipe, the
+HTTPS condition for the home-screen install, and the token). WSL2 is only an
+optional Linux-style development environment on Windows, never a prerequisite
+for the native Windows product. The honest matrix lives on the site's
+Platforms section; the guide is [docs/installation.md](docs/installation.md).
 
 **Desktop HUD shell.** A frameless Electron overlay (transparency slider,
 always-on-top, tray) ships as a portable archive on the
 [GitHub Releases page](https://github.com/AiDog-im/AiDog/releases) — no
-installer, no registry entries, no auto-update, no telemetry — and it
-**attaches** to the console you already run instead of spawning a second
-stack. Platform status, stated plainly: **Linux** built + `--selftest`
-green; **Windows** built + `--selftest` green (portable zip, attach-only
-to the WSL2 console, unsigned by design); **macOS** shell not built yet —
-the product itself does run on macOS (verified 2026-11-12). Details and
-the manual test checklist live in
+installer, no registry entries, no telemetry — and on Windows it is a native
+desktop client: it discovers the local install, starts that folder's console,
+service and watchdog natively, and offers in-app self-update (no WSL2).
+Platform status, stated plainly: **Windows** native desktop exe and portable
+zip verified, including native service activation and taskbar icon;
+**Linux** built + `--selftest` green; **macOS** desktop build exists
+(unsigned, right-click → Open) and the product itself verified on arm64
+(2026-11-12). Details and the manual test checklist live in
 [docs/features/desktop_client.md](docs/features/desktop_client.md).
 
 **Web3, gated by a human.** Since v0.5.38 nine venues live in one catalog
@@ -123,7 +128,7 @@ model key (or use the zero-key trial path) and the whole product activates.
 | ⚡ | **Local & portable** | stdlib-only core (voice/image extras lazy-load), service bound to local loopback, SSE streaming throughout, `execute_code` folds multi-step runs into one round trip |
 | 🖥️ | **Loopback web console** | Ten views — Overview · Chat · Skills · Stream · Sniff · Exchange · Community · Evolution · Help · Settings (Usage & Cost and Voice are cards): activation checklist with fix deep-links, credential slot editor (37 editable slots — names + lengths only, values never rendered), cron list with delete, capability grid, channel forms with send test, hooks editor, evolution schedule, Web3 caps, a **Connections** card (Cloudflare + GitHub token slots, a per-permission scope checklist with a read-only default posture, and a real read-only test call) and a **Bridge** card (a reverse proxy YOU deploy on your own account — explicit target allow-list, one-click kill switch, one audit line per proxied request), plus a **Backup & Restore** card (one passphrase-protected `.ckx` file of credentials · settings · memory, encrypted in the browser with an in-page round-trip check before the download) whose **AGENT BACKUP** section schedules the same encrypted run through the vendored CKX CLI — Node probe, passphrase-slot presence, a local call meter and a one-click MCP switch, all read from the server, bound to `127.0.0.1`, token-gated writes |
 | 🖼️ | **Media built in** | Local STT voice sessions with fuzzy wake phrases, TTS announcements, BYOK image generation, Telegram photo send |
-| 🖥️ | **Desktop HUD shell** | Electron frameless shell: transparency slider, always-on-top, tray — Linux and Windows portable packaging verified (selftest green on both; Windows is attach-only to the WSL2 console), macOS not built yet |
+| 🖥️ | **Desktop HUD shell** | Electron frameless shell: transparency slider, always-on-top, tray — Windows native exe starts console/service/watchdog natively (no WSL2); Linux packaging verified; macOS build unsigned |
 | 👥 | **Multi-profile isolation** | `AIDOG_PROFILE` selects fully isolated profiles (settings / secrets / state / body) — 63/63 isolation gate + 18-leg real-machine E2E |
 | 🩺 | **Self-healing ops** | `aidog doctor` health checks + a one-click **Run doctor** button in the console, restart watchdog, one-command upgrades with a dirty-tree guard, plus in-console **restart / update check / update apply** controls |
 | 🆓 | **Permanently free** | A permanent product commitment: zero paid touchpoints in product, docs, or packages — introducing one is treated as a defect |
