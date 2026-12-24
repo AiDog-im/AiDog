@@ -232,8 +232,8 @@ try {
   if (-not $NoVerify) {
     Write-Step "verifying the bundled console"
     $py = Join-Path $target "runtime\python.exe"
-    $launch = Join-Path $target "launch.py"
-    $verify = Start-Process -FilePath $py -ArgumentList @($launch, "--check", "--no-browser") -WorkingDirectory $target -Wait -PassThru -WindowStyle Hidden
+    $launcherPy = Join-Path $target "launch.py"
+    $verify = Start-Process -FilePath $py -ArgumentList @($launcherPy, "--check", "--no-browser") -WorkingDirectory $target -Wait -PassThru -WindowStyle Hidden
     if ($verify.ExitCode -ne 0) {
       Fail ("console self-check failed with exit code " + $verify.ExitCode + "; see " + (Join-Path $target "state\console.log"))
     }
