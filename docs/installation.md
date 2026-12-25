@@ -77,11 +77,11 @@ shortcut, and verifies the bundled console:
 
 ```powershell
 # From a source checkout (or download the pinned script from the release tag):
-powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Version 0.5.204
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Version 0.5.205
 
 # AiBOX-style offline/cached install with a pinned archive hash:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 `
-  -Version 0.5.204 -ZipPath "$env:USERPROFILE\.aibox\cache\downloads\<sha256>.zip" -Sha256 <sha256>
+  -Version 0.5.205 -ZipPath "$env:USERPROFILE\.aibox\cache\downloads\<sha256>.zip" -Sha256 <sha256>
 
 # Verify an existing install without changing anything:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Check

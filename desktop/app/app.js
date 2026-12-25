@@ -598,7 +598,10 @@ async function runUpdateFlow(auto) {
     state.updRunning = false; paintUpdAction();
     setUpdProgress(null);
     setUpdStatus(msg, !!err);
-    if (auto) toast(msg);
+    if (auto) {
+      toast(msg);
+      scheduleAutoUpdateNext(15 * 60 * 1000);
+    }
   };
 
   try {

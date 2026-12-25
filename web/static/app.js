@@ -6540,7 +6540,10 @@ async function runWebUpdateFlow(auto, allowConfirm) {
     renderVersion();
     updSetPercent(null);
   };
-  const fail = (msg) => { stop(); updToast(msg, true); };
+  const fail = (msg) => {
+    stop(); updToast(msg, true);
+    if (auto) scheduleWebAutoUpdate(15 * 60 * 1000);
+  };
   const post = (path) => fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json",
