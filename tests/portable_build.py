@@ -166,7 +166,10 @@ def main() -> int:
         rc = upd_mod.stage(fetch=lambda asset, dest: pkg.rename(dest) or dest,
                            manifest={"version": "9.9.9"})
         staged = base.parent / f"{base.name}-v9.9.9"
-        check("portable: a folder prepares its own replacement", rc == 0, rc)
+        _staged_exec = os.access(staged / "start-aidog.sh", os.X_OK) \
+            if staged.is_dir() else False
+        check("portable: a folder prepares its own replacement (and keeps exec bits)",
+              rc == 0 and _staged_exec, f"rc={rc} exec={_staged_exec}")
         check("portable: the new folder sits beside the old one, one version ahead",
               staged.is_dir()
               and (staged / "VERSION").read_text(encoding="utf-8").strip() == "9.9.9",

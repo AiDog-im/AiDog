@@ -112,6 +112,15 @@ function candidateRoots(opts = {}) {
   if (home) {
     list.push(path.join(home, 'AiDog'));
     list.push(path.join(home, 'aidog'));
+    // AiBOX's per-user native macOS install target (and the Linux user dir).
+    if (platform === 'darwin') {
+      list.push(path.join(home, 'Applications', 'AiDog'));
+      list.push(path.join(home, 'Applications', 'AiDog', 'console'));
+    }
+    if (platform === 'linux') {
+      list.push(path.join(home, '.local', 'share', 'AiDog'));
+      list.push(path.join(home, '.local', 'share', 'aidog'));
+    }
     list.push(...portableChildren(path.join(home, 'Downloads'), fsLike));
   }
 

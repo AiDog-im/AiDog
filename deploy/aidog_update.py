@@ -42,6 +42,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -624,6 +625,48 @@ def _download_asset(asset: str, dest: Path, progress=None) -> Path:
     raise RuntimeError(" | ".join(errors))
 
 
+def _extract_zip(zf: zipfile.ZipFile, dest: Path) -> None:
+    """Extract a release archive preserving Unix modes and symlinks.
+
+    `ZipFile.extractall` drops the executable bit, so a staged macOS/Linux
+    portable folder arrived with 0644 runtime/python3 and could not start.
+    Zip-slip names are refused; symlinks are recreated only when they resolve
+    inside the destination."""
+    root = dest.resolve()
+    for info in zf.infolist():
+        name = info.filename.replace("\\", "/")
+        rel = Path(name)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise RuntimeError("archive contains an unsafe path")
+        target = root.joinpath(*rel.parts)
+        unix = (info.external_attr >> 16) & 0xFFFF
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt" and (unix & 0o777):
+                try:
+                    os.chmod(target, unix & 0o777)
+                except OSError:
+                    pass
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if stat.S_ISLNK(unix):
+            link = zf.read(info).decode("utf-8", "surrogateescape")
+            resolved = (target.parent / link).resolve()
+            if resolved != root and root not in resolved.parents:
+                raise RuntimeError("archive symlink escapes destination")
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.symlink_to(link)
+            continue
+        with zf.open(info) as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        if os.name != "nt" and (unix & 0o777):
+            try:
+                os.chmod(target, unix & 0o777)
+            except OSError:
+                pass
+
+
 def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) -> int:
     """Make the newest folder, beside this one, carrying what is yours.
 
@@ -704,7 +747,7 @@ def stage(fetch=None, manifest: dict | None = None, root: Path | None = None) ->
             raise RuntimeError("that download is not a zip")
         work.mkdir()
         with zipfile.ZipFile(archive) as zf:
-            zf.extractall(work)
+            _extract_zip(zf, work)
         tops = [p for p in work.iterdir() if p.is_dir()]
         if len(tops) != 1:
             raise RuntimeError(f"the archive has {len(tops)} top folders, expected 1")
