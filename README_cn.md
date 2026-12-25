@@ -68,6 +68,13 @@ Python 与语音运行时，**不需要 WSL2、系统 Python、Node 或管理员
 访问走 SSH 隧道，设计上就没有云端控制台（[移动访问](docs/features/mobile_pwa.md)：可直接复制的配方、装到主屏的 HTTPS 前提、令牌从哪取）。WSL2 只是 Windows 上可选的 Linux 风格开发环境，不再是原生 Windows 产品的前置条件。诚实矩阵见官网 Platforms 段，
 指南见 [docs/installation.md](docs/installation.md)。
 
+**Windows 下载该选哪个？** 两者运行同一套内核；都不需要 WSL2、系统 Python、Node.js 或管理员权限。
+
+| 文件 | 它是什么 | 适合谁 |
+|---|---|---|
+| `aidog-desktop-<version>-win-x64.exe`（约 102 MB） | 桌面窗口/托盘/HUD 客户端；首次启动会把完整产品文件夹（约 82 MB）下载到 `%USERPROFILE%\AiDog`，之后原生启动控制台、服务与 watchdog，并支持应用内更新 | 想要一次双击、普通桌面应用体验的人（大多数小白用户推荐） |
+| `aidog-portable-windows.zip`（约 82 MB） | 完整产品本体：Web 控制台、技能、记忆、服务、内置 Python + 语音运行时；解压运行 `Start AiDog.cmd`，或用 `deploy/install.ps1` 按用户安装并创建开始菜单快捷方式 | 想要便携文件夹、只用浏览器控制台，或不想多装 Electron 外壳的人 |
+
 **桌面 HUD 壳。** 无边框 Electron 浮层（透明度滑杆、始终置顶、托盘）以
 便携归档形式发在 [GitHub Releases 页](https://github.com/AiDog-im/AiDog/releases)
 —— 无安装器、无注册表项、无遥测 —— Windows 上它是原生桌面客户端：自动发现

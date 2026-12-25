@@ -429,8 +429,8 @@
   "dl.step2Body": "视平台约 14–130 MB。窗口版是一个双击就打开的 App；文件夹版是一个解压出来的压缩包。两者都不往系统里安装东西，也不要管理员密码。",
   "dl.step3Title": "3 · 启动它",
   "dl.step3Body": "窗口版：双击刚下载的文件——首次启动它会替你把产品文件夹取下来（Windows 原生，不需要 WSL2）。文件夹版：先解压，然后 macOS 双击“Start AiDog.command”（第一次要右键 → 打开），Windows 双击“Start AiDog.cmd”，Linux 运行“Start AiDog.sh”。两种方式最后都在浏览器里打开控制台。",
-  "dl.portableTitle": "产品文件夹",
-  "dl.portableSub": "这就是完整的伙伴：控制台、技能、记忆全都在一个文件夹里，可移动、可备份、可删除。Windows 文件夹自带 Python，不需要 WSL2、不需要系统 Python、不需要 Node，也不需要管理员权限。",
+  "dl.portableTitle": "全量产品文件夹 / 安装版",
+  "dl.portableSub": "这就是完整的伙伴本体：控制台、技能、记忆、服务与内置 Python + 语音运行时，全在一个可移动/备份/删除的文件夹里。Windows 上不需要 WSL2、系统 Python、Node.js 或管理员权限；可用 deploy/install.ps1 做按用户安装并创建开始菜单快捷方式，或解压后双击 Start AiDog.cmd。",
   "dl.colMachine": "你的机器",
   "dl.colFile": "文件",
   "dl.colSize": "大小",
@@ -440,8 +440,8 @@
   "dl.win": "Windows 10 或 11 · 64 位",
   "dl.linux": "Linux · x86-64",
   "dl.whySize": "每个便携文件夹都自带运行时，所以在全新的机器上不装 Python 也能跑；Linux 更大是因为它的运行时是完整的独立构建，Windows 用的是更小的嵌入式 Python，macOS 则共用系统框架。Windows 用户也可以运行 deploy/install.ps1 做按用户安装并创建开始菜单快捷方式。",
-  "dl.windowTitle": "桌面窗口（只是张脸，不是大脑）",
-  "dl.windowSub": "一个能替你把产品文件夹取回来的桌面窗口：首次启动时它把产品下载到 ~/AiDog 并打开，然后在你的桌面留下一个 AiDog Desktop 快捷方式。它是可选的 —— 控制台本来就能在浏览器里跑。",
+  "dl.windowTitle": "桌面窗口版（大多数小白用户推荐）",
+  "dl.windowSub": "Electron 桌面客户端：一次双击、托盘/HUD、原生启动服务与 watchdog、应用内更新。它本身不包含大脑——首次启动会把完整产品文件夹（约 82 MB）下载到 %USERPROFILE%\\AiDog 并跟随它。可选：产品文件夹本身就能在浏览器里跑。",
   "dl.macArmWin": "macOS · Apple 芯片（M1–M4）",
   "dl.macIntelWin": "macOS · Intel",
   "dl.winWin": "Windows 10 或 11 · 64 位",
@@ -507,5 +507,10 @@
   "wallet.integBody": "两者都可选；账户和密钥都由你自己掌握。AiDog 免费，不抽成。",
   "wallet.boundary": "这是预付服务积分：没有提现或退款通道。付款确认不等于对方已交付，子钱包也不是存钱罐 —— 里面的余额才是硬上限。",
   "wallet.thLink": "查看 TokensHubs AI 代理充值指南",
-  "skills.card.short-video-studio": "用主题或脚本在本地生成成品短视频（9:16 / 16:9 / 1:1、旁白、字幕、背景音乐），经用户批准使用本地 MoneyPrinterTurbo、Pexels 素材与 LLM/TTS；不会未经批准上传或付费，不承诺版权或收益。"
+  "skills.card.short-video-studio": "用主题或脚本在本地生成成品短视频（9:16 / 16:9 / 1:1、旁白、字幕、背景音乐），经用户批准使用本地 MoneyPrinterTurbo、Pexels 素材与 LLM/TTS；不会未经批准上传或付费，不承诺版权或收益。",
+  "dl.chooseTitle": "我该选哪个文件？",
+  "dl.chooseSub": "Windows 有两个下载入口。它们装的是同一套 AiDog 大脑——区别只是你想要外面多一个桌面窗口/托盘，还是只要浏览器里的产品文件夹。",
+  "dl.chooseA": "想要一次双击、托盘/HUD 窗口、自动启动服务和 watchdog、应用内更新：选桌面窗口版（aidog-desktop-<version>-win-x64.exe，约 102 MB）。首次启动会把完整产品文件夹（约 82 MB）下载到 %USERPROFILE%\\AiDog。大多数小白用户推荐这个。",
+  "dl.chooseB": "想要一个干净、可移动/备份/删除的文件夹，只用浏览器控制台、不想多装 Electron 外壳：选产品文件夹/全量便携版（aidog-portable-windows.zip，约 82 MB；也可用 install.ps1 按用户安装并创建开始菜单快捷方式）。它本身就是完整的 AiDog：控制台、技能、记忆、服务，内置 Python 与语音运行时。",
+  "dl.chooseC": "两者都不需要 WSL2、系统 Python、Node.js 或管理员权限，数据也兼容——它们是启动同一个产品的两种方式，不是两个不同的大脑。"
 }

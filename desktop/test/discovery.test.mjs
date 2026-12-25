@@ -29,6 +29,14 @@ test('discovery reads repo-cache.json when install.json is stale', () => {
       home: path.join(tmp, 'empty-home'), platform: 'win32', fsLike: fs,
     });
     assert.equal(hit && hit.dir, repo);
+    const programsRepo = path.join(tmp, 'localappdata', 'Programs', 'AiDog');
+    makeRepo(programsRepo);
+    const hitPrograms = discoverInstall({
+      env: { LOCALAPPDATA: path.join(tmp, 'localappdata') },
+      exeDir: '', userData: path.join(tmp, 'ud2'),
+      home: path.join(tmp, 'empty-home2'), platform: 'win32', fsLike: fs,
+    });
+    assert.equal(hitPrograms && hitPrograms.dir, programsRepo);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

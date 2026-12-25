@@ -82,6 +82,13 @@ optional Linux-style development environment on Windows, never a prerequisite
 for the native Windows product. The honest matrix lives on the site's
 Platforms section; the guide is [docs/installation.md](docs/installation.md).
 
+**Windows downloads — which file?** Both run the same core; neither needs WSL2, system Python, Node.js or administrator rights.
+
+| File | What it is | Pick it when |
+|---|---|---|
+| `aidog-desktop-<version>-win-x64.exe` (~102 MB) | Desktop window/tray/HUD client; first launch downloads the full product folder (~82 MB) to `%USERPROFILE%\AiDog`, then starts console, service and watchdog natively and offers in-app updates | You want one double-click and a normal desktop app (recommended for most beginners) |
+| `aidog-portable-windows.zip` (~82 MB) | The full product itself: web console, skills, memory, services, embedded Python + voice runtime; unzip and run `Start AiDog.cmd`, or use `deploy/install.ps1` for a per-user install with Start Menu shortcut | You want a portable folder, browser-only console, or managed install without Electron |
+
 **Desktop HUD shell.** A frameless Electron overlay (transparency slider,
 always-on-top, tray) ships as a portable archive on the
 [GitHub Releases page](https://github.com/AiDog-im/AiDog/releases) — no

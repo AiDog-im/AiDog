@@ -126,11 +126,24 @@
 
 <div class="engrave-rule" aria-hidden="true"><svg class="guilloche" id="docsBand" viewBox="0 0 1440 34" preserveAspectRatio="none"></svg></div>
 
+<section class="section" id="choose">
+  <div class="section-head">
+    <span class="section-index">CHOOSE</span>
+    <h2 data-i18n="dl.chooseTitle">Which file should I choose?</h2>
+    <p class="section-sub" data-i18n="dl.chooseSub">There are two Windows downloads. Both contain the same AiDog brain — the difference is whether you want a desktop window/tray on top, or just the product folder in your browser.</p>
+  </div>
+  <ul class="dl-honest">
+    <li data-i18n="dl.chooseA">Choose the desktop window (aidog-desktop-&lt;version&gt;-win-x64.exe, ~102 MB) if you want one double-click, a tray/HUD window, service + watchdog started for you, and in-app updates. On first launch it downloads the full product folder (~82 MB) to %USERPROFILE%\AiDog. Recommended for most beginners.</li>
+    <li data-i18n="dl.chooseB">Choose the product folder / full portable package (aidog-portable-windows.zip, ~82 MB; or install.ps1 for a per-user Start Menu install) if you prefer a clean folder you can move, back up or delete, and want the browser console without Electron. It already contains the full AiDog: console, skills, memory, services and embedded Python + voice runtime.</li>
+    <li data-i18n="dl.chooseC">Neither needs WSL2, system Python, Node.js or administrator rights, and both can use the same data — they are two ways to start the same product, not two different AIs.</li>
+  </ul>
+</section>
+
 <section class="section" id="window-files">
   <div class="section-head reveal in">
     <span class="section-index">01 · SIMPLEST</span>
-    <h2 data-i18n="dl.windowTitle">The window (a face, not a brain)</h2>
-    <p class="section-sub" data-i18n="dl.windowSub">A desktop window that can fetch the product folder for you: on first launch it downloads the product into ~/AiDog and opens it, then leaves an AiDog Desktop shortcut on your desktop. It is optional — the console already runs in your browser.</p>
+    <h2 data-i18n="dl.windowTitle">Desktop window (recommended for most beginners)</h2>
+    <p class="section-sub" data-i18n="dl.windowSub">The Electron desktop client: one double-click, tray/HUD, native service + watchdog startup and in-app updates. It does not carry the brain itself — on first launch it downloads the full product folder (~82 MB) into %USERPROFILE%\AiDog and follows it. Optional: the product folder already runs in your browser.</p>
   </div>
 
   <table class="dl-table">
@@ -145,19 +158,19 @@
     <tbody>
       <tr>
         <td data-i18n="dl.macArmWin">macOS · Apple Silicon (M1–M4)</td>
-        <td><code>aidog-desktop-0.5.200-mac-arm64.zip</code></td>
+        <td><code>aidog-desktop-0.5.201-mac-arm64.zip</code></td>
         <td class="dl-size">125.8 MB</td>
         <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
       </tr>
       <tr>
         <td data-i18n="dl.macIntelWin">macOS · Intel</td>
-        <td><code>aidog-desktop-0.5.200-mac-x64.zip</code></td>
+        <td><code>aidog-desktop-0.5.201-mac-x64.zip</code></td>
         <td class="dl-size">130.1 MB</td>
         <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
       </tr>
       <tr>
         <td data-i18n="dl.winWin">Windows 10 or 11 · 64-bit</td>
-        <td><code>aidog-desktop-0.5.200-win-x64.exe</code></td>
+        <td><code>aidog-desktop-0.5.201-win-x64.exe</code></td>
         <td class="dl-size">102.2 MB</td>
         <td class="dl-go"><a href="https://github.com/AiDog-im/AiDog/releases/latest" data-i18n="dl.get">Get it</a></td>
       </tr>
@@ -170,8 +183,8 @@
 <section class="section" id="console-files">
   <div class="section-head reveal in">
     <span class="section-index">02 · THE FOLDER</span>
-    <h2 data-i18n="dl.portableTitle">The product folder</h2>
-    <p class="section-sub" data-i18n="dl.portableSub">This is the whole companion: the console, the skills, the memory, all of it — in one folder you can move, back up or delete. The Windows folder embeds its own Python and needs no WSL2, no system Python, no Node and no administrator rights.</p>
+    <h2 data-i18n="dl.portableTitle">Full product folder / install package</h2>
+    <p class="section-sub" data-i18n="dl.portableSub">This is the whole companion by itself: the console, skills, memory, services and embedded Python + voice runtime in one folder you can move, back up or delete. Windows needs no WSL2, system Python, Node.js or administrator rights; run deploy/install.ps1 for a per-user Start Menu install or unzip and double-click Start AiDog.cmd.</p>
   </div>
 
   <table class="dl-table">

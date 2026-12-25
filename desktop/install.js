@@ -104,6 +104,8 @@ function candidateRoots(opts = {}) {
   // 4. the conventional place for a per-user app on this platform
   const localApp = joinEnv(env, 'LOCALAPPDATA');
   if (platform === 'win32' && localApp) {
+    list.push(path.join(localApp, 'Programs', 'AiDog'));
+    list.push(path.join(localApp, 'Programs', 'AiDog', 'console'));
     list.push(path.join(localApp, 'AiDog'));
     list.push(path.join(localApp, 'AiDog', 'console'));
   }

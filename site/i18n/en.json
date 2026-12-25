@@ -429,8 +429,8 @@
   "dl.step2Body": "~14–130 MB depending on platform. The window file is an app you double-click; the folder file is an archive you unzip. Neither installs into the system or asks for an administrator password.",
   "dl.step3Title": "3 · Start it",
   "dl.step3Body": "The window: double-click the file you downloaded — on first launch it fetches the product folder for you (native Windows, no WSL2). The folder: unzip it, then “Start AiDog.command” on macOS (first time: right-click → Open), “Start AiDog.cmd” on Windows, “Start AiDog.sh” on Linux. Either way your browser opens the console.",
-  "dl.portableTitle": "The product folder",
-  "dl.portableSub": "This is the whole companion: the console, the skills, the memory, all of it — in one folder you can move, back up or delete. The Windows folder embeds its own Python and needs no WSL2, no system Python, no Node and no administrator rights.",
+  "dl.portableTitle": "Full product folder / install package",
+  "dl.portableSub": "This is the whole companion by itself: the console, skills, memory, services and embedded Python + voice runtime in one folder you can move, back up or delete. Windows needs no WSL2, system Python, Node.js or administrator rights; run deploy/install.ps1 for a per-user Start Menu install or unzip and double-click Start AiDog.cmd.",
   "dl.colMachine": "Your machine",
   "dl.colFile": "File",
   "dl.colSize": "Size",
@@ -440,8 +440,8 @@
   "dl.win": "Windows 10 or 11 · 64-bit",
   "dl.linux": "Linux · x86-64",
   "dl.whySize": "Every portable folder carries its own runtime so it runs on a clean machine without installing Python; Linux is larger because its runtime is a full standalone build, while Windows uses the smaller embeddable Python and macOS shares system frameworks. You can also run deploy/install.ps1 on Windows for a per-user install with a Start Menu shortcut.",
-  "dl.windowTitle": "The window (a face, not a brain)",
-  "dl.windowSub": "A desktop window that can fetch the product folder for you: on first launch it downloads the product into ~/AiDog and opens it, then leaves an AiDog Desktop shortcut on your desktop. It is optional — the console already runs in your browser.",
+  "dl.windowTitle": "Desktop window (recommended for most beginners)",
+  "dl.windowSub": "The Electron desktop client: one double-click, tray/HUD, native service + watchdog startup and in-app updates. It does not carry the brain itself — on first launch it downloads the full product folder (~82 MB) into %USERPROFILE%\\AiDog and follows it. Optional: the product folder already runs in your browser.",
   "dl.macArmWin": "macOS · Apple Silicon (M1–M4)",
   "dl.macIntelWin": "macOS · Intel",
   "dl.winWin": "Windows 10 or 11 · 64-bit",
@@ -507,5 +507,10 @@
   "wallet.integBody": "Both are optional; you keep your own accounts and keys. AiDog is free and takes no cut.",
   "wallet.boundary": "Prepaid service credits: there is no cash-out or refund path. A confirmed payment does not prove delivery, and a sub-wallet is not a piggy bank — its balance is the hard limit.",
   "wallet.thLink": "Read the TokensHubs agent recharge guide",
-  "skills.card.short-video-studio": "Create a finished local short video from a topic or script (9:16 / 16:9 / 1:1, narration, subtitles, background music) with a user-approved local MoneyPrinterTurbo install, Pexels footage and LLM/TTS. Never uploads or spends without approval; not for automatic publishing or copyright/income promises."
+  "skills.card.short-video-studio": "Create a finished local short video from a topic or script (9:16 / 16:9 / 1:1, narration, subtitles, background music) with a user-approved local MoneyPrinterTurbo install, Pexels footage and LLM/TTS. Never uploads or spends without approval; not for automatic publishing or copyright/income promises.",
+  "dl.chooseTitle": "Which file should I choose?",
+  "dl.chooseSub": "There are two Windows downloads. Both contain the same AiDog brain — the difference is whether you want a desktop window/tray on top, or just the product folder in your browser.",
+  "dl.chooseA": "Choose the desktop window (aidog-desktop-<version>-win-x64.exe, ~102 MB) if you want one double-click, a tray/HUD window, service + watchdog started for you, and in-app updates. On first launch it downloads the full product folder (~82 MB) to %USERPROFILE%\\AiDog. Recommended for most beginners.",
+  "dl.chooseB": "Choose the product folder / full portable package (aidog-portable-windows.zip, ~82 MB; or install.ps1 for a per-user Start Menu install) if you prefer a clean folder you can move, back up or delete, and want the browser console without Electron. It already contains the full AiDog: console, skills, memory, services and embedded Python + voice runtime.",
+  "dl.chooseC": "Neither needs WSL2, system Python, Node.js or administrator rights, and both can use the same data — they are two ways to start the same product, not two different AIs."
 }
