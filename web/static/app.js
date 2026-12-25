@@ -6148,22 +6148,19 @@ function updHasNotes() {
 function renderVersion() {
   const banner = document.getElementById("updateBanner");
   const applyBtn = document.getElementById("updateApplyBtn");
-  // Car HUB-16: a portable folder is a plain directory — "update available"
-  // is true while APPLY can never finish (no git history to fast-forward).
-  // Offering that button is a dead end dressed as a control, so the folder
-  // case gets its own sentence and the download page instead.
-  const folderOnly = !!(versionData && versionData.update_available === true &&
-    versionData.self_update === false);
+  // One-click upgrade is offered everywhere: a portable folder stages a new
+  // folder beside itself and activates it in place (car HUB-17 + UPD-1), a
+  // git checkout fast-forwards with the same button.
+  const busy = updApplying || updStaging;
   if (applyBtn) {
-    applyBtn.hidden = updApplying || folderOnly || !(versionData &&
+    applyBtn.hidden = busy || !(versionData &&
       versionData.update_available === true);
+    applyBtn.textContent = t("upd.apply", "UPDATE NOW");
   }
   const link = document.getElementById("updateFolderLink");
-  if (link) link.hidden = !folderOnly || updApplying;
-  // Car HUB-17: a folder cannot fast-forward, but it CAN prepare the new
-  // folder for you — that is the only road it has, so it is the button it gets.
+  if (link) link.hidden = true;
   const stageBtn = document.getElementById("updateStageBtn");
-  if (stageBtn) stageBtn.hidden = !folderOnly || updStaging || updApplying;
+  if (stageBtn) stageBtn.hidden = true;
   // Car ANNOUNCE-1: reading the note is offered wherever there IS one —
   // including nothing at all once this release has been dismissed, because
   // "do not show me this one" covers the banner AND its door.
@@ -6174,31 +6171,14 @@ function renderVersion() {
   if (!versionData) { banner.hidden = true; return; }
   if (live) {
     banner.hidden = false;
-    // Car ANNOUNCE-1: the banner's one line is a COMPLETE sentence now (the
-    // first block of the note), not the first 90 characters of a markdown
-    // document — which used to be a heading lopped off mid-word.
     const headline = window.AidogNotes
       ? window.AidogNotes.headline(updPicked().text, 90) : "";
-    document.getElementById("updateText").textContent = folderOnly
-      ? t("upd.folderText", "v{v} is out — this folder cannot update itself")
-        .replace("{v}", String(versionData.latest))
-      : t("upd.text", "UPDATE v{v} AVAILABLE").replace("{v}", versionData.latest) +
-        (headline ? " — " + headline : "");
-    if (folderOnly && versionData.staged &&
-        versionData.staged.version === versionData.latest) {
-      // The folder is already prepared: lead with the path, because that is
-      // the one thing the person needs next.
-      document.getElementById("updateText").textContent =
-        t("upd.stageDone", "ready: {dir}")
-          .replace("{dir}", String(versionData.staged.dir));
-      banner.title = t("upd.stageNext", "close this window, then start the new folder (Start AiDog). Your memory, sessions and keys are already in it.");
-      if (stageBtn) stageBtn.hidden = true;
-      if (link) link.hidden = true;
-    } else {
-      banner.title = folderOnly
-        ? t("upd.folderHint", "a portable install is a plain folder with no git history. Download the newest folder, then copy state/ and secrets.env out of this one into it — your memory, settings and keys travel that way.")
-        : "";
-    }
+    document.getElementById("updateText").textContent =
+      t("upd.text", "UPDATE v{v} AVAILABLE").replace("{v}", versionData.latest) +
+      (headline ? " — " + headline : "");
+    banner.title = versionData.self_update === false
+      ? t("upd.folderHint", "One-click upgrade downloads the new version, carries your memory, sessions, settings and keys across, swaps it into place, restarts the console and verifies it. Keep this page open until it finishes.")
+      : t("upd.confirm", "Apply the update now? Services restart during the upgrade.");
   } else banner.hidden = true;
 }
 
@@ -6393,6 +6373,8 @@ function updSetPercent(pct) {
   if (!box || !fill) return;
   box.hidden = updPercent === null;
   fill.style.width = (updPercent === null ? 0 : updPercent) + "%";
+  if (updPercent === null) box.removeAttribute("aria-valuenow");
+  else box.setAttribute("aria-valuenow", String(updPercent));
 }
 
 function shellUpdateSentence(p) {
@@ -6532,6 +6514,7 @@ async function runWebUpdateFlow(auto, allowConfirm) {
           .replace("{e}", String(e).slice(0, 120)));
     return;
   }
+  const startedAt = Date.now();
   const deadline = Date.now() + (folder ? 30 * 60 * 1000 : 180000);
   let activated = false;
   let activatingStarted = 0;
@@ -6562,7 +6545,7 @@ async function runWebUpdateFlow(auto, allowConfirm) {
       if (doc.staging) {
         const done = Number(doc.staging.bytes || 0);
         const total = Number(doc.staging.total || 0);
-        const pct = total > 0 ? Math.min(90, Math.round(done * 100 / total) * 0.9) : null;
+        const pct = total > 0 ? Math.min(90, Math.round(done * 100 / total) * 0.9) : 0;
         say(stageSentence(doc.staging), false, pct);
       }
       if (doc.staged && doc.staged.state === "failed") {
@@ -6584,8 +6567,8 @@ async function runWebUpdateFlow(auto, allowConfirm) {
             return;
           }
         } catch (e) { /* console may exit while swapping; keep polling */ }
-      } else if (!doc.staging && !doc.staged) {
-        fail(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."));
+      } else if (!doc.staging && !doc.staged && Date.now() - startedAt > 8000) {
+        fail(t("upd.stageFail", "the update could not finish — see the message above, or open the download page."));
         return;
       }
       continue;
@@ -6606,17 +6589,14 @@ async function runWebUpdateFlow(auto, allowConfirm) {
 }
 
 async function updateStage() {
-  if (window.aidogShell && typeof window.aidogShell.selfUpdate === "function") {
-    return runWebUpdateFlow(false, false);
-  }
-  return legacyUpdateStage();
+  return updateApply();
 }
 
 async function updateApply() {
-  if (window.aidogShell && typeof window.aidogShell.selfUpdate === "function") {
-    return runWebUpdateFlow(false, true);
-  }
-  return legacyUpdateApply();
+  // Both a plain browser console and the Desktop-hosted console use the same
+  // complete flow: stage (folder) / apply (git) -> activate -> self-update
+  // the Desktop shell when one is present -> reload/restart.
+  return runWebUpdateFlow(false, true);
 }
 
 // Car HUB-17: the folder install's one road. The server queues the work and

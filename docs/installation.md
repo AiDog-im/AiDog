@@ -77,11 +77,11 @@ shortcut, and verifies the bundled console:
 
 ```powershell
 # From a source checkout (or download the pinned script from the release tag):
-powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Version 0.5.201
+powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Version 0.5.202
 
 # AiBOX-style offline/cached install with a pinned archive hash:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 `
-  -Version 0.5.201 -ZipPath "$env:USERPROFILE\.aibox\cache\downloads\<sha256>.zip" -Sha256 <sha256>
+  -Version 0.5.202 -ZipPath "$env:USERPROFILE\.aibox\cache\downloads\<sha256>.zip" -Sha256 <sha256>
 
 # Verify an existing install without changing anything:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Check
@@ -134,6 +134,17 @@ installed version. Then open the console URL; the first checklist is
   the native product.
 - Full local voice/STT works with the bundled voice runtime; a one-click
   SenseVoice model download is available in settings.
+
+Once any route above has the console up, the first thing to do is the
+console's own first-run checklist (Model reachable -> first reply in Chat ->
+a bot on your phone). The same four closing lines every install path prints:
+
+```
+console:   http://127.0.0.1:19167
+first:     open the console and send one message in Chat
+bot:       Settings -> Telegram (token + allowlist) — or run:  aidog setup
+status:    aidog setup --check
+```
 
 ## macOS
 

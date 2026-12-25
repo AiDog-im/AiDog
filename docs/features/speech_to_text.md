@@ -194,7 +194,7 @@ working microphone is noise, and noise is how buttons stop being read.
   for that preference; four invalid values are refused with their own field
   named; a transcription answer names its engine and model **and carries the
   verdict block** whose `units` equals a recount of the text it came with.
-- **frontend** `python3 tests/frontend_touch4.py` → **1364/1364**
+- **frontend** `python3 tests/frontend_touch4.py` → **1367/1367**
   (`test_stt_ears` SE-1…SE-13 for the three rows, `test_stt_doubt`
   SD-1…SD-17 for the verdict): a clean clip draws no line, a canned one is
   named in red and never becomes a command, the empty/thin/fast/short/repeat

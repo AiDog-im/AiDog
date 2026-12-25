@@ -183,8 +183,8 @@ rev-parse`), `/api/version` carries the answer as `self_update`, and:
 - **folder** → `apply` exits 2 with a sentence naming the download page and the
   two places that travel (`state/` for memory and settings, `secrets.env` for
   keys), promising the refusal changed nothing; the banner says
-  `v<x> is out — this folder cannot update itself`, hides APPLY, and offers the
-  download page instead;
+  `v<x> is out — this folder cannot fast-forward` only in the low-level CLI;
+the UI offers the same one-click `UPDATE NOW` (stage + activate + restart);
 - **git checkout** → unchanged: the banner offers the APPLY that can finish.
 
 The rule behind the wording: a refusal must name the move that works. A control
@@ -211,11 +211,13 @@ So a folder has one button, and it does the whole thing:
   the new folder is. A destination that already exists is refused, never merged.
 - **A git checkout gets the opposite answer**: `stage` sends it to `apply`,
   because a worktree is the shape `apply` can actually move.
-- **The console** turns that into one click: `GET THE NEW FOLDER` →
+- **The console and window** both turn that into one click: `UPDATE NOW` →
   `POST /api/update/stage` → 202 (a 131 MB download is not a request) → the
-  banner polls `/api/version` and, when `staged.version` matches, replaces its
-  own sentence with the new folder's path and the next move, and the buttons
-  step aside.
+  banner polls `/api/version` with live progress, and when `staged.version`
+  matches it automatically calls `POST /api/update/activate`; the console
+  restarts on the same port and the page reports 100% applied. The Desktop
+  window then also self-updates its Electron shell (macOS/Windows) and
+  relaunches. No manual folder path, unzip or restart is required.
 
 **Two facts, two files, never cached** (car HUB-17b): the run writes its
 verdict to `data/update_stage.json` (`running` → `done` | `failed`), the accepted
@@ -236,8 +238,8 @@ three things, never a fourth:
 
 | what is known | what the line says |
 |---|---|
-| bytes and a size | `downloading the new folder — 5.0 of 20.0 MB (25%)` |
-| bytes, no size | `downloading the new folder — 5.0 MB so far; this release does not say how big it is.` |
+| bytes and a size | `downloading the update — 5.0 of 20.0 MB (25%)` |
+| bytes, no size | `downloading the update — 5.0 MB so far; this release does not say how big it is.` |
 | nothing measured | the original sentence (this can take a few minutes) |
 
 `None` is not `0`: a percentage needs a denominator, so a release that declares
@@ -284,7 +286,7 @@ used.
   service lifetime — bundling one would break that contract for everyone to
   serve the few who want both. Standard install gives you the bot; a portable
   folder gives you the console. They are different promises, not a gap.
-- No auto-update: `aidog update` needs git. A portable folder is updated by
+- Portable folders now offer one-click `UPDATE NOW` (stage + activate in place, preserving `state/`, `profiles/`, `data/`, `secrets.env`, `web/settings.json`); the low-level `aidog update` CLI still needs git. Updated by
   replacing it (keep `state/` and `profiles/` and the next version finds them).
 - The desktop HUD shell is a separate optional download
   (`docs/features/desktop_client.md`).

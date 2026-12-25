@@ -472,10 +472,8 @@ function paintUpdAction() {
   btn.hidden = !avail;
   btn.disabled = !!state.updRunning;
   if (!avail) return;
-  if (state.updRunning) btn.textContent = t("hub.upd.working", "Working…");
-  else btn.textContent = v.self_update === false
-    ? t("upd.stageBtn", "GET THE NEW FOLDER")
-    : t("upd.apply", "APPLY");
+  if (state.updRunning) btn.textContent = t("hub.upd.working", "Updating…");
+  else btn.textContent = t("upd.apply", "UPDATE NOW");
   const st = $("updPanelStatus");
   if (st) {
     st.textContent = state.updStatus;
@@ -492,6 +490,8 @@ function setUpdProgress(pct) {
   if (!bar || !fill) return;
   bar.hidden = state.updPercent === null;
   fill.style.width = (state.updPercent === null ? 0 : state.updPercent) + "%";
+  if (state.updPercent === null) bar.removeAttribute("aria-valuenow");
+  else bar.setAttribute("aria-valuenow", String(state.updPercent));
 }
 
 function stopUpdPoll() {
@@ -629,6 +629,7 @@ async function runUpdateFlow(auto) {
     return;
   }
 
+  const startedAt = Date.now();
   const deadline = Date.now() + (folder ? 30 * 60 * 1000 : 180000);
   const activateDeadline = Date.now() + 180000;
   let activated = false;
@@ -664,7 +665,7 @@ async function runUpdateFlow(auto) {
         const done = Number(doc.staging.bytes || 0);
         const total = Number(doc.staging.total || 0);
         const pct = total > 0 ? Math.min(90, Math.round(done * 100 / total) * 0.9)
-                              : null;
+                              : 0;
         say(stageLineDesktop(doc.staging), false, pct);
       }
       if (doc.staged && doc.staged.state === "failed") {
@@ -692,8 +693,8 @@ async function runUpdateFlow(auto) {
           // the console may close the socket as it exits; activation can
           // still be in progress, so keep polling for the new version
         }
-      } else if (!doc.staging && !doc.staged) {
-        fail(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
+      } else if (!doc.staging && !doc.staged && Date.now() - startedAt > 8000) {
+        fail(t("upd.stageFail", "the update could not finish — see the message above, or open the download page."), true);
         return;
       }
       continue;
@@ -729,6 +730,7 @@ async function finishProductUpdate(want, auto, from) {
       const res = await shell.selfUpdate({ version: want });
       if (res && res.ok && res.restarting) {
         setUpdStatus(t("upd.shellRestart", "restarting Desktop into the new version…"), false);
+        setTimeout(() => { try { location.reload(); } catch (e) {} }, 1200);
         return;
       }
       if (res && res.error) {

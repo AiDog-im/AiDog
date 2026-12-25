@@ -1080,8 +1080,8 @@ Owner reports closed in this car:
   hard-coded `mimo-v2.6-flash` default remains only the unconfigured-kernel
   fallback; the automatic spend was the voice loop.
 - **Update results are actionable.** The Desktop update note now carries the
-  same primary action as the console (APPLY on a git install, GET THE NEW
-  FOLDER on a portable folder), with localized status/progress; the settings
+  same primary action as the console (UPDATE NOW; one click runs apply on git
+  installs or stage + activate + restart on portable folders, then self-updates the shell), with localized status/progress; the settings
   sheet also has a Check-for-updates door.
 - **Chat views open on the newest message.** Hidden layouts no longer poison
   `scrollTail` with a zero-height measurement; entering any transcript view

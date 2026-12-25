@@ -138,7 +138,7 @@
             data-i18n="upd.whatsNew" hidden>WHAT'S NEW</button>
     <code class="upd-cmd">aidog update apply</code>
     <button class="btn primary" id="updateApplyBtn" type="button"
-            data-i18n="upd.apply" hidden>APPLY</button>
+            data-i18n="upd.apply" hidden>UPDATE NOW</button>
     <!-- Car HUB-16: a folder install (no git history) gets the download page
          instead of an APPLY that cannot finish. -->
     <button class="btn primary" id="updateStageBtn" type="button"
@@ -146,7 +146,8 @@
     <a class="btn" id="updateFolderLink" href="https://aidog.im/download"
        target="_blank" rel="noopener" data-i18n="upd.folderLink" hidden>OPEN THE
       DOWNLOAD PAGE</a>
-    <div class="update-progress" id="updateProgress" hidden><i id="updateProgressFill"></i></div>
+    <div class="update-progress" id="updateProgress" role="progressbar"
+         aria-valuemin="0" aria-valuemax="100" aria-label="update progress" hidden><i id="updateProgressFill"></i></div>
     <button class="btn-x" id="updateDismiss" aria-label="dismiss">×</button>
   </div>
 

@@ -327,6 +327,7 @@ class Api:
         self.update_posts: list[str] = []
         # Car HUB-17: the folder's own road — POST /api/update/stage.
         self.stage_posts: list[str] = []
+        self.activate_posts: list[str] = []
         # D-09 (car A-2 stress): GET /api/usage fixture. None keeps the
         # historical {} face (the header then shows the idle dash).
         self.usage_doc: dict | None = None
@@ -658,6 +659,9 @@ class Api:
         if method == "POST" and path == "/api/update/apply":
             self.update_posts.append(route.request.url)
             return route.fulfill(status=202, json={"started": True})
+        if method == "POST" and path == "/api/update/activate":
+            self.activate_posts.append(route.request.url)
+            return route.fulfill(status=202, json={"ok": True, "queued": True})
         if method == "GET" and path == "/api/settings":
             return route.fulfill(json=dict(self.settings_doc
                                            if self.settings_doc is not None
@@ -11281,7 +11285,7 @@ TOOL_SSE = (
 
 def open_app(browser, api: Api, mode: str, *, lang: str = "en",
              width: int = 1280, mic=False, locale: str | None = None,
-             token: str | None = TOKEN):
+             token: str | None = TOKEN, init: str | None = None):
     """The window as its own page: /app, the same stub, the same packs.
 
     `mic=True` gives the page a `navigator.mediaDevices` the test runner's
@@ -11317,6 +11321,8 @@ def open_app(browser, api: Api, mode: str, *, lang: str = "en",
             "Object.defineProperty(navigator, 'mediaDevices',"
             " {configurable: true, value: {getUserMedia: () =>"
             " Promise.reject(new Error('stub'))}});")
+    if init:
+        page.add_init_script(init)
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.add_init_script(
@@ -13887,7 +13893,7 @@ def test_update_banner(browser) -> list[str]:
     errors: list[str] = []
     en, zh = _pack("en"), _pack("zh")
 
-    # 1. a folder install with an update out: sentence + link, no APPLY
+    # 1. a folder install with an update out: one-click APPLY + progress
     api = Api()
     api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                        "update_available": True, "self_update": False,
@@ -13901,66 +13907,47 @@ def test_update_banner(browser) -> list[str]:
           text: document.getElementById('updateText').textContent,
           title: document.getElementById('updateBanner').title,
           apply: !document.getElementById('updateApplyBtn').hidden,
+          label: document.getElementById('updateApplyBtn').textContent.trim(),
           link: !document.getElementById('updateFolderLink').hidden,
-          href: document.getElementById('updateFolderLink').getAttribute('href')
+          stage: !document.getElementById('updateStageBtn').hidden
         })""")
-        check("folder update: the banner names the version, not a button",
+        check("folder update: one-click banner names the version",
               "0.5.99" in doc["text"]
-              and doc["text"] == en["upd.folderText"].replace("{v}", "0.5.99"),
+              and doc["text"].startswith(en["upd.text"].replace("{v}", "0.5.99")),
               doc["text"])
-        check("folder update: APPLY is not offered (it could not finish)",
-              doc["apply"] is False, doc)
-        check("folder update: the download page is offered instead",
-              doc["link"] is True
-              and doc["href"] == "https://aidog.im/download", doc)
-        check("folder update: hovering explains what to carry over",
+        check("folder update: APPLY is offered for one-click upgrade",
+              doc["apply"] is True and doc["label"] == en["upd.apply"], doc)
+        check("folder update: no manual download/stage buttons are offered",
+              doc["link"] is False and doc["stage"] is False, doc)
+        check("folder update: hovering explains one-click migration",
               doc["title"] == en["upd.folderHint"]
-              and "state/" in doc["title"] and "secrets.env" in doc["title"],
-              doc["title"][:60])
-        # clicking the (hidden) apply path by calling it must not POST either
-        page.evaluate("() => updateApply()")
-        page.wait_for_timeout(300)
-        check("folder update: no apply request is ever sent",
-              api.update_posts == [], api.update_posts)
-
-        # Car HUB-17: a folder cannot fast-forward, but it CAN prepare the new
-        # folder for you — that is the button it gets, and the answer to it is
-        # not the 202 but the staged record that shows up in the version read.
-        stage = page.evaluate("""() => ({
-          shown: !document.getElementById('updateStageBtn').hidden,
-          label: document.getElementById('updateStageBtn').textContent.trim()
-        })""")
-        check("folder update: the button offered is prepare-the-new-folder",
-              stage["shown"] is True
-              and stage["label"] == en["upd.stageBtn"], stage)
-        page.click("#updateStageBtn")
-        page.wait_for_timeout(600)
+              and "memory" in doc["title"] and "keys" in doc["title"],
+              doc["title"][:80])
+        page.evaluate("() => { window.confirm = () => true; }")
+        page.click("#updateApplyBtn")
+        page.wait_for_function("() => updStaging === true", timeout=8000)
+        page.wait_for_timeout(500)
         check("folder update: one click asks the console to stage once",
-              len(api.stage_posts) == 1 and api.update_posts == [], api.stage_posts)
-        # the work lands minutes later; the banner polls for it
-        # car HUB-17b: NO client deadline. A real 20 MB download took six
-        # minutes on a Mac whose github.com is blocked, so the page must keep
-        # waiting as long as the console says the work is alive — and report a
-        # verdict only when the console gives one.
+              len(api.stage_posts) == 1 and api.update_posts == [],
+              str(api.stage_posts))
+        busy = page.evaluate("""() => ({
+          progress: !document.getElementById('updateProgress').hidden,
+          apply: !document.getElementById('updateApplyBtn').hidden
+        })""")
+        check("folder update: APPLY hides and the progress bar appears",
+              busy["progress"] is True and busy["apply"] is False, str(busy))
         api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                            "update_available": True, "self_update": False,
                            "staging": {"state": "running"}, "staged": None}
         page.wait_for_timeout(7000)
         still = page.evaluate("""() => ({
           staging: updStaging,
-          text: document.getElementById('updateText').textContent
+          progress: !document.getElementById('updateProgress').hidden,
+          toast: document.getElementById('updToast').textContent
         })""")
         check("folder update: a slow download keeps waiting instead of failing",
-              still["staging"] is True
-              and en["upd.folderText"].replace("{v}", "0.5.99") in still["text"], still)
-        # --- car HUB-20: "how far along?" gets a true number ---------------
-        # The line under a running download used to be one sentence forever
-        # ("this can take a few minutes"), which a six-minute download makes a
-        # long time to be blind. The child now reports bytes (and the size when
-        # the release declares one), so the sentence becomes a percentage —
-        # and NOTHING else: no size means bytes, because a percentage with no
-        # denominator is an invented number, and no measurement at all keeps
-        # the original sentence rather than a fake 0%.
+              still["staging"] is True and still["progress"] is True
+              and "keep this page open" in still["toast"], str(still))
         api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                            "update_available": True, "self_update": False,
                            "staging": {"state": "running",
@@ -13988,20 +13975,18 @@ def test_update_banner(browser) -> list[str]:
               "percentage", nochunk == en["upd.stageBytes"].replace("{done}", "5.0")
               and "%" not in nochunk, nochunk)
         check("SG-3 the size-less sentence is the pack's own words",
-              en["upd.stageBytes"].startswith("downloading the new folder"),
+              en["upd.stageBytes"].startswith("downloading the update"),
               en["upd.stageBytes"][:40])
-        # a payload with no numbers at all goes back to the honest original
         api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                            "update_available": True, "self_update": False,
                            "staging": {"state": "running"}, "staged": None}
         page.wait_for_function(
             "() => (document.getElementById('updToast').textContent || '')"
-            ".indexOf('this can take a few minutes') >= 0", timeout=20000)
+            ".indexOf('keep this page open') >= 0", timeout=20000)
         plain = page.evaluate(
             "() => document.getElementById('updToast').textContent")
         check("SG-4 nothing measured keeps the original sentence, not 0%",
               plain == en["upd.staging"], plain)
-        # the Chinese console says it in Chinese, numbers untouched
         check("SG-5 the zh pack translates both sentences and keeps the "
               "placeholders",
               zh["upd.stagePct"] != en["upd.stagePct"]
@@ -14009,8 +13994,6 @@ def test_update_banner(browser) -> list[str]:
               and "{done}" in zh["upd.stagePct"]
               and "{pct}" in zh["upd.stagePct"],
               zh["upd.stagePct"])
-
-        # ...and the verdict, when it comes, is the console's
         api.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                            "update_available": True, "self_update": False,
                            "staging": None,
@@ -14018,20 +14001,34 @@ def test_update_banner(browser) -> list[str]:
                                       "version": "0.5.99",
                                       "carried": ["secrets.env", "state/"]}}
         page.wait_for_function(
-            "() => document.getElementById('updateText').textContent"
-            ".indexOf('/home/me/aidog-v0.5.99') >= 0", timeout=25000)
-        done = page.evaluate("""() => ({
-          text: document.getElementById('updateText').textContent,
-          title: document.getElementById('updateBanner').title,
-          stage: !document.getElementById('updateStageBtn').hidden,
-          link: !document.getElementById('updateFolderLink').hidden
+            "() => (document.getElementById('updToast').textContent || '')"
+            ".indexOf('installing the new version') >= 0", timeout=20000)
+        page.wait_for_timeout(400)
+        check("folder update: a ready staged folder is activated in place",
+              len(api.activate_posts) == 1 and api.update_posts == [],
+              str(api.activate_posts))
+        activating = page.evaluate("""() => ({
+          toast: document.getElementById('updToast').textContent,
+          pct: document.getElementById('updateProgressFill').style.width,
+          now: document.getElementById('updateProgress').getAttribute('aria-valuenow')
         })""")
-        check("folder update: the finished sentence IS the new folder path",
-              done["text"] == en["upd.stageDone"].replace(
-                  "{dir}", "/home/me/aidog-v0.5.99"), done["text"])
-        check("folder update: the next move is stated, and the buttons step aside",
-              done["title"] == en["upd.stageNext"]
-              and done["stage"] is False and done["link"] is False, done)
+        check("folder update: activation shows 92% progress and installing text",
+              activating["toast"] == en["upd.activating"]
+              and activating["pct"] == "92%" and activating["now"] == "92",
+              str(activating))
+        api.version_doc = {"installed": "0.5.99", "latest": "0.5.99",
+                           "update_available": False, "self_update": False}
+        page.wait_for_function(
+            "() => (document.getElementById('updToast').textContent || '')"
+            ".indexOf('update applied') >= 0", timeout=4000)
+        done = page.evaluate("""() => ({
+          toast: document.getElementById('updToast').textContent,
+          pct: document.getElementById('updateProgressFill').style.width,
+          now: document.getElementById('updateProgress').getAttribute('aria-valuenow')
+        })""")
+        check("folder update: the new version reports 100% applied",
+              done["toast"] == en["upd.applied"].replace("{v}", "0.5.99")
+              and done["pct"] == "100%" and done["now"] == "100", str(done))
 
         # 2. a git checkout keeps the APPLY it can use
         api2 = Api()
@@ -14211,7 +14208,19 @@ def test_update_banner(browser) -> list[str]:
                             "update_available": True, "self_update": False,
                             "date": "2026-12-13",
                             "notes": RELEASE_NOTE, "notes_zh": RELEASE_NOTE_ZH}
-        page4, errs4 = open_app(browser, api4, "cockpit")
+        page4, errs4 = open_app(browser, api4, "cockpit", init="""
+          window.__shellUpdated = false;
+          window.__shellVersion = null;
+          window.aidogShell = {
+            isElectron: true, platform: 'darwin',
+            onUpdateProgress: () => {},
+            selfUpdate: (p) => {
+              window.__shellUpdated = true;
+              window.__shellVersion = p && p.version;
+              return Promise.resolve({ ok: true, restarting: true });
+            },
+          };
+        """)
         errors += errs4
         try:
             page4.wait_for_function(
@@ -14246,15 +14255,52 @@ def test_update_banner(browser) -> list[str]:
               const b = document.getElementById('updPanelUpdate');
               return {hidden: b.hidden, label: b.textContent.trim()};
             }""")
-            check("AN-15b the window offers a direct upgrade action in the note",
+            check("AN-15b the window offers a one-click upgrade action in the note",
                   upbtn["hidden"] is False
-                  and upbtn["label"] == _pack("zh")["upd.stageBtn"],
+                  and upbtn["label"] == _pack("zh")["upd.apply"],
                   str(upbtn))
             page4.click("#updPanelUpdate")
             page4.wait_for_timeout(500)
-            check("AN-15c clicking it asks the console to stage the new folder",
-                  len(api4.stage_posts) == 1 and api4.update_posts == [],
-                  str(api4.stage_posts))
+            desk_busy = page4.evaluate("""() => ({
+              bar: !document.getElementById('updPanelBar').hidden,
+              disabled: document.getElementById('updPanelUpdate').disabled
+            })""")
+            check("AN-15c clicking it starts stage and shows progress",
+                  len(api4.stage_posts) == 1 and api4.update_posts == []
+                  and desk_busy["bar"] is True and desk_busy["disabled"] is True,
+                  str(desk_busy) + str(api4.stage_posts))
+            # Desktop progress + activation + shell self-update handoff
+            api4.version_doc = dict(api4.version_doc,
+                self_update=False, staging={"state": "running",
+                "bytes": 5 * 1048576, "total": 20 * 1048576}, staged=None)
+            page4.wait_for_function(
+                "() => (document.getElementById('updPanelStatus').textContent || '')"
+                ".indexOf('25%') >= 0", timeout=15000)
+            bar = page4.evaluate("""() => ({
+              text: document.getElementById('updPanelStatus').textContent,
+              pct: document.getElementById('updPanelBarFill').style.width
+            })""")
+            check("AN-15d the window shows live download percentage on its progress bar",
+                  bar["text"] == _pack("zh")["upd.stagePct"].replace("{done}", "5.0")
+                  .replace("{total}", "20.0").replace("{pct}", "25")
+                  and bar["pct"] == "23%", str(bar))
+            api4.version_doc = dict(api4.version_doc, staging=None,
+                staged={"dir": "/home/me/aidog-v0.5.99", "version": "0.5.99",
+                        "carried": ["secrets.env", "state/"]})
+            page4.wait_for_function(
+                "(want) => (document.getElementById('updPanelStatus').textContent || '')"
+                "=== want", arg=_pack("zh")["upd.activating"], timeout=15000)
+            page4.wait_for_timeout(400)
+            check("AN-15e the window activates the staged folder automatically",
+                  len(api4.activate_posts) == 1 and api4.update_posts == [],
+                  str(api4.activate_posts))
+            api4.version_doc = dict(api4.version_doc, installed="0.5.99",
+                latest="0.5.99", update_available=False, staging=None, staged=None)
+            page4.wait_for_function(
+                "() => window.__shellUpdated === true", timeout=15000)
+            check("AN-15f the window asks the Desktop shell to self-update after the product",
+                  page4.evaluate("() => window.__shellUpdated") is True
+                  and page4.evaluate("() => window.__shellVersion") == "0.5.99", "")
             page4.click("#updPanelGot")
             page4.wait_for_timeout(500)
             check("AN-16 the window writes the same stored choice and steps aside",
