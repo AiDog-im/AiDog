@@ -950,6 +950,9 @@ function ensureDoor() {
       execPath: process.execPath,
       portableFile: portableFile(),
       iconPath: doorIcon(),
+      startMenuDir: process.env.APPDATA
+        ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+        : '',
       fs,
       shell,
       log,

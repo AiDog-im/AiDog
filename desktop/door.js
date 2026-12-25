@@ -50,6 +50,15 @@ function doorPath({ platform, desktopDir, name = DOOR_NAME }) {
   return `${String(desktopDir).replace(/[\\/]+$/, '')}/${file}`;
 }
 
+/** The Start Menu launcher (Windows taskbar identity when pinned). */
+function startMenuPath({ platform, startDir, name = DOOR_NAME }) {
+  if (platform !== 'win32') return null;
+  const dir = startDir !== undefined ? startDir : '';
+  if (!dir) return null;
+  const file = doorFileName(platform, name);
+  return `${String(dir).replace(/[\\/]+$/, '')}/${file}`;
+}
+
 /**
  * What the door should point at.
  *
@@ -205,6 +214,38 @@ function syncDoor(opts) {
   } catch (err) {
     return done('failed', target.target, `could not write it: ${err && err.message ? err.message : err}`, p);
   }
+  // Windows Start Menu launcher: the taskbar resolves AUMID icons beside a
+  // matching Start Menu shortcut. Keep it in sync with the desktop door so a
+  // portable exe that moved (or a stale temp-folder link left by an old
+  // install) never makes the pinned taskbar icon render as a blank page.
+  if (platform === 'win32' && opts.shell && opts.shell.writeShortcutLink) {
+    const sp = startMenuPath({ platform, startDir: opts.startMenuDir });
+    if (sp && sp !== p) {
+      let sExists = false;
+      try { sExists = !!fs.existsSync(sp); } catch { sExists = false; }
+      let sCurrent = '';
+      try {
+        if (sExists && opts.shell.readShortcutLink) {
+          const sl = opts.shell.readShortcutLink(sp);
+          sCurrent = (sl && (sl.target || '')) || '';
+        }
+      } catch { sCurrent = ''; }
+      let sAlive = false;
+      if (sCurrent) { try { sAlive = !!fs.existsSync(sCurrent); } catch { sAlive = false; } }
+      if (!sExists || !sCurrent || !sAlive || sCurrent !== target.target) {
+        try {
+          opts.shell.writeShortcutLink(sp, sExists ? 'replace' : 'create', {
+            target: target.target,
+            args: target.args,
+            description: `${name} — your local install`,
+            icon: target.icon,
+            iconIndex: 0,
+            appUserModelId: 'im.aidog.desktop',
+          });
+        } catch { /* Start Menu write is best effort; desktop door already exists */ }
+      }
+    }
+  }
   return done(exists ? 'replace' : 'create', target.target,
     exists ? 'the old door pointed at a file that is gone — replaced'
       : 'first time: a double-click from now on opens the window', p);
@@ -229,6 +270,7 @@ module.exports = {
   DOOR_NAME,
   doorFileName,
   doorPath,
+  startMenuPath,
   doorTarget,
   desktopEntry,
   desktopEntryExec,

@@ -97,15 +97,20 @@ test('first run writes the door, and says so in one line', () => {
   const fs = fakeFs({});
   const shell = fakeShell();
   const lines = [];
+  const START = '/home/ada/AppData/Roaming/Microsoft/Windows/Start Menu/Programs';
   const r = syncDoor({ platform: 'win32', isPackaged: true, desktopDir: DESKTOP,
-    execPath: EXE, shell, fs, log: (l) => lines.push(l) });
+    execPath: EXE, iconPath: 'C:/Users/ada/AppData/Roaming/aidog-desktop/icon.ico',
+    startMenuDir: START, shell, fs, log: (l) => lines.push(l) });
   assert.equal(r.action, 'create');
   assert.equal(r.path, `${DESKTOP}/AiDog Desktop.lnk`);
-  assert.equal(shell.calls.length, 1);
+  assert.equal(shell.calls.length, 2);
   assert.equal(shell.calls[0].op, 'create');
   assert.equal(shell.calls[0].options.target, EXE);
   assert.equal(shell.calls[0].options.args, '');
   assert.equal(shell.calls[0].options.appUserModelId, 'im.aidog.desktop');
+  assert.equal(shell.calls[1].path, `${START}/AiDog Desktop.lnk`);
+  assert.equal(shell.calls[1].options.target, EXE);
+  assert.equal(shell.calls[1].options.icon, 'C:/Users/ada/AppData/Roaming/aidog-desktop/icon.ico');
   assert.equal(lines.length, 1);
   assert.match(lines[0], /desktop door: create/);
 });
