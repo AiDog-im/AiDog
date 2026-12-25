@@ -407,9 +407,15 @@
       </div>
     </div>
     <div class="b-set-row">
-      <div class="b-set-k"><b data-i18n="upd.auto">Update automatically when opened</b><span data-i18n="upd.autoHint">on by default — new versions install themselves at launch; turn off to decide each time</span></div>
+      <div class="b-set-k"><b data-i18n="upd.auto">Update automatically in the background</b><span data-i18n="upd.autoHint">on by default — checks at launch and every configured interval, then upgrades silently when idle; turn off to decide each time</span></div>
       <div class="b-set-v" style="align-items:center">
-        <label class="b-chk"><input type="checkbox" id="bAutoUpdate"><span data-i18n="upd.auto">Update automatically when opened</span></label>
+        <label class="b-chk"><input type="checkbox" id="bAutoUpdate"><span data-i18n="upd.auto">Update automatically in the background</span></label>
+      </div>
+    </div>
+    <div class="b-set-row">
+      <div class="b-set-k"><b data-i18n="upd.autoHours">hours between automatic update checks (1–24)</b><span data-i18n="upd.autoHint">on by default — checks at launch and every configured interval, then upgrades silently when idle; turn off to decide each time</span></div>
+      <div class="b-set-v" style="align-items:center">
+        <input id="bAutoUpdateHours" type="number" min="1" max="24" step="1" inputmode="numeric" style="width:72px" aria-label="Update check interval hours" data-i18n-aria="upd.autoHours">
       </div>
     </div>
     <div class="b-set-row">

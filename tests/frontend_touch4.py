@@ -102,6 +102,7 @@ STATUS_DEFAULT = dict(STATUS_STUDIO, profile="")
 
 SETTINGS = {"refresh_sec": 30, "sound": False, "voice_volume": 80,
             "alert_preview": "off", "language": "en",
+            "update": {"dismissed": "", "auto": False, "interval_hours": 6},
             "mycore": {"models": ["local-alpha", "local-beta"]}}
 
 # G4 (prompt-cache lifecycle): the self-metered panel's cache accounting in
@@ -328,6 +329,7 @@ class Api:
         # Car HUB-17: the folder's own road — POST /api/update/stage.
         self.stage_posts: list[str] = []
         self.activate_posts: list[str] = []
+        self.stage_conflict = False
         # D-09 (car A-2 stress): GET /api/usage fixture. None keeps the
         # historical {} face (the header then shows the idle dash).
         self.usage_doc: dict | None = None
@@ -655,6 +657,9 @@ class Api:
                                            else {}))
         if method == "POST" and path == "/api/update/stage":
             self.stage_posts.append(route.request.url)
+            if self.stage_conflict:
+                return route.fulfill(status=409, json={"error": "update already running",
+                                                       "code": "update_busy"})
             return route.fulfill(status=202, json={"ok": True, "queued": True})
         if method == "POST" and path == "/api/update/apply":
             self.update_posts.append(route.request.url)
@@ -14151,7 +14156,8 @@ def test_update_banner(browser) -> list[str]:
         # Chinese asked and NO Chinese published -> English AND a line that
         # says so. "Silently hand them English" is the failure this pins.
         api3 = Api()
-        api3.settings_doc = dict(SETTINGS, language="zh")
+        api3.settings_doc = dict(SETTINGS, language="zh",
+                                 update={"dismissed": "", "auto": False, "interval_hours": 6})
         api3.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                             "update_available": True, "self_update": True,
                             "date": "2026-12-13",
@@ -14203,6 +14209,7 @@ def test_update_banner(browser) -> list[str]:
         # months-old build and never be told.
         api4 = Api()
         api4.settings_doc = dict(SETTINGS, language="zh",
+                                 update={"dismissed": "", "auto": False, "interval_hours": 6},
                                  desktop={"mode": "cockpit", "input": "text"})
         api4.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
                             "update_available": True, "self_update": False,
@@ -14313,6 +14320,83 @@ def test_update_banner(browser) -> list[str]:
             page4.close()
     finally:
         page.close()
+
+    # --- periodic automatic silent upgrade (update.auto + interval_hours) ---
+    api5 = Api()
+    api5.settings_doc = dict(SETTINGS, language="en",
+                             update={"dismissed": "", "auto": True, "interval_hours": 6})
+    api5.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                        "update_available": False, "self_update": False}
+    page5, errs5 = open_console(browser, api5)
+    errors += errs5
+    try:
+        page5.wait_for_timeout(2500)
+        auto_ui = page5.evaluate("""() => ({
+          hours: document.getElementById('deskAutoUpdateHours')?.value ?? null,
+          timer: !!webAutoUpdateTimer,
+          label: document.getElementById('deskAutoUpdate')?.checked ?? null
+        })""")
+        check("SIL-1 the console shows the automatic update switch and 6h interval",
+              auto_ui["hours"] == "6" and auto_ui["timer"] is True
+              and auto_ui["label"] is True, str(auto_ui))
+        # an update appears: the periodic check stages + activates with no click
+        api5.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                            "update_available": True, "self_update": False}
+        page5.evaluate("() => { webAutoUpdateBackoff = 0; void webAutoUpdateCheck(); }")
+        page5.wait_for_function("() => updStaging === true || updApplying === true", timeout=8000)
+        page5.wait_for_timeout(300)
+        check("SIL-2 a periodic silent check starts stage automatically",
+              len(api5.stage_posts) == 1, str(api5.stage_posts))
+        api5.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                            "update_available": True, "self_update": False,
+                            "staging": {"state": "running", "bytes": 4 * 1048576,
+                                        "total": 20 * 1048576}, "staged": None}
+        page5.wait_for_function(
+            "() => (document.getElementById('updToast').textContent || '').indexOf('20%') >= 0",
+            timeout=15000)
+        page5.wait_for_timeout(2500)
+        check("SIL-3 the silent update shows a real percentage with no click",
+              "20%" in page5.evaluate("() => document.getElementById('updToast').textContent"), "")
+        api5.version_doc = {"installed": "0.5.1", "latest": "0.5.99",
+                            "update_available": True, "self_update": False,
+                            "staging": None,
+                            "staged": {"dir": "/home/me/aidog-v0.5.99",
+                                       "version": "0.5.99",
+                                       "carried": ["secrets.env", "state/"]}}
+        page5.wait_for_function(
+            "() => (document.getElementById('updToast').textContent || '').indexOf('installing') >= 0",
+            timeout=15000)
+        page5.wait_for_timeout(300)
+        check("SIL-4 the silent update activates in place automatically",
+              len(api5.activate_posts) == 1, str(api5.activate_posts))
+        api5.version_doc = {"installed": "0.5.99", "latest": "0.5.99",
+                            "update_available": False, "self_update": False}
+        page5.wait_for_function(
+            "() => (document.getElementById('updToast').textContent || '').indexOf('update applied') >= 0",
+            timeout=15000)
+        check("SIL-5 the silent update finishes applied and schedules the next check",
+              page5.evaluate("() => !!webAutoUpdateTimer") is True, "")
+        # interval_hours writes
+        api5.settings_posts.clear()
+        page5.evaluate("""() => {
+          const el = document.getElementById('deskAutoUpdateHours');
+          el.value = '12';
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }""")
+        page5.wait_for_timeout(400)
+        check("SIL-6 changing the interval writes update.interval_hours",
+              any(p.get("update", {}).get("interval_hours") == 12
+                  for p in api5.settings_posts), str(api5.settings_posts)[:200])
+        # conflict 409 returns quietly to the schedule when auto
+        api5.version_doc = {"installed": "0.5.99", "latest": "0.6.0",
+                            "update_available": True, "self_update": False}
+        api5.stage_conflict = True
+        page5.evaluate("() => { webAutoUpdateBackoff = 0; void webAutoUpdateCheck(); }")
+        page5.wait_for_timeout(600)
+        check("SIL-7 a busy update (409) skips quietly and retries later",
+              page5.evaluate("() => updStaging === false && !!webAutoUpdateTimer") is True, "")
+    finally:
+        page5.close()
     return errors
 
 

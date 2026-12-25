@@ -1058,7 +1058,7 @@ DEFAULT_SETTINGS: dict = {
     # note itself. It lives in settings — not in the browser's session — so
     # "do not show me this one again" survives a closed tab, and the NEXT
     # release announces itself because the stored word stops matching.
-    "update": {"dismissed": "", "auto": True},
+    "update": {"dismissed": "", "auto": True, "interval_hours": 6},
 }
 
 # Car HUB-2: the four layouts AiDog Desktop can wear. The first one is the
@@ -2827,7 +2827,7 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
         if not isinstance(up, dict):
             errors.append("update must be an object")
         else:
-            up_unknown = set(up) - {"dismissed", "auto"}
+            up_unknown = set(up) - {"dismissed", "auto", "interval_hours"}
             if up_unknown:
                 errors.append("unknown update key: "
                               + ", ".join(sorted(up_unknown)))
@@ -2846,6 +2846,14 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                         errors.append("update.auto must be true or false")
                     else:
                         clean_up["auto"] = val
+                if "interval_hours" in up:
+                    val = up["interval_hours"]
+                    if isinstance(val, bool) or not isinstance(val, int) \
+                            or not 1 <= val <= 24:
+                        errors.append(
+                            "update.interval_hours must be an integer in 1..24")
+                    else:
+                        clean_up["interval_hours"] = val
                 if clean_up:
                     clean["update"] = clean_up
     if "botmenu" in patch:
@@ -7712,6 +7720,50 @@ def _with_stage_state(doc: dict) -> dict:
 
 def collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
     return _with_stage_state(_collect_version(fresh, privileged=privileged))
+
+
+# Update operations serialize in this console process: Desktop and a browser
+# tab share one loopback server, so a second stage/apply/activate while one is
+# running answers 409 instead of racing the staged folder. Stage is guarded by
+# its own running record (45 min) plus an 8 s spawn grace; apply/activate have
+# a 10 min ceiling because their console may exit mid-flight.
+_update_job_lock = threading.Lock()
+_update_job: dict = {"op": "", "at": 0.0}
+_UPDATE_JOB_TTL = {"stage": 45 * 60.0, "apply": 600.0, "activate": 600.0}
+
+
+def _update_conflict(op: str) -> bool:
+    now = time.time()
+    with _update_job_lock:
+        old_op = str(_update_job.get("op") or "")
+        old_at = float(_update_job.get("at") or 0.0)
+        active = False
+        if old_op:
+            age = now - old_at
+            if old_op == "stage":
+                if _staging() is not None:
+                    active = True
+                else:
+                    verdict = ""
+                    try:
+                        adj = json.loads((REPO / "data" / "update_stage.json")
+                                         .read_text(encoding="utf-8"))
+                        if isinstance(adj, dict):
+                            verdict = str(adj.get("state") or "")
+                    except Exception:  # noqa: BLE001
+                        verdict = ""
+                    active = verdict not in ("done", "failed") and age < 8.0
+            else:
+                active = age < _UPDATE_JOB_TTL.get(old_op, 600.0)
+        if not active and old_op:
+            _update_job.update(op="", at=0.0)
+            old_op = ""
+        if active:
+            return True
+        if op != "activate" and _staging() is not None:
+            return True
+        _update_job.update(op=op, at=now)
+        return False
 
 
 def _version_note(value) -> str | None:
@@ -13481,6 +13533,9 @@ class Handler(BaseHTTPRequestHandler):
         if (not nver or nver != staged_ver
                 or not mod.newer(nver, mod.installed_version())):
             return self._json({"error": "staged folder is not newer"}, 409)
+        if _update_conflict("activate"):
+            return self._json({"error": "update already running",
+                               "code": "update_busy"}, 409)
         try:
             tmp = Path(tempfile.mkdtemp(prefix="aidog-activate-"))
             script = tmp / "activate.py"
@@ -13500,8 +13555,9 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 log.close()
         except OSError as e:  # noqa: BLE001
-            sys.stderr.write(
-                f"update activate queue failed err={type(e).__name__}\n")
+            with _update_job_lock:
+                _update_job.update(op="", at=0.0)
+
             return self._json({"error": f"queue failed: {type(e).__name__}"},
                               500)
         sys.stderr.write(f"update activate queued -> {nver}\n")
@@ -13531,6 +13587,9 @@ class Handler(BaseHTTPRequestHandler):
                               413)
         if length:
             self.rfile.read(length)
+        if _update_conflict("stage"):
+            return self._json({"error": "update already running",
+                               "code": "update_busy"}, 409)
         log = REPO / "data" / "update_stage.log"
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -13548,7 +13607,9 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 fh.close()
         except OSError as e:  # noqa: BLE001 — type name only
-            sys.stderr.write(f"update stage queue failed err={type(e).__name__}\n")
+            with _update_job_lock:
+                _update_job.update(op="", at=0.0)
+
             return self._json({"error": f"queue failed: {type(e).__name__}"}, 500)
         sys.stderr.write("update stage queued\n")
         return self._json({"ok": True, "queued": True}, 202)
@@ -13570,7 +13631,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": f"body too large (max {MAX_BODY} bytes)"},
                               413)
         if length:
-            self.rfile.read(length)          # drained, never inspected/logged
+            self.rfile.read(length)
+        if _update_conflict("apply"):
+            return self._json({"error": "update already running",
+                               "code": "update_busy"}, 409)          # drained, never inspected/logged
         log = REPO / "data" / "update_apply.log"
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -13588,7 +13652,9 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 fh.close()
         except OSError as e:  # noqa: BLE001 — type name only
-            sys.stderr.write(f"update apply queue failed err={type(e).__name__}\n")
+            with _update_job_lock:
+                _update_job.update(op="", at=0.0)
+
             return self._json({"error": f"queue failed: {type(e).__name__}"}, 500)
         sys.stderr.write("update apply queued\n")
         return self._json({"ok": True, "queued": True}, 202)

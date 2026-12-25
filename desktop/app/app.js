@@ -111,6 +111,8 @@ const state = {
   updStatusErr: false,
   updAutoTried: false,
   updPercent: null,
+  autoUpdateTimer: null,
+  autoUpdateBackoff: 0,
 };
 
 /* ------------------------------------------------------------------ i18n */
@@ -350,6 +352,7 @@ async function boot() {
   setInterval(refreshLists, 30000);
   setInterval(paintClock, 20000);
   maybeAutoUpdateDesktop();
+  scheduleAutoUpdateNext(autoUpdateHours() * 3600000);
   // Car STACK-1: a Desktop launch after a reboot gets the whole local stack
   // back automatically (chat service + watchdog), not just the console URL.
   if (window.aidogShell && localStorage.getItem(TOKEN_KEY)) {
@@ -605,6 +608,11 @@ async function runUpdateFlow(auto) {
         fail(t("save.badToken", "401 · that token was refused"), true);
         return;
       }
+      if (res.status === 409) {
+        if (auto) { state.updRunning = false; paintUpdAction(); setUpdProgress(null); scheduleAutoUpdateNext(5 * 60 * 1000); return; }
+        fail(t("upd.busy", "another update is already running — try again in a moment"), true);
+        return;
+      }
       if (!res.ok) {
         fail(t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand."), true);
         return;
@@ -613,6 +621,11 @@ async function runUpdateFlow(auto) {
       const res = await post("/api/update/apply");
       if (res.status === 401) {
         fail(t("save.badToken", "401 · that token was refused"), true);
+        return;
+      }
+      if (res.status === 409) {
+        if (auto) { state.updRunning = false; paintUpdAction(); setUpdProgress(null); scheduleAutoUpdateNext(5 * 60 * 1000); return; }
+        fail(t("upd.busy", "another update is already running — try again in a moment"), true);
         return;
       }
       if (!res.ok) {
@@ -758,6 +771,58 @@ async function updApplyFromPanel() {
   await runUpdateFlow(false);
 }
 
+function autoUpdateHours() {
+  const n = Number(((state.settings || {}).update || {}).interval_hours);
+  return (Number.isFinite(n) && n >= 1 && n <= 24) ? Math.round(n) : 6;
+}
+
+function autoUpdateIdle() {
+  if (state.busy) return false;
+  if (state.recorder && state.recorder.state === "recording") return false;
+  if (typeof isListening === "function" && isListening()) return false;
+  return true;
+}
+
+function scheduleAutoUpdateNext(ms) {
+  if (state.autoUpdateTimer) clearTimeout(state.autoUpdateTimer);
+  state.autoUpdateTimer = setTimeout(() => {
+    state.autoUpdateTimer = null;
+    void autoUpdateCheck();
+  }, Math.max(1000, Number(ms) || 3600000));
+}
+
+async function autoUpdateCheck() {
+  const u = (state.settings && state.settings.update) || {};
+  const intervalMs = autoUpdateHours() * 3600000;
+  if (u.auto !== true) return;
+  if (state.updRunning) { scheduleAutoUpdateNext(60000); return; }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { scheduleAutoUpdateNext(intervalMs); return; }
+  if (!autoUpdateIdle()) { scheduleAutoUpdateNext(10 * 60 * 1000); return; }
+  try {
+    const res = await fetch("/api/version?fresh=1", {
+      headers: { "Authorization": "Bearer " + token },
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const d = await res.json();
+    if (!d || typeof d !== "object") throw new Error("bad payload");
+    state.version = d;
+    paintStatic();
+    if (d.update_available === true) {
+      state.autoUpdateBackoff = 0;
+      await runUpdateFlow(true);
+      return;
+    }
+    state.autoUpdateBackoff = 0;
+    scheduleAutoUpdateNext(intervalMs);
+  } catch (e) {
+    const base = Math.min(intervalMs, 15 * 60 * 1000);
+    state.autoUpdateBackoff = state.autoUpdateBackoff
+      ? Math.min(intervalMs, state.autoUpdateBackoff * 2) : base;
+    scheduleAutoUpdateNext(state.autoUpdateBackoff);
+  }
+}
+
 function maybeAutoUpdateDesktop() {
   if (state.updAutoTried) return;
   state.updAutoTried = true;
@@ -832,6 +897,7 @@ async function refreshCore() {
   paintPresence();
   paintPending();
   paintStackAlert();
+  paintSettingsAuto();
 }
 
 function paintStackAlert() {
@@ -2888,6 +2954,28 @@ async function saveAutoUpdateDesktop(on) {
     if (!res.ok) throw new Error("refused");
     state.settings.update = Object.assign({}, state.settings.update || {}, { auto: next });
     paintSettingsAuto();
+    if (next) scheduleAutoUpdateNext(1500);
+    else if (state.autoUpdateTimer) { clearTimeout(state.autoUpdateTimer); state.autoUpdateTimer = null; }
+    toast(t("hub.saved", "Saved."));
+  } catch (e) {
+    paintSettingsAuto();
+    toast(t("hub.set.saveFail", "That setting was not saved."));
+  }
+}
+
+async function saveAutoUpdateHoursDesktop(raw) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 24) {
+    paintSettingsAuto();
+    toast(t("hub.set.saveFail", "That setting was not saved."));
+    return;
+  }
+  try {
+    const res = await api("/api/settings", { method: "POST", json: { update: { interval_hours: n } } });
+    if (!res.ok) throw new Error("refused");
+    state.settings.update = Object.assign({}, state.settings.update || {}, { interval_hours: n });
+    paintSettingsAuto();
+    scheduleAutoUpdateNext(n * 3600000);
     toast(t("hub.saved", "Saved."));
   } catch (e) {
     paintSettingsAuto();
@@ -2952,6 +3040,8 @@ function paintSettingsAuto() {
   const u = (state.settings && state.settings.update) || {};
   const box = $("bAutoUpdate");
   if (box) box.checked = u.auto === true;
+  const hours = $("bAutoUpdateHours");
+  if (hours) hours.value = String(autoUpdateHours());
 }
 
 async function loadAutoStartDesktop() {
@@ -3094,6 +3184,7 @@ function bind() {
   if ($("updPanelUpdate")) $("updPanelUpdate").addEventListener("click", updApplyFromPanel);
   if ($("bUpdateCheck")) $("bUpdateCheck").addEventListener("click", checkForUpdatesDesktop);
   if ($("bAutoUpdate")) $("bAutoUpdate").addEventListener("change", (e) => saveAutoUpdateDesktop(e.target.checked));
+  if ($("bAutoUpdateHours")) $("bAutoUpdateHours").addEventListener("change", (e) => saveAutoUpdateHoursDesktop(e.target.value));
   if ($("bAutoStart")) $("bAutoStart").addEventListener("change", (e) => saveAutoStartDesktop(e.target.checked));
   if ($("bActivate")) $("bActivate").addEventListener("click", () => activateStack(false));
   if ($("stackAlertBtn")) $("stackAlertBtn").addEventListener("click", async () => {

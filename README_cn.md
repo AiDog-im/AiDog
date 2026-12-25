@@ -15,7 +15,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="最新版本"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-5912%2F5912-brightgreen?style=flat-square" alt="核心测试 5912/5912">
-  <img src="https://img.shields.io/badge/console_smoke-1288%2F1288-brightgreen?style=flat-square" alt="控制台冒烟 1288/1288">
+  <img src="https://img.shields.io/badge/console_smoke-1293%2F1293-brightgreen?style=flat-square" alt="控制台冒烟 1293/1293">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="永久免费">
 </p>
 
@@ -117,7 +117,7 @@ Python 与语音运行时，**不需要 WSL2、系统 Python、Node 或管理员
 | 🖼️ | **媒体内建** | 本地 STT 语音会话 + 模糊唤醒、TTS 播报、BYOK 图像生成、Telegram 发图 |
 | 🖥️ | **桌面 HUD 壳** | Electron 无边框壳：透明度滑杆、置顶、托盘——Windows 原生 exe 可原生启动控制台、服务与 watchdog（无需 WSL2）；Linux 打包已验证；macOS 外壳未签名 |
 | 👥 | **多 profile 全隔离** | `AIDOG_PROFILE` 选择完全隔离的档案（设置/密钥/状态/身体层）——隔离闸 63/63 + 真机 E2E 18 腿 |
-| 🩺 | **自愈运维** | `aidog doctor` 体检 + 控制台一键 **Run doctor** 按钮、重启看门狗、带脏树守卫的一键升级，另有控制台内**重启 / 检查更新 / 应用更新**控件 |
+| 🩺 | **自愈运维** | `aidog doctor` 体检 + 控制台一键 **Run doctor** 按钮、重启看门狗、带脏树守卫的一键升级、在线后台**静默升级**（启动时 + 可配置小时数，空闲时自动执行），另有控制台内**重启 / 检查更新 / 应用更新**控件 |
 | 🆓 | **永久免费** | 永久承诺：产品/文档/打包零付费触点——出现任何收费即视为缺陷 |
 
 ## 架构
@@ -232,7 +232,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 | 套件 | 结果 |
 |---|---|
 | `mycore` 核心套件 | **5912/5912** |
-| 控制台冒烟（真实 HTTP） | **1288/1288**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
+| 控制台冒烟（真实 HTTP） | **1293/1293**（在一次性离线控制台上运行，模型与语音使用本地测试替身） |
 | 技能路由 | **37/37** |
 | 记忆持久化 | **58/58** |
 | 安装向导 | **130/130** |
@@ -245,7 +245,7 @@ python3 deploy/aidog_update.py check # 版本通道：up to date
 目录规模：**32 个注册工具** · **9 家交易所场所** · **28 套真机
 E2E**——全部全绿。
 
-语言包：`en`（默认）+ `zh` 各 **3361 键**，parity lint 把关；官网另有
+语言包：`en`（默认）+ `zh` 各 **3363 键**，parity lint 把关；官网另有
 **424 键**双语站包。
 
 ## 文档

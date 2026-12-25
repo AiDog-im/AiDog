@@ -3332,8 +3332,8 @@
   "media.stt.installFailed": "语音包下载失败 — 请重试",
   "media.stt.installNeedToken": "下载语音包前，控制台需要先有访问令牌",
   "media.stt.installDone": "语音包已安装 — 麦克风可用",
-  "upd.auto": "打开时自动升级",
-  "upd.autoHint": "默认开启 — 新版本在启动时自动安装；关闭后每次由你决定",
+  "upd.auto": "后台自动静默升级",
+  "upd.autoHint": "默认开启——启动时和每个设定间隔都会检查，空闲时自动静默升级；关闭后每次由你决定",
   "upd.autostart": "开机自动启动 AiDog 桌面端",
   "upd.autostartHint": "重启电脑后桌面端仍在托盘待命",
   "upd.autostartFail": "无法修改开机启动设置",
@@ -3359,5 +3359,7 @@
   "upd.checkHttp": "GitHub 拒绝了更新检查（HTTP {code}），请稍后重试",
   "upd.checkNet": "无法连接 GitHub 检查更新，请检查网络或代理",
   "cred.slot.PEXELS_API_KEY": "Pexels API Key（库存视频素材）",
-  "cred.slot.MPT_LLM_API_KEY": "MoneyPrinterTurbo 视频脚本 LLM API Key"
+  "cred.slot.MPT_LLM_API_KEY": "MoneyPrinterTurbo 视频脚本 LLM API Key",
+  "upd.autoHours": "自动检查更新的间隔小时数（1–24）",
+  "upd.busy": "已有更新正在进行——请稍后再试"
 }

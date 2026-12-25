@@ -6458,6 +6458,56 @@ async function finishWebProductUpdate(want, auto) {
   setTimeout(() => { try { location.reload(); } catch (e) {} }, 1500);
 }
 
+let webAutoUpdateTimer = null;
+let webAutoUpdateBackoff = 0;
+
+function webAutoUpdateHours() {
+  const n = Number(((settings || {}).update || {}).interval_hours);
+  return (Number.isFinite(n) && n >= 1 && n <= 24) ? Math.round(n) : 6;
+}
+
+function scheduleWebAutoUpdate(ms) {
+  if (webAutoUpdateTimer) clearTimeout(webAutoUpdateTimer);
+  webAutoUpdateTimer = setTimeout(() => {
+    webAutoUpdateTimer = null;
+    void webAutoUpdateCheck();
+  }, Math.max(1000, Number(ms) || 3600000));
+}
+
+async function webAutoUpdateCheck() {
+  const u = (settings && settings.update) || {};
+  const intervalMs = webAutoUpdateHours() * 3600000;
+  if (u.auto !== true) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { scheduleWebAutoUpdate(intervalMs); return; }
+  if (chatBusy || chatQPending || updStaging || updApplying) {
+    scheduleWebAutoUpdate(10 * 60 * 1000);
+    return;
+  }
+  try {
+    const res = await fetch("/api/version?fresh=1", {
+      headers: { "Authorization": "Bearer " + token },
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const d = await res.json();
+    if (!d || typeof d !== "object") throw new Error("bad payload");
+    versionData = d;
+    renderVersion();
+    if (d.update_available === true) {
+      webAutoUpdateBackoff = 0;
+      await runWebUpdateFlow(true, false);
+      return;
+    }
+    webAutoUpdateBackoff = 0;
+    scheduleWebAutoUpdate(intervalMs);
+  } catch (e) {
+    const base = Math.min(intervalMs, 15 * 60 * 1000);
+    webAutoUpdateBackoff = webAutoUpdateBackoff
+      ? Math.min(intervalMs, webAutoUpdateBackoff * 2) : base;
+    scheduleWebAutoUpdate(webAutoUpdateBackoff);
+  }
+}
+
 async function runWebUpdateFlow(auto, allowConfirm) {
   if (updStaging || updApplying) return;
   if (!versionData || versionData.update_available !== true) return;
@@ -6500,6 +6550,11 @@ async function runWebUpdateFlow(auto, allowConfirm) {
   try {
     const res = await post(folder ? "/api/update/stage" : "/api/update/apply");
     if (res.status === 401) { fail(badTokenText()); return; }
+    if (res.status === 409) {
+      if (auto) { stop(); scheduleWebAutoUpdate(5 * 60 * 1000); return; }
+      fail(t("upd.busy", "another update is already running — try again in a moment"));
+      return;
+    }
     if (!res.ok) {
       fail(folder
         ? t("upd.stageFail", "the new folder could not be prepared — open the download page and take it by hand.")
@@ -15665,6 +15720,8 @@ function deskPrefill() {
   if (modelAuto) modelAuto.checked = block.auto_listen === true;
   const updAuto = document.getElementById("deskAutoUpdate");
   if (updAuto) updAuto.checked = !!((settings.update || {}).auto === true);
+  const updHours = document.getElementById("deskAutoUpdateHours");
+  if (updHours) updHours.value = String(webAutoUpdateHours());
 }
 
 async function deskAutoUpdateWrite(on) {
@@ -15702,12 +15759,64 @@ async function deskAutoUpdateWrite(on) {
     const back = (body.settings && body.settings.update) || {};
     settings.update = Object.assign({}, settings.update || {}, back);
     if (box) box.checked = settings.update.auto === true;
+    if (settings.update.auto === true) scheduleWebAutoUpdate(1500);
+    else if (webAutoUpdateTimer) {
+      clearTimeout(webAutoUpdateTimer);
+      webAutoUpdateTimer = null;
+    }
     say("ok", t("save.ok", "saved ✓"));
   } catch (e) {
     restore();
     say("err", t("err.network", "cannot reach the local console"));
   } finally {
     deskClearDirty();
+  }
+}
+
+async function deskAutoUpdateHoursWrite(raw) {
+  const box = document.getElementById("deskAutoUpdateHours");
+  const note = document.getElementById("deskModeMsg");
+  const say = (kind, text) => {
+    if (!note) return;
+    note.className = kind === "err" ? "save-state err" : "save-state";
+    note.textContent = String(text || "");
+  };
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 24) {
+    if (box) box.value = String(webAutoUpdateHours());
+    say("err", t("hub.set.saveFail", "That setting was not saved."));
+    return;
+  }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    if (box) box.value = String(webAutoUpdateHours());
+    say("err", t("save.needToken", "token required"));
+    return;
+  }
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ update: { interval_hours: n } }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch (e) { body = {}; }
+    if (res.status === 401) { say("err", badTokenText()); if (box) box.value = String(webAutoUpdateHours()); return; }
+    if (!res.ok) {
+      const details = Array.isArray(body.details) ? body.details : [];
+      say("err", details.length ? details.join("; ") : (body.error || "error"));
+      if (box) box.value = String(webAutoUpdateHours());
+      return;
+    }
+    const back = (body.settings && body.settings.update) || {};
+    settings.update = Object.assign({}, settings.update || {}, back);
+    if (box) box.value = String(webAutoUpdateHours());
+    scheduleWebAutoUpdate(n * 3600000);
+    say("ok", t("save.ok", "saved ✓"));
+  } catch (e) {
+    if (box) box.value = String(webAutoUpdateHours());
+    say("err", t("err.network", "cannot reach the local console"));
   }
 }
 
@@ -21383,6 +21492,8 @@ const modelAutoEl = document.getElementById("modelAutoListen");
 if (modelAutoEl) modelAutoEl.addEventListener("change", () => deskAutoListenWrite(modelAutoEl.checked));
 const deskAutoUpdateEl = document.getElementById("deskAutoUpdate");
 if (deskAutoUpdateEl) deskAutoUpdateEl.addEventListener("change", () => deskAutoUpdateWrite(deskAutoUpdateEl.checked));
+const deskAutoUpdateHoursEl = document.getElementById("deskAutoUpdateHours");
+if (deskAutoUpdateHoursEl) deskAutoUpdateHoursEl.addEventListener("change", () => deskAutoUpdateHoursWrite(deskAutoUpdateHoursEl.value));
 const deskAutoStartEl = document.getElementById("deskAutoStart");
 if (deskAutoStartEl) deskAutoStartEl.addEventListener("change", () => deskAutoStartWrite(deskAutoStartEl.checked));
 if (window.aidogShell && typeof window.aidogShell.onUpdateProgress === "function") {
@@ -23752,7 +23863,7 @@ const startLang = QS_LANG || localStorage.getItem(LANG_KEY) || browserLang();
 runBoot();
 setView(currentView, false);      // deep link applied before the first paint
 loadLang(startLang);
-loadSettings().then(() => { scheduleRefresh(); renderVoice(); initSettingsPanels(); renderExtensions(); associateSettingsLabels(); });
+loadSettings().then(() => { scheduleRefresh(); renderVoice(); initSettingsPanels(); renderExtensions(); associateSettingsLabels(); scheduleWebAutoUpdate(1500); });
 refreshStatus(); refreshUsage(); refreshSelf(); refreshEvents(); refreshVersion(); refreshSkills();
 wireSkillsActions();        // car H: chips / install / switch / remove (once)
 refreshControl();      // car 7 (D11): tail row + guardrails status at boot

@@ -2139,8 +2139,12 @@
             </div>
             <div class="stat-note" data-i18n="desk.autoListenHint">off by default — when on, every sentence heard in the room is sent to the active model and spends tokens</div>
             <div class="ctl-row">
-              <label data-i18n="upd.auto">Update automatically when opened</label>
-              <label class="bk-box"><input type="checkbox" id="deskAutoUpdate"><span data-i18n="upd.autoHint">on by default — new versions install themselves at launch; turn off to decide each time</span></label>
+              <label data-i18n="upd.auto">Update automatically in the background</label>
+              <label class="bk-box"><input type="checkbox" id="deskAutoUpdate"><span data-i18n="upd.autoHint">on by default — checks at launch and every configured interval, then upgrades silently when idle; turn off to decide each time</span></label>
+            </div>
+            <div class="ctl-row">
+              <label for="deskAutoUpdateHours" data-i18n="upd.autoHours">hours between automatic update checks (1–24)</label>
+              <input id="deskAutoUpdateHours" type="number" min="1" max="24" step="1" inputmode="numeric" style="width:72px" aria-label="Update check interval hours" data-i18n-aria="upd.autoHours">
             </div>
             <div class="ctl-row" id="deskAutoStartRow" hidden>
               <label data-i18n="upd.autostart">Start AiDog Desktop with my computer</label>

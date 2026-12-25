@@ -17,7 +17,7 @@
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="latest release"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
   <img src="https://img.shields.io/badge/core_tests-5912%2F5912-brightgreen?style=flat-square" alt="core tests 5912/5912">
-  <img src="https://img.shields.io/badge/console_smoke-1288%2F1288-brightgreen?style=flat-square" alt="console smoke 1288/1288">
+  <img src="https://img.shields.io/badge/console_smoke-1293%2F1293-brightgreen?style=flat-square" alt="console smoke 1293/1293">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="permanently free">
 </p>
 
@@ -137,7 +137,7 @@ model key (or use the zero-key trial path) and the whole product activates.
 | 🖼️ | **Media built in** | Local STT voice sessions with fuzzy wake phrases, TTS announcements, BYOK image generation, Telegram photo send |
 | 🖥️ | **Desktop HUD shell** | Electron frameless shell: transparency slider, always-on-top, tray — Windows native exe starts console/service/watchdog natively (no WSL2); Linux packaging verified; macOS build unsigned |
 | 👥 | **Multi-profile isolation** | `AIDOG_PROFILE` selects fully isolated profiles (settings / secrets / state / body) — 63/63 isolation gate + 18-leg real-machine E2E |
-| 🩺 | **Self-healing ops** | `aidog doctor` health checks + a one-click **Run doctor** button in the console, restart watchdog, one-command upgrades with a dirty-tree guard, plus in-console **restart / update check / update apply** controls |
+| 🩺 | **Self-healing ops** | `aidog doctor` health checks + a one-click **Run doctor** button in the console, restart watchdog, one-command upgrades with a dirty-tree guard, periodic online **silent upgrades** (launch + configurable hours, idle-gated), plus in-console **restart / update check / update apply** controls |
 | 🆓 | **Permanently free** | A permanent product commitment: zero paid touchpoints in product, docs, or packages — introducing one is treated as a defect |
 
 ## Architecture
@@ -259,7 +259,7 @@ Every release is cut only after these run green on a clean tree:
 | Suite | Result |
 |---|---|
 | `mycore` core suite | **5912/5912** |
-| Console smoke (live HTTP) | **1288/1288** (disposable offline console with local model and speech fixtures) |
+| Console smoke (live HTTP) | **1293/1293** (disposable offline console with local model and speech fixtures) |
 | Skill router | **37/37** |
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |
@@ -272,7 +272,7 @@ Every release is cut only after these run green on a clean tree:
 Catalog scope: **37 registered tools** · **9 exchange venues** · **28
 real-machine E2E suites** — all green.
 
-Locale packs: `en` (default) + `zh`, **3361 keys** each, parity lint in CI;
+Locale packs: `en` (default) + `zh`, **3363 keys** each, parity lint in CI;
 the marketing site ships its own **424-key** bilingual pack.
 
 ## Documentation

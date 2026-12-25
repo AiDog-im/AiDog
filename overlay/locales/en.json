@@ -3332,8 +3332,8 @@
   "media.stt.installFailed": "the voice pack could not be downloaded — try again",
   "media.stt.installNeedToken": "the console needs its access token before downloading the voice pack",
   "media.stt.installDone": "voice pack installed — the microphone is ready",
-  "upd.auto": "Update automatically when opened",
-  "upd.autoHint": "on by default — new versions install themselves at launch; turn off to decide each time",
+  "upd.auto": "Update automatically in the background",
+  "upd.autoHint": "on by default — checks at launch and every configured interval, then upgrades silently when idle; turn off to decide each time",
   "upd.autostart": "Start AiDog Desktop with my computer",
   "upd.autostartHint": "keeps the Desktop window ready in the tray after a restart",
   "upd.autostartFail": "could not change the startup setting",
@@ -3359,5 +3359,7 @@
   "upd.checkHttp": "GitHub refused the update check (HTTP {code}) — try again in a moment",
   "upd.checkNet": "could not reach GitHub for an update check — check network or proxy",
   "cred.slot.PEXELS_API_KEY": "Pexels API key (stock video)",
-  "cred.slot.MPT_LLM_API_KEY": "MoneyPrinterTurbo LLM API key"
+  "cred.slot.MPT_LLM_API_KEY": "MoneyPrinterTurbo LLM API key",
+  "upd.autoHours": "hours between automatic update checks (1–24)",
+  "upd.busy": "another update is already running — try again in a moment"
 }
