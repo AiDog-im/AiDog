@@ -2365,11 +2365,12 @@ function showVoiceApproval(info, sessionId) {
   bar.appendChild(mk(t("ops.approve", "Approve"), "approve"));
   bar.appendChild(mk(t("ops.reject", "Reject"), "reject"));
   document.body.appendChild(bar);
-  const deadlineMs = Number(info.expires_at) > 0
-    ? Number(info.expires_at) * 1000 - Date.now()
-    : 120000;
+  const rawAt = Number(info.expires_at) > 0 ? Number(info.expires_at) * 1000 : 0;
+  const deadlineAt = rawAt > 0
+    ? Math.min(rawAt, Date.now() + 10 * 60 * 1000)
+    : Date.now() + 120000;
   const paintRemaining = () => {
-    const left = Math.max(0, Math.ceil((deadlineMs - (Date.now() - shownAt)) / 1000));
+    const left = Math.max(0, Math.ceil((deadlineAt - Date.now()) / 1000));
     if (left <= 0) {
       clearVoiceApproval();
       const expired = t("ops.voiceApprovalExpired",
@@ -2383,10 +2384,9 @@ function showVoiceApproval(info, sessionId) {
         "Expires in {s}s \u2014 review before deciding.").replace("{s}", String(left));
     }
   };
-  const shownAt = Date.now();
   if (Number(info.expires_at) > 0) {
     paintRemaining();
-    state.voiceApprovalTimer = setInterval(paintRemaining, 1000);
+    state.voiceApprovalTimer = setInterval(paintRemaining, 500);
   }
   try { buttons[0].focus(); } catch (e) { /* best effort */ }
 }

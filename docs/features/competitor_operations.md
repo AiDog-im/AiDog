@@ -101,7 +101,13 @@ decision/copy logic lives in `desktop/resident.js` with `desktop/test/resident.t
   attached console whether it answers (`shell:console-health` / `/api/health`).
   `tests/desktop_update_e2e.py` drives a real Electron window over CDP through
   `maybeAutoUpdateDesktop`, asserts the console and shell reach the target
-  version, and restores the original auto-update switch.
+  version, and restores the original auto-update switch. The window's existing
+  boot path (`maybeAutoUpdateDesktop` -> `runUpdateFlow` -> `finishProductUpdate`
+  -> `aidogUpdate.apply` -> `shellUpdate`) was executed for real on Windows
+  (stable resident `AiDogDesktop.exe` 0.5.213 -> 0.5.214, `version.txt` and
+  running shell verified 0.5.214) and on Mac (0.5.213 -> 0.5.214, `.app`
+  replaced and relaunched with a single instance). v0.5.215 corrects the
+  approval-bar countdown deadline calculation caught by that live UI test.
 - **Voice approval expiry + live regression**: `VoiceSession` approvals carry
   `expires_at` (default 120 s), polling emits an `approval_decision` timeout
   event, a late answer returns HTTP 409 `approval_expired` and the bound

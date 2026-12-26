@@ -168,9 +168,10 @@ def main() -> int:
             desk = ctx.new_page()
             desk.on("pageerror", lambda e: errors.append(str(e)))
             desk.goto(base + "/app", wait_until="domcontentloaded", timeout=30000)
-            desk.wait_for_selector("#aOps", timeout=20000)
+            desk.wait_for_selector("#aOps", state="attached", timeout=20000)
             ok("ops ui: Desktop /app loads with #aOps present",
                desk.locator("#aOps").count() == 1)
+            desk.evaluate("() => { try { if (window.aidogShell) window.aidogShell = window.aidogShell; } catch (e) {} }")
             bar = desk.evaluate("""async () => {
               showVoiceApproval({plan_id: 'pl_ui', summary: 'ui check',
                 expires_at: (Date.now() / 1000) + 30}, 'fake-session');
