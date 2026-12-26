@@ -28,6 +28,8 @@ Contracts (car 4b-B):
 """
 from __future__ import annotations
 
+import locale
+import os
 import re
 import shlex
 import shutil
@@ -135,17 +137,40 @@ def run(backend: Backend, command: str, timeout: int) -> str:
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
         raise TerminalError("timeout must be a positive integer")
     argv, use_shell = _invocation(backend, command)
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     try:
         proc = subprocess.run(argv, shell=use_shell, cwd=str(REPO),
-                              capture_output=True, text=True, timeout=timeout)
+                              capture_output=True, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise TerminalError(f"command timed out after {timeout}s") from None
     except FileNotFoundError:
         raise TerminalError(f"{argv[0]} not found in PATH (install it or set "
                             "mycore.shell to local)") from None
-    out = (proc.stdout or "") + (("\n--- stderr ---\n" + proc.stderr) if proc.stderr else "")
+    stdout = _decode(proc.stdout)
+    stderr = _decode(proc.stderr)
+    out = (stdout or "") + (("\n--- stderr ---\n" + stderr) if stderr else "")
     header = f"exit={proc.returncode}"
     return f"{header}\n{out}".rstrip() or f"{header} (no output)"
+
+
+def _decode(raw: bytes | str | None) -> str:
+    """Decode child output across Windows/Linux codepages without raising.
+    Try strict UTF-8, then the platform locale, then GB18030 (Chinese
+    Windows cmd/PowerShell), finally UTF-8 with replacement."""
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    for enc in ("utf-8", locale.getpreferredencoding(False), "gb18030"):
+        if not enc:
+            continue
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 
 def _invocation(backend: Backend, command: str):

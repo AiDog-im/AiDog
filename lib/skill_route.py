@@ -450,6 +450,51 @@ def route(query: str, roots: list[Path], topn: int = 3) -> list[dict]:
     return scored[:topn]
 
 
+CATALOG_MAX_SKILLS = 40
+CATALOG_DESC_CHARS = 160
+CATALOG_MAX_CHARS = 3600
+
+
+def catalog_lines(roots: list[Path], max_skills: int = CATALOG_MAX_SKILLS,
+                  desc_chars: int = CATALOG_DESC_CHARS) -> list[str]:
+    """Compact English skill catalog for cross-language semantic matching.
+
+    The deterministic router matches tokens; this catalog is what lets a
+    model match a user message in ANY language to English skill descriptions
+    by meaning. Bodies stay on disk (lazy load). Bounded: 40 skills max,
+    one line each, descriptions normalised and clipped.
+    """
+    skills = load_skills(roots)
+    lines: list[str] = []
+    for s in skills[:max_skills]:
+        desc = " ".join(str(s.get("desc") or "").split())
+        if len(desc) > desc_chars:
+            desc = desc[: desc_chars - 3].rstrip() + "..."
+        lines.append(f"- {s.get('name') or s.get('dir')}: {desc}")
+    extra = len(skills) - max_skills
+    if extra > 0:
+        lines.append(f"- ... ({extra} more skills; call skill_route with English keywords)")
+    return lines
+
+
+def catalog_text(roots: list[Path], max_skills: int = CATALOG_MAX_SKILLS,
+                 desc_chars: int = CATALOG_DESC_CHARS,
+                 max_chars: int = CATALOG_MAX_CHARS) -> str:
+    """Bounded text catalog (see catalog_lines); empty when no skills exist."""
+    out: list[str] = []
+    used = 0
+    for line in catalog_lines(roots, max_skills=max_skills,
+                              desc_chars=desc_chars):
+        add = len(line) + (1 if out else 0)
+        if used + add > max_chars:
+            if not out or out[-1] != "- ... [catalog truncated]":
+                out.append("- ... [catalog truncated]")
+            break
+        out.append(line)
+        used += add
+    return "\n".join(out)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="deterministic skill pre-router (TOP3)")
     ap.add_argument("query", nargs="?", help="task description")

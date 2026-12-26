@@ -20,9 +20,10 @@ This module builds the SYSTEM message stack that `run_turn` receives:
                       '@<path>' references inside these files expand to the
                       referenced file's content (depth 1, deny/missing/limit
                       markers, MAX_CTX_REFS bound) — see _expand_context_refs.
-  3. skill hints   -> skill descriptions stay OUT of the prompt by design; the
-                      loop calls the skill_route tool instead (lazy bodies,
-                      docs/features/memory_and_routing.md)
+  3. skill hints   -> English skill descriptions are ONE compact catalog
+                      (triggers only; bodies stay on disk and load lazily)
+                      so a model can map a message in ANY language to an
+                      English skill by meaning (docs/features/memory_and_routing.md)
 
 Any missing/oversized body file degrades honestly: the missing piece is
 replaced by a one-line notice in the stack — assembly never fabricates content
@@ -537,13 +538,33 @@ def build_system_stack(constitution_path: Path | None = None,
                                  "never WHAT you may do] "
                                  + str(cast_style)[:200]})
 
-    stack.append({"role": "system",
-                  "content": "[body layer] Skills: call the skill_route tool BEFORE reading "
-                             "any SKILL.md file; load TOP1 only, max 2 bodies per turn. "
-                             "Mirror the user's language in conversation; user-facing "
-                             "strings follow the active locale pack (default en); "
-                             "code/logs stay English."})
+    hint = ("[body layer] Skills: the English catalog below lists triggers ONLY; "
+            "skill bodies stay on disk and load on demand. For ANY user language, "
+            "translate the user's INTENT (not the skill text) and match it by "
+            "meaning against the English descriptions; then call skill_route with "
+            "English keywords or read the chosen SKILL.md directly. NEVER decide "
+            "there is no matching skill just because the user wrote another "
+            "language or exact words did not overlap. Load TOP1 only, max 2 "
+            "bodies per turn. Mirror the user's language in conversation; "
+            "user-facing strings follow the active locale pack (default en); "
+            "code/logs stay English.")
+    catalog = _skill_catalog_text()
+    if catalog:
+        hint += ("\n[skill catalog — English triggers for cross-language semantic "
+                 "matching; bodies stay on disk]\n" + catalog)
+    stack.append({"role": "system", "content": hint})
     return stack
+
+
+def _skill_catalog_text() -> str:
+    """Compact skill manifest (name + English description) for semantic
+    cross-language selection. Fail-soft: any error returns "" (the hint still
+    tells the model to call skill_route)."""
+    try:
+        from lib import skill_route as sr  # local: keeps assembly light
+        return sr.catalog_text(sr.skill_roots(None))
+    except Exception:  # noqa: BLE001 — catalog is an aid, never a hard dependency
+        return ""
 
 
 def stack_digest(stack: list[dict]) -> str:

@@ -99,11 +99,32 @@ against the survey/spec before widening the surface.
   corpus verbatim (no truncation, no first-line-only shortcut). Regression
   wall: `python3 tests/skill_route_p4.py` = **30/30** (the original 15
   contract checks unchanged, 15 new frontmatter checks added).
+- **Cross-language skill selection (v0.5.207)** — English skill descriptions
+  stay the single source of truth, with NO per-language skill copies:
+  - `mycore/assembly.py` appends a bounded English **trigger catalog**
+    (`lib/skill_route.py::catalog_text`: ≤40 skills, 160-char descriptions,
+    ≤3600 chars) to the skill hint every turn. The model matches the user's
+    INTENT by meaning across any language (for example a Chinese request can
+    select an English skill), then calls `skill_route` with English keywords
+    or reads the chosen `SKILL.md` directly.
+  - `skill_route` keeps its deterministic lexical scoring for English/Latin
+    overlap; on a lexical miss (`mycore/tools.py::_skill_route`) it now
+    returns the same compact catalog instead of only "no matching skill",
+    so a non-English query can still be resolved semantically by the model.
+  - Bodies stay lazy — only the compact trigger catalog is resident; TOP1
+    body only, max 2 bodies per turn.
+  - The Windows child-process decode path (`mycore/execute_code.py`,
+    `mycore/terminal.py`) forces UTF-8 for Python children and falls back
+    through locale/GB18030 on raw output, so Chinese output no longer triggers
+    `UnicodeDecodeError` loops.
 - **Progressive disclosure (body lazy-load) is already in force** — evidence:
-  - `mycore/assembly.py:12` — skill descriptions stay OUT of the system
-    prompt by design; the loop calls the `skill_route` tool instead (lazy bodies);
-  - `mycore/assembly.py:75` — system rule: call `skill_route` **before**
-    reading any SKILL.md (TOP1 only, max 2 bodies per turn);
+  - `mycore/assembly.py` — compact English trigger catalog is injected; skill
+    bodies stay on disk and load lazily after semantic selection;
+  - `mycore/assembly.py` — system rule: match by meaning in ANY language,
+    then call `skill_route` or read the chosen SKILL.md (TOP1 only, max 2
+    bodies per turn);
+  - `mycore/tools.py:2305` — `skill_route` description states query may be in
+    any language and returns the catalog on a lexical miss;
   - `mycore/tools.py:292` / `:295` — the tool returns the verdict the loop
     reads before any body load (registration blurb `:416`: "TOP3 before
     loading any SKILL.md body");

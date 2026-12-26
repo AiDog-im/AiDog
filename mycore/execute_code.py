@@ -27,6 +27,7 @@ Stdlib only; English comments (repo i18n policy).
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -99,8 +100,12 @@ def run_code(code: str, roots: tuple[str, ...] | list[str],
         tmp.close()
         cmd = [sys.executable, "-m", "mycore.execute_code", "--child",
                tmp.name, json.dumps(spec)]
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         proc = subprocess.run(cmd, cwd=str(Path(__file__).resolve().parent.parent),
-                              capture_output=True, text=True, timeout=timeout)
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ExecError(f"code timed out after {timeout}s") from None
     except OSError as e:

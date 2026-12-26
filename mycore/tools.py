@@ -70,7 +70,7 @@ RESULT_CAPS: dict[str, int] = {
     "execute_code": 8000, "delegate": 8000,
     # search/structured output: bounded, the model can narrow and re-query
     "grep": 6000, "glob": 4000, "browser_snapshot": 6000,
-    "skill_route": 2000, "cron": 3000,
+    "skill_route": 6000, "cron": 3000,
     # short confirmations / small payloads
     "write_file": 4000, "edit_file": 4000, "send_file": 4000,
     "generate_image": 4000, "connector_search": 4000,
@@ -1453,6 +1453,16 @@ def _skill_route(query: str, topn: int = 3,
     roots = sr.skill_roots(None)
     hits = sr.route(query, roots, topn if isinstance(topn, int) and 1 <= topn <= 5 else 3)
     if not hits:
+        base = "no matching skill by lexical match — use the generic procedure"
+        catalog = ""
+        try:
+            catalog = sr.catalog_text(roots)
+        except Exception:  # noqa: BLE001 — catalog aid must not break routing
+            catalog = ""
+        if catalog:
+            return (base + "\n\n[skill catalog — English triggers ONLY; match "
+                    "the user's intent by meaning in ANY language, then read "
+                    "the chosen SKILL.md]\n" + catalog)
         return "no matching skill — use the generic procedure"
     _record_skill(hits[0].get("name"), state_dir)
     out = []
@@ -2290,7 +2300,9 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                                                  "max_chars": _INT},
                 "required": ["url"]},
                lambda url, timeout=20, max_chars=8000: _http_fetch(url, timeout, max_chars))
-    r.register("skill_route", "Deterministic skill pre-router (TOP3 before loading any SKILL.md body).",
+    r.register("skill_route",
+               "Skill pre-router (TOP3 English descriptions, any language; "
+               "misses return the skill catalog).",
                {"type": "object", "properties": {"query": _STR, "topn": _INT},
                 "required": ["query"]},
                lambda query, topn=3: _skill_route(query, topn, state_dir))

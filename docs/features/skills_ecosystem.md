@@ -24,7 +24,7 @@ matrix).
 ## 1. Three-layer structure
 
 ```
-Layer 1  this repo, overlay/skills/            core skills shipped with the product (18, all passing lint + skill_route pre-filter)
+Layer 1  this repo, overlay/skills/            core skills shipped with the product (19, all passing lint + skill_route pre-filter)
 Layer 2  the standalone skills repo (public GitHub)   single source of truth for officially recommended skills: catalog + category directories + dual gates + versions
 Layer 3  the aidog.im catalog page             static JSON catalog: browsable by users; the product reads the same JSON
 ```

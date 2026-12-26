@@ -328,6 +328,56 @@ def main() -> int:
         check("car H: clearing the list restores routing",
               "tone-audit" in names, str(names))
 
+    # --- v0.5.207: cross-language catalog + first-party chart skill -------
+    spec2 = _ilu.spec_from_file_location("skill_route_v207", str(ROUTER))
+    sr2 = _ilu.module_from_spec(spec2)
+    spec2.loader.exec_module(sr2)
+    cat = sr2.catalog_text(sr2.skill_roots(None))
+    check("cross-lang: catalog lists English skill descriptions",
+          "market-trend-chart" in cat and "binance-read-only" in cat
+          and len(cat) <= sr2.CATALOG_MAX_CHARS, str(len(cat)))
+    check("cross-lang: catalog includes the chart skill trigger",
+          "market-trend-chart:" in cat and "trend chart" in cat,
+          cat[:120])
+    sys.path.insert(0, str(REPO))
+    try:
+        from mycore.tools import _skill_route
+    finally:
+        sys.path.remove(str(REPO))
+    zh_query = "\u62c9\u6700\u65b0\u8d8b\u52bf\u56fe\u7247\u7ed9\u6211"  # zh intent input
+    verdict = _skill_route(zh_query, 3, None)
+    check("cross-lang: lexical miss returns the English catalog",
+          "skill catalog" in verdict and "market-trend-chart" in verdict,
+          verdict[:120])
+
+    # offline fixture: stdlib chart script emits a real PNG + stats
+    with tempfile.TemporaryDirectory(prefix="aidog_chart_") as td:
+        tdp = Path(td)
+        rows = []
+        price = 48000.0
+        for i in range(90):
+            price += ((i * 37) % 21 - 10) * 23.0
+            rows.append([1735000000000 + i * 3600000, price - 20,
+                         price + 180, price - 190, price, 1000 + i])
+        fixture = tdp / "klines.json"
+        fixture.write_text(json.dumps(rows), encoding="utf-8")
+        out_png = tdp / "trend.png"
+        script = (REPO / "overlay" / "skills" / "market-trend-chart"
+                  / "scripts" / "trend_chart.py")
+        proc = subprocess.run([sys.executable, str(script),
+                               "--symbol", "BTCUSDT", "--interval", "1h",
+                               "--input-json", str(fixture),
+                               "--out", str(out_png)],
+                              capture_output=True, text=True, timeout=30)
+        data = out_png.read_bytes() if out_png.is_file() else b""
+        check("chart: offline fixture renders a PNG",
+              proc.returncode == 0 and data.startswith(b"\x89PNG\r\n\x1a\n")
+              and data.endswith(b"IEND\xaeB`\x82"[-12:])
+              or (proc.returncode == 0 and b"IEND" in data), proc.stderr[:120])
+        check("chart: script reports send_file next step",
+              "send_file" in proc.stdout and len(data) < 5_000_000,
+              proc.stdout[-120:])
+
     print(f"\n{len(PASS)} pass · {len(FAIL)} fail")
     if FAIL:
         print("failed: " + ", ".join(FAIL))
