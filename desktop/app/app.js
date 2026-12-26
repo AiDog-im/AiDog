@@ -108,6 +108,8 @@ const state = {
   voiceSessionId: "",
   voiceSessionSeq: 0,
   voiceApproval: null,
+  voiceApprovalTimer: null,
+  voiceApprovalFocus: null,
   // The Desktop shell's own version (runner exe/app), distinct from the
   // local console's product version in state.status.version.
   shellVersion: "",
@@ -2270,44 +2272,123 @@ async function voiceSessionTurn(text, signal) {
 
 function clearVoiceApproval() {
   state.voiceApproval = null;
+  if (state.voiceApprovalTimer) {
+    clearInterval(state.voiceApprovalTimer);
+    state.voiceApprovalTimer = null;
+  }
   const el = $("voiceApprovalBar");
+  const hadFocus = !!(el && el.contains(document.activeElement));
   if (el) el.remove();
+  const focusTo = state.voiceApprovalFocus;
+  state.voiceApprovalFocus = null;
+  if (hadFocus && focusTo && focusTo.isConnected && typeof focusTo.focus === "function") {
+    try { focusTo.focus(); } catch (e) { /* best effort */ }
+  }
 }
 
 function showVoiceApproval(info, sessionId) {
   clearVoiceApproval();
   state.voiceApproval = info;
+  state.voiceApprovalFocus = document.activeElement;
   const bar = document.createElement("div");
   bar.id = "voiceApprovalBar";
   bar.setAttribute("role", "alertdialog");
+  bar.setAttribute("aria-modal", "false");
+  bar.setAttribute("aria-labelledby", "voiceApprovalMsg");
   bar.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);" +
     "z-index:9999;background:#fcfcfa;color:#001633;border:1px solid #2892ff;" +
     "border-radius:12px;padding:12px 14px;box-shadow:0 8px 28px rgba(0,0,0,.22);" +
-    "font:13px/1.45 system-ui,sans-serif;max-width:88vw;display:flex;gap:8px;align-items:center;";
+    "font:13px/1.45 system-ui,sans-serif;max-width:min(92vw,680px);display:flex;" +
+    "flex-wrap:wrap;gap:8px;align-items:center;box-sizing:border-box;";
   const msg = document.createElement("span");
+  msg.id = "voiceApprovalMsg";
+  msg.style.cssText = "flex:1 1 260px;min-width:0;overflow-wrap:anywhere;";
   msg.textContent = t("ops.voiceApproval", "Approval requested") + ": " +
     String(info.plan_id || "") + " " + String(info.summary || "").slice(0, 120);
   bar.appendChild(msg);
+  const status = document.createElement("span");
+  status.id = "voiceApprovalStatus";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  status.style.cssText = "flex:1 1 100%;font-size:12px;color:#52657a;";
+  bar.appendChild(status);
+  let busy = false;
+  const buttons = [];
+  const finish = async (decision) => {
+    if (busy) return;
+    busy = true;
+    buttons.forEach((b) => { b.disabled = true; });
+    status.style.color = "#52657a";
+    status.textContent = "\u2026";
+    try {
+      const res = await api("/api/voice/session", {
+        method: "POST",
+        json: { id: sessionId, action: "approval", decision },
+      });
+      const body = await readJson(res);
+      if (!res.ok || (body && body.ok === false)) {
+        busy = false;
+        buttons.forEach((b) => { b.disabled = false; });
+        const err = String((body && body.error) || ("HTTP " + res.status));
+        if (err === "approval_expired") {
+          status.style.color = "#9b1c1c";
+          status.textContent = t("ops.voiceApprovalExpired",
+            "This request expired before a decision was recorded.");
+          toast(status.textContent);
+          return;
+        }
+        status.style.color = "#9b1c1c";
+        status.textContent = t("ops.voiceApprovalFailed",
+          "Approval was not recorded \u2014 try again.");
+        return;
+      }
+      clearVoiceApproval();
+    } catch (e) {
+      busy = false;
+      buttons.forEach((b) => { b.disabled = false; });
+      status.style.color = "#9b1c1c";
+      status.textContent = t("ops.voiceApprovalFailed",
+        "Approval was not recorded \u2014 try again.");
+    }
+  };
   const mk = (label, decision) => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
-    b.style.cssText = "min-height:28px;border-radius:6px;border:1px solid #a5b7ca;" +
-      "background:#fff;color:#001633;padding:3px 12px;cursor:pointer;";
-    b.addEventListener("click", async () => {
-      try {
-        await api("/api/voice/session", {
-          method: "POST",
-          json: { id: sessionId, action: "approval", decision },
-        });
-      } catch (e) { /* the decision stays visible on failure */ }
-      clearVoiceApproval();
-    });
+    b.style.cssText = "min-height:32px;border-radius:6px;border:1px solid #a5b7ca;" +
+      "background:#fff;color:#001633;padding:4px 14px;cursor:pointer;" +
+      "font:inherit;";
+    b.addEventListener("click", () => { void finish(decision); });
+    buttons.push(b);
     return b;
   };
   bar.appendChild(mk(t("ops.approve", "Approve"), "approve"));
   bar.appendChild(mk(t("ops.reject", "Reject"), "reject"));
   document.body.appendChild(bar);
+  const deadlineMs = Number(info.expires_at) > 0
+    ? Number(info.expires_at) * 1000 - Date.now()
+    : 120000;
+  const paintRemaining = () => {
+    const left = Math.max(0, Math.ceil((deadlineMs - (Date.now() - shownAt)) / 1000));
+    if (left <= 0) {
+      clearVoiceApproval();
+      const expired = t("ops.voiceApprovalExpired",
+        "This request expired before a decision was recorded.");
+      toast(expired);
+      announceAlert(expired);
+      return;
+    }
+    if (!busy) {
+      status.textContent = t("ops.voiceApprovalExpires",
+        "Expires in {s}s \u2014 review before deciding.").replace("{s}", String(left));
+    }
+  };
+  const shownAt = Date.now();
+  if (Number(info.expires_at) > 0) {
+    paintRemaining();
+    state.voiceApprovalTimer = setInterval(paintRemaining, 1000);
+  }
+  try { buttons[0].focus(); } catch (e) { /* best effort */ }
 }
 
 function stopTurn() {
@@ -3237,10 +3318,52 @@ function updateErrLine(d) {
   return t("upd.checkFail", "update check failed: {e}").replace("{e}", err);
 }
 
+/* v0.5.214: update preflight test. Before we offer an update the page asks
+   the console it is attached to whether it is answering and which version it
+   runs; a dead console is stated in the update status instead of a generic
+   "update check failed". Shell bridge optional (browser/older shells). */
+async function updatePreflight() {
+  const shell = window.aidogShell;
+  if (shell && typeof shell.consoleHealth === "function") {
+    try {
+      const h = await shell.consoleHealth();
+      if (h && h.ok) {
+        state.preflight = { ok: true, version: String(h.version || "") };
+        return state.preflight;
+      }
+      state.preflight = { ok: false, version: "", error: String((h && h.error) || "not answering") };
+      return state.preflight;
+    } catch (e) {
+      state.preflight = { ok: false, version: "", error: String((e && e.message) || e) };
+      return state.preflight;
+    }
+  }
+  try {
+    const res = await fetch("/api/health");
+    const body = await res.json().catch(() => ({}));
+    const ok = res.ok && body && body.status === "ok";
+    state.preflight = { ok, version: String((body && body.version) || ""),
+      error: ok ? "" : ("HTTP " + res.status) };
+  } catch (e) {
+    state.preflight = { ok: false, version: "", error: String((e && e.message) || e) };
+  }
+  return state.preflight;
+}
+
 async function checkForUpdatesDesktop() {
   const btn = $("bUpdateCheck");
   if (btn) btn.disabled = true;
   try {
+    const pre = await updatePreflight();
+    if (!pre.ok) {
+      setUpdStatus(t("upd.preflightFail",
+        "the local console is not answering ({e}) \u2014 reopen AiDog and try again")
+        .replace("{e}", String(pre.error || "not answering").slice(0, 80)), true);
+      toast(t("upd.preflightFail",
+        "the local console is not answering ({e}) \u2014 reopen AiDog and try again")
+        .replace("{e}", String(pre.error || "not answering").slice(0, 80)));
+      return;
+    }
     const res = await fetch("/api/version?fresh=1");
     if (!res.ok) throw new Error("HTTP " + res.status);
     const d = await res.json();

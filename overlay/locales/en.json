@@ -3431,5 +3431,9 @@
   "ops.voiceBargeSent": "barge-in sent",
   "ops.voiceRecording": "recording — press Record / stop to finish",
   "ops.voiceHeard": "heard: ",
-  "ops.voiceThinking": "thinking…"
+  "ops.voiceThinking": "thinking…",
+  "ops.voiceApprovalExpired": "This request expired before a decision was recorded.",
+  "ops.voiceApprovalFailed": "Approval was not recorded — try again.",
+  "ops.voiceApprovalExpires": "Expires in {s}s — review before deciding.",
+  "upd.preflightFail": "the local console is not answering ({e}) — reopen AiDog and try again"
 }

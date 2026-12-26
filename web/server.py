@@ -12798,7 +12798,9 @@ class Handler(BaseHTTPRequestHandler):
             sess = voice_session.get(sid)
             if sess is None:
                 return self._json({"error": "unknown voice session"}, 404)
-            return self._json(sess.events_since(since))
+            payload = sess.events_since(since)
+            self._reject_timed_out_voice_plans(payload.get("events") or [])
+            return self._json(payload)
         if path == "/api/machines":
             return self._json({"hosts": machines_mod.status_all(),
                                **machines_mod.settings()})
@@ -16124,6 +16126,23 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001 — bookkeeping never breaks a turn
             sys.stderr.write(f"away note failed err={type(e).__name__}\n")
 
+    def _reject_voice_plan(self, plan_id: str) -> None:
+        try:
+            plan = _fleetplan.get_plan(str(plan_id or ""))
+            if plan and plan.get("status") == "pending":
+                _fleetplan.decide(str(plan_id), "reject",
+                                  str(plan.get("digest") or ""))
+        except Exception:  # noqa: BLE001 — expiry cleanup never crashes polls
+            pass
+
+    def _reject_timed_out_voice_plans(self, events: list) -> None:
+        for ev in events:
+            if not isinstance(ev, dict) or ev.get("type") != "approval_decision":
+                continue
+            data = ev.get("data") or {}
+            if data.get("decision") == "timeout" and data.get("plan_id"):
+                self._reject_voice_plan(str(data["plan_id"]))
+
     def _handle_voice_session(self) -> None:
         """POST /api/voice/session — half-duplex realtime voice control.
 
@@ -16232,7 +16251,10 @@ class Handler(BaseHTTPRequestHandler):
                                           str(plan.get("digest") or ""))
                 except Exception:  # noqa: BLE001 — approval record never crashes
                     pass
-            return self._json(out)
+            elif out.get("error") == "approval_expired" and out.get("plan_id"):
+                self._reject_voice_plan(str(out["plan_id"]))
+            return self._json(out, 409 if out.get("error") == "approval_expired"
+                              else 200)
         return self._json({"error": "action must be one of start|start_listening|"
                            "transcript|barge_in|cancel|steer|reply_done|close|"
                            "approval_request|approval"}, 400)

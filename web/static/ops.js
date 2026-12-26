@@ -31,7 +31,7 @@
     if (!res.ok) throw new Error((body && (body.error || (body.details && body.details[0]))) || ("HTTP " + res.status));
     return body || {};
   }
-  var state = { open: false, data: {}, busy: false, voice: null, voiceTimer: null, voiceSeq: 0, voiceStream: null, voiceRec: null, voiceChunks: [] };
+  var state = { open: false, data: {}, busy: false, voice: null, voiceTimer: null, voiceSeq: 0, voiceStream: null, voiceRec: null, voiceChunks: [], lastFocus: null };
 
   function styleOnce() {
     if (document.getElementById("opsStyle")) return;
@@ -55,7 +55,14 @@
       ".ops-card button{border:1px solid #a5b7ca;background:#fff;color:#001633;border-radius:6px;padding:4px 10px;cursor:pointer;min-height:28px}",
       ".ops-card button.primary{background:#2892ff;color:#fff;border-color:#2892ff}",
       ".ops-msg{margin:6px 0;color:#0a5a2a}",
+      ".ops-msg:empty{display:none}",
       ".ops-err{color:#9b1c1c}",
+      ".ops-card:focus{outline:none}",
+      ".ops-card button:focus-visible,.ops-card input:focus-visible,.ops-card select:focus-visible,.ops-card textarea:focus-visible{outline:2px solid #2892ff;outline-offset:2px}",
+      ".ops-card button:disabled{opacity:.55;cursor:default}",
+      ".ops-msg[role=alert]{color:#9b1c1c;font-weight:600}",
+      "@media (max-width:640px){#opsLayer{padding:0;align-items:stretch}.ops-card{width:100vw;max-width:100vw;max-height:100vh;height:100%;border-radius:0;padding:14px}.ops-head h2{font-size:17px}.ops-row{gap:8px}.ops-card button{min-height:36px}}",
+      "@media (prefers-reduced-motion: reduce){.ops-card *{transition:none!important;animation:none!important}}",
       ".a-ver{cursor:default}"
     ].join("\n");
     document.head.appendChild(st);
@@ -68,9 +75,9 @@
     el = document.createElement("div");
     el.id = "opsLayer";
     el.hidden = true;
-    el.innerHTML = '<div class="ops-card" role="dialog" aria-modal="true" aria-label="Operations">' +
+    el.innerHTML = '<div class="ops-card" role="dialog" aria-modal="true" aria-labelledby="opsTitle" tabindex="-1">' +
       '<div class="ops-head"><h2 id="opsTitle"></h2><button type="button" id="opsClose"></button></div>' +
-      '<div class="ops-msg" id="opsMsg"></div><div id="opsBody"></div></div>';
+      '<div class="ops-msg" id="opsMsg" role="status" aria-live="polite"></div><div id="opsBody"></div></div>';
     document.body.appendChild(el);
     el.addEventListener("click", function (e) { if (e.target === el) closeOps(); });
     return el;
@@ -81,6 +88,19 @@
     if (!el) return;
     el.textContent = text || "";
     el.className = "ops-msg" + (err ? " ops-err" : "");
+    el.setAttribute("role", err ? "alert" : "status");
+  }
+  function setExpanded(open) {
+    ["opsBtn", "aOps"].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+  function focusables(root) {
+    if (!root) return [];
+    return Array.prototype.slice.call(root.querySelectorAll(
+      'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+    )).filter(function (n) { return n.offsetParent !== null || n === document.activeElement; });
   }
   function el(id) { return document.getElementById(id); }
   function sec(title, id) {
@@ -489,6 +509,11 @@
             v.status = tr("ops.voiceThinking", "thinking…");
           } else if (ev.type === "approval_request") {
             v.pendingApproval = ev.data || {};
+          } else if (ev.type === "approval_decision") {
+            v.pendingApproval = null;
+            if ((ev.data && ev.data.decision) === "timeout") {
+              v.log += tr("ops.voiceApprovalExpired", "This request expired before a decision was recorded.") + "\n";
+            }
           } else if (ev.type === "error") {
             v.log += "error: " + ((ev.data && ev.data.error) || "failed") + "\n";
           } else if (ev.type === "state" && ev.data && ev.data.state === "listening") {
@@ -508,29 +533,54 @@
 
   async function openOps() {
     var l = layer();
+    state.lastFocus = document.activeElement;
     l.hidden = false;
     state.open = true;
+    setExpanded(true);
     el("opsTitle").textContent = tr("ops.title", "Operations");
     el("opsClose").textContent = tr("ops.close", "Close");
+    el("opsClose").setAttribute("aria-label", tr("ops.close", "Close"));
     bindDelegated(document.getElementById("opsBody"));
     await refreshAll();
+    setTimeout(function () {
+      var c = el("opsClose");
+      if (c && state.open) { try { c.focus(); } catch (e) {} }
+    }, 0);
   }
   function closeOps() {
     var l = document.getElementById("opsLayer");
     if (l) l.hidden = true;
     state.open = false;
+    setExpanded(false);
     stopVoicePump();
+    if (state.lastFocus && state.lastFocus.isConnected && state.lastFocus.focus) {
+      try { state.lastFocus.focus(); } catch (e) {}
+    }
+    state.lastFocus = null;
   }
 
   function wireButton(id) {
     var b = document.getElementById(id);
     if (!b) return;
+    b.setAttribute("aria-haspopup", "dialog");
+    b.setAttribute("aria-expanded", "false");
     b.addEventListener("click", function (e) { e.preventDefault(); void openOps(); });
   }
   wireButton("opsBtn");
   wireButton("aOps");
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && state.open) closeOps();
+    if (!state.open) return;
+    if (e.key === "Escape") { closeOps(); return; }
+    if (e.key !== "Tab") return;
+    var card = document.querySelector("#opsLayer .ops-card");
+    var list = focusables(card);
+    if (!list.length) return;
+    var first = list[0], last = list[list.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === card)) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault(); first.focus();
+    }
   });
   // close button lives in the overlay created on first open
   document.addEventListener("click", function (e) {

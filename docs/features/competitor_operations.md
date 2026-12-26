@@ -89,3 +89,29 @@ starts the stable resident (or wakes the running instance via the lock). Self-
 update replaces only the stable resident exe and updates `version.txt`, so
 shortcuts and login items never chase version-numbered filenames. The pure
 decision/copy logic lives in `desktop/resident.js` with `desktop/test/resident.test.mjs`.
+
+## Engineering follow-ups completed (single instance, update E2E, legacy guard, voice/desktop preflight)
+
+- **Legacy Desktop guard**: the shell polls every 15 seconds for exact legacy
+  AiDog Desktop artifacts below `0.5.213` (Windows `aidog-desktop-<ver>-win-x64.exe`
+  processes, macOS `.app` bundles whose `Info.plist` version is below `0.5.213`)
+  and stops only those PIDs; boot also removes its own legacy backup folders and
+  stale `AiDogDesktop.exe.old/new-*` leftovers (`desktop/oldguard.js`).
+- **Update preflight + E2E**: before an update check the window asks the
+  attached console whether it answers (`shell:console-health` / `/api/health`).
+  `tests/desktop_update_e2e.py` drives a real Electron window over CDP through
+  `maybeAutoUpdateDesktop`, asserts the console and shell reach the target
+  version, and restores the original auto-update switch.
+- **Voice approval expiry + live regression**: `VoiceSession` approvals carry
+  `expires_at` (default 120 s), polling emits an `approval_decision` timeout
+  event, a late answer returns HTTP 409 `approval_expired` and the bound
+  fleet-plan is rejected. The Desktop approval bar shows a remaining countdown,
+  auto-clears at the deadline, disables buttons while submitting, keeps the bar
+  with a visible error line when the server refuses, and restores focus.
+  `tests/voice_e2e.py` exercises the live `/api/voice/session` flow over HTTP.
+- **Desktop-control preflight**: the Desktop backend probes macOS Accessibility
+  and reports permission denials honestly; `/api/computer/run` requires
+  `computer_use.enabled = true` and unique element matches; `tests/ops_ui_access.py`
+  verifies the OPS dialog (ARIA dialog, 11 sections, focus trap, Escape focus
+  restore, mobile full-screen layout) and the voice approval bar against the
+  live console.

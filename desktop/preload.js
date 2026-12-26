@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('aidogShell', {
   // product folder's version — they can differ on purpose while an update
   // is in flight or after a manual folder swap.
   getVersion: () => ipcRenderer.invoke('shell:get-version'),
+  // v0.5.214: update preflight test — is the attached console answering?
+  consoleHealth: () => ipcRenderer.invoke('shell:console-health'),
 
   getOpacity: () => ipcRenderer.invoke('shell:get-opacity'),
   setOpacity: (value) => ipcRenderer.invoke('shell:set-opacity', value),

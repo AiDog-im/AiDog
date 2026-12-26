@@ -54,6 +54,7 @@ const { hudFrame, hudTween, tweenMs, REST_NEED, TWEEN_MS } = require('./hudframe
 const { plan: installPlan, install: installProduct, downloadTo } = require('./fetch.js');
 const selfupdate = require('./selfupdate.js');
 const resident = require('./resident.js');
+const oldguard = require('./oldguard.js');
 
 const argv = process.argv.slice(1);
 const SELFTEST = argv.includes('--selftest');
@@ -220,6 +221,24 @@ function setupIpc() {
     send(state.mainWin, 'shell:click-through-changed', state.clickThrough);
     send(state.hudWin, 'shell:click-through-changed', state.clickThrough);
     return state.clickThrough;
+  });
+
+  // v0.5.214: console health for the update preflight test. The page asks
+  // whether the attached console answers before it offers an update; the
+  // answer is a shape only (status/version), never a credential.
+  ipcMain.handle('shell:console-health', async () => {
+    const base = state.base;
+    if (!base) return { ok: false, error: 'no console' };
+    try {
+      const res = await globalThis.fetch(base + '/api/health',
+        { signal: AbortSignal.timeout(3000) });
+      if (!res.ok) return { ok: false, status: res.status };
+      const doc = await res.json().catch(() => ({}));
+      return { ok: doc && doc.status === 'ok', status: res.status,
+               version: String((doc && doc.version) || '') };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err).slice(0, 80) };
+    }
   });
 
   // openConsole -- show + focus the main window (create it if missing).
@@ -916,6 +935,69 @@ function selfUpdateTarget() {
   return portableFile() || process.execPath;
 }
 
+/* Legacy Desktop guard (v0.5.214): builds before 0.5.213 never requested the
+   single-instance lock, so a stale old exe or backup .app could still grow a
+   second tray. Poll for exact legacy AiDog Desktop artifacts only and stop
+   them; also sweep our own legacy backup folders once at boot. */
+function legacyGuardTick() {
+  try {
+    if (process.platform === 'win32') {
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name LIKE 'aidog-desktop-%'\" | " +
+        "Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress"],
+        { encoding: 'utf8', timeout: 8000, windowsHide: true });
+      if (r && r.status === 0 && r.stdout) {
+        const rows = oldguard.parsePsJson(r.stdout);
+        for (const target of oldguard.legacyWindowsTargets(rows, process.pid)) {
+          try {
+            spawnSync('taskkill', ['/PID', String(target.pid), '/T', '/F'],
+              { timeout: 8000, windowsHide: true });
+          } catch { /* already gone */ }
+          log(`legacy desktop stopped pid=${target.pid} version=${target.version}`);
+        }
+      }
+    } else if (process.platform === 'darwin') {
+      const r = spawnSync('ps', ['-axo', 'pid,command'],
+        { encoding: 'utf8', timeout: 8000 });
+      if (r && r.status === 0 && r.stdout) {
+        const rows = oldguard.parsePsOutput(r.stdout);
+        const versions = {};
+        for (const row of rows) {
+          const bundle = oldguard.macBundleFromCommand(row.command);
+          if (!bundle || versions[bundle] !== undefined) continue;
+          try {
+            versions[bundle] = oldguard.plistVersion(
+              fs.readFileSync(path.join(bundle, 'Contents', 'Info.plist'), 'utf8'));
+          } catch { versions[bundle] = ''; }
+        }
+        for (const target of oldguard.legacyMacTargets(rows, versions, process.pid)) {
+          try { process.kill(target.pid); } catch { /* already gone */ }
+          log(`legacy desktop stopped pid=${target.pid} version=${target.version}`);
+        }
+      }
+    }
+  } catch (err) {
+    log(`legacy guard failed: ${err.message}`);
+  }
+}
+
+let legacyGuardTimer = null;
+function startLegacyGuard() {
+  if (SELFTEST || legacyGuardTimer) return;
+  try {
+    const removed = oldguard.cleanupArtifacts({
+      platform: process.platform,
+      home: os.homedir(),
+      localAppData: process.env.LOCALAPPDATA || '',
+      fs,
+    });
+    if (removed.length) log(`legacy artifacts removed=${removed.length}`);
+  } catch { /* best effort */ }
+  legacyGuardTimer = setInterval(legacyGuardTick, 15000);
+  if (legacyGuardTimer.unref) legacyGuardTimer.unref();
+  legacyGuardTick();
+}
+
 /* Windows bootstrap: a versioned download (or a newer build) installs the
    stable resident exe once, then relaunches it. Old downloads never downgrade
    a newer resident; any second launch hits the single-instance lock above. */
@@ -1371,6 +1453,7 @@ app.whenReady().then(() => {
   // The door first: it must exist even when the console never answers, because
   // "double-click it again" is exactly what a person tries when it does not.
   ensureDoor();
+  startLegacyGuard();
   boot().catch((err) => {
     if (SELFTEST) {
       finishSelftest(false, { ok: false, stage: 'boot', error: err.message });

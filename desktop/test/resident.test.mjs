@@ -24,13 +24,13 @@ test('resident: first launch from a versioned download installs and restarts', (
   const paths = { dir: '/tmp/x', exe: '/tmp/x/AiDogDesktop.exe', version: '/tmp/x/version.txt' };
   const fsFake = { existsSync: () => false };
   const plan = resident.planBootstrap({
-    platform: 'win32', isPackaged: true, version: '0.5.213',
-    portableFile: 'C:/Users/ada/Downloads/aidog-desktop-0.5.213-win-x64.exe',
+    platform: 'win32', isPackaged: true, version: '0.5.214',
+    portableFile: 'C:/Users/ada/Downloads/aidog-desktop-0.5.214-win-x64.exe',
     paths, fs: fsFake,
   });
   assert.equal(plan.action, 'install-and-restart');
-  assert.equal(plan.version, '0.5.213');
-  assert.match(plan.source, /aidog-desktop-0\.5\.213-win-x64\.exe$/);
+  assert.equal(plan.version, '0.5.214');
+  assert.match(plan.source, /aidog-desktop-0\.5\.214-win-x64\.exe$/);
 });
 
 test('resident: older versioned download never downgrades the newer resident', () => {

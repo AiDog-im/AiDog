@@ -43619,6 +43619,39 @@ def test_competitor_p1p2_voice_desktop() -> None:
         check("voice: closed session refuses events", v2.close()["ok"]
               and v2.start_listening().get("error") == "session_closed")
 
+        # voice approval expiry (v0.5.214): pending approval has a deadline;
+        # polling emits the timeout and a late answer cannot approve anything.
+        clock = [1000.0]
+        vt = voice_session.VoiceSession("vto", now=lambda: clock[0],
+                                        approval_timeout=5)
+        vt.start_listening()
+        vt.request_approval("pl_exp", "approve expiring tool")
+        req_ev = vt.events_since(0)["events"][-1]
+        check("voice: approval request carries expires_at",
+              req_ev["type"] == "approval_request"
+              and req_ev["data"].get("expires_at") == 1005.0,
+              str(req_ev))
+        clock[0] = 1006.0
+        poll = vt.events_since(0)
+        check("voice: expired approval emits timeout decision and clears pending",
+              poll["pending_approval"] is None
+              and any(e["type"] == "approval_decision"
+                      and e["data"].get("decision") == "timeout"
+                      and e["data"].get("plan_id") == "pl_exp"
+                      for e in poll["events"]), str(poll["events"]))
+        late = vt.answer_approval("approve")
+        check("voice: late approval is refused as expired and names the plan",
+              late.get("ok") is False and late.get("error") == "approval_expired"
+              and late.get("plan_id") == "pl_exp", str(late))
+        vt.request_approval("pl_bad", "x")
+        bad_dec = vt.answer_approval("maybe")
+        check("voice: invalid approval word keeps the request pending",
+              bad_dec.get("ok") is False and vt.snapshot()["pending_approval"]
+              and vt.answer_approval("reject").get("ok") is True, str(bad_dec))
+        vt.close()
+        check("voice: closed session refuses approval requests",
+              vt.request_approval("pl_x").get("error") == "session_closed")
+
         # ---- computer use ------------------------------------------------
         check("computer: ships disabled and refuses execution",
               computer_use.execute_batch([{"op": "wait", "ms": 1}])["error"]
@@ -43666,6 +43699,114 @@ def test_competitor_p1p2_voice_desktop() -> None:
         check("computer: approved batch executes checked steps once",
               ran["ok"] is True and seen_acts == ["Delete"]
               and ran["executed"] == 1, str(ran))
+        replay = computer_use.execute_batch(
+            [{"op": "check", "window": "Editor", "role": "Edit", "name": "Search"},
+             {"op": "act", "window": "Editor", "role": "Button",
+              "name": "Delete", "verb": "activate"}],
+            approval=blocked["plan_id"],
+            cfg=computer_use.read_settings(), plan_fn=plan_ok, act_fn=act_ok,
+            look_fn=look_ok, sleep_fn=lambda s: None, probe_fn=lambda: {
+                "available": True, "backend": "uia", "platform": "windows"})
+        check("computer: approval is single-use (replay refused)",
+              replay["ok"] is False and replay["error"] == "approval_invalid",
+              str(replay))
+        bad_plan = computer_use.plan_batch(
+            [{"op": "act", "window": "W", "role": "Button", "name": "OK",
+              "verb": "explode"}])
+        check("computer: bad verb is refused by plan",
+              bad_plan["ok"] is False and "verb" in bad_plan["error"],
+              str(bad_plan))
+        many = [{"op": "wait", "ms": 1} for _ in range(6)]
+        check("computer: step ceiling enforced",
+              computer_use.plan_batch(many)["ok"] is False
+              and "too many steps" in computer_use.plan_batch(many)["error"])
+        secret_plan = computer_use.plan_batch([
+            {"op": "act", "window": "W", "role": "Edit", "name": "Password",
+             "verb": "setvalue", "value": "password=hunter2"}])
+        check("computer: sensitive value flags high-risk approval",
+              secret_plan["ok"] and secret_plan["needs_approval"]
+              and secret_plan["high_risk_steps"] == [1], str(secret_plan))
+        no_plat = computer_use.execute_batch(
+            [{"op": "wait", "ms": 1}], cfg=computer_use.read_settings(),
+            probe_fn=lambda: {"available": False, "backend": "",
+                              "why": "no backend here"})
+        check("computer: unavailable platform refuses honestly",
+              no_plat["ok"] is False and no_plat["error"] == "platform_unavailable"
+              and "no backend" in no_plat.get("why", ""), str(no_plat))
+        tries = {"n": 0}
+
+        def flaky_look(step):
+            tries["n"] += 1
+            return {"window": "Nope", "rows": []}
+
+        missing = computer_use.execute_batch(
+            [{"op": "check", "window": "Editor", "role": "Edit", "name": "Nope"}],
+            cfg=computer_use.read_settings(), look_fn=flaky_look,
+            sleep_fn=lambda s: None, probe_fn=lambda: {
+                "available": True, "backend": "uia", "platform": "windows"})
+        check("computer: missing control retries bounded then stops",
+              missing["ok"] is False and missing["error"] == "control_not_found"
+              and missing.get("failed_step") == 1
+              and tries["n"] == computer_use.read_settings()["max_retries"],
+              str((tries, missing)))
+        fail_act = computer_use.execute_batch(
+            [{"op": "act", "window": "Editor", "role": "Button", "name": "X",
+              "verb": "activate"},
+             {"op": "wait", "ms": 1}],
+            cfg=computer_use.read_settings(), plan_fn=plan_ok,
+            act_fn=lambda step: {"ok": False, "done": False},
+            look_fn=look_ok, sleep_fn=lambda s: None, probe_fn=lambda: {
+                "available": True, "backend": "uia", "platform": "windows"})
+        check("computer: failed act stops the batch at that step",
+              fail_act["ok"] is False and fail_act["error"] == "act_failed"
+              and fail_act.get("failed_step") == 1 and fail_act["executed"] == 0,
+              str(fail_act))
+
+        # macOS desktop backend: permissions, ambiguity, timeouts and plan/act
+        from mycore import macdesktop as _md
+        deny_out = lambda argv, timeout=0: (
+            1, "", "execution error: System Events got an error: "
+                   "osascript is not allowed assistive access. (-1719)")
+        probe_deny = _md.probe("darwin", which=lambda _: "/usr/bin/osascript",
+                               runner=deny_out)
+        check("macdesk: missing Accessibility permission is reported honestly",
+              probe_deny["available"] is False
+              and "Accessibility permission" in probe_deny["why"], str(probe_deny))
+        probe_ok = _md.probe("darwin", which=lambda _: "/usr/bin/osascript",
+                             runner=lambda a, t=0: (0, "true\n", ""))
+        check("macdesk: enabled permission reports macos-ax backend",
+              probe_ok["available"] is True and probe_ok["backend"] == "macos-ax",
+              str(probe_ok))
+        try:
+            _md.look("Finder - x", runner=deny_out)
+            check("macdesk: look refuses without Accessibility permission", False)
+        except _md.MacDesktopError as e:
+            check("macdesk: look refuses without Accessibility permission",
+                  "Accessibility permission" in str(e), str(e))
+        amb = _md.plan("Editor", "Button", "Save",
+                       runner=lambda a, t=0: (0, "ERROR\tambiguous\t2\n", ""))
+        check("macdesk: ambiguous match refuses and counts matches",
+              amb["ok"] is False and amb.get("error") == "ambiguous"
+              and amb.get("matches") == 2, str(amb))
+        tmo = _md.plan("Editor", "Button", "Save",
+                       runner=lambda a, t=0: (124, "", "timeout"))
+        check("macdesk: timeout is a refusal, never a fake success",
+              tmo["ok"] is False and tmo.get("error") == "timeout", str(tmo))
+        dry = _md.act("Editor", "Button", "Save", yes=False,
+                      runner=lambda a, t=0: (0, "OK\tAXButton\tSave\n", ""))
+        check("macdesk: act without yes is only a plan",
+              dry.get("done") is False and dry.get("ok") is True
+              and "nothing was touched" in dry.get("why", ""), str(dry))
+        done = _md.act("Editor", "Button", "Save", yes=True,
+                       runner=lambda a, t=0: (0, "DONE\tactivate\tAXButton\tSave\n", ""))
+        check("macdesk: act with yes performs exactly the matched control",
+              done.get("ok") is True and done.get("done") is True
+              and done.get("role") == "AXButton", str(done))
+        tree = _md.parse_tree("WINDOW\tNotes\nROW\tAXButton\tSave\n"
+                              "ROW\tAXGroup\tignored\n", limit=1)
+        check("macdesk: tree parser keeps actionable roles only",
+              tree["window"] == "Notes" and tree["rows"] == [{"role": "Button", "name": "Save"}],
+              str(tree))
         # P3: state retention GC + machine credential presence/rotation
         from mycore import stategc as _sgc
         sgc_root = Path(td) / "sgc_state"

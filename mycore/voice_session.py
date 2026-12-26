@@ -32,13 +32,14 @@ import time
 STATES = ("idle", "listening", "thinking", "speaking", "interrupted",
           "cancelled", "closed")
 NOISY_EVENT_LIMIT = 400
+APPROVAL_TIMEOUT_SEC = 120.0
 
 
 class VoiceSession:
     """One voice session (state machine + optional background turn runner)."""
 
     def __init__(self, session_id: str | None = None,
-                 runner=None, now=None) -> None:
+                 runner=None, now=None, approval_timeout: float | None = None) -> None:
         self.id = session_id or ("v" + secrets.token_hex(6))
         self.state = "idle"
         self.events: list[dict] = []
@@ -50,6 +51,13 @@ class VoiceSession:
         self._thread: threading.Thread | None = None
         self._now = now or time.time
         self._pending_approval: dict | None = None
+        self._approval_expired_info: dict | None = None
+        try:
+            timeout = float(approval_timeout) if approval_timeout is not None \
+                else APPROVAL_TIMEOUT_SEC
+        except (TypeError, ValueError):
+            timeout = APPROVAL_TIMEOUT_SEC
+        self.approval_timeout = timeout if timeout > 0 else 0.0
         self._emit("ready", {})
 
     # ------------------------------------------------------------ events --
@@ -64,8 +72,25 @@ class VoiceSession:
                 self.events = self.events[:1] + self.events[-NOISY_EVENT_LIMIT:]
             return ev
 
+    def _expire_approval_locked(self) -> dict | None:
+        info = self._pending_approval
+        if not info:
+            return None
+        if self.approval_timeout <= 0:
+            return None
+        asked = float(info.get("asked_at") or 0.0)
+        if self._now() - asked < self.approval_timeout:
+            return None
+        expired = dict(info)
+        expired["decision"] = "timeout"
+        self._pending_approval = None
+        self._approval_expired_info = expired
+        self._emit("approval_decision", expired)
+        return expired
+
     def events_since(self, since: int = 0, limit: int = 200) -> dict:
         with self._lock:
+            self._expire_approval_locked()
             rows = [e for e in self.events if e["seq"] > int(since or 0)]
             return {"session_id": self.id, "state": self.state,
                     "events": rows[:max(1, int(limit))],
@@ -74,6 +99,7 @@ class VoiceSession:
 
     def snapshot(self) -> dict:
         with self._lock:
+            self._expire_approval_locked()
             return {"session_id": self.id, "state": self.state,
                     "last_seq": self._seq,
                     "pending_approval": self._pending_approval}
@@ -136,15 +162,31 @@ class VoiceSession:
         with self._lock:
             if self.state == "closed":
                 return {"ok": False, "error": "session_closed"}
+            self._expire_approval_locked()
+            self._approval_expired_info = None
+            asked = self._now()
             self._pending_approval = {"plan_id": str(plan_id)[:80],
                                       "summary": str(summary)[:160],
-                                      "asked_at": self._now()}
+                                      "asked_at": asked}
+            if self.approval_timeout > 0:
+                self._pending_approval["expires_at"] = (
+                    asked + self.approval_timeout)
             self._emit("approval_request", dict(self._pending_approval))
         return {"ok": True, "pending": True}
 
     def answer_approval(self, decision: str) -> dict:
         with self._lock:
+            expired = self._expire_approval_locked()
+            if expired:
+                return {"ok": False, "error": "approval_expired",
+                        "plan_id": expired.get("plan_id"),
+                        "decision": "timeout"}
             if not self._pending_approval:
+                old = self._approval_expired_info
+                if old:
+                    return {"ok": False, "error": "approval_expired",
+                            "plan_id": old.get("plan_id"),
+                            "decision": "timeout"}
                 return {"ok": False, "error": "no_pending_approval"}
             if decision not in ("approve", "reject"):
                 return {"ok": False, "error": "decision must be approve|reject"}

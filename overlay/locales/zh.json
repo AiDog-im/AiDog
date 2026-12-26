@@ -3431,5 +3431,9 @@
   "ops.voiceBargeSent": "已发送打断",
   "ops.voiceRecording": "录音中——再次点击录音/停止结束",
   "ops.voiceHeard": "听到：",
-  "ops.voiceThinking": "思考中…"
+  "ops.voiceThinking": "思考中…",
+  "ops.voiceApprovalExpired": "该请求已过期，未记录决定。",
+  "ops.voiceApprovalFailed": "审批未记录，请重试。",
+  "ops.voiceApprovalExpires": "将于 {s} 秒后过期 — 请尽快审核。",
+  "upd.preflightFail": "本机控制台未响应（{e}） — 请重新打开 AiDog 后重试"
 }

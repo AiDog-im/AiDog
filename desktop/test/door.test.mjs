@@ -79,7 +79,7 @@ test('a Windows stable resident exe outranks the versioned download path', () =>
   const t = doorTarget({
     platform: 'win32', isPackaged: true,
     execPath: 'C:/Temp/123/AiDog Desktop.exe',
-    portableFile: 'C:/Users/ada/Downloads/aidog-desktop-0.5.213-win-x64.exe',
+    portableFile: 'C:/Users/ada/Downloads/aidog-desktop-0.5.214-win-x64.exe',
     residentExe: 'C:/Users/ada/AppData/Local/Programs/AiDog Desktop/AiDogDesktop.exe',
   });
   assert.equal(t.target, 'C:/Users/ada/AppData/Local/Programs/AiDog Desktop/AiDogDesktop.exe');
