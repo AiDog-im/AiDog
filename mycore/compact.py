@@ -216,6 +216,16 @@ def _marker_origin(m: object) -> str:
     return hit.group(1) if hit else ""
 
 
+def _state_marker_index(messages: list[dict]) -> int:
+    """Index of the task-state marker (P1-1) or -1. Such a marker is
+    REBUILT from the message list, so folding never touches it."""
+    from .taskstate import is_marker
+    for i, m in enumerate(messages):
+        if is_marker(m):
+            return i
+    return -1
+
+
 def compact(messages: list[dict], budget_chars: int,
             keep_tail: int = KEEP_TAIL_TURNS) -> tuple[list[dict], int]:
     """Fold oldest non-system turns until `measure() <= budget_chars`.
@@ -250,6 +260,7 @@ def compact(messages: list[dict], budget_chars: int,
             live_user = i
             break
     folded = 0
+    state_idx = _state_marker_index(result)
     while measure(result) > budget_chars:
         # fold the oldest foldable turn: not system, not an already-folded
         # marker, not the live question, and inside the region kept intact
@@ -261,6 +272,8 @@ def compact(messages: list[dict], budget_chars: int,
                 continue
             if m.get("role") == "system":
                 continue                                # constitution never folds
+            if i == state_idx:
+                continue                                # rebuilt task-state row
             if i == live_user:
                 continue                                # never fold the live question
             content = m.get("content")

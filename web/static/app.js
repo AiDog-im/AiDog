@@ -5693,6 +5693,12 @@ function chatSend() {
   if (!text) return;
   const token = localStorage.getItem(TOKEN_KEY) || "";
   if (!token) { tokenDoor(false); return; }
+  const sideMatch = /^\/(?:btw|side)(?:\s+|$)([\s\S]*)$/i.exec(text);
+  if (sideMatch) {
+    input.value = "";
+    chatSideQuestion(sideMatch[1].trim());
+    return;
+  }
   chatTokenHint();                    // a token exists: the door goes away
   if (pendingImage && chatBusy) {
     // X16: an attachment is a one-shot per turn — refuse instead of letting
@@ -5764,6 +5770,7 @@ async function chatTurn(text) {
     } else if (ev === "done") {
       chatProgressClear();
       meta = data;
+      setTimeout(function () { chatSuggestLoad(""); }, 0);
     } else if (ev === "error") {
       chatNote("err", t("chat.err", "stream failed — retry"));
     }
@@ -24317,4 +24324,72 @@ setInterval(refreshVersion, 300000);
   window.addEventListener("pageshow", restate);
   restate();
   setInterval(function () { if (!document.hidden) tell("present"); }, RESTATE_MS);
+})();
+
+
+/* ---------------------------------------- P2-8: side ask + suggestions ----
+   `/btw <question>` and `/side <question>` call POST /api/chat/side: the
+   answer is rendered as an ephemeral bubble (never appended to the session).
+   Suggestion chips come from GET /api/suggest (default OFF in settings). */
+async function chatSideQuestion(question) {
+  if (!question) { chatNote("", "Usage: /btw <your side question>"); return; }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { tokenDoor(false); return; }
+  chatNote("", "");
+  const bub = chatBubble("assistant", "\u2026");
+  bub.classList.add("chat-side");
+  try {
+    const res = await fetch("/api/chat/side", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ question: question }) });
+    const body = await res.json().catch(() => ({}));
+    bub.textContent = body.ok ? ("\u21b3 " + (body.answer || ""))
+      : t("chat.side.err", "Side question failed — the main conversation was not changed.");
+  } catch (e) { bub.textContent = t("chat.side.err", "Side question failed — the main conversation was not changed."); }
+}
+let chatSuggestTimer = null;
+let chatSuggestAbort = 0;
+async function chatSuggestLoad(prefix) {
+  const box = document.getElementById("chatSuggest");
+  if (!box) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { box.innerHTML = ""; return; }
+  const seq = ++chatSuggestAbort;
+  try {
+    const res = await fetch("/api/suggest?prefix=" + encodeURIComponent(prefix || ""),
+                            { headers: { "Authorization": "Bearer " + token } });
+    const body = await res.json().catch(() => ({}));
+    if (seq !== chatSuggestAbort) return;
+    const items = [];
+    const seen = new Set();
+    (body.complete || []).forEach(x => {
+      if (x && !seen.has("c:" + x)) { seen.add("c:" + x); items.push({ text: x, kind: "complete" }); }
+    });
+    (body.next || []).forEach(x => {
+      if (x && !seen.has("n:" + x)) { seen.add("n:" + x); items.push({ text: x, kind: "next" }); }
+    });
+    box.innerHTML = "";
+    if (!body.enabled || !items.length) return;
+    items.slice(0, 8).forEach(it => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = (it.kind === "next" ? "\u2192 " : "\u21b5 ") + it.text;
+      b.title = it.kind === "next" ? "suggested next step" : "previous prompt";
+      b.addEventListener("click", () => {
+        const input = document.getElementById("chatInput");
+        if (input) { input.value = it.text; input.focus(); }
+      });
+      box.appendChild(b);
+    });
+  } catch (e) { /* suggestions are optional */ }
+}
+(function wireSuggest() {
+  const input = document.getElementById("chatInput");
+  if (input) input.addEventListener("input", function () {
+    clearTimeout(chatSuggestTimer);
+    const v = (input.value || "").trim();
+    chatSuggestTimer = setTimeout(function () { chatSuggestLoad(v); }, 220);
+  });
 })();

@@ -39,6 +39,7 @@ from .tools import KNOWN_TOOL_NAMES, ToolError, ToolRegistry, _shell_spec
 from . import fleet
 from . import fleetgate
 from . import fleetplan
+from . import subagent_durable
 from lib import profile_paths as pp  # noqa: E402  (car F: per-profile settings)
 
 MAX_PARALLEL = 3                    # alignment target: 3 parallel slots
@@ -46,6 +47,10 @@ SUB_MAX_ITERS = 12                  # bounded sub-turn (parent loop: 25)
 TASK_RESULT_CAP = 6000              # per-task text cap inside the fold
 DEFAULT_READ_ONLY = ("read_file", "grep", "glob", "http_fetch", "skill_route")
 NEVER_GRANTED = ("delegate", "execute_code")   # recursion / leak guard
+
+class _SpendCeiling(Exception):
+    """Internal: the fan-out spend ceiling refused the next model call."""
+
 
 SYSTEM_LINE = ("You are an isolated sub-agent of the main assistant. "
                "Complete EXACTLY the task you are given with the tools "
@@ -122,7 +127,9 @@ def _one(task: str, idx: int, total: int, sub_registry: ToolRegistry,
          should_stop: Callable[[], bool] | None = None,
          run_deadline: float | None = None,
          role: str | None = None, role_name: str | None = None,
-         band: str = "") -> dict:
+         band: str = "", state_key: str | None = None,
+         prior_messages: list[dict] | None = None,
+         dur: dict | None = None, durable_id: str | None = None) -> dict:
     """Run one sub-agent turn. Never raises; every outcome is structured.
     The provider's usage block is captured from the existing chat response;
     no extra model call is made. `role` fixes the clone's system line and
@@ -136,12 +143,21 @@ def _one(task: str, idx: int, total: int, sub_registry: ToolRegistry,
     brief = task
     if role_record:
         brief = f"{task}\n\n{fleetgate.report_prompt(role_record)}"
-    messages = [{"role": "system", "content": system_line},
-                {"role": "user", "content": brief}]
+    if prior_messages:
+        messages = [dict(m) for m in prior_messages]
+    else:
+        messages = [{"role": "system", "content": system_line},
+                    {"role": "user", "content": brief}]
     usage = {"in_tok": None, "out_tok": None, "complete": True}
+    ceiling = int((dur or {}).get("ceiling") or 0)
+    spent_in = int((dur or {}).get("spent_in") or 0)
+    spent_out = int((dur or {}).get("spent_out") or 0)
+    base_spent_in, base_spent_out = spent_in, spent_out
     base = chat
 
     def counted_chat(**kw):
+        if ceiling > 0 and spent_in + spent_out >= ceiling:
+            raise _SpendCeiling()
         doc = base(**kw)
         block = doc.get("usage") if isinstance(doc, dict) else None
         if isinstance(block, dict):
@@ -167,9 +183,23 @@ def _one(task: str, idx: int, total: int, sub_registry: ToolRegistry,
     started = time.time()
     started_mono = time.monotonic()
     try:
+        def _on_event(kind: str, data: dict) -> None:
+            if not durable_id or kind not in ("model_call", "tool_result",
+                                              "compact", "stop"):
+                return
+            rec = subagent_durable.load(durable_id)
+            if not rec:
+                return
+            subagent_durable.record_update(
+                durable_id, messages=[dict(m) for m in messages],
+                spent_in=base_spent_in + (usage["in_tok"] or 0),
+                spent_out=base_spent_out + (usage["out_tok"] or 0))
+
         res = run_turn(messages, selected_chat, sub_registry,
                        max_iters=max_iters, budget_chars=budget,
-                       should_stop=should_stop, run_deadline=run_deadline)
+                       should_stop=should_stop, run_deadline=run_deadline,
+                       state_key=state_key or None,
+                       prior_state=None, on_event=_on_event)
         stop = res.stop
         body = res.text.strip()
         if stop == "final" and should_stop is not None:
@@ -189,6 +219,13 @@ def _one(task: str, idx: int, total: int, sub_registry: ToolRegistry,
             body += f"\n(stop: {stop})"
         calls = res.tool_calls
         error = ""
+    except _SpendCeiling:
+        usage["complete"] = False
+        stop = "spend_ceiling"
+        body = ("[mycore: sub-agent stopped — the fan-out token spend ceiling "
+                "was reached before the next model call]")
+        calls = 0
+        error = "spend_ceiling"
     except Exception as e:  # noqa: BLE001 — belt: run_turn never raises
         stop = "error"
         body = f"failed ({type(e).__name__})"
@@ -209,7 +246,9 @@ def _one(task: str, idx: int, total: int, sub_registry: ToolRegistry,
            "usage_complete": usage["complete"], "ts": started,
            "ended": time.time(), "failure_class": error}
     return {"text": f"[{idx}/{total} · {stop} · {calls} tool call(s)]\n{body}",
-            "row": row}
+            "row": row, "messages": messages,
+            "spent_in": usage["in_tok"] or 0, "spent_out": usage["out_tok"] or 0,
+            "usage_complete": usage["complete"]}
 
 
 def run_tasks(tasks: list, registry: ToolRegistry, extra_tools: list | None,
@@ -227,7 +266,19 @@ def run_tasks(tasks: list, registry: ToolRegistry, extra_tools: list | None,
         raise ToolError("tasks must be a non-empty array of task strings "
                         "or {task, model} objects")
     max_parallel, max_iters = _limits()   # car C: owner-configurable bounds
-    if len(tasks) > max_parallel:
+    # P1-2 rolling concurrency window: the default (max_queue == 0) keeps
+    # the historical hard cap (<= max_parallel per call); an owner who sets
+    # `mycore.subagent.max_queue = N` may dispatch up to max_parallel + N
+    # tasks in ONE call and they run through a rolling window of size
+    # max_parallel (never more than max_parallel model calls at once).
+    dur = subagent_durable.settings()
+    max_queue = int(dur.get("max_queue") or 0)
+    max_tasks = max_parallel + max_queue
+    if len(tasks) > max_tasks:
+        if max_queue:
+            raise ToolError(f"at most {max_tasks} tasks per call "
+                            f"({max_parallel} concurrent + {max_queue} queued; "
+                            f"got {len(tasks)})")
         raise ToolError(f"at most {max_parallel} tasks per call "
                         f"(got {len(tasks)})")
     clean: list[tuple[str, str | None, str | None]] = []
@@ -354,28 +405,30 @@ def run_tasks(tasks: list, registry: ToolRegistry, extra_tools: list | None,
     remaining = max(0.0, run_deadline) if run_deadline is not None else None
     launch = time.monotonic()
     rows: list[dict | None] = [None] * total
+    # P1-2 durable fan-out: opt-in only. spend_ceiling counts tokens this
+    # fan-out has spent (in + out), shared across clones.
+    durable_on = bool(dur.get("auto_resume"))
+    ceiling = int(dur.get("spend_ceiling_tokens") or 0)
+    fanout_spent = {"in": 0, "out": 0}
+    spent_lock = __import__("threading").Lock()
+    run_ids: list[str | None] = [None] * total
 
-    def _run(item: tuple[int, str, str | None, str | None]) -> str:
-        i, text, model, why = item
+    def _attempt(task: str, i: int, model: str | None,
+                 why: str | None) -> str:
+        """Run one clone, then continue it durably when opted in."""
+        nonlocal fanout_spent
+        prefix = f"[{i}/{total}] error: {why}" if why else ""
+        if why:
+            return prefix
         role_name, role_record = roles[i - 1]
         role_registry = registries[i - 1]
         role_iters = fleetgate.role_max_iters(role_record, max_iters) \
             if clean[i - 1][2] else max_iters
-        if why:
-            row = {"clone": f"c{i}", "task_digest": fleet.digest(text),
-                   "task_excerpt": "", "lint": "", "model": "unavailable",
-                   "role": role_name,
-                   "tools": list(sub_registry.names()), "stop": "error",
-                   "tool_calls": 0, "in_tok": None, "out_tok": None,
-                   "ts": time.time(), "ended": time.time(),
-                   "failure_class": "model_not_allowed"}
-            rows[i - 1] = row
-            return f"[{i}/{total}] error: {why}"
         deadline = None
         if remaining is not None:
             deadline = remaining - (time.monotonic() - launch)
         if deadline is not None and deadline <= 0:
-            task_digest, excerpt, lint = fleet.task_excerpt(text)
+            task_digest, excerpt, lint = fleet.task_excerpt(task)
             rows[i - 1] = {"clone": f"c{i}", "task_digest": task_digest,
                            "task_excerpt": excerpt, "lint": lint,
                            "model": model or "parent",
@@ -385,17 +438,90 @@ def run_tasks(tasks: list, registry: ToolRegistry, extra_tools: list | None,
                            "in_tok": None, "out_tok": None,
                            "ts": time.time(), "ended": time.time(),
                            "failure_class": "run_deadline"}
-            return (f"[{i}/{total} · deadline · 0 tool call(s)]\\n"
+            return (f"[{i}/{total} · deadline · 0 tool call(s)]\n"
                     "[mycore: sub-agent was not started because the parent "
                     "turn deadline had elapsed]")
-        result = _one(text, i, total, role_registry, chat, clone_budget, model,
-                      max_iters=role_iters, should_stop=should_stop,
+        state = {"ceiling": ceiling,
+                 "spent_in": fanout_spent["in"], "spent_out": fanout_spent["out"]}
+        rid = None
+        if durable_on:
+            rid = subagent_durable.new_id(fleet_id, i, task)
+            run_ids[i - 1] = rid
+            role_sys = role_record.get("system") or SYSTEM_LINE
+            brief = task
+            if role_record:
+                brief = f"{task}\n\n{fleetgate.report_prompt(role_record)}"
+            subagent_durable.record_start(
+                rid, task, model, clean[i - 1][2] or "", role_registry.names(),
+                [{"role": "system", "content": role_sys},
+                 {"role": "user", "content": brief}],
+                fleet=fleet_id, clone=i,
+                spent_in=fanout_spent["in"], spent_out=fanout_spent["out"])
+        result = _one(task, i, total, role_registry, chat, clone_budget,
+                      model, max_iters=role_iters, should_stop=should_stop,
                       run_deadline=deadline,
                       role=role_name if clean[i - 1][2] else None,
                       role_name=role_name,
-                      band=str(band.get("band", "")))
-        rows[i - 1] = result["row"]
+                      band=str(band.get("band", "")),
+                      dur=state, durable_id=rid)
+        spent_i = int(result.get("spent_in") or 0)
+        spent_o = int(result.get("spent_out") or 0)
+        with spent_lock:
+            fanout_spent["in"] += spent_i
+            fanout_spent["out"] += spent_o
+        row = result["row"]
+        rows[i - 1] = row
+        if durable_on and rid:
+            attempts = 0
+            max_resume = int(dur.get("auto_resume_max") or 0)
+            rec_update = dict(
+                messages=result.get("messages") or [],
+                status=("done" if row.get("stop") == "final"
+                        else str(row.get("stop") or "error")),
+                spent_in=fanout_spent["in"], spent_out=fanout_spent["out"],
+                attempts=attempts)
+            subagent_durable.record_update(rid, **rec_update)
+            # Auto-resume loop for recoverable stop reasons (P1-2).
+            resumable = ("model_error", "deadline", "max_iters", "error")
+            while (not (should_stop and should_stop())
+                   and row.get("stop") in resumable
+                   and attempts < max_resume):
+                rec = subagent_durable.load(rid) or {}
+                state = {"ceiling": ceiling,
+                         "spent_in": int(rec.get("spent_in") or 0),
+                         "spent_out": int(rec.get("spent_out") or 0)}
+                attempts += 1
+                cont = _one(task, i, total, role_registry, chat, clone_budget,
+                            model, max_iters=role_iters,
+                            should_stop=should_stop, run_deadline=deadline,
+                            role=role_name if clean[i - 1][2] else None,
+                            role_name=role_name,
+                            band=str(band.get("band", "")),
+                            prior_messages=rec.get("messages") or None,
+                            dur=state, durable_id=rid)
+                row = cont["row"]
+                rows[i - 1] = row
+                row["attempts"] = attempts
+                fanout_spent["in"] += int(cont.get("spent_in") or 0)
+                fanout_spent["out"] += int(cont.get("spent_out") or 0)
+                subagent_durable.record_update(
+                    rid, messages=cont.get("messages") or [],
+                    status=("done" if row.get("stop") == "final"
+                            else str(row.get("stop") or "error")),
+                    spent_in=fanout_spent["in"],
+                    spent_out=fanout_spent["out"], attempts=attempts)
+            if attempts:
+                # the resumption course succeeded or hit the bound; the
+                # returned text is the last clone's result.
+                last = rows[i - 1]
+                stop_word = str(last.get("stop") or "error")
+                return (f"[{i}/{total} · {stop_word} · {last.get('tool_calls', 0)} "
+                        f"tool call(s)]\n{cont['text'].split('\n', 1)[-1]}")
         return result["text"]
+
+    def _run(item: tuple[int, str, str | None, str | None]) -> str:
+        i, text, model, why = item
+        return _attempt(text, i, model, why)
 
     if preview is not None:
         if ((should_stop is not None and should_stop()) or
@@ -454,3 +580,51 @@ def run_tasks(tasks: list, registry: ToolRegistry, extra_tools: list | None,
     fleet.note_fleet({"id": fleet_id, "clones": rows, "band": band,
                      "mode": mode}, parent_usage)
     return "\n\n".join(parts)
+
+
+def resume_pending(chat: Callable[..., dict] | None = None,
+                   registry: ToolRegistry | None = None,
+                   budget: int | None = None,
+                   limit: int = 4) -> list[dict]:
+    """Resume durable tasks left unfinished by a previous process (P1-2).
+
+    Returns one small status row per attempted record (id, status, stop).
+    Only called when `auto_resume` is enabled; a missing binding answers an
+    honest empty list rather than raising. A record's tool grants are
+    re-resolved against the live registry (unknown names dropped, the
+    recursion guard still applies)."""
+    cfg = subagent_durable.settings()
+    if not cfg.get("auto_resume") or chat is None or registry is None:
+        return []
+    subagent_durable.reconcile_running()
+    out: list[dict] = []
+    for rec in subagent_durable.pending()[:max(1, int(limit))]:
+        rid = str(rec.get("id") or "")
+        try:
+            tools = [t for t in (rec.get("tools") or [])
+                     if t in set(registry.names()) and t not in NEVER_GRANTED]
+            sub = registry.select(tools or list(DEFAULT_READ_ONLY))
+            state = {"ceiling": int(cfg.get("spend_ceiling_tokens") or 0),
+                     "spent_in": int(rec.get("spent_in") or 0),
+                     "spent_out": int(rec.get("spent_out") or 0)}
+            res = _one(str(rec.get("task") or ""), int(rec.get("clone") or 1),
+                       1, sub, chat, budget, rec.get("model"),
+                       max_iters=_limits()[1], role=rec.get("role") or None,
+                       role_name=str(rec.get("role") or ""),
+                       prior_messages=rec.get("messages") or None,
+                       dur=state, durable_id=rid)
+            row = res["row"]
+            attempts = int(rec.get("attempts") or 0) + 1
+            subagent_durable.record_update(
+                rid, messages=res.get("messages") or [],
+                status=("done" if row.get("stop") == "final"
+                        else str(row.get("stop") or "error")),
+                spent_in=int(rec.get("spent_in") or 0) + int(res.get("spent_in") or 0),
+                spent_out=int(rec.get("spent_out") or 0) + int(res.get("spent_out") or 0),
+                attempts=attempts)
+            out.append({"id": rid, "status": row.get("stop"),
+                        "attempts": attempts})
+        except Exception as e:  # noqa: BLE001 — one record never breaks resume
+            out.append({"id": rid, "status": "error",
+                        "error": type(e).__name__})
+    return out

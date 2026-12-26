@@ -155,6 +155,7 @@ BUDGET_BOUNDS: dict = {"max_slices": (1, 10000),
 # absence checks upstream).
 DEFAULT_SETTINGS: dict = {"reporting": DEFAULT_REPORTING, "quiet_hours": "",
                           "min_interval": 0, **DEFAULT_BUDGET}
+CONTINUE_DEFAULT = 3          # P2-4 continuation commands per mission
 # Per-tier throttle: seconds between REPORTS (0 = no throttle). Terminal and
 # escalation reports bypass it entirely (THROTTLE_BYPASS) — never swallowed.
 MIN_INTERVAL = {"all": 120.0, "milestones": 900.0, "final": 0.0}
@@ -468,6 +469,9 @@ def create(missions: list[dict], goal: str, *,
         "report_queue": [],   # same-window merge buffer (formatted fragments)
         "last_progress_at": now,   # heartbeat base (watchdog car 3)
         "last_tick": None,
+        # P2-4: bounded continuation (continue N) and unblock recovery.
+        "continue_used": 0,
+        "continue_slices": 0,
         "ended_at": None,
         "evidence": [],
         "created_at": now,
@@ -548,6 +552,56 @@ def budget_evidence(mission_: dict, guard: str) -> str:
 
 
 # ------------------------------------------------------------ capability ----
+def settings_max_continue(block) -> int:
+    raw = block.get("max_continue") if isinstance(block, dict) else None
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 0 <= raw <= 50:
+        return CONTINUE_DEFAULT
+    return raw
+
+
+def grant_continue(mission_: dict, n: int, now: float,
+                   limit: int | None = None) -> dict:
+    """Approve `n` extra continuation slices (P2-4), bounded per mission.
+
+    The caller's `continue N` command is counted against `max_continue` (a
+    configurable ceiling); extra slices are consumed by the service one per
+    slice before the max_slices budget guard seals the mission."""
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 25:
+        raise MissionError("continue count must be an integer in 1..25")
+    if mission_.get("state") in TERMINAL_STATES:
+        raise MissionError("mission is already terminal")
+    limit = 3 if limit is None else int(limit)
+    used = int(mission_.get("continue_used") or 0)
+    if used >= limit:
+        raise MissionError(
+            f"continuation limit reached ({limit}) — start a new mission or "
+            "raise mission.max_continue")
+    mission_["continue_used"] = used + 1
+    mission_["continue_slices"] = int(mission_.get("continue_slices") or 0) + n
+    mission_["updated_at"] = now
+    return {"used": mission_["continue_used"], "limit": limit,
+            "queued_slices": mission_["continue_slices"]}
+
+
+def clear_blockers(mission_: dict, note: str, now: float) -> int:
+    """A blocker was cleared outside: unblock every blocked subtask and return
+    a degraded mission to running (P2-4). Returns how many tasks reopened."""
+    reopened = 0
+    for task in mission_.get("tasks") or []:
+        if isinstance(task, dict) and task.get("status") == "blocked":
+            task["status"] = "pending"
+            task.pop("plans", None)
+            reopened += 1
+    mission_["blockers"] = []
+    if mission_.get("state") == "degraded":
+        transition(mission_, "running", now, reason="blocker cleared")
+    mission_["updated_at"] = now
+    if note:
+        mission_.setdefault("unblock_notes", []).append(str(note)[:200])
+        mission_["unblock_notes"] = mission_["unblock_notes"][-8:]
+    return reopened
+
+
 def build_manifest(settings: dict, slot_names=(), present=None, *,
                    browser_ok: bool | None = None,
                    connector_ok: bool | None = None,
@@ -1289,7 +1343,7 @@ def validate_mission_settings(doc) -> tuple[dict, list[str]]:
     errors: list[str] = []
     clean: dict = {}
     for key in doc:
-        if key not in DEFAULT_SETTINGS:
+        if key not in DEFAULT_SETTINGS and key != "max_continue":
             errors.append(f"unknown mission key: {key}")
     if "reporting" in doc:
         val = doc["reporting"]
@@ -1312,6 +1366,13 @@ def validate_mission_settings(doc) -> tuple[dict, list[str]]:
                           f"0..{MAX_MIN_INTERVAL}")
         else:
             clean["min_interval"] = val
+    if "max_continue" in doc:
+        val = doc["max_continue"]
+        if isinstance(val, bool) or not isinstance(val, int) \
+                or not 0 <= val <= 50:
+            errors.append("mission.max_continue must be an integer in 0..50")
+        else:
+            clean["max_continue"] = val
     for key in ("max_slices", "max_daily_model_calls"):
         if key not in doc:
             continue
@@ -1485,6 +1546,8 @@ def public_row(mission_: dict) -> dict:
                                  if cur is not None else None)},
         "slices": int(counters.get("slices") or 0),
         "daily_calls": int(counters.get("daily_calls") or 0),
+        "continue_used": int(mission_.get("continue_used") or 0),
+        "continue_slices": int(mission_.get("continue_slices") or 0),
         "gaps": len(mission_.get("gaps") or []),
         "blocked": sum(1 for t in tasks if t.get("status") == "blocked"),
         # car 3: A-face constraints (null when unset — old rows stay honest)

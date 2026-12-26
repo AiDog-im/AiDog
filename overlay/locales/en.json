@@ -3361,5 +3361,12 @@
   "cred.slot.PEXELS_API_KEY": "Pexels API key (stock video)",
   "cred.slot.MPT_LLM_API_KEY": "MoneyPrinterTurbo LLM API key",
   "upd.autoHours": "hours between automatic update checks (1–24)",
-  "upd.busy": "another update is already running — try again in a moment"
+  "upd.busy": "another update is already running — try again in a moment",
+  "err.rate_limited_auto": "The provider's usage limit was reached. I kept what was written and will continue automatically in about {n}s — send /cancel to stop it.",
+  "cmd.cancel.done": "Cancelled — no automatic continuation will run.",
+  "cmd.continue.ready": "Okay — continuing now.",
+  "cmd.continue.none": "There is no waiting continuation to resume.",
+  "cmd.side.empty": "Ask a side question like: /btw what did we decide about the cache? (the main conversation is not changed)",
+  "cmd.side.error": "Could not answer the side question ({reason}).",
+  "chat.side.err": "Side question failed — the main conversation was not changed."
 }

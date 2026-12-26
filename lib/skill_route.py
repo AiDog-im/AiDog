@@ -387,8 +387,29 @@ def disabled_skills() -> set[str]:
     return {str(x) for x in lst}
 
 
+def revoked_skills() -> set[str]:
+    """P1-5: owner-revoked slugs (settings skills.revoked) never load."""
+    if _settings_override is not None:
+        doc = _settings_override
+    else:
+        try:
+            doc = json.loads(_pp.settings_path(REPO).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+    if not isinstance(doc, dict):
+        return set()
+    block = doc.get("skills")
+    if not isinstance(block, dict):
+        return set()
+    lst = block.get("revoked")
+    if not isinstance(lst, list):
+        return set()
+    return {str(x) for x in lst}
+
+
 def load_skills(roots: list[Path]) -> list[dict]:
     off = disabled_skills()   # car H: a switched-off skill never routes
+    off = off | revoked_skills()   # P1-5: revoked skills never load
     out: list[dict] = []
     for root in roots:
         try:

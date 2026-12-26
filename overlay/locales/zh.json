@@ -3361,5 +3361,12 @@
   "cred.slot.PEXELS_API_KEY": "Pexels API Key（库存视频素材）",
   "cred.slot.MPT_LLM_API_KEY": "MoneyPrinterTurbo 视频脚本 LLM API Key",
   "upd.autoHours": "自动检查更新的间隔小时数（1–24）",
-  "upd.busy": "已有更新正在进行——请稍后再试"
+  "upd.busy": "已有更新正在进行——请稍后再试",
+  "err.rate_limited_auto": "模型服务商触发了用量限制。我已保留已写出的部分，将在约 {n} 秒后自动继续——发送 /cancel 可取消。",
+  "cmd.cancel.done": "已取消——不会自动继续。",
+  "cmd.continue.ready": "好的——现在继续。",
+  "cmd.continue.none": "当前没有等待恢复的续跑任务。",
+  "cmd.side.empty": "像这样问一个旁支问题：/btw 我们关于缓存决定了什么？（不会改动主对话）",
+  "cmd.side.error": "暂时无法回答这个旁支问题（{reason}）。",
+  "chat.side.err": "旁支问题未能回答——主对话未受影响。"
 }

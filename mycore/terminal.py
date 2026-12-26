@@ -90,6 +90,12 @@ def parse(spec) -> Backend:
         return Backend(kind="docker", mode=m.group(1), name=m.group(2))
     if s.startswith("ssh:"):
         return _parse_ssh(s[4:])
+    if s.startswith("machine:"):
+        name = s[len("machine:"):]
+        if not re.match(r"^[a-z][a-z0-9_-]{0,31}$", name):
+            raise ValueError('machine spec must be "machine:<name>" where '
+                             "<name> is [a-z][a-z0-9_-]{0,31}")
+        return Backend(kind="machine", name=name)
     raise ValueError(f"invalid shell spec: {_EXPECT}")
 
 

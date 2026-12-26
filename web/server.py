@@ -593,6 +593,19 @@ from mycore import routine as routine_mod  # noqa: E402  (car V-5: learned press
 from mycore import home as home_mod  # noqa: E402  (car HOME-1: the house, read only)
 from mycore import aipay as aipay_mod  # noqa: E402  (AI wallet: bounded auto top-up + receiving)
 from mycore import filepeek as filepeek_mod  # noqa: E402  (car STUDIO-1: one text file, one read)
+from mycore import taskstate  # noqa: E402  (P1-1: structured task state / compaction preflight)
+from mycore import subagent_durable  # noqa: E402  (P1-2: durable subagent settings)
+from mycore import machines as machines_mod  # noqa: E402  (P1-3: named machines)
+from mycore import selfrepair as selfrepair_mod  # noqa: E402  (P1-4: job self-repair)
+from mycore import skillguard  # noqa: E402  (P1-5: skill pre-install review)
+from mycore import cachelife  # noqa: E402  (P2-2: prompt-cache lifecycle)
+from mycore import sideask  # noqa: E402  (P2-3: side questions)
+from mycore import jobsuggest  # noqa: E402  (P2-5: schedule suggestion cards)
+from mycore import eventbatch  # noqa: E402  (P2-6: scheduler jitter / batch window)
+from mycore import routinereview  # noqa: E402  (P2-7: automation instruction review)
+from mycore import suggest as suggest_mod  # noqa: E402  (P2-8: next-step / completion)
+from mycore import voice_session  # noqa: E402  (realtime half-duplex voice session)
+from mycore import computer_use  # noqa: E402  (desktop batch plans, gated)
 from mycore.service import (read_lang_file,  # noqa: E402  (0.5.122 bridge)
                             state_dir as mycore_state_dir,  # noqa: E402
                             menu_preview,  # noqa: E402 (car N-C preview)
@@ -900,6 +913,8 @@ DEFAULT_SETTINGS: dict = {
                # these defaults == today's shipped behavior (3 parallel, 12
                # iters). Live: mycore.subagent reads them per delegate call.
                "subagent": {"max_parallel": 3, "max_iters": 12},
+               "cache_life": dict(cachelife.DEFAULTS),
+               "compaction": dict(taskstate.DEFAULTS),
                # G2 scheduled auto-apply: shipped OFF (fail-closed) — the
                # daily service leg only ever applies when this is an
                # explicit true. Absent key == today's behavior byte-for-byte.
@@ -956,7 +971,8 @@ DEFAULT_SETTINGS: dict = {
     # Mission reporting tier (0.5.44): a copy of mycore.mission.DEFAULT_
     # SETTINGS — the constant stays the source of truth; the partition is
     # always present so the console renders the tier without an absence check.
-    "mission": dict(mission.DEFAULT_SETTINGS),
+    "mission": {**mission.DEFAULT_SETTINGS,
+                "max_continue": mission.CONTINUE_DEFAULT},
     # Outbound proxy (car H §3.4, ruling Q3=A): opt-in routing of aidog's own
     # http_fetch through a self-hosted proxy. Grammar lives in mycore.tools
     # (outbound_validate) next to the runtime read; shipped OFF = stock
@@ -989,7 +1005,7 @@ DEFAULT_SETTINGS: dict = {
     # Car H (§3.2): the skills partition — the owner's switch-off list.
     # The console toggle writes it through the settings grammar, skill_route
     # reads it fail-soft. Absent == [] == every mounted skill enabled.
-    "skills": {"disabled": []},
+    "skills": {"disabled": [], "revoked": []},
     # Car D (novice onboarding, owner feedback #10): the Extensions board is
     # USER-curated — categories appear only when the owner adds them (a
     # preset example is inert until adopted). Empty = the shipped Finance
@@ -1052,6 +1068,9 @@ DEFAULT_SETTINGS: dict = {
     # lives in the HA_TOKEN slot, so the settings file stays credential-free
     # (the `settings get` invariant) and the same slot feeds a SENSE source.
     "home": dict(home_mod.DEFAULT_SETTINGS),
+    # P1-3 named remote machines: policy is settings, registry/keys live in
+    # the profile state dir and secrets.env slots (never in settings).
+    "machines": dict(machines_mod.DEFAULTS),
     "aipay": json.loads(json.dumps(aipay_mod.DEFAULT_SETTINGS)),
     # Car ANNOUNCE-1: which release note this person has already read. ONE
     # version string ("" = none), written when they close the banner or the
@@ -1059,6 +1078,11 @@ DEFAULT_SETTINGS: dict = {
     # "do not show me this one again" survives a closed tab, and the NEXT
     # release announces itself because the stored word stops matching.
     "update": {"dismissed": "", "auto": True, "interval_hours": 6},
+    "scheduler": dict(eventbatch.DEFAULTS),
+    "routinereview": dict(routinereview.DEFAULTS),
+    "suggestions": dict(suggest_mod.DEFAULTS),
+    "computer_use": dict(computer_use.DEFAULTS),
+    "delegation": dict(subagent_durable.DEFAULTS),
 }
 
 # Car HUB-2: the four layouts AiDog Desktop can wear. The first one is the
@@ -1084,7 +1108,9 @@ ALLOWED_TOP = ("language", "refresh_sec", "sound", "voice_volume",
                "bridge", "guardrails", "obedience", "ledger", "extensions",
                "skills", "outbound_proxy", "region", "botmenu",
                "pipeline", "x402", "desktop", "away", "ladder", "broker",
-               "update", "route", "eyes", "home", "aipay")
+               "update", "route", "eyes", "home", "aipay", "machines",
+               "scheduler", "routinereview", "suggestions", "computer_use",
+               "delegation")
 # Car I: the only legal region.code values (explicit owner choice, never a
 # detected value — see the DEFAULT_SETTINGS note).
 REGION_CODES = ("global", "cn")
@@ -1129,6 +1155,7 @@ MYCORE_KEYS = ("base_url", "model", "context_dirs", "upstreams", "mcp",
                "tools_off", "models", "budget", "session_prune_days",
                "reasoning_effort", "endpoints", "rotation", "max_rpm",
                "max_tpm", "sniff", "decision", "subagent", "timeout",
+               "compaction", "cache_life",
                "max_tokens", "run_deadline", "allowed_roots", "profiling",
                "search", "fleet", "update", "http_fetch", "proactive",
                "conversation", "menu", "tokenecon", "leash", "federation")
@@ -2810,6 +2837,65 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
             errors.append(hm_err)
         else:
             clean["home"] = hm_clean
+    if "machines" in patch:
+        m_clean, m_err = machines_mod.settings_block(patch["machines"])
+        if m_err:
+            errors.append(f"machines: {m_err}")
+        else:
+            clean["machines"] = m_clean
+    if "scheduler" in patch:
+        sc_clean, sc_err = eventbatch.settings_block(patch["scheduler"])
+        if sc_err:
+            errors.append(sc_err)
+        else:
+            clean["scheduler"] = sc_clean
+    if "routinereview" in patch:
+        rv_clean, rv_err = routinereview.settings_block(patch["routinereview"])
+        if rv_err:
+            errors.append(rv_err)
+        else:
+            clean["routinereview"] = rv_clean
+    if "suggestions" in patch:
+        sg_clean, sg_err = suggest_mod.settings_block(patch["suggestions"])
+        if sg_err:
+            errors.append(sg_err)
+        else:
+            clean["suggestions"] = sg_clean
+    if "computer_use" in patch:
+        cu_clean, cu_err = computer_use.settings_block(patch["computer_use"])
+        if cu_err:
+            errors.append(cu_err)
+        else:
+            clean["computer_use"] = cu_clean
+    if "delegation" in patch:
+        dg = patch["delegation"]
+        if not isinstance(dg, dict):
+            errors.append("delegation must be an object")
+        else:
+            unknown = [k for k in dg if k not in subagent_durable.DEFAULTS]
+            if unknown:
+                errors.append("unknown delegation key: " + str(unknown[0])[:40])
+            else:
+                dblock = {}
+                bad = ""
+                if "auto_resume" in dg and not isinstance(dg["auto_resume"], bool):
+                    bad = "delegation.auto_resume must be true|false"
+                elif "auto_resume" in dg:
+                    dblock["auto_resume"] = dg["auto_resume"]
+                for field, (lo, hi) in (("auto_resume_max", (1, 5)),
+                                        ("spend_ceiling_tokens", (0, 5_000_000)),
+                                        ("max_queue", (0, 32))):
+                    if field in dg and not bad:
+                        v = dg[field]
+                        if isinstance(v, bool) or not isinstance(v, int) \
+                                or not lo <= v <= hi:
+                            bad = f"delegation.{field} must be an integer in {lo}..{hi}"
+                        else:
+                            dblock[field] = v
+                if bad:
+                    errors.append(bad)
+                else:
+                    clean["delegation"] = dblock
     if "aipay" in patch:
         # AI wallet: strict grammar (unknown keys refused by name). The AIPAY
         # runtime and TokensHubs checks resolve independently at call time.
@@ -3464,7 +3550,7 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                     bad = ""
                     bounds = {"max_parallel": (1, 5), "max_iters": (1, 25)}
                     for field, (lo, hi) in bounds.items():
-                        if field not in val:
+                        if field not in val or bad:
                             continue
                         v = val[field]
                         if isinstance(v, bool) or not isinstance(v, int) \
@@ -3474,6 +3560,81 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
                         block[field] = v
                     if bad:
                         errors.append(f"mycore.subagent: {bad}")
+                        continue
+                    clean_mc[key] = block
+                    continue
+                if key == "cache_life":
+                    if not isinstance(val, dict):
+                        errors.append("mycore.cache_life must be an object")
+                        continue
+                    unknown = [k for k in val if k not in cachelife.DEFAULTS]
+                    if unknown:
+                        errors.append("unknown mycore.cache_life key: "
+                                      f"{str(unknown[0])[:40]}")
+                        continue
+                    block = {}
+                    bad = ""
+                    if "enabled" in val:
+                        if not isinstance(val["enabled"], bool):
+                            bad = "enabled must be a boolean"
+                        else:
+                            block["enabled"] = val["enabled"]
+                    if "ttl_sec" in val and not bad:
+                        v = val["ttl_sec"]
+                        if isinstance(v, bool) or not isinstance(v, int) \
+                                or not 30 <= v <= 3600:
+                            bad = "ttl_sec must be an integer in 30..3600"
+                        else:
+                            block["ttl_sec"] = v
+                    if "early_ratio" in val and not bad:
+                        v = val["early_ratio"]
+                        if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                                or not 0.2 <= v <= 0.95:
+                            bad = "early_ratio must be a number in 0.2..0.95"
+                        else:
+                            block["early_ratio"] = float(v)
+                    if bad:
+                        errors.append(f"mycore.cache_life: {bad}")
+                        continue
+                    clean_mc[key] = block
+                    continue
+                if key == "compaction":
+                    if not isinstance(val, dict):
+                        errors.append("mycore.compaction must be an object")
+                        continue
+                    unknown = [k for k in val if k not in taskstate.DEFAULTS]
+                    if unknown:
+                        errors.append("unknown mycore.compaction key: "
+                                      f"{str(unknown[0])[:40]}")
+                        continue
+                    block = {}
+                    bad = ""
+                    for field in ("enabled", "preflight"):
+                        if field in val:
+                            if not isinstance(val[field], bool):
+                                bad = f"{field} must be a boolean"
+                                break
+                            block[field] = val[field]
+                    if not bad:
+                        for field, (lo, hi) in (("state_max_chars", (200, 6000)),
+                                                ("artifacts_max", (1, 100))):
+                            if field not in val:
+                                continue
+                            v = val[field]
+                            if isinstance(v, bool) or not isinstance(v, int) \
+                                    or not lo <= v <= hi:
+                                bad = f"{field} must be an integer in {lo}..{hi}"
+                                break
+                            block[field] = v
+                    if not bad and "prepare_ratio" in val:
+                        v = val["prepare_ratio"]
+                        if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                                or not 0.3 <= v <= 0.98:
+                            bad = "prepare_ratio must be a number in 0.3..0.98"
+                        else:
+                            block["prepare_ratio"] = float(v)
+                    if bad:
+                        errors.append(f"mycore.compaction: {bad}")
                         continue
                     clean_mc[key] = block
                     continue
@@ -3923,39 +4084,20 @@ def validate_settings_patch(patch) -> tuple[dict, list[str]]:
         if clean_obs:
             clean["obedience"] = clean_obs
     if "skills" in patch:
-        # Car H (§3.2): the skills partition — `disabled` is a slug list the
-        # router filters out. Grammar fail-closed: slug shape, uniqueness,
-        # a 64-entry ceiling; an offending entry is never echoed (a slug is
-        # still arbitrary pasted text until validated).
+        # Car H (§3.2) + P1-5: disabled (toggle off) and revoked (hard deny).
         sk = patch["skills"]
         if not isinstance(sk, dict):
             errors.append("skills must be an object")
-        elif any(k != "disabled" for k in sk):
-            errors.append("skills accepts only the disabled field")
-        elif "disabled" not in sk:
-            clean["skills"] = {}
+        elif set(sk) - {"disabled", "revoked"}:
+            errors.append("skills accepts only the disabled and revoked fields")
         else:
-            lst = sk["disabled"]
-            if not isinstance(lst, list):
-                errors.append("skills.disabled must be a list of slugs")
-            elif len(lst) > 64:
-                errors.append("skills.disabled must hold at most 64 slugs")
-            elif any(not isinstance(x, str) or not SKILL_SLUG_RE.match(x)
-                     for x in lst):
-                errors.append("skills.disabled entries must be lowercase "
-                              "hyphenated slugs")
-            elif len(set(lst)) != len(lst):
-                errors.append("skills.disabled entries must be unique")
-            else:
-                clean["skills"] = {"disabled": list(lst)}
-    if "outbound_proxy" in patch:
-        # Car H (§3.4, ruling Q3=A): grammar lives in mycore.tools next to
-        # the runtime read (bridge/decision precedent). Values are never
-        # echoed — the URL may carry user:pass@.
-        clean_op, op_errors = outbound_validate(patch["outbound_proxy"])
-        errors.extend(op_errors)
-        if clean_op:
-            clean["outbound_proxy"] = clean_op
+            clean_sk, sk_err = skillguard.validate_policy(
+                sk.get("disabled"), sk.get("revoked"))
+            if sk_err:
+                errors.append(sk_err)
+            elif clean_sk:
+                base = clean.get("skills") if isinstance(clean.get("skills"), dict) else {}
+                clean["skills"] = {**base, **clean_sk}
     if "x402" in patch:
         # W3 x402 dry run: grammar lives in mycore.x402 next to the runtime
         # read (outbound_validate precedent). Endpoint values are never
@@ -6146,6 +6288,12 @@ def _mycore_watchdog_events() -> list[dict]:
     return [_event(level, "mycore-watchdog", last, mtime, code="mycore.watchdog")]
 
 
+def _skills_revoked() -> list[str]:
+    block = load_settings().get("skills")
+    raw = block.get("revoked") if isinstance(block, dict) else None
+    return [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
+
+
 def _skills_disabled() -> list[str]:
     """The owner's switch-off list (settings `skills.disabled`), only ever a
     list of slug strings. Fail-soft: absent/corrupt block -> [] so every
@@ -6176,7 +6324,8 @@ def collect_skills() -> dict:
     installs, shipped overlay), plus the owner's per-skill `enabled` switch.
     No fake entries, ever."""
     roots = skill_route.skill_roots(None)
-    disabled = set(_skills_disabled())
+    disabled = set(_skills_disabled()) | set(_skills_revoked())
+    revoked = set(_skills_revoked())
     learned_dir: Path | None = None
     if profile_paths.profile_name():
         learned_dir = profile_paths.skills_dir(REPO)
@@ -6227,6 +6376,7 @@ def collect_skills() -> dict:
                 "desc": desc[:240],
                 "source": _skill_source_label(root, learned_dir),
                 "enabled": child.name not in disabled,
+                "revoked": child.name in revoked or key in revoked,
             })
     skills.sort(key=lambda s: s["name"].lower())
     return {"skills": skills, "count": len(skills),
@@ -8607,6 +8757,27 @@ def vision_rejection_note(text: str) -> str:
 # The console answers POST /api/channels/webhook synchronously: one
 # in-process turn on a webhook-OWNED session (never the console "web"
 # session), no SSE — the HTTP response body itself carries the reply.
+
+_webhook_batchers: dict = {}
+_webhook_batcher_lock = threading.Lock()
+
+
+def _webhook_batcher(window: float, max_batch: int) -> "eventbatch.Batcher":
+    key = (round(window, 3), int(max_batch))
+    with _webhook_batcher_lock:
+        b = _webhook_batchers.get(key)
+        if b is None:
+            def _runner(sender, merged, items):
+                res = _run_webhook_turn(merged, sender)
+                if res.stop == "model_error":
+                    return {"ok": False, "error": "turn failed"}
+                return {"ok": True, "reply": res.text,
+                        "merged_count": len(items)}
+            b = eventbatch.Batcher(window, _runner, max_batch=max_batch)
+            # The actual runner is installed per submit by RebindingBatcher:
+            _webhook_batchers[key] = b
+        return b
+
 
 def _webhook_session_path(sender: str) -> Path:
     """Session file for the logical key webhook:<sender|default>. ':' is not
@@ -12515,6 +12686,40 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(payload)
         if path == "/api/voice":
             return self._json(collect_voice())
+        if path == "/api/computer/capability":
+            return self._json(computer_use.platform_probe())
+        if path == "/api/voice/session":
+            if not self._require_token():
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            sid = (qs.get("id") or [""])[0]
+            since = int((qs.get("since") or ["0"])[0] or 0)
+            sess = voice_session.get(sid)
+            if sess is None:
+                return self._json({"error": "unknown voice session"}, 404)
+            return self._json(sess.events_since(since))
+        if path == "/api/machines":
+            return self._json({"hosts": machines_mod.status_all(),
+                               **machines_mod.settings()})
+        if path == "/api/selfrepair":
+            return self._json({"plans": selfrepair_mod.summarize()})
+        if path == "/api/cache":
+            return self._json(cachelife.status())
+        if path == "/api/suggest":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            prefix = (qs.get("prefix") or [""])[0][:200]
+            try:
+                hist = [m for m in Session(chat_session_path()).load()
+                        if m.get("role") in ("user", "assistant")]
+                hist = visible_session_messages(hist,
+                                                directory=chat_sessions_dir())
+            except Exception:  # noqa: BLE001
+                hist = []
+            return self._json(suggest_mod.suggest(hist, prefix))
+        if path == "/api/job-suggestions":
+            return self._json({"suggestions": jobsuggest.list_cards()})
+        if path == "/api/automation-reviews":
+            return self._json({"reviews": routinereview.list_reviews()})
         if path == "/api/channels":
             return self._json(collect_channels())
         if path == "/v1/models":
@@ -12690,6 +12895,49 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_voice_probe()
         if path == "/api/say":
             return self._handle_say()
+        if path == "/api/selfrepair":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            pid = str(doc.get("id") or "")
+            action = str(doc.get("action") or "")
+            if action in ("cancel", "reject"):
+                plan, err = selfrepair_mod.cancel_plan(pid, action)
+                if err:
+                    return self._json({"error": err}, 400)
+                return self._json({"ok": True, "plan": plan})
+            if action == "approve":
+                from mycore import scheduler as _sched
+                jobs_path = profile_paths.state_dir(REPO) / _sched.STATE_FILE_NAME
+                plan, err = selfrepair_mod.approve(pid, jobs_path)
+                if plan is None:
+                    return self._json({"error": err}, 400)
+                return self._json({"ok": True, "plan": plan, "note": err})
+            return self._json({"error": "action must be approve | cancel | reject"}, 400)
+        if path == "/api/machines":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            action = doc.get("action")
+            if action == "add":
+                try:
+                    host = machines_mod.add_host(doc.get("host") or {
+                        k: doc.get(k) for k in
+                        ("name", "user", "host", "port", "credential_slot",
+                         "host_key", "policy", "note") if k in doc})
+                except machines_mod.MachineError as e:
+                    return self._json({"error": str(e)}, 400)
+                return self._json({"ok": True, "host": host})
+            if action == "remove":
+                return self._json({"ok": machines_mod.remove_host(
+                    str(doc.get("name") or ""))})
+            if action == "probe":
+                return self._json(machines_mod.probe(str(doc.get("name") or "")))
+            return self._json({"error": "action must be add | remove | probe"}, 400)
         if path == "/api/stt":
             return self._handle_stt()
         if path == "/api/stt/install":
@@ -12702,6 +12950,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_image()
         if path == "/api/learn":
             return self._handle_learn()
+        if path == "/api/skills/preview":
+            return self._handle_skill_preview()
         if path == "/api/skills/install":
             return self._handle_skill_install()
         if path == "/api/skills/uninstall":
@@ -12717,6 +12967,79 @@ class Handler(BaseHTTPRequestHandler):
             # Bearer-gated like every other write: an unauthenticated page
             # could otherwise silence the phone for the real owner.
             return self._handle_away_beacon()
+        if path == "/api/automation-reviews":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            rid = str(doc.get("id") or "")
+            action = str(doc.get("action") or "")
+            if action == "approve":
+                from mycore import scheduler as _sched
+                jobs_path = profile_paths.state_dir(REPO) / _sched.STATE_FILE_NAME
+                card, err = routinereview.approve(rid, jobs_path)
+                if card is None:
+                    return self._json({"error": err or "failed"}, 400)
+                if err:
+                    return self._json({"error": err, "review": card}, 400)
+                return self._json({"ok": True, "review": card})
+            if action == "reject":
+                card, err = routinereview.reject(rid)
+                if card is None:
+                    return self._json({"error": err or "failed"}, 400)
+                return self._json({"ok": True, "review": card})
+            return self._json({"error": "action must be approve | reject"}, 400)
+        if path == "/api/job-suggestions":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            cid = str(doc.get("id") or "")
+            action = str(doc.get("action") or "")
+            if action == "approve":
+                from mycore import scheduler as _sched
+                jobs_path = profile_paths.state_dir(REPO) / _sched.STATE_FILE_NAME
+                card, err = jobsuggest.approve(cid, jobs_path)
+                if card is None:
+                    return self._json({"error": err or "failed"}, 400)
+                if err:
+                    return self._json({"error": "invalid schedule",
+                                       "details": [err], "card": card}, 400)
+                return self._json({"ok": True, "card": card})
+            if action == "dismiss":
+                card, err = jobsuggest.dismiss(cid)
+                if err or card is None:
+                    return self._json({"error": err or "failed"}, 400)
+                return self._json({"ok": True, "card": card})
+            return self._json({"error": "action must be approve | dismiss"}, 400)
+        if path == "/api/computer/plan":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            return self._json(computer_use.plan_batch(doc.get("steps") or []))
+        if path == "/api/computer/run":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            out = computer_use.execute_batch(
+                doc.get("steps") or [],
+                approval=str(doc.get("approval") or ""))
+            return self._json(out, 200 if out.get("ok") else 409
+                              if out.get("error") in ("approval_required",
+                                                      "approval_invalid",
+                                                      "computer_use_disabled",
+                                                      "platform_unavailable")
+                              else 400)
+        if path == "/api/voice/session":
+            return self._handle_voice_session()
+        if path == "/api/chat/side":
+            return self._handle_chat_side()
         if path == "/api/chat":
             return self._handle_chat()
         if path == "/api/channels/webhook":
@@ -14124,10 +14447,12 @@ class Handler(BaseHTTPRequestHandler):
         if doc is None:
             return
         action = doc.get("action")
-        if action not in ("start", "stop", "pause", "resume"):
+        if action not in ("start", "stop", "pause", "resume", "continue",
+                          "unblock"):
             return self._json({"error": "validation failed",
                                "details": ["action must be one of: "
-                                           "start|stop|pause|resume"]}, 400)
+                                           "start|stop|pause|resume|continue|"
+                                           "unblock"]}, 400)
         reporting = doc.get("reporting", None)
         if reporting is not None and reporting not in mission.REPORTING_TIERS:
             return self._json({"error": "validation failed",
@@ -14229,11 +14554,21 @@ class Handler(BaseHTTPRequestHandler):
                                    "details": [f"pause: state {state} cannot "
                                                "pause — allowed states: "
                                                "running, degraded"]}, 409)
-            if action == "resume" and state != "paused_user":
+            if action == "resume" and state not in ("paused_user", "degraded"):
                 return self._json({"error": "conflict",
                                    "details": [f"resume: state {state} cannot "
-                                               "resume — allowed state: "
-                                               "paused_user"]}, 409)
+                                               "resume — allowed states: "
+                                               "paused_user, degraded"]}, 409)
+            if action == "continue" and state not in ("running", "degraded"):
+                return self._json({"error": "conflict",
+                                   "details": [f"continue: state {state} cannot "
+                                               "continue — allowed states: "
+                                               "running, degraded"]}, 409)
+            if action == "unblock" and state not in ("running", "degraded"):
+                return self._json({"error": "conflict",
+                                   "details": [f"unblock: state {state} cannot "
+                                               "unblock — allowed states: "
+                                               "running, degraded"]}, 409)
             if action == "stop" and state in mission.TERMINAL_STATES:
                 return self._json({"error": "conflict",
                                    "details": [f"stop: mission already {state} "
@@ -14241,6 +14576,38 @@ class Handler(BaseHTTPRequestHandler):
                                                "state (planned, running, "
                                                "paused_user, degraded, "
                                                "paused_approve)"]}, 409)
+            if action == "continue":
+                n = doc.get("n", 1)
+                if isinstance(n, bool) or not isinstance(n, int):
+                    return self._json({"error": "validation failed",
+                                       "details": ["n must be an integer"]}, 400)
+                block = load_settings().get("mission")
+                limit = mission.settings_max_continue(block)
+                try:
+                    info = mission.grant_continue(rec, n, now, limit=limit)
+                except mission.MissionError as e:
+                    return self._json({"error": "conflict",
+                                       "details": [str(e)]}, 409)
+                try:
+                    mission.save(path, reg)
+                except OSError as e:  # noqa: BLE001
+                    return self._json({"error": f"persist failed: {type(e).__name__}"}, 500)
+                mission.append_event(path, rec["id"], "continue", info)
+                return self._json({"ok": True, "continue": info,
+                                   "mission": mission.public_row(rec)})
+            if action == "unblock":
+                note = doc.get("note")
+                note = note.strip()[:200] if isinstance(note, str) else ""
+                try:
+                    reopened = mission.clear_blockers(rec, note, now)
+                    mission.save(path, reg)
+                except (mission.MissionError, OSError) as e:
+                    return self._json({"error": "conflict",
+                                       "details": [str(e)[:200]]}, 409)
+                mission.append_event(path, rec["id"], "unblock",
+                                     {"reopened": reopened, "note": note})
+                return self._json({"ok": True, "reopened": reopened,
+                                   "mission": mission.public_row(rec)})
             target = {"pause": "paused_user", "resume": "running",
                       "stop": "sealed"}[action]
             evidence = ["stopped via the console"] if action == "stop" else None
@@ -15616,6 +15983,161 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001 — bookkeeping never breaks a turn
             sys.stderr.write(f"away note failed err={type(e).__name__}\n")
 
+    def _handle_voice_session(self) -> None:
+        """POST /api/voice/session — half-duplex realtime voice control.
+
+        Actions: start | start_listening | transcript | barge_in | cancel |
+        steer | reply_done | close | approval_request | approval. Responses
+        carry the session state and the newest event cursor; a client polls
+        GET /api/voice/session?id=&since= for deltas. The model turn runs on a
+        background thread and stops on barge-in/cancel (should_stop); only
+        the owner's Bearer can create or steer a session. Audio stays on the
+        existing /api/stt and /api/say legs (no paid provider hardcoded)."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        action = str(doc.get("action") or "")
+        sid = str(doc.get("id") or "")
+        if action == "start":
+            def _runner_factory(session_id):
+                def _runner(text, should_stop, steer, emit):
+                    cfg = cli.resolve_model_config()
+                    stem = re.sub(r"[^A-Za-z0-9._-]", "_", session_id)
+                    path = chat_sessions_dir() / f"voice_{stem}.jsonl"
+                    sess = Session(path)
+                    history = sess.load()
+                    if not history and not sess.meta():
+                        sess = Session.create(path, meta={"model": cfg.model})
+                        history = []
+                    history = [m for m in history if m.get("role") != "system"]
+                    history = visible_session_messages(
+                        history, directory=chat_sessions_dir())
+                    stack = build_system_stack(
+                        context_dirs=resolve_context_dirs(),
+                        user_rules=resolve_user_rules(),
+                        capability_path=resolve_capability_path(),
+                        cast_style=resolve_cast_style(),
+                        peer_rule=resolve_peer_rule(),
+                        runtime_facts=cli.resolve_runtime_facts(cfg.model))
+                    messages = stack + history + [
+                        {"role": "user", "content": text}]
+                    pre_ids = {id(m) for m in messages}
+                    registry = build_registry(
+                        disabled=resolve_disabled_tools())
+                    res = run_turn(
+                        messages, ChatClient(cfg, chat_key=f"voice:{session_id}").chat,
+                        registry, budget_chars=chat_budget(),
+                        should_stop=should_stop, steer=steer,
+                        on_event=lambda k, d: (emit("progress", {"stage": k,
+                                                                  "name": d.get("name", "")})
+                                               if k in ("model_call", "tool_call",
+                                                        "compact", "compact_preflight")
+                                               else None),
+                        state_key=f"voice-{session_id}")
+                    if res.stop == "final":
+                        delta = [m for m in messages
+                                 if id(m) not in pre_ids
+                                 and m.get("role") != "system"]
+                        try:
+                            sess.append_many(delta)
+                        except OSError:
+                            pass
+                    return {"text": res.text or "", "stop": res.stop}
+                return _runner
+            sess = voice_session.get(sid)
+            if sess is None:
+                sid = ""
+            # create needs runner bound to the id; make a temp id first
+            temp = voice_session.VoiceSession()
+            sid = temp.id
+            sess = voice_session.create(_runner_factory(sid), session_id=sid)
+            sess.start_listening()
+            return self._json({"ok": True, **sess.snapshot(),
+                               "events": sess.events_since(0)["events"]})
+        sess = voice_session.get(sid)
+        if sess is None:
+            return self._json({"error": "unknown voice session"}, 404)
+        if action == "start_listening":
+            return self._json(sess.start_listening())
+        if action in ("transcript", "ask"):
+            return self._json(sess.transcript(doc.get("text") or ""))
+        if action == "barge_in":
+            return self._json(sess.barge_in())
+        if action == "cancel":
+            return self._json(sess.cancel("operator"))
+        if action == "steer":
+            return self._json(sess.steer(doc.get("text") or ""))
+        if action == "reply_done":
+            return self._json(sess.reply_done())
+        if action == "close":
+            return self._json(sess.close())
+        if action == "approval_request":
+            return self._json(sess.request_approval(
+                str(doc.get("plan_id") or ""), str(doc.get("summary") or "")))
+        if action == "approval":
+            decision = str(doc.get("decision") or "")
+            out = sess.answer_approval(decision)
+            if out.get("ok") and out.get("plan_id"):
+                try:
+                    plan = _fleetplan.get_plan(str(out["plan_id"]))
+                    if plan and plan.get("status") == "pending":
+                        _fleetplan.decide(str(out["plan_id"]),
+                                          "approve" if decision == "approve"
+                                          else "reject",
+                                          str(plan.get("digest") or ""))
+                except Exception:  # noqa: BLE001 — approval record never crashes
+                    pass
+            return self._json(out)
+        return self._json({"error": "action must be one of start|start_listening|"
+                           "transcript|barge_in|cancel|steer|reply_done|close|"
+                           "approval_request|approval"}, 400)
+
+    def _handle_chat_side(self) -> None:
+        """POST /api/chat/side {question, files?} — a side question answered
+        from the current console history (P2-3). Never writes the session and
+        never claims the main turn lock, so it cannot interrupt a running
+        turn. Files are optional explicit paths read through the safe path
+        guard."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        question = doc.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return self._json({"error": "validation failed",
+                               "details": ["question must be a non-empty string"]}, 400)
+        files = doc.get("files")
+        if files is not None and (not isinstance(files, list)
+                                  or not all(isinstance(f, str) for f in files)
+                                  or len(files) > sideask.MAX_FILES):
+            return self._json({"error": "validation failed",
+                               "details": ["files must be up to 4 strings"]}, 400)
+        q = question.strip()
+        refs = list(files or []) + sideask.explain_file_refs(q, [])
+        try:
+            hist = Session(chat_session_path()).load()
+            hist = [m for m in hist if m.get("role") != "system"]
+            hist = visible_session_messages(hist,
+                                            directory=chat_sessions_dir())
+        except Exception:  # noqa: BLE001 — an empty history is legitimate
+            hist = []
+        try:
+            cfg = cli.resolve_model_config()
+            from mycore import tools as _tools
+            roots = (str(REPO), __import__("tempfile").gettempdir(),
+                     *_tools._settings_extra_roots())
+            client = ChatClient(cfg, chat_key="console:side")
+            result = sideask.run_side(client.chat, hist, q, files=refs[:4],
+                                      roots=roots)
+        except Exception as e:  # noqa: BLE001
+            return self._json({"ok": False, "error": type(e).__name__,
+                               "answer": ""})
+        result["side"] = True
+        return self._json(result)
+
     def _handle_chat(self) -> None:
         """POST /api/chat — one streamed agent turn (same loop/stack/session
         contract as the TG pipeline), or {action:'clear'} to archive,
@@ -16195,7 +16717,8 @@ class Handler(BaseHTTPRequestHandler):
                                        on_delta=_busy_delta,
                                        on_failover=_on_failover,
                                        should_stop=cancel.is_set,
-                                       steer=steer_take)
+                                       steer=steer_take,
+                                   state_key=chat_turn_key())
                 # Persist THIS chunk only (identity-based: compaction
                 # rewrites list slots, so an index slice would misalign).
                 chunk = [m for m in messages
@@ -16298,6 +16821,16 @@ class Handler(BaseHTTPRequestHandler):
                 sys.stderr.write(f"outbound mask hits={masked_hits}\n")
         except Exception:  # noqa: BLE001 — masking never breaks the stream
             pass  # reply_text is already set above
+        # P2-5: suggestion card from the owner's message (pending only —
+        # nothing is scheduled until approved in the console).
+        try:
+            if res.stop == "final" and not any(
+                    isinstance(e, dict) and e.get("name") == "cron"
+                    for e in (res.tool_log or [])):
+                jobsuggest.propose(content or "", chat_key="console",
+                                   origin=None)
+        except Exception:  # noqa: BLE001
+            pass
         receipt = fleet_module.attach_receipt(
             reply_text, "console",
             lambda key, **kw: i18n.fmt(
@@ -16670,6 +17203,16 @@ class Handler(BaseHTTPRequestHandler):
                                "details": [leash.block_detail(chat_code,
                                                               chat_ctx)]}, 429)
         try:
+            sb = eventbatch.read_settings()
+            win = float(sb.get("batch_window_sec") or 0)
+            if win > 0:
+                # P2-6: a short burst of events for the same sender merges
+                # into ONE model run (window/bounds are conservative; 0=off).
+                out = _webhook_batcher(win, int(sb.get("batch_max") or 20)).submit(
+                    sender, text)
+                if not out.get("ok"):
+                    return self._json({"error": out.get("error") or "turn failed"}, 500)
+                return self._json(out)
             res = _run_webhook_turn(text, sender)
         except Exception as e:  # noqa: BLE001 — internals never reach the caller
             sys.stderr.write(f"webhook turn failed err={type(e).__name__}\n")
@@ -18050,6 +18593,36 @@ class Handler(BaseHTTPRequestHandler):
         target = raw_target if isinstance(raw_target, str) else SKILLS_REMOTE_URL
         return self._json(outbound_probe(target, timeout=8.0))
 
+    def _handle_skill_preview(self) -> None:
+        """POST /api/skills/preview {slug, source?} — read-only pre-install
+        review (description, file manifest, source, scan findings). Any
+        non-staged source is refused; a revoked slug reports revoked: true."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        slug = doc.get("slug")
+        if not isinstance(slug, str) or not SKILL_SLUG_RE.match(slug):
+            return self._json({"error": "validation failed",
+                               "details": ["slug must be a lowercase "
+                                           "hyphenated id"]}, 400)
+        entry = next((r for r in (_skills_remote_ladder().get("skills") or [])
+                      if isinstance(r, dict) and r.get("slug") == slug), None)
+        allowed, why = skillguard.source_allowed(doc, entry)
+        if not allowed:
+            return self._json({"error": "source refused",
+                               "details": [why]}, 403)
+        pkg = SKILLS_PACKAGES_DIR / slug
+        if not pkg.is_dir() or pkg.resolve().parent != SKILLS_PACKAGES_DIR.resolve():
+            review = {"slug": slug, "ok": False, "reason": "package_missing",
+                      "revoked": skillguard.is_revoked(slug),
+                      "files": [], "findings": [], "source": "staged"}
+            return self._json({"review": review}, 404)
+        review = skillguard.review_package(
+            pkg, slug, source=str(doc.get("source") or "staged"))
+        return self._json({"review": review})
+
     def _handle_skill_install(self) -> None:
         """POST /api/skills/install {slug} — Bearer (car H §3.2; owner
         rulings Q1=A staged source, Q2=A one click). The whole action is a
@@ -18075,6 +18648,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "not found",
                                "details": ["slug is not in the official "
                                            "catalog"]}, 404)
+        allowed, why = skillguard.source_allowed(doc, entry)
+        if not allowed:
+            return self._json({"error": "source refused",
+                               "details": [why]}, 403)
         if entry.get("install_status") == "bundled" or \
                 (REPO / "overlay" / "skills" / slug).is_dir():
             return self._json({"error": "conflict",
@@ -18086,6 +18663,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "unavailable",
                                "details": ["staged package is not shipped "
                                            "with this release"]}, 409)
+        review = skillguard.review_package(
+            pkg, slug, source=str(doc.get("source") or "staged"))
+        if not review.get("ok"):
+            return self._json({"error": "review failed",
+                               "details": [str(review.get("reason") or "blocked")],
+                               "review": review}, 409)
         if target.exists():
             return self._json({"error": "conflict",
                                "details": ["already installed"]}, 409)
@@ -18098,7 +18681,7 @@ class Handler(BaseHTTPRequestHandler):
         files = sum(1 for p in target.rglob("*") if p.is_file())
         sys.stderr.write(f"skills install slug={slug} files={files}\n")
         return self._json({"ok": True, "slug": slug, "files": files,
-                           "source": "staged"})
+                           "source": "staged", "review": review})
 
     def _handle_skill_uninstall(self) -> None:
         """POST /api/skills/uninstall {slug} — Bearer (car H §3.2). Deletes

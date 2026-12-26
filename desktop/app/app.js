@@ -2291,6 +2291,13 @@ async function transcribe(blob) {
       leaveVoice();
       return;
     }
+    // Side question: /btw or /side answers from the current conversation
+    // without writing history and without claiming the main turn.
+    const sideMatch = /^\/(?:btw|side)(?:\s+|$)([\s\S]*)$/i.exec(text);
+    if (sideMatch) {
+      speakSide(sideMatch[1].trim());
+      return;
+    }
     sendTurn(text, "voice");
   } catch (e) {
     toast(t("hub.mic.failed", "Transcription failed."));
@@ -2318,6 +2325,23 @@ function leaveVoice() {
   toast(sentence);
   setVoiceMode(false, { quiet: true });
   speak(sentence);
+}
+
+async function speakSide(question) {
+  if (!question) return;
+  try {
+    const res = await api("/api/chat/side", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      json: { question },
+    });
+    const body = await readJson(res);
+    const answer = body && body.ok ? String(body.answer || "") : "";
+    if (!answer) { toast(t("hub.mic.failed", "Transcription failed.")); return; }
+    state.history.push({ role: "assistant", content: "\u21b3 " + answer });
+    paintThreads();
+    speak(answer);
+  } catch (e) { /* the side answer is optional; the main turn is untouched */ }
 }
 
 async function speak(text, lang) {

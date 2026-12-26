@@ -311,15 +311,40 @@ def _late_by(job: dict, now: float) -> float | None:
     return None if occ is None else now - occ
 
 
-def is_due(job: dict, now: float) -> bool:
+def jitter_offset(job: dict, now: float, jitter_sec: int = 0) -> int:
+    """Deterministic per-job/per-window stagger (P2-6): 0..span seconds.
+    Same job + same window always yields the same offset (no herd, no
+    randomness to re-roll on every tick). Default span 0 = off."""
+    import hashlib
+    span = max(0, int(jitter_sec or 0))
+    try:
+        span = max(span, min(600, int(job.get("repair_jitter_sec") or 0)))
+    except (TypeError, ValueError):
+        pass
+    if span <= 0:
+        return 0
+    late = _late_by(job, now)
+    anchor = int(now - late) if late is not None else int(now)
+    raw = f"{job.get('id', '?')}:{anchor}".encode("utf-8")
+    digest = int.from_bytes(hashlib.sha256(raw).digest()[:4], "big")
+    return digest % (span + 1)
+
+
+def is_due(job: dict, now: float, jitter_sec: int = 0) -> bool:
     """True when this job's window has arrived and not yet been taken.
     Car C1 (A-3): a paused job never fires; catch-up OFF only fires within
     CATCHUP_GRACE_SEC of the window arrival (stale windows are skipped —
-    catchup_sweep advances the anchor so the job keeps scheduling)."""
+    catchup_sweep advances the anchor so the job keeps scheduling).
+    P2-6: `jitter_sec` delays each job's fire by a deterministic offset
+    inside its own window (0 = off, the historical behavior)."""
     if not window_due(job, now):
         return False
     if job.get("paused"):
         return False
+    if jitter_sec:
+        late = _late_by(job, now)
+        if late is not None and late < jitter_offset(job, now, jitter_sec):
+            return False
     if job.get("catchup") == "off":
         late = _late_by(job, now)
         if late is not None and late > CATCHUP_GRACE_SEC:
@@ -714,9 +739,9 @@ def take_run_requests(jobs: list[dict]) -> list[dict]:
             and j.get("run_requested_at") is not None]
 
 
-def due_jobs(jobs: list[dict], now: float) -> list[dict]:
+def due_jobs(jobs: list[dict], now: float, jitter_sec: int = 0) -> list[dict]:
     """Jobs whose window has arrived, in registry order."""
-    return [j for j in jobs if is_due(j, now)]
+    return [j for j in jobs if is_due(j, now, jitter_sec)]
 
 
 # ------------------------------------------------------- test the road ----

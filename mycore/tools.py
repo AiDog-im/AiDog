@@ -733,7 +733,8 @@ def _dangerous_shell_reason(command: str) -> str:
 
 def _run_bash(command: str, timeout: int = BASH_TIMEOUT,
               roots: tuple[str, ...] | list[str] = DEFAULT_ALLOWED_ROOTS,
-              *, shell_spec: str | None = None) -> str:
+              *, shell_spec: str | None = None,
+              approval: str = "") -> str:
     """Run one shell command on the configured terminal backend (settings
     mycore.shell; default local, repo root). Output capped; honest on failure.
 
@@ -756,6 +757,14 @@ def _run_bash(command: str, timeout: int = BASH_TIMEOUT,
         backend = terminal.parse(_shell_spec() if shell_spec is None else shell_spec)
     except ValueError as e:
         raise ToolError(f"mycore.shell: {e}") from None
+    if backend.kind == "machine":
+        # P1-3: named machines always go through the policy + approval gate.
+        from . import machines
+        try:
+            return machines.run_machine(backend.name, command, timeout,
+                                        approval=str(approval or ""))
+        except machines.MachineError as e:
+            raise ToolError(str(e)) from None
     try:
         return terminal.run(backend, command, timeout)
     except terminal.TerminalError as e:
@@ -2280,8 +2289,10 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                "For multi-step network scripts prefer execute_code (python, no "
                "shell quoting); run_bash suits single commands.",
                {"type": "object", "properties": {
-                   "command": _STR, "timeout": _INT}, "required": ["command"]},
-               lambda command, timeout=BASH_TIMEOUT: _run_bash(command, timeout, roots))
+                   "command": _STR, "timeout": _INT, "approval": _STR},
+                "required": ["command"]},
+               lambda command, timeout=BASH_TIMEOUT, approval="": _run_bash(
+                   command, timeout, roots, approval=approval))
     r.register("grep", "Regex search in files under a path (name glob optional).",
                {"type": "object", "properties": {
                    "pattern": _STR, "path": _STR, "glob": _STR},

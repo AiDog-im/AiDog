@@ -1,0 +1,343 @@
+"""mycore.computer_use — multi-step desktop plans with checked controls (desktop car).
+
+A bounded batch of accessibility-tree steps (check / act / type / wait /
+verify) that runs as ONE plan instead of one model round-trip per click.
+Every step names a window + role + control NAME (never coordinates), is
+checked against the live tree immediately before acting, and retries a slow
+screen briefly instead of acting blind.
+
+Trust boundary (fail-closed):
+  * ships OFF (`computer_use.enabled = false`);
+  * high-risk controls (delete/pay/buy/send/confirm/submit/transfer/uninstall/
+    reset/shutdown/formatted texts) require an owner approval plan bound to
+    the exact step list (fleetplan store); a batch without that approval is
+    refused and files a pending plan instead of acting;
+  * only Windows UIA is implemented today through mycore.eyes; every other
+    platform answers an honest capability refusal (no fake success);
+  * no process kill, no global mouse/keyboard, no coordinate clicks — UIA
+    invoke/setvalue only, scoped to the explicitly named window;
+  * bounded steps/waits/text lengths; errors stop the batch with step index.
+
+English comments per repo i18n policy (Chinese risk words as \\u escapes).
+"""
+from __future__ import annotations
+
+import re
+import time
+
+DEFAULTS = {"enabled": False, "approval": "high", "max_steps": 10,
+            "max_wait_ms": 5000, "retry_ms": 250, "max_retries": 6}
+MAX_STEPS_HARD = 20
+MAX_TEXT = 500
+
+_HIGH_RISK_RE = re.compile(
+    r"(?i)\b(delete|remove|erase|pay|buy|sell|send|submit|confirm|transfer|"
+    r"uninstall|format|reset|shutdown|restart|close|approve|withdraw)\b|"
+    r"[\u5220\u9664\u652f\u4ed8\u8d2d\u4e70\u53d1\u9001\u786e\u8ba4\u8f6c"
+    r"\u8d26\u5378\u8f7d\u683c\u5f0f\u5316\u91cd\u7f6e\u5173\u95ed\u6279"
+    r"\u51c6\u63d0\u73b0]")
+_SENSITIVE_VALUE_RE = re.compile(
+    r"(?i)(password|passwd|secret|api[_-]?key|token|passphrase|pin)\s*[=:]?")
+
+
+def settings_block(raw: object) -> tuple[dict, str]:
+    if raw is None:
+        return dict(DEFAULTS), ""
+    if not isinstance(raw, dict):
+        return dict(DEFAULTS), "computer_use must be an object"
+    out = dict(DEFAULTS)
+    for key, val in raw.items():
+        if key not in DEFAULTS:
+            return out, f"unknown computer_use key: {key}"
+        if key == "enabled":
+            if not isinstance(val, bool):
+                return out, "computer_use.enabled must be true|false"
+            out[key] = val
+        elif key == "approval":
+            if val not in ("high", "all", "none"):
+                return out, "computer_use.approval must be high|all|none"
+            out[key] = val
+        else:
+            lo, hi = (1, MAX_STEPS_HARD) if key == "max_steps" else (
+                (0, 15000) if key == "max_wait_ms" else (
+                    (25, 5000) if key == "retry_ms" else (0, 20)))
+            if isinstance(val, bool) or not isinstance(val, int) \
+                    or not lo <= val <= hi:
+                return out, f"computer_use.{key} must be an integer in {lo}..{hi}"
+            out[key] = val
+    return out, ""
+
+
+def read_settings() -> dict:
+    import json
+    from lib import profile_paths as pp
+    try:
+        doc = json.loads(pp.settings_path(pp.REPO).read_text(encoding="utf-8"))
+        clean, err = settings_block(doc.get("computer_use")
+                                    if isinstance(doc, dict) else None)
+        return clean if not err else dict(DEFAULTS)
+    except Exception:  # noqa: BLE001
+        return dict(DEFAULTS)
+
+
+def platform_probe(probe_fn=None) -> dict:
+    """Honest capability report (platform/backend/available/why)."""
+    try:
+        if probe_fn is not None:
+            p = probe_fn()
+            if isinstance(p, dict):
+                return p
+        from . import eyes
+        return eyes.probe()
+    except Exception as e:  # noqa: BLE001
+        return {"platform": "unknown", "backend": "", "available": False,
+                "why": f"capability probe unavailable ({type(e).__name__})"}
+
+
+def is_high_risk(name: object, value: object = None) -> bool:
+    label = str(name or "")
+    if _HIGH_RISK_RE.search(label):
+        return True
+    if value is not None and _SENSITIVE_VALUE_RE.search(str(value)):
+        return True
+    return False
+
+
+def normalise_steps(raw_steps: object, max_steps: int = 10) -> list[dict]:
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise ValueError("steps must be a non-empty array")
+    if len(raw_steps) > min(MAX_STEPS_HARD, max(1, int(max_steps))):
+        raise ValueError(f"too many steps (max {min(MAX_STEPS_HARD, max_steps)})")
+    out: list[dict] = []
+    for i, raw in enumerate(raw_steps, 1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"step {i} must be an object")
+        kind = str(raw.get("op") or raw.get("kind") or "").strip().lower()
+        if kind in ("click", "activate"):
+            kind = "act"
+            verb = "activate"
+        elif kind in ("type", "setvalue", "set_value"):
+            kind = "act"
+            verb = "setvalue"
+        elif kind == "act":
+            verb = str(raw.get("verb") or "activate").lower()
+        else:
+            verb = ""
+        step = {"n": i, "op": kind}
+        if kind == "wait":
+            ms = raw.get("ms", 250)
+            if isinstance(ms, bool) or not isinstance(ms, (int, float)) \
+                    or not 0 <= ms <= 15000:
+                raise ValueError(f"step {i}: ms must be 0..15000")
+            step["ms"] = int(ms)
+        elif kind in ("check", "verify"):
+            step["window"] = str(raw.get("window") or "").strip()[:120]
+            step["role"] = str(raw.get("role") or "").strip()[:40]
+            step["name"] = str(raw.get("name") or "").strip()[:80]
+            if not step["window"]:
+                raise ValueError(f"step {i}: window is required")
+            if step.get("expect"):
+                step["expect"] = str(raw.get("expect"))[:80]
+        elif kind == "act":
+            step["window"] = str(raw.get("window") or "").strip()[:120]
+            step["role"] = str(raw.get("role") or "").strip()[:40]
+            step["name"] = str(raw.get("name") or "").strip()[:80]
+            if not step["window"] or not step["role"] or not step["name"]:
+                raise ValueError(f"step {i}: window, role and name are required")
+            if verb not in ("activate", "setvalue"):
+                raise ValueError(f"step {i}: verb must be activate|setvalue")
+            step["verb"] = verb
+            if verb == "setvalue":
+                val = raw.get("value", raw.get("text", ""))
+                if not isinstance(val, str) or len(val) > MAX_TEXT:
+                    raise ValueError(f"step {i}: value must be a string <= {MAX_TEXT} chars")
+                step["value"] = val
+            step["high_risk"] = is_high_risk(step["name"], step.get("value"))
+        else:
+            raise ValueError(f"step {i}: op must be check|act|type|wait|verify")
+        out.append(step)
+    return out
+
+
+def plan_batch(raw_steps: object, cfg: dict | None = None) -> dict:
+    cfg = cfg or read_settings()
+    try:
+        steps = normalise_steps(raw_steps, int(cfg.get("max_steps") or 10))
+    except ValueError as e:
+        return {"ok": False, "error": str(e), "steps": []}
+    high = [s["n"] for s in steps if s.get("high_risk")]
+    needs = bool(high) and cfg.get("approval") != "none"
+    if cfg.get("approval") == "all":
+        needs = True
+    return {"ok": True, "enabled": bool(cfg.get("enabled")), "steps": steps,
+            "high_risk_steps": high, "needs_approval": needs,
+            "backend": platform_probe()}
+
+
+def preview_of(steps: list[dict]) -> dict:
+    """Exact digest-bound approval preview for a desktop batch."""
+    return {"kind": "computer-use", "steps": steps,
+            "scope": {"cwd": ".", "roots": [], "state": ""},
+            "tasks": [{"brief": "execute desktop batch",
+                       "tools": ["run_bash"]}]}
+
+
+def _default_plan_fn(step: dict) -> dict:
+    from . import eyes
+    return eyes.plan(window=step["window"], role=step["role"],
+                     name=step["name"], verb=step["verb"],
+                     value=step.get("value"))
+
+
+def _default_act_fn(step: dict) -> dict:
+    from . import eyes
+    return eyes.act(window=step["window"], role=step["role"],
+                    name=step["name"], verb=step["verb"],
+                    value=step.get("value"), yes=True)
+
+
+def _default_look_fn(step: dict) -> dict:
+    from . import eyes
+    return eyes.look(limit=80, window=step.get("window") or None)
+
+
+def execute_batch(raw_steps: object, *, approval: str = "",
+                  cfg: dict | None = None, plan_fn=None, act_fn=None,
+                  look_fn=None, sleep_fn=None, probe_fn=None,
+                  runner=None) -> dict:
+    """Run one bounded batch. Never raises; returns per-step results.
+
+    Approval: when `needs_approval`, an owner-approved fleetplan id must be
+    passed and its preview must match these exact steps; it is consumed once.
+    """
+    cfg = cfg or read_settings()
+    sleep_fn = sleep_fn or time.sleep
+    plan_fn = plan_fn or _default_plan_fn
+    act_fn = act_fn or _default_act_fn
+    look_fn = look_fn or _default_look_fn
+    if not cfg.get("enabled"):
+        return {"ok": False, "error": "computer_use_disabled", "steps": [],
+                "executed": 0}
+    plan = plan_batch(raw_steps, cfg)
+    if not plan.get("ok"):
+        return {"ok": False, "error": plan.get("error"), "steps": [],
+                "executed": 0}
+    steps = plan["steps"]
+    probe = (platform_probe(probe_fn) if probe_fn is not None
+             else (plan.get("backend") or platform_probe()))
+    available = bool(probe.get("available")) or runner is not None
+    if not available:
+        return {"ok": False, "error": "platform_unavailable",
+                "why": str(probe.get("why") or "no desktop backend"), "steps": [],
+                "executed": 0}
+    if plan["needs_approval"]:
+        if not approval:
+            from . import fleetplan
+            prev = preview_of(steps)
+            filed = fleetplan.propose(prev)
+            return {"ok": False, "error": "approval_required",
+                    "plan_id": filed.get("id"), "detail": filed.get("error", ""),
+                    "high_risk_steps": plan["high_risk_steps"],
+                    "steps": [], "executed": 0}
+        from . import fleetplan
+        if not fleetplan.consume(str(approval), preview_of(steps)):
+            return {"ok": False, "error": "approval_invalid", "steps": [],
+                    "executed": 0}
+    results: list[dict] = []
+    executed = 0
+    for step in steps:
+        op = step["op"]
+        rec = {"n": step["n"], "op": op}
+        try:
+            if op == "wait":
+                sleep_fn(min(step["ms"], int(cfg.get("max_wait_ms") or 5000)) / 1000.0)
+                rec["ok"] = True
+            elif op in ("check", "verify"):
+                found = False
+                last_err = ""
+                for attempt in range(max(1, int(cfg.get("max_retries") or 6))):
+                    try:
+                        looked = look_fn(step)
+                        found = _look_has(looked, step)
+                        if found:
+                            break
+                        last_err = "control_not_found"
+                    except Exception as e:  # noqa: BLE001
+                        last_err = type(e).__name__
+                    sleep_fn(max(0.0, int(cfg.get("retry_ms") or 250) / 1000.0))
+                rec.update({"ok": found, "found": found,
+                            "error": "" if found else last_err})
+                if not found:
+                    results.append(rec)
+                    return {"ok": False, "error": last_err or "check_failed",
+                            "failed_step": step["n"], "steps": results,
+                            "executed": executed}
+            elif op == "act":
+                resolved = None
+                last_err = ""
+                for attempt in range(max(1, int(cfg.get("max_retries") or 6))):
+                    try:
+                        p = plan_fn(step)
+                        if isinstance(p, dict) and p.get("ok", True) and \
+                                not p.get("error"):
+                            resolved = p
+                            break
+                        last_err = str((p or {}).get("error") or "control_not_found")
+                    except Exception as e:  # noqa: BLE001
+                        last_err = type(e).__name__
+                    sleep_fn(max(0.0, int(cfg.get("retry_ms") or 250) / 1000.0))
+                if resolved is None:
+                    rec.update({"ok": False, "error": last_err or "control_not_found"})
+                    results.append(rec)
+                    return {"ok": False, "error": last_err or "control_not_found",
+                            "failed_step": step["n"], "steps": results,
+                            "executed": executed}
+                out = act_fn(step)
+                ok = bool((out or {}).get("ok")) and bool((out or {}).get("done"))
+                rec.update({"ok": ok, "error": "" if ok else "act_failed"})
+                if ok:
+                    executed += 1
+                sleep_fn(max(0.0, int(cfg.get("retry_ms") or 250) / 1000.0))
+                results.append(rec)
+                if not ok:
+                    return {"ok": False, "error": "act_failed",
+                            "failed_step": step["n"], "steps": results,
+                            "executed": executed}
+                continue
+        except Exception as e:  # noqa: BLE001
+            rec.update({"ok": False, "error": type(e).__name__})
+            results.append(rec)
+            return {"ok": False, "error": type(e).__name__,
+                    "failed_step": step["n"], "steps": results,
+                    "executed": executed}
+        results.append(rec)
+    return {"ok": True, "error": "", "steps": results, "executed": executed}
+
+
+def _look_has(looked: object, step: dict) -> bool:
+    """Check that a look result contains the target window/control."""
+    if not isinstance(looked, dict):
+        return False
+    window = str(step.get("window") or "").lower()
+    title = str(looked.get("window") or "").lower()
+    if window and title and window not in title and title not in window:
+        return False
+    rows = looked.get("rows") or looked.get("elements") or []
+    role = str(step.get("role") or "").lower()
+    name = str(step.get("name") or "").lower()
+    expect = str(step.get("expect") or "").lower()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        r_role = str(row.get("role") or "").lower()
+        r_name = str(row.get("name") or "").lower()
+        if role and r_role != role and role not in r_role:
+            continue
+        if name and name not in r_name:
+            continue
+        if expect and expect not in r_name and expect not in str(row).lower():
+            continue
+        return True
+    if not name and not expect:
+        return True
+    return False

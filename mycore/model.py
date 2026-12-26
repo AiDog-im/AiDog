@@ -311,6 +311,33 @@ Transport = Callable[[str, dict, bytes, float], str]
 StreamTransport = Callable[[str, dict, bytes, float, Callable[[str], None]], str]
 
 
+_RATE_HINT_HEADERS = ("retry-after", "retry-after-ms", "x-ratelimit-reset",
+                      "x-ratelimit-reset-requests",
+                      "x-ratelimit-reset-tokens", "x-ratelimit-reset-at",
+                      "anthropic-ratelimit-requests-reset")
+
+
+def _http_reason(e: "urllib.error.HTTPError") -> str:
+    """Status + reason, plus (for 429/503) the numeric rate-limit hint
+    headers. Never the body, never a credential: numeric hints only, bounded."""
+    text = f"HTTP {e.code} {e.reason}"
+    if e.code in (429, 503) and getattr(e, "headers", None) is not None:
+        hints = []
+        for name in _RATE_HINT_HEADERS:
+            try:
+                value = e.headers.get(name)
+            except Exception:  # noqa: BLE001
+                value = None
+            if value is None:
+                continue
+            safe = str(value).strip()[:32]
+            if safe and all(ch.isalnum() or ch in "-:." for ch in safe):
+                hints.append(f"{name}={safe}")
+        if hints:
+            text += " [" + " ".join(hints) + "]"
+    return text
+
+
 def _urllib_transport(url: str, headers: dict, payload: bytes, timeout: float) -> str:
     req = urllib.request.Request(url, data=payload, method="POST")
     for k, v in headers.items():
@@ -320,7 +347,7 @@ def _urllib_transport(url: str, headers: dict, payload: bytes, timeout: float) -
             return resp.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         # Body may echo request contents; keep only status + reason (no body dump).
-        raise ModelError(f"HTTP {e.code} {e.reason}") from None
+        raise ModelError(_http_reason(e)) from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise ModelError(f"transport failure: {type(e).__name__}") from None
 
@@ -345,7 +372,7 @@ def _urllib_stream_transport(url: str, headers: dict, payload: bytes, timeout: f
                 buf.append(line)
                 on_line(line)
     except urllib.error.HTTPError as e:
-        raise ModelError(f"HTTP {e.code} {e.reason}") from None
+        raise ModelError(_http_reason(e)) from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise ModelError(f"transport failure: {type(e).__name__}") from None
     return "".join(buf)
@@ -738,6 +765,11 @@ class ChatClient:
         meter.record(base_url, model, ok=True,
                      latency_ms=int((time.monotonic() - started) * 1000),
                      in_tok=in_tok, out_tok=out_tok, cached=cached)
+        try:
+            from . import cachelife
+            cachelife.note_call(model, in_tok, cached)
+        except Exception:  # noqa: BLE001 — accounting never breaks a call
+            pass
         # Car B-3: the ONE per-chat accounting point — the same call the
         # meter already saw, so attribution can never drift from usage.
         if self.chat_key:

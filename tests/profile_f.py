@@ -74,7 +74,12 @@ PROFILE_KEYS = ("AIDOG_PROFILE", "AIDOG_PROFILES_DIR", "AIDOG_MC_STATE")
 # it belongs with the log/pid/cron files — not with the durable profile layer
 # this leg compares byte for byte.
 VOLATILE_STATE = {"service.log", "boot.log", "mycore_service.pid",
-                  "cron_jobs.json", "lang.json"}
+                  "cron_jobs.json", "lang.json",
+                  # shared cross-profile counters/spools (no profile content):
+                  # meter rows, per-chat spend attribution, action counters,
+                  # proactive budget, sniff state and the ledger queue.
+                  "chatbudget.json", "model_usage", "usage", "proactive",
+                  "sniff_state.json", "sniff_findings.json", "ledger"}
 
 # Unique per-profile tokens: written into profile settings + every artifact
 # the child produces, scanned for in the default layer (cross-contamination).

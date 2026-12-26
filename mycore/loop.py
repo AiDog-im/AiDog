@@ -155,7 +155,10 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
              should_stop: Callable[[], bool] | None = None,
              run_deadline: float | None = None,
              steer: Callable[[], list] | None = None,
-             wrap_up: bool = True) -> TurnResult:
+             wrap_up: bool = True,
+             state_key: str | None = None,
+             prior_state: dict | None = None,
+             rate_limit_wait: Callable[[dict], bool] | None = None) -> TurnResult:
     """Drive one user turn to completion. Mutates `messages` in place (the
     caller owns session state); never raises for model/tool failures.
 
@@ -211,6 +214,7 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
                           if run_deadline and t_start is not None else None)
     emit = on_event or (lambda kind, data: None)
     tool_log: list[dict] = []
+    _streamed_parts: list[str] = []     # P2-1: partial reply before a limit
     # Car A-5: the schema list is rebuilt per iteration (below) so a lazy
     # turn's `tool_search` expands what the NEXT call advertises. With lazy
     # schemas off the payload is byte-identical to one built once here.
@@ -227,6 +231,20 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
         token_budget = budget_chars // 4 if budget_chars else None
     else:
         token_budget = budget_tokens if budget_tokens > 0 else None
+    # P1-1: structured task state (goal/decisions/open items/artifacts) on
+    # board — never folded, deterministically rebuilt from the live list.
+    try:
+        from . import taskstate
+        state_cfg = taskstate.settings()
+        state_enabled = bool(state_cfg.get("enabled"))
+    except Exception:                      # noqa: BLE001 — module unavailable
+        taskstate = None
+        state_cfg = {"enabled": False, "state_max_chars": 1200,
+                     "artifacts_max": 20, "preflight": False}
+        state_enabled = False
+    if state_enabled and prior_state is None and state_key:
+        prior_state = taskstate.load(state_key)
+    state_armed = False                  # becomes True at the first preflight
     ratio: float | None = None           # observed chars->tokens for THIS turn
     obs: tuple[int, int] | None = None   # (chars, prompt_tokens) of last call
     # Car 2-D6: expose this turn's chat + budget to meta-tools (delegate)
@@ -242,6 +260,15 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
 
     def stop(reason: str, text: str) -> TurnResult:
         emit("stop", {"reason": reason, "iterations": iters})
+        if state_enabled and taskstate is not None:
+            try:
+                final_state = taskstate.extract_state(
+                    messages, prior_state,
+                    artifacts_max=state_cfg["artifacts_max"])
+                if state_key:
+                    taskstate.save(state_key, final_state)
+            except Exception:          # noqa: BLE001 — persistence is best-effort
+                pass
         return TurnResult(text=text, iterations=iters, tool_calls=total_calls,
                           stop=reason, tool_log=tool_log,
                           in_tok=total_in if usage_complete else None,
@@ -280,6 +307,41 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
                     messages.append({"role": "user", "content": q})
                 emit("steer", {"count": len(merged)})
         chars_before = measure(messages)
+        # P1-1: as the payload approaches the budget, prepare the structured
+        # task-state marker (preflight snapshot) and keep it installed while
+        # the session remains near/over budget. Below the ratio a normal turn
+        # carries no extra system row (zero change for small sessions).
+        near = (state_enabled and bool(state_cfg.get("preflight"))
+                and bool(budget_chars)
+                and chars_before >= int(budget_chars
+                                        * float(state_cfg.get("prepare_ratio", 0.8))))
+        if not near and budget_chars:
+            try:
+                from . import cachelife
+                hint = cachelife.preflight_hint(chars_before, budget_chars)
+                if hint.get("recommend"):
+                    near = True
+                    emit("cache_life", {"state": hint.get("reason"),
+                                        "used_ratio": hint.get("used_ratio")})
+            except Exception:  # noqa: BLE001
+                pass
+        if state_enabled and (near or state_armed):
+            try:
+                state = taskstate.extract_state(
+                    messages, prior_state, artifacts_max=state_cfg["artifacts_max"])
+                taskstate.install(messages, state,
+                                  int(state_cfg["state_max_chars"]))
+                if state_key:
+                    taskstate.save(state_key, state)
+                if near and not state_armed:
+                    emit("compact_preflight", {
+                        "used_chars": chars_before,
+                        "budget_chars": budget_chars,
+                        "task_state": taskstate.summary(state)})
+                state_armed = True
+                chars_before = measure(messages)
+            except Exception:              # noqa: BLE001 — never break a turn
+                state = None
         if budget_chars:
             eff_budget = budget_chars
             by = "chars"
@@ -323,11 +385,16 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
                 def _guarded_delta(piece: str) -> None:
                     if should_stop():
                         raise StopRequested()
+                    _streamed_parts.append(str(piece))
                     on_delta(piece)
                 chat_kw["on_delta"] = _guarded_delta
             else:
-                chat_kw["on_delta"] = on_delta
+                def _captured_delta(piece: str) -> None:
+                    _streamed_parts.append(str(piece))
+                    on_delta(piece)
+                chat_kw["on_delta"] = _captured_delta
         try:
+            _streamed_parts.clear()
             doc = chat(**chat_kw)
         except StopRequested:
             usage_complete = False
@@ -336,6 +403,10 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
             messages.append({"role": "assistant", "content": note})
             return stop("aborted", note)
         except Exception as e:  # noqa: BLE001 — contract: honest stop, no raise
+            # Internal budget signal used by sub-agent spend ceilings: let it
+            # reach the caller (subagent._one maps it to stop="spend_ceiling").
+            if type(e).__name__ == "_SpendCeiling":
+                raise
             usage_complete = False
             from .model import ModelError as _ModelError
             # ModelError text is vetted (status codes / class names / endpoint
@@ -344,6 +415,38 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
             # necessary; any other exception keeps to the class name so
             # arbitrary text never reaches a reply.
             detail = f" — {e}" if isinstance(e, _ModelError) and str(e) else ""
+            # P2-1: a provider usage-limit (HTTP 429 / quota message) is not
+            # a dead end. Parse the reset window, keep the partial reply that
+            # was already streamed, and schedule ONE continuation through the
+            # caller's hook. No tool is re-executed: the same message list
+            # resumes on the next turn (tool results already appended).
+            if isinstance(e, _ModelError) and rate_limit_wait is not None:
+                try:
+                    from . import ratelimit as _rl
+                    if _rl.is_limit_error(str(e)):
+                        info = _rl.parse_limit(str(e))
+                        partial = ""
+                        try:
+                            texts = [d for d in _streamed_parts]
+                            partial = "".join(str(x) for x in texts)
+                        except Exception:  # noqa: BLE001
+                            partial = ""
+                        handled = rate_limit_wait({
+                            "error": str(e)[:200],
+                            "wait_sec": info["wait_sec"],
+                            "until": info["until"],
+                            "source": info["source"],
+                            "partial_chars": len(partial)})
+                        if handled:
+                            note = (f"[mycore: provider usage limit reached — "
+                                    f"continuing after about "
+                                    f"{int(info['wait_sec'])}s]")
+                            emit("rate_limit", {"wait_sec": info["wait_sec"],
+                                                "until": info["until"],
+                                                "source": info["source"]})
+                            return stop("rate_limited", note)
+                except Exception:          # noqa: BLE001 — hook never breaks a turn
+                    pass
             note = (f"[mycore: model call failed ({type(e).__name__}){detail}; "
                     f"turn stopped after {it - 1} iteration(s)]")
             messages.append({"role": "assistant", "content": note})

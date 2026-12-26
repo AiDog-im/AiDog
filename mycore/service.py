@@ -1045,6 +1045,10 @@ class ChatService:
         self._started = now()
         self._stop = False
         self._deny_stamp: dict[str, float] = {}
+        # P2-1 usage-limit continuations: chat_id -> {text, session_key,
+        # thread_id, stream, due}; resumed by the beat tick, cancelled by
+        # /cancel or shutdown.
+        self._rate_resume: dict = {}
         self._pick: dict[object, dict] = {}   # car B-4: last /pick list
         #   per chat {names: [session ids], fp: 4 hex}. In memory only:
         #   a restart makes every old button stale, never wrong.
@@ -1348,6 +1352,7 @@ class ChatService:
                     updates: list[dict] = []   # channel-only: legs only
                 self._maybe_reflect()          # evolution cron leg (no-op when off)
                 self._maybe_fire_cron()        # scheduler leg (no-op with no due jobs)
+                self._maybe_resume_rate_limit()
                 self._maybe_tick_missions()    # mission leg (0.5.44; no-op without an active mission)
                 self._maybe_sniff()            # SENSE leg (SNIFF car; no-op when off/paused)
                 self._maybe_checkin()          # small-talk leg (P-C; opt-in, one turn a day)
@@ -3316,6 +3321,55 @@ class ChatService:
             self._kb = self._menu_keyboard("top", chat_id)
             return (self._t("cmd.help.title") + "\n"
                     + self._t("cmd.help.body"))
+        if name in ("side", "btw"):
+            # P2-3: answer a side question from the current session without
+            # writing history and without dispatching tools.
+            if not arg:
+                return self._t("cmd.side.empty")
+            try:
+                from . import sideask as _side
+                from .session import Session as _Session
+                hist = []
+                sp = self._session_path(chat_id)
+                try:
+                    hist = _Session(sp).load()
+                except Exception:  # noqa: BLE001
+                    hist = []
+                cfg = self._model_for_chat(chat_id)
+                from . import tools as _tools
+                import tempfile as _tempfile
+                roots = (str(cli.REPO), _tempfile.gettempdir(),
+                         *_tools._settings_extra_roots())
+                refs = _side.explain_file_refs(arg, hist)
+                result = _side.run_side(ChatClient(cfg, chat_key="side").chat,
+                                        hist, arg, files=refs[:4], roots=roots)
+                if result.get("ok"):
+                    return result.get("answer") or self._t("cmd.side.empty")
+                return self._t("cmd.side.error", reason=result.get("error", "?"))
+            except Exception as e:  # noqa: BLE001
+                return self._t("cmd.side.error", reason=type(e).__name__)
+        if name in ("cancel", "continue"):
+            # P2-1: cancel a scheduled usage-limit continuation, or resume it
+            # immediately. Not published in the menu (the closed command set
+            # stays untouched); answered when the owner types it.
+            try:
+                from . import ratelimit as _rl
+                prefix = f"tg-{chat_id}|"
+                for row in _rl.load_pending():
+                    if str(row.get("key") or "").startswith(prefix):
+                        _rl.cancel(str(row.get("key")))
+                if name != "continue":
+                    self._rate_resume.pop(chat_id, None)
+                    return self._t("cmd.cancel.done")
+                rec = self._rate_resume.get(chat_id)
+                if rec:
+                    rec["due"] = self._now() - 1
+                    return self._t("cmd.continue.ready")
+            except Exception:  # noqa: BLE001
+                pass
+            if name != "continue":
+                return self._t("cmd.cancel.done")
+            return self._t("cmd.continue.none")
         if name == "reset":
             rotated = self._archive_session(chat_id)
             return (self._t("cmd.reset.archived") if rotated
@@ -5113,7 +5167,12 @@ class ChatService:
             for job in scheduler.take_run_requests(jobs):
                 self._run_cron_now(job, jobs, path, nowt)
             # (3) scheduled fires
-            due = scheduler.due_jobs(jobs, nowt)
+            try:
+                from . import eventbatch as _eventbatch
+                _jitter = int(_eventbatch.read_settings().get("jitter_sec") or 0)
+            except Exception:  # noqa: BLE001
+                _jitter = 0
+            due = scheduler.due_jobs(jobs, nowt, jitter_sec=_jitter)
             if not due:
                 return
             # Car 7 (D11): gate BEFORE mark-first — a held job stays due and
@@ -5151,6 +5210,51 @@ class ChatService:
                 self._note_cron_delivery(job, label, jobs, path, nowt)
         except Exception as e:  # noqa: BLE001 — a fire failure never kills the loop
             self.log.write("CRON_ERR", f"err={type(e).__name__}")
+            try:
+                from . import selfrepair as _sr
+                jobs = scheduler.load_jobs(path)
+                for job in jobs:
+                    plan = _sr.propose(job, f"{type(e).__name__}: {e}",
+                                       {"err": type(e).__name__}, nowt)
+                    if plan is not None:
+                        self.log.write("CRON_DIAG", f"id={job.get('id', '?')}",
+                                       f"plan={plan['id']}",
+                                       f"code={plan['diagnosis']['code']}")
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _maybe_resume_rate_limit(self) -> None:
+        """P2-1: fire due usage-limit continuations (one turn each). The turn
+        resumes the chat with the same text after the provider window; tools
+        already executed are in the persisted transcript and never re-run
+        because the session history carries their results."""
+        if not self._rate_resume:
+            return
+        nowt = self._now()
+        due = [cid for cid, r in list(self._rate_resume.items())
+               if r.get("due", nowt + 1) <= nowt]
+        for cid in due:
+            rec = self._rate_resume.pop(cid, None)
+            if not rec:
+                continue
+            if self._stop:
+                return
+            try:
+                self.log.write("RATE_LIMIT_RESUME", f"chat={redact_chat(cid)}")
+                reply = self._pipeline(cid, rec["text"], rec.get("session_key"),
+                                       thread_id=rec.get("thread_id"),
+                                       stream=bool(rec.get("stream")))
+                if reply:
+                    self.tg.send_message(cid, reply,
+                                         thread_id=rec.get("thread_id"))
+            except Exception as e:  # noqa: BLE001 — one resume never kills the loop
+                self.log.write("RATE_LIMIT_ERR", f"chat={redact_chat(cid)}",
+                               f"err={type(e).__name__}")
+            try:
+                from . import ratelimit as _rl
+                _rl.clear(f"tg-{cid}|{rec.get('session_key') or cid}")
+            except Exception:  # noqa: BLE001
+                pass
 
     def _run_cron_probe(self, job: dict, jobs: list[dict], path,
                         nowt: float, req: dict) -> None:
@@ -5257,6 +5361,35 @@ class ChatService:
         fire went nowhere) — a steady stream of healthy fires writes
         nothing, because `mark_fired` already persists the registry."""
         prev = job.get("last_delivery")
+        # P2-7: count the run; after N runs a better instruction may be
+        # suggested (pending until the owner approves it in the console).
+        try:
+            from . import routinereview as _rr
+            card = _rr.note_run(job, label != "none", nowt)
+            if card is not None:
+                self.log.write("CRON_REVIEW", f"id={job.get('id', '?')}",
+                               f"review={card['id']}",
+                               f"reason={card.get('reason', '')[:40]}")
+        except Exception:  # noqa: BLE001
+            pass
+        # P1-4: a self-repair verification run finalizes the plan's outcome.
+        try:
+            from . import selfrepair as _sr
+            _sr.record_run(job, label != "none", label, nowt)
+        except Exception:  # noqa: BLE001 — repair bookkeeping never breaks delivery
+            pass
+        # P1-4: a lost fire becomes a readable diagnosis + owner-approval
+        # repair proposal (never applied silently).
+        if label == "none":
+            try:
+                from . import selfrepair as _sr
+                plan = _sr.propose(job, "delivered=none", {"label": label}, nowt)
+                if plan is not None:
+                    self.log.write("CRON_DIAG", f"id={job.get('id', '?')}",
+                                   f"plan={plan['id']}",
+                                   f"code={plan['diagnosis']['code']}")
+            except Exception:  # noqa: BLE001
+                pass
         if not scheduler.note_delivery(job, label, nowt):
             if prev == job.get("last_delivery"):
                 return                      # steady state: nothing new to say
@@ -5960,6 +6093,12 @@ class ChatService:
             mission_mod.save(path, doc)   # persist the mark only, no work
             return
         guard = mission_mod.budget_breach(rec, nowt)
+        # P2-4: an approved `continue N` buys extra slices before the
+        # max_slices guard seals the mission; each consumed slice decrements
+        # the queued allowance (never an unbounded override).
+        if guard == "max_slices" and int(rec.get("continue_slices") or 0) > 0:
+            rec["continue_slices"] = int(rec.get("continue_slices") or 0) - 1
+            guard = None
         if guard is not None:
             evidence = [mission_mod.budget_evidence(rec, guard)]
             mission_mod.transition(rec, "sealed", nowt, evidence=evidence)
@@ -6851,6 +6990,12 @@ class ChatService:
             elif kind == "compact":
                 self.log.write("COMPACT", f"folded={data.get('folded', 0)}")
                 self._fire_hooks("compact", chat_id)
+            elif kind == "compact_preflight":
+                ts = data.get("task_state") or {}
+                self.log.write("COMPACT_PREP",
+                               f"chat={redact_chat(chat_id)}",
+                               f"artifacts={ts.get('artifacts', 0)}",
+                               f"open={ts.get('open_items', 0)}")
 
         def on_failover(facts: dict) -> None:
             """Car B-5 (D-04): a dead primary is one honest log line, never
@@ -6861,6 +7006,25 @@ class ChatService:
                            f"to={str(facts.get('to') or '?')[:64]}",
                            f"attempt={facts.get('attempt', '?')}",
                            f"reason={str(facts.get('reason') or 'error')[:40]}")
+
+        def _on_rate_limit(info: dict) -> bool:
+            """P2-1: persist ONE pending continuation for this chat; the beat
+            tick (or the cancel shared command) resumes or drops it."""
+            try:
+                from . import ratelimit as _rl
+                _rl.schedule(f"tg-{chat_id}|{session_key or chat_id}",
+                             float(info.get("wait_sec") or 30.0),
+                             "", self._now())
+                self._rate_resume[chat_id] = {
+                    "text": text, "session_key": session_key,
+                    "thread_id": thread_id, "stream": stream,
+                    "due": self._now() + float(info.get("wait_sec") or 30.0)}
+                self.log.write("RATE_LIMIT", f"chat={redact_chat(chat_id)}",
+                               f"wait={int(info.get('wait_sec') or 0)}s",
+                               f"source={info.get('source', 'default')}")
+                return True
+            except Exception:  # noqa: BLE001 — a hook failure never breaks a turn
+                return False
 
         try:
             # Car 7 (D11): STOP baseline captured by _pipeline — a console
@@ -6877,7 +7041,9 @@ class ChatService:
                                    on_failover=on_failover,
                                    should_stop=lambda: leash.stop_requested(
                                        stop_base),
-                                   steer=steer_take)
+                                   steer=steer_take,
+                                   state_key=f"tg-{chat_id}",
+                                   rate_limit_wait=_on_rate_limit)
         except Exception as e:  # noqa: BLE001 — run_turn never raises; belt anyway
             self.log.write("TURN_CRASH", f"chat={redact_chat(chat_id)}",
                            f"err={type(e).__name__}")
@@ -6921,6 +7087,12 @@ class ChatService:
             pass
         if res.stop == "final":
             text = res.text.strip() or self._t("err.no_output")
+        elif res.stop == "rate_limited":
+            # P2-1: partial reply preserved + one honest line; the automatic
+            # continuation will fire from the beat tick after the window.
+            text = res.text.strip() or self._t(
+                "err.rate_limited_auto", n=int(self._rate_resume.get(
+                    chat_id, {}).get("due", self._now()) - self._now()))
         elif res.stop == "max_iters":
             text = self._t("err.max_iters", n=res.iterations)
             # 2026-12-07: a long job that ran out of segments offers ONE tap
@@ -6944,6 +7116,24 @@ class ChatService:
             from .model import effective_timeout as _effective_timeout
             _kind, text = _failurecopy.render(
                 self._t, res.text, timeout_sec=_effective_timeout(cfg))
+        # P2-5: a reminder / due / price-alert request becomes a suggestion
+        # card; nothing is scheduled until the owner approves it. Skipped
+        # when this turn already created a cron job (the model did the work).
+        if res.stop == "final":
+            try:
+                from . import jobsuggest as _jobsuggest
+                used_cron = any(isinstance(e, dict) and e.get("name") == "cron"
+                                for e in (res.tool_log or []))
+                if not used_cron:
+                    card = _jobsuggest.propose(
+                        text, chat_key=f"tg:{chat_id}", origin=chat_id,
+                        now=self._now())
+                    if card is not None:
+                        self.log.write("JOB_SUGGEST", f"id={card['id']}",
+                                       f"chat={redact_chat(chat_id)}",
+                                       f"spec={card.get('spec', '')}")
+            except Exception:  # noqa: BLE001 — suggestions never break a reply
+                pass
         origin = "channel" if isinstance(chat_id, str) and ":" in chat_id else "chat"
         return fleet_mod.attach_receipt(
             text, origin, self._t,

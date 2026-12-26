@@ -26,6 +26,13 @@
     r.dataset.shellPlatform = s.platform || "browser";
   })();
 </script>
+<style>
+.chat-suggest{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chat-suggest button{border:1px solid var(--line);background:#fff;border-radius:12px;
+  padding:3px 10px;font-size:var(--fs-sub);color:var(--text);cursor:pointer}
+.chat-suggest button:hover{border-color:var(--accent,#2892ff)}
+.chat-side{opacity:.85;font-style:italic}
+</style>
 </head>
 <body>
 
@@ -820,6 +827,7 @@
           <span class="stat-note" id="chatImgNote" hidden></span>
           <span class="chat-msg" id="chatMsg" role="status"></span>
         </div>
+        <div class="chat-suggest" id="chatSuggest" aria-label="suggestions"></div>
         <div class="chat-meta" id="chatMeta"></div>
         <!-- Car V-8: the turn's own receipt — what left this machine. -->
         <div class="chat-meta chat-trust" id="chatTrust" hidden></div>
