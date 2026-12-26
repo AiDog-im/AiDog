@@ -436,6 +436,7 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
                             "wait_sec": info["wait_sec"],
                             "until": info["until"],
                             "source": info["source"],
+                            "partial": partial[:4000],
                             "partial_chars": len(partial)})
                         if handled:
                             note = (f"[mycore: provider usage limit reached — "

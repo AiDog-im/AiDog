@@ -107,6 +107,7 @@ const state = {
   // Realtime half-duplex voice session (P2 voice car): id + event cursor.
   voiceSessionId: "",
   voiceSessionSeq: 0,
+  voiceApproval: null,
   // The Desktop shell's own version (runner exe/app), distinct from the
   // local console's product version in state.status.version.
   shellVersion: "",
@@ -2240,6 +2241,10 @@ async function voiceSessionTurn(text, signal) {
             const spoken = speak(body, "auto");
             spoken.then(() => { autoListen(); });
           }
+        } else if (ev.type === "approval_request") {
+          showVoiceApproval(ev.data || {}, id);
+        } else if (ev.type === "approval_decision") {
+          clearVoiceApproval();
         } else if (ev.type === "error") {
           throw new Error(String((ev.data && ev.data.error) || "voice failed"));
         } else if (ev.type === "stopped") {
@@ -2263,7 +2268,50 @@ async function voiceSessionTurn(text, signal) {
   }
 }
 
+function clearVoiceApproval() {
+  state.voiceApproval = null;
+  const el = $("voiceApprovalBar");
+  if (el) el.remove();
+}
+
+function showVoiceApproval(info, sessionId) {
+  clearVoiceApproval();
+  state.voiceApproval = info;
+  const bar = document.createElement("div");
+  bar.id = "voiceApprovalBar";
+  bar.setAttribute("role", "alertdialog");
+  bar.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);" +
+    "z-index:9999;background:#fcfcfa;color:#001633;border:1px solid #2892ff;" +
+    "border-radius:12px;padding:12px 14px;box-shadow:0 8px 28px rgba(0,0,0,.22);" +
+    "font:13px/1.45 system-ui,sans-serif;max-width:88vw;display:flex;gap:8px;align-items:center;";
+  const msg = document.createElement("span");
+  msg.textContent = t("ops.voiceApproval", "Approval requested") + ": " +
+    String(info.plan_id || "") + " " + String(info.summary || "").slice(0, 120);
+  bar.appendChild(msg);
+  const mk = (label, decision) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.style.cssText = "min-height:28px;border-radius:6px;border:1px solid #a5b7ca;" +
+      "background:#fff;color:#001633;padding:3px 12px;cursor:pointer;";
+    b.addEventListener("click", async () => {
+      try {
+        await api("/api/voice/session", {
+          method: "POST",
+          json: { id: sessionId, action: "approval", decision },
+        });
+      } catch (e) { /* the decision stays visible on failure */ }
+      clearVoiceApproval();
+    });
+    return b;
+  };
+  bar.appendChild(mk(t("ops.approve", "Approve"), "approve"));
+  bar.appendChild(mk(t("ops.reject", "Reject"), "reject"));
+  document.body.appendChild(bar);
+}
+
 function stopTurn() {
+  clearVoiceApproval();
   if (state.voiceSessionId) {
     void voiceSessionPost({ id: state.voiceSessionId, action: "cancel" }).catch(() => {});
   }

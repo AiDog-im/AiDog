@@ -43666,6 +43666,86 @@ def test_competitor_p1p2_voice_desktop() -> None:
         check("computer: approved batch executes checked steps once",
               ran["ok"] is True and seen_acts == ["Delete"]
               and ran["executed"] == 1, str(ran))
+        # P3: state retention GC + machine credential presence/rotation
+        from mycore import stategc as _sgc
+        sgc_root = Path(td) / "sgc_state"
+        (sgc_root / "task_states").mkdir(parents=True)
+        old_ts = sgc_root / "task_states" / "old.json"
+        fresh_ts = sgc_root / "task_states" / "fresh.json"
+        old_ts.write_text('{"goal":"x"}', encoding="utf-8")
+        fresh_ts.write_text('{"goal":"y"}', encoding="utf-8")
+        import os as _os2, time as _time2
+        _old = _time2.time() - 40 * 86400
+        _os2.utime(old_ts, (_old, _old))
+        (sgc_root / "job_suggestions.json").write_text(json.dumps([
+            {"id": "old-done", "status": "approved", "updated": _old},
+            {"id": "wait", "status": "pending", "updated": _old}]), encoding="utf-8")
+        _gc_env = _os.environ.get("AIDOG_MC_STATE")
+        _os.environ["AIDOG_MC_STATE"] = str(sgc_root)
+        dry = _sgc.prune_state(repo=Path(td), dry_run=True)
+        check("stategc: dry-run reports old files and keeps pending rows",
+              dry["removed"].get("task_states") == 1
+              and dry["removed"].get("job_suggestions") == 1
+              and old_ts.exists(), str(dry))
+        real = _sgc.prune_state(repo=Path(td), dry_run=False)
+        if _gc_env is None: _os.environ.pop("AIDOG_MC_STATE", None)
+        else: _os.environ["AIDOG_MC_STATE"] = _gc_env
+        kept = json.loads((sgc_root / "job_suggestions.json").read_text(encoding="utf-8"))
+        check("stategc: sweep removes old terminal rows, keeps pending",
+              real["removed"].get("task_states") == 1 and not old_ts.exists()
+              and fresh_ts.exists() and [k["id"] for k in kept] == ["wait"],
+              str(real))
+        # restore state env for machines tests below (old test state)
+        _sec2 = Path(td) / "secrets2.env"
+        _sec2.write_text("MACHINE_KEY_BOX1=/tmp/fake\n", encoding="utf-8")
+        _old_sec = _os.environ.get("AIDOG_SECRETS_FILE")
+        _os.environ["AIDOG_SECRETS_FILE"] = str(_sec2)
+        _old_state_env = _os.environ.get("AIDOG_MC_STATE")
+        _os.environ["AIDOG_MC_STATE"] = str(Path(td) / "state")
+        _h = machines.list_hosts()
+        check("machines: public_host reports credential presence only",
+              bool(_h) and _h[0].get("credential_present") is True
+              and "/tmp/fake" not in json.dumps(_h), str(_h[:1]))
+        newkey = _b64.b64encode(b"rotated-host-key").decode()
+        newline = f"box.example ssh-ed25519 {newkey}"
+        nfp = machines.fingerprint_of(newline)
+        rot = machines.rotate_host_key("box1", runner=lambda argv, t: (0, newline + "\n", ""))
+        known = machines.known_hosts_path().read_text(encoding="utf-8")
+        check("machines: explicit rotation pins the fresh host key",
+              rot["host_key"] == nfp
+              and any(machines.fingerprint_of(ln) == nfp
+                      for ln in known.splitlines()), str(rot))
+        try:
+            machines.rotate_host_key("box1", expected=fp,
+                                     runner=lambda argv, t: (0, newline + "\n", ""))
+            check("machines: wrong expected key refuses rotation", False)
+        except machines.MachineError:
+            check("machines: wrong expected key refuses rotation", True)
+        if _old_sec is None: _os.environ.pop("AIDOG_SECRETS_FILE", None)
+        else: _os.environ["AIDOG_SECRETS_FILE"] = _old_sec
+        if _old_state_env is None: _os.environ.pop("AIDOG_MC_STATE", None)
+        else: _os.environ["AIDOG_MC_STATE"] = _old_state_env
+
+        # P1-2: resume a pending durable record after restart
+        _settings(td, {"delegation": {"auto_resume": True, "auto_resume_max": 2}})
+        _rid = subagent_durable.new_id("fleet-resume", 1, "resume me")
+        subagent_durable.record_start(_rid, "resume me", None, "", ["read_file"],
+                                      [{"role": "system", "content": "s"},
+                                       {"role": "user", "content": "resume me"}],
+                                      fleet="fleet-resume", clone=1)
+        subagent_durable.record_update(_rid, status="pending")
+        _sres = subagent.resume_pending(
+            chat=lambda **kw: fake_response(text="resumed ok"),
+            registry=build_registry(), budget=4000)
+        _rec = subagent_durable.load(_rid)
+        check("subagent: pending durable record resumes after restart",
+              any(r.get("id") == _rid and r.get("status") == "final"
+                  for r in _sres) and _rec and _rec.get("status") == "done",
+              str((_sres, _rec and _rec.get("status"))))
+        _settings(td, {"computer_use": {"enabled": True, "approval": "high",
+                                        "max_steps": 5, "max_wait_ms": 1000,
+                                        "retry_ms": 50, "max_retries": 2}})
+
         # macOS accessibility backend (P2 desktop car): pure parse + gated act
         from mycore import macdesktop as _macd
         mt = _macd.parse_tree("WINDOW\tSettings\nROW\tAXButton\tSave\n"

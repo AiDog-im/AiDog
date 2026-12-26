@@ -1,0 +1,70 @@
+# prior art Operations: UI doors, cross-process wiring, retention and tests
+
+This document covers the follow-up engineering work after the P1/P2 capability
+wave: every backend feature that previously only had an HTTP route now has an
+operator surface and lifecycle wiring.
+
+## Operations panel (Console + Desktop)
+
+Both the web console topbar and the Desktop rail carry an **OPS** button. It
+opens an additive overlay (the eleven-view console contract is unchanged) with:
+
+- **Prompt cache**: lifecycle state, hit rate, saved tokens and TTL.
+- **Usage-limit continuations**: pending scheduled turns with cancel / cancel-all.
+- **Machines**: host list with key fingerprint, credential presence, health,
+  add (verified host key), probe, rotate key and remove actions.
+- **Scheduled-job self-repair**: diagnosis proposals with approve/reject/cancel;
+  approval queues one verification run.
+- **Automation instruction reviews**: suggested instruction with approve/reject.
+- **Conversation schedule suggestions**: approve to create the cron job, or dismiss.
+- **Skill pre-install review + revoked list**: staged package review (files,
+  findings, revoked), install when passed, revoke/unrevoke through settings.
+- **Computer use**: platform capability, batch JSON plan/run with approval id,
+  and per-step results (Windows UIA and macOS Accessibility backends).
+- **Missions**: active mission progress, `Continue N slices`, `Clear blockers`.
+- **Voice session**: create/record/stop a half-duplex voice session, interrupt,
+  cancel, close, speak reply events through `/api/say` and approve/reject voice
+  approval requests.
+- **Advanced settings**: JSON editors for the new blocks (`delegation`,
+  `scheduler`, `routinereview`, `suggestions`, `computer_use`, `cache_life`,
+  `compaction`, `mission`, `machines`, `skills`), saved through the normal
+  validated settings route.
+
+All operations use the existing Bearer-protected routes; nothing bypasses the
+validator or approval stores.
+
+## Cross-process / cross-endpoint wiring
+
+- Durable subagents: the service beat runs `subagent.resume_pending` every five
+  minutes when `delegation.auto_resume` is true, so a process restart resumes
+  unfinished tasks instead of leaving them pending forever.
+- Provider usage limits: `/api/chat` schedules one console continuation through
+  `mycore.ratelimit`; a console daemon resumes due turns on the shared console
+  session, and `/api/rate-limit` lists/cancels pending rows. Tool calls already
+  completed stay in the transcript and are not replayed.
+- Voice: Desktop voice mode uses `/api/voice/session` with automatic fallback
+  to `/api/chat` on older consoles; Desktop shows an approval bar for
+  `approval_request` events; the Ops panel provides the same realtime loop in
+  the web console using `/api/stt` + `/api/say` (no paid provider required).
+- macOS desktop control: `mycore.macdesktop` reads/acts through System Events
+  JXA with permission probing and unique-match enforcement.
+
+## Operations / security / state governance
+
+`mycore.stategc.prune_state()` enforces retention for task states, durable
+subagent records, schedule suggestions, self-repair plans, automation
+reviews/stats, rate-limit rows, cache lifecycle history and machine status.
+The service runs it daily and the web process runs it once at startup. Pending
+or running rows are always kept. Machine listings expose only the credential
+slot name and a boolean presence, never a value; host-key rotation is an
+explicit user action that verifies the fresh probe before replacing the pinned
+key.
+
+## Verification
+
+Core suite includes pure tests for the retention sweep, credential presence
+and host-key rotation, durable resume-after-restart, the macOS backend parser
+and gated action paths. Frontend and desktop suites run unchanged; the smoke
+suite verifies the live HTTP endpoints. Publish gates remain:
+`python3 tests/docs_numbers.py`, `python3 tests/source_lang_check.py`,
+`python3 deploy/check_publish.py`.

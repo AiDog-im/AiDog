@@ -235,11 +235,20 @@ def probe_host_key(host: str, port: int = 22, runner=None) -> dict:
 
 
 # ----------------------------------------------------------------- registry --
+def _slot_present(slot: object) -> bool:
+    try:
+        return bool(envslots.slot_value(str(slot or "")).strip())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def public_host(host: dict) -> dict:
-    """Safe projection: no credential values, only the slot NAME."""
-    return {k: host.get(k) for k in
-            ("name", "user", "host", "port", "host_key", "credential_slot",
-             "policy", "note", "updated")}
+    """Safe projection: no credential values, only the slot NAME + presence."""
+    out = {k: host.get(k) for k in
+           ("name", "user", "host", "port", "host_key", "credential_slot",
+            "policy", "note", "updated")}
+    out["credential_present"] = _slot_present(host.get("credential_slot"))
+    return out
 
 
 def list_hosts() -> list[dict]:
@@ -307,6 +316,43 @@ def add_host(record: dict, *, runner=None, verify: bool = True) -> dict:
     hosts.append(entry)
     _save_registry(hosts)
     return public_host(entry)
+
+
+def _known_hosts_without(host: str, port: int) -> list[str]:
+    token = host if int(port) == 22 else f"[{host}]:{int(port)}"
+    out = []
+    for line in _known_hosts_lines():
+        parts = line.split()
+        if parts and parts[0] == token:
+            continue
+        out.append(line)
+    return out
+
+
+def rotate_host_key(name: str, expected: str = "", runner=None) -> dict:
+    """Explicit owner action: re-probe the host and replace its pinned key.
+
+    A changed host key is a security event, so this is never automatic: the
+    caller is the Bearer console route (or a test). The fresh ssh-keyscan
+    result is pinned and the old known_hosts line for that host is replaced.
+    """
+    hosts = _load_registry()
+    host = next((h for h in hosts if h.get("name") == name), None)
+    if host is None:
+        raise MachineError("unknown machine")
+    probe = probe_host_key(str(host.get("host") or ""), int(host.get("port") or 22),
+                           runner=runner)
+    if not probe.get("ok"):
+        raise MachineError(f"host key verification failed: {probe.get('reason')}")
+    fp = probe["fingerprint"]
+    if expected and expected != fp:
+        raise MachineError("pinned fingerprint does not match the fresh probe")
+    keep = _known_hosts_without(str(host["host"]), int(host.get("port") or 22))
+    _save_known_hosts(keep + [probe["known_hosts"]])
+    host["host_key"] = fp
+    host["updated"] = time.time()
+    _save_registry(hosts)
+    return public_host(host)
 
 
 def remove_host(name: str) -> bool:

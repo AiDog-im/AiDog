@@ -605,6 +605,8 @@ from mycore import eventbatch  # noqa: E402  (P2-6: scheduler jitter / batch win
 from mycore import routinereview  # noqa: E402  (P2-7: automation instruction review)
 from mycore import suggest as suggest_mod  # noqa: E402  (P2-8: next-step / completion)
 from mycore import voice_session  # noqa: E402  (realtime half-duplex voice session)
+from mycore import ratelimit as ratelimit_mod  # noqa: E402  (P2-1 web continuation)
+from mycore import stategc  # noqa: E402  (P3 state retention)
 from mycore import computer_use  # noqa: E402  (desktop batch plans, gated)
 from mycore.service import (read_lang_file,  # noqa: E402  (0.5.122 bridge)
                             state_dir as mycore_state_dir,  # noqa: E402
@@ -8830,6 +8832,105 @@ def _run_webhook_turn(text: str, sender: str):
     return res
 
 
+_rate_resume_lock = threading.Lock()
+
+
+def _resume_console_rate_limit(key: str) -> None:
+    """One scheduled console continuation (P2-1, web leg).
+
+    Runs the same console session/stack contract as /api/chat in a daemon
+    thread; tools already executed are in the persisted transcript, so no
+    action is replayed. A second limit schedules the next window."""
+    if not _rate_resume_lock.acquire(blocking=False):
+        return
+    try:
+        cfg = cli.resolve_model_config()
+        path = chat_session_path()
+        sess = Session(path)
+        history = sess.load()
+        if not history and not sess.meta():
+            sess = Session.create(path, meta={"model": cfg.model})
+            history = []
+        history = [m for m in history if m.get("role") != "system"]
+        history = visible_session_messages(history,
+                                           directory=chat_sessions_dir())
+        stack = build_system_stack(
+            context_dirs=resolve_context_dirs(),
+            user_rules=resolve_user_rules(),
+            capability_path=resolve_capability_path(),
+            cast_style=resolve_cast_style(),
+            peer_rule=resolve_peer_rule(),
+            runtime_facts=cli.resolve_runtime_facts(cfg.model))
+        messages = stack + history + [{
+            "role": "user",
+            "content": ("[mycore: usage-limit continuation — continue the "
+                        "unfinished task from where you stopped; tool "
+                        "results already in the conversation are complete]")}]
+        pre_ids = {id(m) for m in messages}
+        rescheduled = {"yes": False}
+        def _again(info: dict) -> bool:
+            try:
+                ratelimit_mod.schedule(key, float(info.get("wait_sec") or 30.0),
+                                       str(info.get("partial") or ""))
+                rescheduled["yes"] = True
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+        reg = build_registry(disabled=resolve_disabled_tools())
+        res = run_turn_bounded(
+            messages, ChatClient(cfg, chat_key="console").chat, reg,
+            budget_chars=chat_budget(), rate_limit_wait=_again,
+            state_key=chat_turn_key())
+        if res.stop == "final":
+            delta = [m for m in messages
+                     if id(m) not in pre_ids and m.get("role") != "system"]
+            try:
+                sess.append_many(delta)
+            except OSError:
+                pass
+            ratelimit_mod.clear(key)
+            sys.stderr.write("console rate-limit continuation final\n")
+        elif not rescheduled["yes"]:
+            ratelimit_mod.clear(key)
+            sys.stderr.write("console rate-limit continuation stop="
+                             + str(res.stop) + "\n")
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("console rate-limit resume failed err="
+                         + type(e).__name__ + "\n")
+        ratelimit_mod.clear(key)
+    finally:
+        _rate_resume_lock.release()
+
+
+def _rate_limit_loop() -> None:
+    while True:
+        time.sleep(5)
+        try:
+            for row in ratelimit_mod.load_pending():
+                key = str(row.get("key") or "")
+                if not key.startswith("console:") or row.get("cancelled"):
+                    continue
+                pend = ratelimit_mod.pending_for(key)
+                if pend and pend.get("due_now"):
+                    # Claim before running (schedule() re-creates on another
+                    # limit window inside _resume_console_rate_limit).
+                    ratelimit_mod.clear(key)
+                    threading.Thread(target=_resume_console_rate_limit,
+                                     args=(key,), daemon=True,
+                                     name="rate-limit-resume").start()
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write("rate-limit loop err=" + type(e).__name__ + "\n")
+
+
+def _startup_state_gc() -> None:
+    try:
+        res = stategc.prune_state()
+        if res.get("total"):
+            sys.stderr.write("state gc removed=" + str(res["total"]) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def collect_channels() -> dict:
     """GET /api/channels — adapter status rows, honestly degraded to an empty
     list plus a note when the channel module is not importable (still in
@@ -12705,6 +12806,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"plans": selfrepair_mod.summarize()})
         if path == "/api/cache":
             return self._json(cachelife.status())
+        if path == "/api/rate-limit":
+            if not self._require_token():
+                return
+            rows = []
+            for row in ratelimit_mod.load_pending():
+                key = str(row.get("key") or "")
+                if row.get("cancelled"):
+                    continue
+                rows.append({"key": key[:160],
+                             "due_in": max(0.0, float(row.get("due") or 0) - time.time()),
+                             "wait_sec": row.get("wait_sec"),
+                             "partial_chars": row.get("partial_chars", 0),
+                             "console": key.startswith("console:")})
+            return self._json({"pending": rows})
         if path == "/api/suggest":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             prefix = (qs.get("prefix") or [""])[0][:200]
@@ -12937,7 +13052,15 @@ class Handler(BaseHTTPRequestHandler):
                     str(doc.get("name") or ""))})
             if action == "probe":
                 return self._json(machines_mod.probe(str(doc.get("name") or "")))
-            return self._json({"error": "action must be add | remove | probe"}, 400)
+            if action == "rotate":
+                try:
+                    host = machines_mod.rotate_host_key(
+                        str(doc.get("name") or ""),
+                        expected=str(doc.get("host_key") or ""))
+                except machines_mod.MachineError as e:
+                    return self._json({"error": str(e)}, 400)
+                return self._json({"ok": True, "host": host})
+            return self._json({"error": "action must be add | remove | probe | rotate"}, 400)
         if path == "/api/stt":
             return self._handle_stt()
         if path == "/api/stt/install":
@@ -13014,6 +13137,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": err or "failed"}, 400)
                 return self._json({"ok": True, "card": card})
             return self._json({"error": "action must be approve | dismiss"}, 400)
+        if path == "/api/rate-limit":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            action = str(doc.get("action") or "cancel")
+            if action == "cancel-all":
+                n = 0
+                for row in ratelimit_mod.load_pending():
+                    if not row.get("cancelled") and str(row.get("key") or "").startswith("console:"):
+                        ratelimit_mod.cancel(str(row.get("key")))
+                        n += 1
+                return self._json({"ok": True, "cancelled": n})
+            key = str(doc.get("key") or "")
+            if not key or not key.startswith("console:"):
+                return self._json({"error": "key must name a console pending row"}, 400)
+            return self._json({"ok": True, "cancelled": 1 if ratelimit_mod.cancel(key) else 0})
         if path == "/api/computer/plan":
             if not self._require_token():
                 return
@@ -16704,6 +16845,21 @@ class Handler(BaseHTTPRequestHandler):
         hb = threading.Thread(target=_heartbeat, daemon=True,
                               name="chat-think-heartbeat")
         hb.start()
+        rate_wait: dict = {}
+        def _on_rate_limit(info: dict) -> bool:
+            try:
+                sec = float(info.get("wait_sec") or 30.0)
+                ratelimit_mod.schedule("console:" + str(key), sec,
+                                       str(info.get("partial") or ""))
+                rate_wait["wait_sec"] = sec
+                rate_wait["limit"] = True
+                sys.stderr.write("console rate limit wait="
+                                 + str(int(sec)) + "s\n")
+                return True
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write("rate-limit schedule failed err="
+                                 + type(e).__name__ + "\n")
+                return False
         sent: set[int] = set()          # rows already flushed to the session
         persisted = True                # every chunk so far made it to disk
         chain = 0
@@ -16720,6 +16876,7 @@ class Handler(BaseHTTPRequestHandler):
                                        on_failover=_on_failover,
                                        should_stop=cancel.is_set,
                                        steer=steer_take,
+                                       rate_limit_wait=_on_rate_limit,
                                    state_key=chat_turn_key())
                 # Persist THIS chunk only (identity-based: compaction
                 # rewrites list slots, so an index slice would misalign).
@@ -16809,6 +16966,11 @@ class Handler(BaseHTTPRequestHandler):
                     lambda key, **kw: i18n.fmt(
                         load_settings().get("language", "en"), key, **kw),
                     res.text, timeout_sec=effective_timeout(cfg))
+        elif res.stop == "rate_limited":
+            reply_text = i18n.fmt(
+                load_settings().get("language", "en"),
+                "err.rate_limited_auto",
+                n=int(rate_wait.get("wait_sec") or 30))
         elif res.stop == "max_iters":
             reply_text = i18n.fmt(load_settings().get("language", "en"),
                                   "err.max_iters", n=res.iterations)
@@ -18987,6 +19149,10 @@ def main() -> None:
     threading.Thread(target=_startup_warm_body,
                      kwargs={"session_path": chat_session_path()},
                      daemon=True, name="warm-body").start()
+    threading.Thread(target=_rate_limit_loop, daemon=True,
+                     name="rate-limit-loop").start()
+    threading.Thread(target=_startup_state_gc, daemon=True,
+                     name="state-gc").start()
     # Audit P2: the ONE retention prune besides an explicit settings write —
     # a read never deletes, so the boot run is what keeps an enabled
     # `mycore.session_prune_days` from depending on a poll. Fail-soft by

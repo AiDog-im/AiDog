@@ -1100,6 +1100,9 @@ class ChatService:
         self._turn_live = False
         self._steer_on = False
         self._steer_poll_err = 0
+        # P1-2/P3 sweep timers: durable subagent resume + state retention.
+        self._durable_sweep = now()
+        self._stategc_sweep = now()
         self._steer_q = SteerQueue(state=self.state, directory=self.sessions)
         self._inbound = InboundJournal(self.state / INBOUND_NAME)
         self.log = ServiceLog(self.state / LOG_NAME, now=now)
@@ -1366,6 +1369,8 @@ class ChatService:
                 self._maybe_away()            # car V-4: away spool -> the phone
                 self._maybe_aipay()           # AI wallet: bounded auto top-up pass
                 self._maybe_sweep_fleets()     # car A-2: dead-owner run rows
+                self._maybe_resume_durable()   # P1-2: durable subagent records
+                self._maybe_state_gc()         # P3: bounded state retention
                 if once and not updates:
                     break                          # nothing pending: exit 0
                 for upd in updates:
@@ -5222,6 +5227,45 @@ class ChatService:
                                        f"code={plan['diagnosis']['code']}")
             except Exception:  # noqa: BLE001
                 pass
+
+    def _maybe_resume_durable(self) -> None:
+        """P1-2: resume durable subagent tasks left unfinished by a previous
+        process (opt-in via delegation.auto_resume). Throttled to 5 minutes;
+        never starts without an explicit true, and a restart is the only time
+        an interrupted record exists."""
+        nowt = self._now()
+        if nowt - self._durable_sweep < 300:
+            return
+        self._durable_sweep = nowt
+        try:
+            from . import subagent as _sa
+            from . import subagent_durable as _du
+            cfg = _du.settings()
+            if not cfg.get("auto_resume") or self.chat is None:
+                return
+            rows = _du.pending()
+            if not rows:
+                return
+            done = _sa.resume_pending(chat=self.chat, registry=self.registry,
+                                      budget=self._budget(), limit=4)
+            if done:
+                self.log.write("SUBAGENT_RESUME", f"n={len(done)}")
+        except Exception as e:  # noqa: BLE001 — never kill the poll loop
+            self.log.write("SUBAGENT_RESUME_ERR", f"err={type(e).__name__}")
+
+    def _maybe_state_gc(self) -> None:
+        """P3: retention sweep for the operation-state stores (daily)."""
+        nowt = self._now()
+        if nowt - self._stategc_sweep < 86400:
+            return
+        self._stategc_sweep = nowt
+        try:
+            from . import stategc
+            res = stategc.prune_state(now=nowt)
+            if res.get("total"):
+                self.log.write("STATE_GC", f"removed={res['total']}")
+        except Exception as e:  # noqa: BLE001
+            self.log.write("STATE_GC_ERR", f"err={type(e).__name__}")
 
     def _maybe_resume_rate_limit(self) -> None:
         """P2-1: fire due usage-limit continuations (one turn each). The turn
