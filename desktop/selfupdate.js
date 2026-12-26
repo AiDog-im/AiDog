@@ -111,8 +111,11 @@ exit 1
 `;
 }
 
-function winHelperScript({ pid, target, newExe }) {
+function winHelperScript({ pid, target, newExe, versionFile, version }) {
   const q = psQuote;
+  const writeVer = (versionFile && version)
+    ? `Set-Content -LiteralPath ${q(versionFile)} -Value ${q(version)} -NoNewline -ErrorAction SilentlyContinue\n`
+    : '';
   return `$ErrorActionPreference = 'SilentlyContinue'
 $oldPid = ${Number(pid) || 0}
 try { Wait-Process -Id $oldPid -Timeout 60 -ErrorAction SilentlyContinue } catch {}
@@ -129,7 +132,7 @@ try {
   exit 1
 }
 try { Start-Process -FilePath $target } catch { exit 1 }
-Remove-Item -LiteralPath $backup -Force -Recurse
+${writeVer}Remove-Item -LiteralPath $backup -Force -Recurse
 Remove-Item -LiteralPath $PSCommandPath -Force
 exit 0
 `;

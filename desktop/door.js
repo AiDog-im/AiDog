@@ -66,10 +66,12 @@ function startMenuPath({ platform, startDir, name = DOOR_NAME }) {
  *   null when there is nothing honest to point at (development run, or a
  *   platform whose door is not a file).
  */
-function doorTarget({ platform, isPackaged, execPath, portableFile, iconPath, repoDir }) {
+function doorTarget({ platform, isPackaged, execPath, portableFile, iconPath, repoDir, residentExe }) {
   if (!doorFileName(platform)) return null;
   if (!isPackaged) return null;
-  const target = portableFile || execPath;
+  // A stable resident exe (Windows) outranks the versioned download path so
+  // shortcuts never point at a filename that carries an old version number.
+  const target = residentExe || portableFile || execPath;
   if (!target) return null;
   // A portable build re-extracts into a temp folder: no arguments are needed
   // (the exe IS the app), and passing the temp path as an argument would hand

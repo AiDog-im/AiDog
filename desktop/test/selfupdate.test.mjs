@@ -40,6 +40,15 @@ test('selfupdate: helper scripts carry quoted paths and the waiting pid', () => 
   assert.match(win, /Wait-Process -Id \$oldPid/);
   assert.match(win, /o''neil/);
   assert.match(win, /Start-Process -FilePath \$target/);
+  assert.doesNotMatch(win, /Set-Content/);
+  const ver = su.winHelperScript({
+    pid: 99,
+    target: 'C:\\Local\\AiDogDesktop.exe',
+    newExe: 'C:\\Temp\\new.exe',
+    versionFile: 'C:\\Local\\version.txt',
+    version: '0.5.214',
+  });
+  assert.match(ver, /Set-Content -LiteralPath 'C:\\Local\\version\.txt' -Value '0\.5\.214'/);
 });
 
 test('selfupdate: macOS bundle path comes from the executable', () => {

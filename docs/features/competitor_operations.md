@@ -68,3 +68,24 @@ and gated action paths. Frontend and desktop suites run unchanged; the smoke
 suite verifies the live HTTP endpoints. Publish gates remain:
 `python3 tests/docs_numbers.py`, `python3 tests/source_lang_check.py`,
 `python3 deploy/check_publish.py`.
+
+
+## Single Desktop instance + stable resident Windows exe
+
+The Desktop shell takes Electron's single-instance lock before any window or
+tray exists. A second launch exits immediately and sends `second-instance` to
+the first, which restores/focuses its window — so a device never shows two
+AiDog tray icons or two windows. (Self-test runs skip the lock so test harnesses
+can run independently.)
+
+Windows separates the versioned release asset (`aidog-desktop-<ver>-win-x64.exe`,
+still used by the site and GitHub releases as an installer/launcher) from the
+stable resident executable at
+`%LOCALAPPDATA%\Programs\AiDog Desktop\AiDogDesktop.exe`. Launching a newer
+versioned download copies it atomically to the stable path, writes `version.txt`,
+updates the desktop/Start Menu shortcuts to the stable exe, and relaunches the
+stable exe. An older download never downgrades a newer resident; it simply
+starts the stable resident (or wakes the running instance via the lock). Self-
+update replaces only the stable resident exe and updates `version.txt`, so
+shortcuts and login items never chase version-numbered filenames. The pure
+decision/copy logic lives in `desktop/resident.js` with `desktop/test/resident.test.mjs`.

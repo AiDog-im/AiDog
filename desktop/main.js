@@ -53,9 +53,15 @@ const { chromeOptions } = require('./chrome.js');
 const { hudFrame, hudTween, tweenMs, REST_NEED, TWEEN_MS } = require('./hudframe.js');
 const { plan: installPlan, install: installProduct, downloadTo } = require('./fetch.js');
 const selfupdate = require('./selfupdate.js');
+const resident = require('./resident.js');
 
 const argv = process.argv.slice(1);
 const SELFTEST = argv.includes('--selftest');
+// One Desktop per OS user: the lock lives under Electron's userData, shared by
+// versioned downloads and the stable resident exe alike. A second launch wakes
+// the first window instead of growing a second tray icon.
+const SINGLE_INSTANCE_LOCK = SELFTEST ? true : app.requestSingleInstanceLock();
+if (!SINGLE_INSTANCE_LOCK) app.quit();
 const NO_HUD = argv.includes('--no-hud');
 const SELFTEST_LOAD_MS = 25000;
 const SELFTEST_HARD_MS = 28000;
@@ -77,6 +83,7 @@ const state = {
   hudNeed: null, // Car HUB-21: the {width, height} the HUD page last asked for
   selftestTimer: null,
   selftestDone: false,
+  activateRequested: false,
 };
 
 function log(msg) {
@@ -472,10 +479,13 @@ function setupIpc() {
         });
         child.unref();
       } else if (process.platform === 'win32') {
-        const target = portableFile() || process.execPath;
+        const target = selfUpdateTarget();
+        const rpaths = residentPaths();
+        const versionFile = rpaths && rpaths.version ? rpaths.version : '';
         const script = path.join(tmp, 'swap.ps1');
         await fs.promises.writeFile(script, selfupdate.winHelperScript({
           pid: process.pid, target, newExe: file,
+          versionFile, version: want,
         }), 'utf8');
         const child = spawn('powershell.exe',
           ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
@@ -883,6 +893,74 @@ function portableFile() {
   return process.env.PORTABLE_EXECUTABLE_FILE || '';
 }
 
+function residentPaths() {
+  try {
+    return resident.pathsFor({
+      platform: process.platform, env: process.env, home: os.homedir(),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** The stable installed exe when it exists (Windows only). */
+function residentExe() {
+  const p = residentPaths();
+  if (!p || !p.exe) return '';
+  try { return fs.existsSync(p.exe) ? p.exe : ''; } catch { return ''; }
+}
+
+function selfUpdateTarget() {
+  const stable = residentExe();
+  if (process.platform === 'win32' && stable) return stable;
+  return portableFile() || process.execPath;
+}
+
+/* Windows bootstrap: a versioned download (or a newer build) installs the
+   stable resident exe once, then relaunches it. Old downloads never downgrade
+   a newer resident; any second launch hits the single-instance lock above. */
+function bootstrapResident() {
+  if (SELFTEST || process.platform !== 'win32' || !app.isPackaged) return false;
+  const paths = residentPaths();
+  if (!paths || !paths.exe) return false;
+  let plan;
+  try {
+    plan = resident.planBootstrap({
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      version: app.getVersion(),
+      portableFile: portableFile(),
+      execPath: process.execPath,
+      paths,
+      fs,
+    });
+  } catch (err) {
+    log(`resident plan failed: ${err.message}`);
+    return false;
+  }
+  if (plan.action === 'run-here') {
+    if (plan.syncVersion) resident.writeVersion(paths, app.getVersion(), fs);
+    return false;
+  }
+  try {
+    if (plan.action === 'install-and-restart') {
+      resident.installResident({
+        source: plan.source, paths, version: plan.version, fs,
+      });
+      log(`resident installed ${plan.version} at ${paths.exe}`);
+    }
+    ensureDoor();
+    const args = process.argv.slice(1).filter((a) => a !== '--selftest');
+    app.relaunch({ execPath: paths.exe, args });
+    state.quitting = true;
+    app.quit();
+    return true;
+  } catch (err) {
+    log(`resident handoff failed: ${err.message}`);
+    return false;
+  }
+}
+
 function desktopDir() {
   try {
     return app.getPath('desktop');
@@ -954,7 +1032,8 @@ function ensureDoor() {
       isPackaged: app.isPackaged,
       desktopDir: desktopDir(),
       execPath: process.execPath,
-      portableFile: portableFile(),
+      portableFile: residentExe() || portableFile(),
+      residentExe: residentExe(),
       iconPath: doorIcon(),
       startMenuDir: process.env.APPDATA
         ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
@@ -973,7 +1052,7 @@ function loginSpec(enabled) {
   return loginItem({
     isPackaged: app.isPackaged,
     execPath: process.execPath,
-    portableFile: portableFile(),
+    portableFile: residentExe() || portableFile(),
     enabled,
   });
 }
@@ -1225,6 +1304,10 @@ async function boot() {
   // URL and stays one click away from inside the app.
   main.loadURL(state.base + '/app');
   main.once('ready-to-show', () => main.show());
+  if (state.activateRequested) {
+    state.activateRequested = false;
+    setTimeout(() => openConsole(), 100);
+  }
 
   let loadHud = Promise.resolve();
   if (!NO_HUD || SELFTEST) {
@@ -1266,8 +1349,25 @@ async function boot() {
 }
 
 
+if (SINGLE_INSTANCE_LOCK) {
+  app.on('second-instance', () => {
+    // A second click (or an older downloaded exe) wakes the one running app.
+    if (state.base && isAlive(state.mainWin)) {
+      if (state.mainWin.isMinimized()) state.mainWin.restore();
+      state.mainWin.show();
+      state.mainWin.focus();
+    } else if (state.base) {
+      openConsole();
+    } else {
+      state.activateRequested = true;
+    }
+  });
+}
+
 app.whenReady().then(() => {
+  if (!SINGLE_INSTANCE_LOCK) return;
   setupIpc();
+  if (bootstrapResident()) return;
   // The door first: it must exist even when the console never answers, because
   // "double-click it again" is exactly what a person tries when it does not.
   ensureDoor();
@@ -1284,7 +1384,7 @@ app.whenReady().then(() => {
 
 // macOS: recreate/focus the console window on dock click.
 app.on('activate', () => {
-  openConsole();
+  if (SINGLE_INSTANCE_LOCK) openConsole();
 });
 
 // Windows/Linux: keep running in the tray; nothing to do on all-closed.

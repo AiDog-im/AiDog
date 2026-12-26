@@ -75,6 +75,16 @@ test('a portable build points at the portable exe, not the temp copy', () => {
   assert.equal(t.args, '');
 });
 
+test('a Windows stable resident exe outranks the versioned download path', () => {
+  const t = doorTarget({
+    platform: 'win32', isPackaged: true,
+    execPath: 'C:/Temp/123/AiDog Desktop.exe',
+    portableFile: 'C:/Users/ada/Downloads/aidog-desktop-0.5.213-win-x64.exe',
+    residentExe: 'C:/Users/ada/AppData/Local/Programs/AiDog Desktop/AiDogDesktop.exe',
+  });
+  assert.equal(t.target, 'C:/Users/ada/AppData/Local/Programs/AiDog Desktop/AiDogDesktop.exe');
+});
+
 test('a packaged build points at itself, and a development run gets no door', () => {
   assert.equal(doorTarget({ platform: 'linux', isPackaged: true, execPath: EXE }).target, EXE);
   assert.equal(doorTarget({ platform: 'linux', isPackaged: false, execPath: EXE }), null);
