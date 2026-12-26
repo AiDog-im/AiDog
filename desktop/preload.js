@@ -39,6 +39,10 @@ function subscribe(channel) {
 contextBridge.exposeInMainWorld('aidogShell', {
   isElectron: true,
   platform: process.platform,
+  // Version of the Desktop shell itself (the running exe/app), never the
+  // product folder's version — they can differ on purpose while an update
+  // is in flight or after a manual folder swap.
+  getVersion: () => ipcRenderer.invoke('shell:get-version'),
 
   getOpacity: () => ipcRenderer.invoke('shell:get-opacity'),
   setOpacity: (value) => ipcRenderer.invoke('shell:set-opacity', value),

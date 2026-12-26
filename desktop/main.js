@@ -152,6 +152,12 @@ async function downloadShellAsset(asset, version, dest, onProgress) {
 }
 
 function setupIpc() {
+  // The shell's own version (used by the window footer and the shell-update
+  // check). The product folder version comes from the local console.
+  ipcMain.handle('shell:get-version', () => ({
+    version: app.getVersion(),
+    portable: !!portableFile(),
+  }));
   // Opacity -- per window (main window and HUD each have their own).
   ipcMain.handle('shell:get-opacity', (event) => {
     const win = windowOf(event);

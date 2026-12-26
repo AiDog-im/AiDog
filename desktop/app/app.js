@@ -104,6 +104,9 @@ const state = {
   // person has already closed its note. `updDismissedNow` is only the
   // in-session copy for a write that could not be saved.
   version: {},
+  // The Desktop shell's own version (runner exe/app), distinct from the
+  // local console's product version in state.status.version.
+  shellVersion: "",
   stack: null,
   updDismissedNow: null,
   updRunning: false,
@@ -315,6 +318,7 @@ async function boot() {
   await loadPack();
   applyI18n();
   bind();
+  await loadShellInfo();
   paintStatic();
   paintVoiceMode(); // HUB-7: restore "listen only" before the first paint
 
@@ -361,10 +365,85 @@ async function boot() {
 }
 
 function paintStatic() {
-  const v = (state.status && state.status.version) || "";
-  if ($("aVer")) $("aVer").textContent = v ? "v" + v : "";
+  // The footer stamp names the Desktop shell the person actually launched.
+  // The local console/product version is still in the tooltip and Settings
+  // row, so an in-flight folder update can never look like a wrong app.
+  const shellV = state.shellVersion || "";
+  const consoleV = (state.status && state.status.version) || "";
+  const v = shellV || consoleV;
+  if ($("aVer")) {
+    $("aVer").textContent = v ? "v" + v : "";
+    $("aVer").title = (shellV && consoleV && shellV !== consoleV)
+      ? ("Desktop v" + shellV + " \u00b7 console v" + consoleV) : "";
+  }
   paintSettingsVersion();
   paintVersion();
+}
+
+async function loadShellInfo() {
+  const sh = window.aidogShell;
+  if (!sh || typeof sh.getVersion !== "function") return "";
+  try {
+    const r = await sh.getVersion();
+    const v = (typeof r === "string") ? r : ((r && r.version) || "");
+    if (v) state.shellVersion = String(v).trim();
+  } catch (e) { /* optional bridge method (older shells) */ }
+  return state.shellVersion;
+}
+
+function verParts(v) {
+  const m = String(v || "").replace(/^v/, "").match(/\d+/g) || [];
+  return m.slice(0, 3).map(Number);
+}
+
+function shellIsOlder(latest) {
+  const a = verParts(latest), b = verParts(state.shellVersion);
+  if (!a.length || !b.length) return false;
+  for (let i = 0; i < 3; i += 1) {
+    const p = a[i] || 0, q = b[i] || 0;
+    if (p !== q) return p > q;
+  }
+  return false;
+}
+
+async function runShellOnlyUpdate(want, auto) {
+  const shell = window.aidogShell;
+  const v = String(want || "").trim();
+  if (!shell || typeof shell.selfUpdate !== "function" || !v) return false;
+  if (state.updRunning) return false;
+  state.updRunning = true;
+  paintUpdAction();
+  const start = t("upd.shellOnlyStart",
+    "updating the Desktop app to v{v}\u2026").replace("{v}", v);
+  setUpdStatus(start, false);
+  if (auto) toast(start);
+  try {
+    const res = await shell.selfUpdate({ version: v });
+    state.updRunning = false;
+    paintUpdAction();
+    if (res && res.ok && res.restarting) {
+      const done = t("upd.shellOnlyDone",
+        "Desktop updated \u2014 restarting into v{v}\u2026").replace("{v}", v);
+      setUpdStatus(done, false);
+      if (auto) toast(done);
+      return true;
+    }
+    if (res && res.skipped) return false;
+    const why = String((res && res.error) || "error").slice(0, 120);
+    const msg = t("upd.shellOnlyFail",
+      "could not update the Desktop app: {e}").replace("{e}", why);
+    setUpdStatus(msg, true);
+    if (auto) toast(msg);
+  } catch (e) {
+    state.updRunning = false;
+    paintUpdAction();
+    const msg = t("upd.shellOnlyFail",
+      "could not update the Desktop app: {e}").replace(
+        "{e}", String(e && e.message ? e.message : e).slice(0, 120));
+    setUpdStatus(msg, true);
+    if (auto) toast(msg);
+  }
+  return false;
 }
 
 /* Car ANNOUNCE-1: "a new release exists" belongs in the window too — it used
@@ -816,6 +895,12 @@ async function autoUpdateCheck() {
       await runUpdateFlow(true);
       return;
     }
+    if (shellIsOlder(d.latest)) {
+      state.autoUpdateBackoff = 0;
+      const started = await runShellOnlyUpdate(d.latest, true);
+      if (!started) scheduleAutoUpdateNext(intervalMs);
+      return;
+    }
     state.autoUpdateBackoff = 0;
     scheduleAutoUpdateNext(intervalMs);
   } catch (e) {
@@ -831,9 +916,14 @@ function maybeAutoUpdateDesktop() {
   state.updAutoTried = true;
   const u = (state.settings && state.settings.update) || {};
   if (u.auto !== true) return;
-  if (!(state.version && state.version.update_available === true)) return;
   if (!localStorage.getItem(TOKEN_KEY)) return;
-  void runUpdateFlow(true);
+  if (state.version && state.version.update_available === true) {
+    void runUpdateFlow(true);
+    return;
+  }
+  if (state.version && shellIsOlder(state.version.latest)) {
+    void runShellOnlyUpdate(state.version.latest, true);
+  }
 }
 
 /* Closing the note here means "I have read this release" — written down where
@@ -2928,8 +3018,17 @@ async function saveAutoListen(on) {
 function paintSettingsVersion() {
   const el = $("bSetVer");
   if (!el) return;
-  const v = (state.status && state.status.version) || (state.version && state.version.installed) || "";
+  const shellV = state.shellVersion || "";
+  const consoleV = (state.status && state.status.version) ||
+    (state.version && state.version.installed) || "";
+  if (shellV && consoleV && shellV !== consoleV) {
+    el.textContent = "v" + shellV + " \u00b7 console v" + consoleV;
+    el.title = "Desktop v" + shellV + " \u00b7 console v" + consoleV;
+    return;
+  }
+  const v = shellV || consoleV;
   el.textContent = v ? "v" + v : "\u2014";
+  el.title = "";
 }
 
 function updateErrLine(d) {
@@ -2960,6 +3059,8 @@ async function checkForUpdatesDesktop() {
     paintSettingsVersion();
     if (d.update_available === true) {
       openUpdPanel();
+    } else if (shellIsOlder(d.latest)) {
+      await runShellOnlyUpdate(d.latest, false);
     } else if (d.update_available === false) {
       toast(t("hub.upd.latest", "you are up to date (v{v})")
         .replace("{v}", String(d.installed || "")));

@@ -164,5 +164,5 @@ PROACTIVE_ERR   lane=checkin err=ModelError
 - **Standing gates**: `python3 -m mycore.tests.run` → **5985/5985** ·
   `python3 tests/web_console_p3.py` → **1293/1293** ·
   `python3 tests/frontend_touch4.py` → **471/471** ·
-  locale packs **3370** · `python3 tests/source_lang_check.py` → 0 CJK ·
+  locale packs **3373** · `python3 tests/source_lang_check.py` → 0 CJK ·
   `python3 deploy/check_publish.py` → READY (0).

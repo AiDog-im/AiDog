@@ -3368,5 +3368,8 @@
   "cmd.continue.none": "There is no waiting continuation to resume.",
   "cmd.side.empty": "Ask a side question like: /btw what did we decide about the cache? (the main conversation is not changed)",
   "cmd.side.error": "Could not answer the side question ({reason}).",
-  "chat.side.err": "Side question failed — the main conversation was not changed."
+  "chat.side.err": "Side question failed — the main conversation was not changed.",
+  "upd.shellOnlyStart": "updating the Desktop app to v{v}…",
+  "upd.shellOnlyDone": "Desktop updated — restarting into v{v}…",
+  "upd.shellOnlyFail": "could not update the Desktop app: {e}"
 }

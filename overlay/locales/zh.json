@@ -3368,5 +3368,8 @@
   "cmd.continue.none": "当前没有等待恢复的续跑任务。",
   "cmd.side.empty": "像这样问一个旁支问题：/btw 我们关于缓存决定了什么？（不会改动主对话）",
   "cmd.side.error": "暂时无法回答这个旁支问题（{reason}）。",
-  "chat.side.err": "旁支问题未能回答——主对话未受影响。"
+  "chat.side.err": "旁支问题未能回答——主对话未受影响。",
+  "upd.shellOnlyStart": "正在更新桌面应用到 v{v}…",
+  "upd.shellOnlyDone": "桌面应用已更新——正在重启进入 v{v}…",
+  "upd.shellOnlyFail": "桌面应用更新失败：{e}"
 }
