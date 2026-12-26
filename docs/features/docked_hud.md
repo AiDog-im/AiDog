@@ -129,7 +129,7 @@ So the bar now has a **third size** and a clock:
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **5985/5985** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **5993/5993** ·
   `python3 tests/web_console_p3.py` → **1293/1293** ·
   `python3 tests/frontend_touch4.py` → **1374/1374** · `npm --prefix desktop
   test` → **158/158** · locale packs **3373** keys per pack.

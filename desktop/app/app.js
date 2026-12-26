@@ -104,6 +104,9 @@ const state = {
   // person has already closed its note. `updDismissedNow` is only the
   // in-session copy for a write that could not be saved.
   version: {},
+  // Realtime half-duplex voice session (P2 voice car): id + event cursor.
+  voiceSessionId: "",
+  voiceSessionSeq: 0,
   // The Desktop shell's own version (runner exe/app), distinct from the
   // local console's product version in state.status.version.
   shellVersion: "",
@@ -1980,17 +1983,31 @@ async function sendTurn(text, kind) {
   }, 1000);
 
   try {
-    const res = await api("/api/chat", {
-      method: "POST",
-      json: { text, surface: "desktop", input: kind },
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      const body = await readJson(res);
-      const why = (body.details && body.details[0]) || body.error || ("HTTP " + res.status);
-      throw new Error(why);
+    const legacyChat = async () => {
+      const res = await api("/api/chat", {
+        method: "POST",
+        json: { text, surface: "desktop", input: kind },
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        const body = await readJson(res);
+        const why = (body.details && body.details[0]) || body.error || ("HTTP " + res.status);
+        throw new Error(why);
+      }
+      await stream(res);
+    };
+    if (kind === "voice") {
+      try {
+        await voiceSessionTurn(text, ctrl.signal);
+      } catch (e) {
+        // An older console (or an offline mock) has no voice-session route:
+        // fall back to the classic streamed chat turn instead of failing voice.
+        if (e && e.voiceUnsupported) await legacyChat();
+        else throw e;
+      }
+    } else {
+      await legacyChat();
     }
-    await stream(res);
   } catch (err) {
     if (err.name === "AbortError") {
       state.history.push({ role: "assistant", content: t("hub.turn.stopped", "Stopped by you.") });
@@ -2131,7 +2148,125 @@ function stream(res) {
   });
 }
 
+async function voiceSessionPost(payload) {
+  const res = await api("/api/voice/session", { method: "POST", json: payload });
+  const body = await readJson(res).catch(() => ({}));
+  if (res.status === 404 && payload.action !== "start") {
+    state.voiceSessionId = "";
+    state.voiceSessionSeq = 0;
+    return null;
+  }
+  if (!res.ok) {
+    const err = new Error((body && body.error) || ("HTTP " + res.status));
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      err.voiceUnsupported = true;
+    }
+    throw err;
+  }
+  return body || {};
+}
+
+async function voiceSessionEnsure() {
+  if (state.voiceSessionId) return state.voiceSessionId;
+  const started = await voiceSessionPost({ action: "start" });
+  const id = started && started.session_id;
+  if (!id) throw new Error("voice session could not start");
+  state.voiceSessionId = String(id);
+  state.voiceSessionSeq = 0;
+  return state.voiceSessionId;
+}
+
+/* P2 voice car: one half-duplex voice turn over /api/voice/session.
+   Polling the append-only event cursor keeps the console/Desktop protocol
+   tiny (no second WebSocket transport), while barge-in/cancel go through the
+   session's own cancel action. The answer still uses /api/say via speak(). */
+async function voiceSessionTurn(text, signal) {
+  const id = await voiceSessionEnsure();
+  const started = await voiceSessionPost({ id, action: "transcript", text });
+  if (!started || !started.ok) {
+    throw new Error((started && started.error) || "voice turn failed");
+  }
+  let reply = "";
+  let spoke = false;
+  let lastSeq = state.voiceSessionSeq || 0;
+  const onAbort = () => { void voiceSessionPost({ id, action: "cancel" }).catch(() => {}); };
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      if (signal && signal.aborted) {
+        const err = new Error("aborted"); err.name = "AbortError"; throw err;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+      let res;
+      try {
+        res = await api("/api/voice/session?id=" + encodeURIComponent(id) +
+                        "&since=" + encodeURIComponent(String(lastSeq)));
+      } catch (e) { continue; }
+      if (!res.ok) {
+        if (res.status === 404) {
+          state.voiceSessionId = ""; state.voiceSessionSeq = 0;
+          throw new Error("voice session lost");
+        }
+        continue;
+      }
+      const doc = await readJson(res).catch(() => null);
+      if (!doc || typeof doc !== "object") continue;
+      const evs = Array.isArray(doc.events) ? doc.events : [];
+      if (typeof doc.last_seq === "number") state.voiceSessionSeq = doc.last_seq;
+      for (const ev of evs) {
+        if (!ev || typeof ev !== "object") continue;
+        const seq = Number(ev.seq) || 0;
+        if (seq > lastSeq) lastSeq = seq;
+        if (ev.type === "reply" || ev.type === "speak") {
+          const body = String((ev.data && ev.data.text) || "");
+          if (ev.type === "reply" && body && !reply) {
+            reply = body;
+            state.history.push({ role: "assistant", content: body, ts: Date.now() / 1000 });
+            paintThreads();
+            paintStudioInspector();
+            const chars = body.length;
+            announce(chars
+              ? t("hub.ann.answer", "Answer ready.") + " " + fmtInt(chars) + " " + t("hub.chars", "chars")
+              : t("hub.ann.empty", "No output."));
+            notifyReply(body);
+          } else if (ev.type === "speak" && body && !spoke) {
+            spoke = true;
+            if (!reply) {
+              reply = body;
+              state.history.push({ role: "assistant", content: body, ts: Date.now() / 1000 });
+              paintThreads();
+            }
+            const spoken = speak(body, "auto");
+            spoken.then(() => { autoListen(); });
+          }
+        } else if (ev.type === "error") {
+          throw new Error(String((ev.data && ev.data.error) || "voice failed"));
+        } else if (ev.type === "stopped") {
+          const err = new Error("aborted"); err.name = "AbortError"; throw err;
+        } else if (ev.type === "interrupted") {
+          const err = new Error("aborted"); err.name = "AbortError"; throw err;
+        }
+      }
+      const st = doc.state;
+      if (st && (st === "speaking" || st === "listening" || st === "idle") && reply) {
+        try { await voiceSessionPost({ id, action: "reply_done" }); } catch (e) { /* optional */ }
+        return;
+      }
+      if (st === "listening" && !reply && evs.some((e) => e && e.type === "error")) {
+        return;
+      }
+    }
+    throw new Error("voice turn timed out");
+  } finally {
+    if (signal) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function stopTurn() {
+  if (state.voiceSessionId) {
+    void voiceSessionPost({ id: state.voiceSessionId, action: "cancel" }).catch(() => {});
+  }
   if (state.abort) state.abort.abort();
 }
 
@@ -2566,6 +2701,14 @@ function setVoiceMode(on, opts) {
   const quiet = !!(opts && opts.quiet);
   if (state.voiceMode === next) { paintVoiceMode(); return; }
   state.voiceMode = next;
+  if (!next && state.voiceSessionId) {
+    const oldId = state.voiceSessionId;
+    state.voiceSessionId = "";
+    state.voiceSessionSeq = 0;
+    void api("/api/voice/session", {
+      method: "POST", json: { id: oldId, action: "close" },
+    }).catch(() => {});
+  }
   state.micWanted = next;
   paintVoiceMode();
   paintPresence();

@@ -16004,8 +16004,10 @@ class Handler(BaseHTTPRequestHandler):
             def _runner_factory(session_id):
                 def _runner(text, should_stop, steer, emit):
                     cfg = cli.resolve_model_config()
-                    stem = re.sub(r"[^A-Za-z0-9._-]", "_", session_id)
-                    path = chat_sessions_dir() / f"voice_{stem}.jsonl"
+                    # Realtime voice shares the console transcript so a
+                    # spoken turn and a typed turn are one history; the
+                    # voice session only owns the turn state/cancel leg.
+                    path = chat_session_path()
                     sess = Session(path)
                     history = sess.load()
                     if not history and not sess.meta():

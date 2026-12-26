@@ -43666,6 +43666,71 @@ def test_competitor_p1p2_voice_desktop() -> None:
         check("computer: approved batch executes checked steps once",
               ran["ok"] is True and seen_acts == ["Delete"]
               and ran["executed"] == 1, str(ran))
+        # macOS accessibility backend (P2 desktop car): pure parse + gated act
+        from mycore import macdesktop as _macd
+        mt = _macd.parse_tree("WINDOW\tSettings\nROW\tAXButton\tSave\n"
+                              "ROW\tAXImage\t\nROW\tAXStaticText\tHello\n")
+        check("macdesktop: parser keeps usable roles and window title",
+              mt["window"] == "Settings"
+              and [r["role"] for r in mt["rows"]] == ["Button", "Text"],
+              str(mt))
+        calls_mac = []
+
+        def mac_runner(argv, timeout=15):
+            calls_mac.append(list(argv))
+            if "System Events" in " ".join(argv) and "UI elements enabled" in " ".join(argv):
+                return 0, "true\n", ""
+            if "JavaScript" in argv:
+                return 0, "WINDOW\tSettings\nROW\tAXButton\tSave\n", ""
+            return 0, "", ""
+
+        pm = _macd.probe("darwin", which=lambda n: "/usr/bin/osascript",
+                         runner=mac_runner)
+        check("macdesktop: probe reports macos-ax when Accessibility is granted",
+              pm["available"] is True and pm["backend"] == "macos-ax", str(pm))
+        pm_no = _macd.probe("darwin", which=lambda n: "/usr/bin/osascript",
+                            runner=lambda argv, timeout=15: (0, "false", ""))
+        check("macdesktop: missing Accessibility permission answers honestly",
+              pm_no["available"] is False and "Accessibility" in pm_no["why"], str(pm_no))
+        lk = _macd.look("Settings", runner=mac_runner)
+        check("macdesktop: look parses JXA rows into the common shape",
+              lk["window"] == "Settings" and lk["rows"][0]["role"] == "Button",
+              str(lk))
+        pf = _macd.plan("Nope", "Button", "Missing",
+                        runner=lambda argv, timeout=15: (0, "ERROR\tnot_found", ""))
+        check("macdesktop: no match refuses before any act",
+              pf["ok"] is False and pf.get("error") == "not_found", str(pf))
+        act_calls = []
+        act_refused = _macd.act(
+            "Settings", "Button", "Save", yes=False,
+            runner=lambda argv, timeout=15: (act_calls.append(argv) or
+                                             (0, "OK\tAXButton\tSave", "")))
+        check("macdesktop: act without yes stays a plan",
+              act_refused.get("done") is False and len(act_calls) == 1
+              and "0" in act_calls[0] and "1" not in act_calls[0][-4:-1],
+              str(act_calls))
+        act_ok = _macd.act(
+            "Settings", "Button", "Save", yes=True,
+            runner=lambda argv, timeout=15: (0, "DONE\tactivate\tAXButton\tSave", ""))
+        check("macdesktop: confirmed unique action reports done",
+              act_ok.get("ok") is True and act_ok.get("done") is True, str(act_ok))
+        mac_batch_calls = []
+        mac_batch = computer_use.execute_batch(
+            [{"op": "check", "window": "Settings", "role": "Button", "name": "Save"},
+             {"op": "act", "window": "Settings", "role": "Button", "name": "Save",
+              "verb": "activate"}],
+            cfg={"enabled": True, "approval": "high", "max_steps": 5,
+                 "max_wait_ms": 1000, "retry_ms": 25, "max_retries": 1},
+            plan_fn=lambda s: {"ok": True},
+            act_fn=lambda s: (mac_batch_calls.append(s["name"]), {"ok": True, "done": True})[1],
+            look_fn=lambda s: {"window": "Settings - Settings",
+                               "rows": [{"role": "Button", "name": "Save"}]},
+            sleep_fn=lambda s: None,
+            probe_fn=lambda: {"platform": "macos", "backend": "macos-ax",
+                              "available": True, "why": ""})
+        check("computer: macOS-available batch runs checked steps",
+              mac_batch.get("ok") is True and mac_batch_calls == ["Save"],
+              str(mac_batch))
         # unavailable platform is honest
         unsup = computer_use.execute_batch(
             [{"op": "wait", "ms": 1}], cfg=computer_use.read_settings(),

@@ -23,6 +23,7 @@ English comments per repo i18n policy (Chinese risk words as \\u escapes).
 from __future__ import annotations
 
 import re
+import sys
 import time
 
 DEFAULTS = {"enabled": False, "approval": "high", "max_steps": 10,
@@ -80,13 +81,16 @@ def read_settings() -> dict:
         return dict(DEFAULTS)
 
 
-def platform_probe(probe_fn=None) -> dict:
+def platform_probe(probe_fn=None, runner=None) -> dict:
     """Honest capability report (platform/backend/available/why)."""
     try:
         if probe_fn is not None:
             p = probe_fn()
             if isinstance(p, dict):
                 return p
+        if sys.platform.lower().startswith("darwin"):
+            from . import macdesktop
+            return macdesktop.probe(runner=runner)
         from . import eyes
         return eyes.probe()
     except Exception as e:  # noqa: BLE001
@@ -159,7 +163,8 @@ def normalise_steps(raw_steps: object, max_steps: int = 10) -> list[dict]:
     return out
 
 
-def plan_batch(raw_steps: object, cfg: dict | None = None) -> dict:
+def plan_batch(raw_steps: object, cfg: dict | None = None,
+               probe_fn=None, runner=None) -> dict:
     cfg = cfg or read_settings()
     try:
         steps = normalise_steps(raw_steps, int(cfg.get("max_steps") or 10))
@@ -171,7 +176,7 @@ def plan_batch(raw_steps: object, cfg: dict | None = None) -> dict:
         needs = True
     return {"ok": True, "enabled": bool(cfg.get("enabled")), "steps": steps,
             "high_risk_steps": high, "needs_approval": needs,
-            "backend": platform_probe()}
+            "backend": platform_probe(probe_fn, runner)}
 
 
 def preview_of(steps: list[dict]) -> dict:
@@ -183,6 +188,11 @@ def preview_of(steps: list[dict]) -> dict:
 
 
 def _default_plan_fn(step: dict) -> dict:
+    if sys.platform.lower().startswith("darwin"):
+        from . import macdesktop
+        return macdesktop.plan(window=step["window"], role=step["role"],
+                               name=step["name"], verb=step["verb"],
+                               value=step.get("value"))
     from . import eyes
     return eyes.plan(window=step["window"], role=step["role"],
                      name=step["name"], verb=step["verb"],
@@ -190,6 +200,11 @@ def _default_plan_fn(step: dict) -> dict:
 
 
 def _default_act_fn(step: dict) -> dict:
+    if sys.platform.lower().startswith("darwin"):
+        from . import macdesktop
+        return macdesktop.act(window=step["window"], role=step["role"],
+                              name=step["name"], verb=step["verb"],
+                              value=step.get("value"), yes=True)
     from . import eyes
     return eyes.act(window=step["window"], role=step["role"],
                     name=step["name"], verb=step["verb"],
@@ -197,6 +212,9 @@ def _default_act_fn(step: dict) -> dict:
 
 
 def _default_look_fn(step: dict) -> dict:
+    if sys.platform.lower().startswith("darwin"):
+        from . import macdesktop
+        return macdesktop.look(window=step.get("window") or "", limit=80)
     from . import eyes
     return eyes.look(limit=80, window=step.get("window") or None)
 
@@ -218,12 +236,13 @@ def execute_batch(raw_steps: object, *, approval: str = "",
     if not cfg.get("enabled"):
         return {"ok": False, "error": "computer_use_disabled", "steps": [],
                 "executed": 0}
-    plan = plan_batch(raw_steps, cfg)
+    plan = plan_batch(raw_steps, cfg, probe_fn=probe_fn, runner=runner)
     if not plan.get("ok"):
         return {"ok": False, "error": plan.get("error"), "steps": [],
                 "executed": 0}
     steps = plan["steps"]
-    probe = (platform_probe(probe_fn) if probe_fn is not None
+    probe = (platform_probe(probe_fn, runner) if probe_fn is not None
+             or sys.platform.lower().startswith("darwin")
              else (plan.get("backend") or platform_probe()))
     available = bool(probe.get("available")) or runner is not None
     if not available:

@@ -214,7 +214,7 @@
   "arch.title": "Architecture",
   "arch.sub": "Three layers, strictly separated — so the core underneath can be swapped without losing who you are.",
   "arch.kT": "Kernel",
-  "arch.kB": "The self-developed core runs today — 107 modules, ~65.8k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.",
+  "arch.kB": "The self-developed core runs today — 108 modules, ~66.2k LOC, zero upstream dependencies — and stays replaceable by design: swap the kernel, never swap 'me'.",
   "arch.bT": "Body",
   "arch.bB": "Constitution · curated memory · skills · stance · persona — owned by this repo, independent of any kernel.",
   "arch.cT": "Business",
