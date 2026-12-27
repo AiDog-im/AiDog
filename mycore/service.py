@@ -1783,6 +1783,11 @@ class ChatService:
             # itself happens in the console (this is the remote finger).
             self._handle_away_callback(cq_id, cid, mid, msg, data)
             return
+        if isinstance(data, str) and data.startswith("cp:"):
+            # Desktop control approval buttons: same owner gate, plan row
+            # must belong to this chat and still be pending.
+            self._handle_computer_callback(cq_id, cid, mid, msg, data)
+            return
         parsed = parse_menu_callback(data)
         if parsed is None:
             self.log.write("MENU_REJECT", f"chat={redact_chat(cid)}",
@@ -2492,6 +2497,40 @@ class ChatService:
         raw = doc.get("away") if isinstance(doc, dict) else None
         return away_mod.settings_block(raw)[0]
 
+    def _narrate_host(self, text: object) -> None:
+        """Speak an owner alert through this computer's own speakers.
+
+        Only when `computer_use.narrate_alerts` is enabled; bounded text,
+        non-blocking daemon thread, honest one-line log on failure. Never
+        runs in dry_run mode.
+        """
+        body = " ".join(str(text or "").split())[:240]
+        if not body:
+            return
+        try:
+            from . import computer_use as cu
+            cfg, _err = cu.settings_block(
+                self._settings_doc().get("computer_use"))
+            if not cfg.get("narrate_alerts"):
+                return
+        except Exception:  # noqa: BLE001 — a settings read never breaks a send
+            return
+        if self.dry_run:
+            self.log.write("DRYRUN_NARRATE", f"chars={len(body)}")
+            return
+        import threading
+
+        def _run() -> None:
+            try:
+                from . import desktop_input as di
+                di.speak(body)
+                self.log.write("COMPUTER_NARRATE", "ok=1")
+            except Exception as e:  # noqa: BLE001
+                self.log.write("COMPUTER_NARRATE", "ok=0",
+                               f"err={type(e).__name__}:{str(e)[:80]}")
+
+        threading.Thread(target=_run, daemon=True).start()
+
     def _away_text(self, event: dict, plans: list[dict]) -> str:
         """One event -> the words the phone shows (packs, never raw paths).
 
@@ -2646,9 +2685,12 @@ class ChatService:
             row = {"at": at, "status": "skipped", "reason": "no_target"}
             if isinstance(target, int):
                 got: list[int] = []
-                sent = self._send(target, self._away_text(event, plans),
+                away_body = self._away_text(event, plans)
+                sent = self._send(target, away_body,
                                   reply_markup=self._away_keyboard(plans),
                                   receipt=got)
+                if sent:
+                    self._narrate_host(away_body)
                 if sent and got:
                     row = {"at": at, "status": "sent", "kind": verdict["kind"],
                            "chat": target, "message_id": got[0],
@@ -2753,11 +2795,21 @@ class ChatService:
             mark = "\u2713" if reason == "ok" and action == "a" else (
                 "\u2715" if reason == "ok" else "!")
             line = f"{mark} {label}: {answer}"
+            base = str(msg.get("text") or "").strip()
+            has_prose = bool(base) and not base.startswith(mark)
+            edit_text = (base + "\n\n" + line) if has_prose else line
+            edit_markup = self._away_keyboard(open_plans)
+            if has_prose and open_plans:
+                again = self._away_keyboard(open_plans)
+                extra = [[{"text": "\u21bb " + label,
+                           "callback_data": away_mod.press_data(kind, plan_id, action)}]]
+                if isinstance(again, dict) and isinstance(again.get("inline_keyboard"), list):
+                    edit_markup = {"inline_keyboard": again["inline_keyboard"] + extra}
             if self.dry_run:
                 self.log.write("DRYRUN_SEND", "phase=away_edit")
             else:
-                self.tg.edit_message(cid, mid, line,
-                                     reply_markup=self._away_keyboard(open_plans))
+                self.tg.edit_message(cid, mid, edit_text,
+                                     reply_markup=edit_markup)
         except TgError as e:
             self.log.write("AWAY_ERR", "phase=edit", f"err={str(e)[:80]}")
         except Exception as e:  # noqa: BLE001 — a repaint never breaks the press
@@ -3691,6 +3743,7 @@ class ChatService:
         from . import computer_use as cu
         from . import desktop_cmd as dcmd
         from . import desktop_input as di
+        from . import screensense as ss
         cfg = cu.read_settings()
         try:
             spec = dcmd.parse(arg)
@@ -3711,6 +3764,10 @@ class ChatService:
                 return self._t("cmd.computer.failed", reason="settings_write_failed")
             self.log.write("COMPUTER_CFG", f"chat={redact_chat(chat_id)}",
                            f"key={key}", f"value={val}")
+            if key == "narrate_alerts":
+                return self._t("cmd.computer.narrateSaved",
+                               state=self._t("cmd.computer.state." +
+                                             ("on" if block.get("narrate_alerts") else "off")))
             return self._t("cmd.computer.saved",
                            enabled=self._t("cmd.computer.state." +
                                            ("on" if block.get("enabled") else "off")),
@@ -3723,6 +3780,7 @@ class ChatService:
                 "cmd.computer.status",
                 enabled=self._t("cmd.computer.state." + ("on" if cfg.get("enabled") else "off")),
                 input=self._t("cmd.computer.input." + ("on" if cfg.get("input_enabled") else "off")),
+                narrate=self._t("cmd.computer.state." + ("on" if cfg.get("narrate_alerts") else "off")),
                 backend=str(cap.get("platform") or "?") + " · "
                         + str(cap.get("backend") or "none") + " · "
                         + ("available" if cap.get("available")
@@ -3776,12 +3834,27 @@ class ChatService:
             if not (cfg.get("enabled") and cfg.get("input_enabled")):
                 return self._t("cmd.computer.needInput")
             try:
-                got = di.ocr(lang="eng")
+                got = ss.ocr_auto()
             except di.InputError as e:
                 return self._t("cmd.computer.shotFailed", reason=str(e))
+            if not got.get("text"):
+                return self._t("cmd.computer.ocrEmpty")
             return self._t("cmd.computer.ocrTitle",
                            chars=str(got.get("chars") or 0),
                            text=(got.get("text") or "-")[:1200])
+        if verb == "see":
+            if not (cfg.get("enabled") and cfg.get("input_enabled")):
+                return self._t("cmd.computer.needInput")
+            try:
+                got = ss.describe(question=str(spec.get("question") or ""))
+            except di.InputError as e:
+                return self._t("cmd.computer.shotFailed", reason=str(e))
+            if got.get("vision_rejected"):
+                return self._t("cmd.computer.seeRejected")
+            if not got.get("text"):
+                return self._t("cmd.computer.seeEmpty")
+            return self._t("cmd.computer.seeTitle",
+                           text=str(got.get("text") or "")[:1600])
         if verb == "procs":
             if not (cfg.get("enabled") and cfg.get("input_enabled")):
                 return self._t("cmd.computer.needInput")
@@ -3806,8 +3879,10 @@ class ChatService:
                                      title=str(r.get("title") or "")[:60]))
             return "\n".join(lines)
         if verb in ("approve", "reject"):
+            chat_key = chat_id if isinstance(chat_id, int) else None
             if verb == "approve":
-                res = dcmd.approve(spec["plan_id"], cfg=cfg, now=self._now())
+                res = dcmd.approve(spec["plan_id"], cfg=cfg,
+                                   now=self._now(), chat_id=chat_key)
                 if res.get("ok"):
                     self.log.write("COMPUTER_APPROVE", f"chat={redact_chat(chat_id)}",
                                    f"plan={spec['plan_id']}")
@@ -3815,16 +3890,27 @@ class ChatService:
                                    plan_id=str(spec["plan_id"]))
                 return self._t("cmd.computer.failed",
                                reason=str(res.get("error") or "failed"))
-            res = dcmd.reject(spec["plan_id"], now=self._now())
+            res = dcmd.reject(spec["plan_id"], now=self._now(),
+                              chat_id=chat_key)
             if res.get("ok"):
                 return self._t("cmd.computer.rejected",
                                plan_id=str(spec["plan_id"]))
             return self._t("cmd.computer.failed",
                            reason=str(res.get("error") or "failed"))
         # high-risk input steps: propose (files a plan) or report error
-        res = dcmd.propose(spec, cfg=cfg, now=self._now())
+        res = dcmd.propose(spec, cfg=cfg, now=self._now(),
+                           chat_id=chat_id if isinstance(chat_id, int) else None)
         if res.get("kind") == "approval_required":
             pid = str(res.get("plan_id") or "")
+            a_data = dcmd.press_data(pid, "a")
+            r_data = dcmd.press_data(pid, "r")
+            if a_data and r_data:
+                self._kb = {"inline_keyboard": [[
+                    {"text": self._t("cmd.computer.approveBtn", "Approve"),
+                     "callback_data": a_data},
+                    {"text": self._t("cmd.computer.rejectBtn", "Reject"),
+                     "callback_data": r_data},
+                ]]}
             return self._t("cmd.computer.proposed",
                            plan_id=pid,
                            summary=str(res.get("summary") or ""),
@@ -3834,6 +3920,59 @@ class ChatService:
             return self._t("cmd.computer.done")
         return self._t("cmd.computer.failed",
                        reason=str(res.get("error") or "failed"))
+
+    def _handle_computer_callback(self, cq_id: str, cid: int, mid: int,
+                                  msg: dict, data: str) -> None:
+        """Approve/reject press on a `/computer` proposal message.
+
+        The press is bound to the chat that received the proposal and the
+        plan row must still be pending. Execution is the same single-use
+        fleetplan path the typed command uses; the message is repainted with
+        the outcome and the buttons removed."""
+        from . import computer_use as cu
+        from . import desktop_cmd as dcmd
+        parsed = dcmd.parse_press(data)
+        if parsed is None:
+            self.log.write("COMPUTER_PRESS", f"chat={redact_chat(cid)}",
+                           "result=malformed")
+            self._answer(cq_id, self._t("cmd.computer.callbackStale",
+                                        "This button is no longer valid."))
+            return
+        pid, act = parsed
+        nowt = self._now()
+        row = dcmd.pending_row(pid, now=nowt)
+        owner = row.get("chat") if row else None
+        if row is None or (isinstance(owner, int) and owner != cid):
+            self.log.write("COMPUTER_PRESS", f"chat={redact_chat(cid)}",
+                           "result=stale")
+            self._answer(cq_id, self._t("cmd.computer.callbackStale",
+                                        "This button is no longer valid."))
+            return
+        if act == "a":
+            res = dcmd.approve(pid, cfg=cu.read_settings(), now=nowt,
+                               chat_id=cid)
+            if res.get("ok"):
+                outcome = self._t("cmd.computer.approved", plan_id=pid)
+                self.log.write("COMPUTER_APPROVE", f"chat={redact_chat(cid)}",
+                               f"plan={pid}", "via=button")
+            else:
+                outcome = self._t("cmd.computer.failed",
+                                  reason=str(res.get("error") or "failed"))
+        else:
+            res = dcmd.reject(pid, now=nowt, chat_id=cid)
+            if res.get("ok"):
+                outcome = self._t("cmd.computer.rejected", plan_id=pid)
+                self.log.write("COMPUTER_REJECT", f"chat={redact_chat(cid)}",
+                               f"plan={pid}", "via=button")
+            else:
+                outcome = self._t("cmd.computer.failed",
+                                  reason=str(res.get("error") or "failed"))
+        self._answer(cq_id, outcome[:200])
+        base = str(msg.get("text") or msg.get("caption") or "").strip()
+        if not base:
+            base = self._t("comp.title", "Desktop control")
+        self._menu_edit(cid, mid, base + "\n\n" + outcome, None,
+                        remove_markup=True)
 
     def _desk_command(self) -> str:
         """`/desk` — read-only capability and print-queue summary (P0).
@@ -6300,7 +6439,10 @@ class ChatService:
         per active mission per leg tick in _maybe_tick_missions (car 3).
         Reporter egress (credential/path scrub) already ran in
         mycore.mission.emit before the text arrives."""
-        return self._origin_deliver(mission_rec.get("origin"), text)
+        label = self._origin_deliver(mission_rec.get("origin"), text)
+        if label and label != "none":
+            self._narrate_host(text)
+        return label
 
     def _mission_plan_status(self, plan_id: str) -> str | None:
         """Read-only observer for ONE order plan's console decision (car 3).

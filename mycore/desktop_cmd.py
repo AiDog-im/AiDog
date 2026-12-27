@@ -74,12 +74,21 @@ def parse(arg: object) -> dict:
             return {"verb": "toggle", "key": "input_enabled",
                     "value": rest == "on"}
         raise CmdError("use: /computer input on|off")
+    if low == "narrate on":
+        return {"verb": "toggle", "key": "narrate_alerts", "value": True}
+    if low == "narrate off":
+        return {"verb": "toggle", "key": "narrate_alerts", "value": False}
     if low in ("shot", "screenshot"):
         return {"verb": "shot"}
     if low in ("shots", "gallery"):
         return {"verb": "shots"}
     if low == "ocr":
         return {"verb": "ocr"}
+    if low == "see" or low.startswith("see "):
+        question = raw[3:].strip()
+        if len(question) > 500:
+            raise CmdError("question must be <= 500 characters")
+        return {"verb": "see", "question": question}
     parts = raw.split()
     verb = parts[0].lower()
     if verb in ("approve", "reject"):
@@ -161,7 +170,7 @@ def _prune(doc: dict, now: float) -> dict:
 
 
 def propose(spec: dict, *, cfg=None, executor=None,
-            now: float | None = None) -> dict:
+            now: float | None = None, chat_id: int | None = None) -> dict:
     """Run a low-risk action, or file a high-risk step list for approval."""
     stamp = float(time.time() if now is None else now)
     from . import computer_use as cu
@@ -176,8 +185,11 @@ def propose(spec: dict, *, cfg=None, executor=None,
     if res.get("error") == "approval_required" and res.get("plan_id"):
         doc = _prune(_load(), stamp)
         plan_id = str(res["plan_id"])
-        doc[plan_id] = {"ts": stamp, "expires_at": stamp + TTL_S,
-                        "steps": steps, "summary": spec.get("verb") or "action"}
+        row = {"ts": stamp, "expires_at": stamp + TTL_S,
+               "steps": steps, "summary": spec.get("verb") or "action"}
+        if isinstance(chat_id, int) and not isinstance(chat_id, bool):
+            row["chat"] = chat_id
+        doc[plan_id] = row
         _save(doc)
         return {"ok": False, "kind": "approval_required", "plan_id": plan_id,
                 "steps": steps, "summary": ", ".join(
@@ -190,13 +202,16 @@ def propose(spec: dict, *, cfg=None, executor=None,
 
 
 def approve(plan_id: object, *, cfg=None, executor=None,
-            now: float | None = None) -> dict:
+            now: float | None = None, chat_id: int | None = None) -> dict:
     stamp = float(time.time() if now is None else now)
     pid = str(plan_id or "").strip()
     doc = _prune(_load(), stamp)
     row = doc.get(pid)
     if not row:
         return {"ok": False, "kind": "error", "error": "unknown_or_expired"}
+    owner = row.get("chat")
+    if chat_id is not None and isinstance(owner, int) and owner != chat_id:
+        return {"ok": False, "kind": "error", "error": "wrong_chat"}
     from . import computer_use as cu
     from . import fleetplan
     cfg = cfg if cfg is not None else cu.read_settings()
@@ -219,13 +234,17 @@ def approve(plan_id: object, *, cfg=None, executor=None,
             "result": res}
 
 
-def reject(plan_id: object, *, now: float | None = None) -> dict:
+def reject(plan_id: object, *, now: float | None = None,
+           chat_id: int | None = None) -> dict:
     stamp = float(time.time() if now is None else now)
     pid = str(plan_id or "").strip()
     doc = _prune(_load(), stamp)
     row = doc.get(pid)
     if not row:
         return {"ok": False, "kind": "error", "error": "unknown_or_expired"}
+    owner = row.get("chat")
+    if chat_id is not None and isinstance(owner, int) and owner != chat_id:
+        return {"ok": False, "kind": "error", "error": "wrong_chat"}
     from . import fleetplan
     fleetplan.decide(pid, "reject")
     doc.pop(pid, None)
@@ -242,3 +261,39 @@ def pending(now: float | None = None) -> list[dict]:
                     "steps": len(row.get("steps") or []),
                     "expires_in_sec": max(0, int(float(row.get("expires_at") or 0) - stamp))})
     return out
+
+
+PRESS_PREFIX = "cp:"
+_PLAN_ID_RE = __import__("re").compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def press_data(plan_id: object, action: str) -> str:
+    """Inline button callback_data for one pending desktop plan."""
+    pid = str(plan_id or "").strip()
+    if not _PLAN_ID_RE.match(pid) or action not in ("a", "r"):
+        return ""
+    return f"{PRESS_PREFIX}{pid}:{action}"
+
+
+def parse_press(data: object) -> tuple[str, str] | None:
+    """`cp:<plan_id>:<a|r>` -> (plan_id, action), or None when malformed."""
+    raw = str(data or "")
+    if not raw.startswith(PRESS_PREFIX):
+        return None
+    rest = raw[len(PRESS_PREFIX):]
+    pid, sep, act = rest.rpartition(":")
+    if not sep or act not in ("a", "r") or not _PLAN_ID_RE.match(pid):
+        return None
+    return pid, act
+
+
+def pending_row(plan_id: object, *, now: float | None = None) -> dict | None:
+    """Read one pending row (no steps payload returned to callers)."""
+    stamp = float(time.time() if now is None else now)
+    doc = _prune(_load(), stamp)
+    row = doc.get(str(plan_id or "").strip())
+    if not row:
+        return None
+    return {"plan_id": str(plan_id), "chat": row.get("chat"),
+            "summary": str(row.get("summary") or ""),
+            "expires_at": row.get("expires_at")}

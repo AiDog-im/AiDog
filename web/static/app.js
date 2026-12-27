@@ -7882,10 +7882,12 @@ async function saveSettings() {
   if (compDirty) {
     const cOn = document.getElementById("compOn");
     const cIn = document.getElementById("compInputOn");
+    const cNar = document.getElementById("compNarrate");
     const enabled = !!(cOn && cOn.checked);
     payload.computer_use = Object.assign({}, compStored, {
       enabled: enabled,
       input_enabled: enabled && !!(cIn && cIn.checked),
+      narrate_alerts: !!(cNar && cNar.checked),
     });
   }
   // Car HOME-1: the address and the switch travel as the WHOLE block. The
@@ -11599,8 +11601,36 @@ function paintCompState() {
   const inputLine = d.input_enabled
     ? t("comp.inputOn", "Desktop input: ON (screenshots, coordinate mouse, global keyboard, process list/kill; high-risk steps need your approval).")
     : t("comp.inputOff", "Desktop input: off (screenshots, coordinate mouse, global keyboard, process list/kill are disabled).");
-  el.textContent = t("comp.backend", "Backend on this machine: {p} · {b} · {a}")
+  let line = t("comp.backend", "Backend on this machine: {p} · {b} · {a}")
     .replace("{p}", p).replace("{b}", b).replace("{a}", av) + " · " + inputLine;
+  if (d.narrate_alerts) {
+    line += " · " + t("comp.narrateOn",
+      "Speak alerts through this computer's speakers (away and mission reports)");
+  }
+  el.textContent = line;
+  const narBox = document.getElementById("compNarrate");
+  const spkBtn = document.getElementById("compSpeak");
+  const narKnownBad = !!(d.narrate && d.narrate.available === false);
+  if (narBox && narKnownBad) narBox.disabled = true;
+  if (spkBtn) spkBtn.disabled = narKnownBad;
+  const info = document.getElementById("compOcrInfo");
+  if (info) {
+    const ocr = d.ocr || {};
+    if (ocr.available) {
+      const langs = Array.isArray(ocr.langs) ? ocr.langs : [];
+      if (langs.length) {
+        info.textContent = t("comp.ocrLangs",
+          "Local OCR: tesseract shows installed language packs {langs}.")
+          .replace("{langs}", langs.slice(0, 8).join(", "));
+      } else {
+        info.textContent = t("comp.ocrLangsUnknown",
+          "Local OCR: engine found, language packs could not be listed.");
+      }
+    } else {
+      info.textContent = t("comp.ocrNoEngine",
+        "Local OCR: tesseract is not installed on this computer (OCR stays unavailable until it is; nothing is downloaded).");
+    }
+  }
 }
 
 async function loadEyesStatus() {
@@ -11689,6 +11719,21 @@ function wireComp() {
   if (ocr && !ocr.dataset.wired) {
     ocr.dataset.wired = "1";
     ocr.addEventListener("click", () => compOcrLatest());
+  }
+  const narr = document.getElementById("compNarrate");
+  if (narr && !narr.dataset.wired) {
+    narr.dataset.wired = "1";
+    narr.addEventListener("change", () => { compDirty = true; });
+  }
+  const see = document.getElementById("compSee");
+  if (see && !see.dataset.wired) {
+    see.dataset.wired = "1";
+    see.addEventListener("click", () => compSeeLatest());
+  }
+  const spk = document.getElementById("compSpeak");
+  if (spk && !spk.dataset.wired) {
+    spk.dataset.wired = "1";
+    spk.addEventListener("click", () => compTestVoice());
   }
   const list = document.getElementById("compShots");
   if (list && !list.dataset.wired) {
@@ -11797,6 +11842,55 @@ async function compOcrLatest() {
     }
     compSetMsg(t("comp.ocrTitle", "Screen text ({chars} chars)")
       .replace("{chars}", String(body.chars || 0)), false);
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
+}
+async function compSeeLatest() {
+  const out = document.getElementById("compSeeOut");
+  const name = compShotName || "";
+  compSetMsg(t("workdesk.generating", "Working…"), false);
+  try {
+    const res = await compAuthFetch("/api/computer/see", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(name ? { name: name } : {})
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.ok !== true) {
+      compSetMsg(exErrText(res, body), true);
+      return;
+    }
+    const text = String(body.text || "");
+    if (out) {
+      out.hidden = false;
+      out.textContent = text || t("comp.seeRejected",
+        "The configured model did not describe the screen (it may not accept images).");
+    }
+    if (body.vision_rejected || !text) {
+      compSetMsg(String(body.note || t("comp.seeRejected",
+        "The configured model could not describe this screen.")), true);
+      return;
+    }
+    compSetMsg(t("comp.seeDone", "Screen understanding ready ({chars} chars)")
+      .replace("{chars}", String(text.length)), false);
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
+}
+async function compTestVoice() {
+  compSetMsg(t("workdesk.generating", "Working…"), false);
+  try {
+    const res = await compAuthFetch("/api/computer/narrate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: t("comp.voiceText",
+        "This is AiDog speaking on this computer.") })
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.ok !== true) {
+      compSetMsg(exErrText(res, body), true);
+      return;
+    }
+    compSetMsg(t("comp.voiceOk", "Voice test played on this computer."), false);
   } catch (e) {
     compSetMsg(String(e).slice(0, 120), true);
   }
@@ -13726,6 +13820,8 @@ function initSettingsPanels() {
   if (compOnEl) compOnEl.checked = cuBlock.enabled === true;
   if (compInputEl) compInputEl.checked = cuBlock.input_enabled === true
     && cuBlock.enabled === true;
+  const compNarEl = document.getElementById("compNarrate");
+  if (compNarEl) compNarEl.checked = cuBlock.narrate_alerts === true;
   compDirty = false;
   compSyncInputToggle();
   wireEyes();

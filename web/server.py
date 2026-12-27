@@ -12812,11 +12812,20 @@ class Handler(BaseHTTPRequestHandler):
                 probe["enabled"] = bool(cfg.get("enabled"))
                 probe["input_enabled"] = bool(cfg.get("input_enabled"))
                 probe["approval"] = str(cfg.get("approval") or "high")
+                probe["narrate_alerts"] = bool(cfg.get("narrate_alerts"))
                 try:
                     from mycore import desktop_input as _di
                     probe["input"] = _di.capability()
+                    probe["narrate"] = _di.narrate_capability()
                 except Exception:  # noqa: BLE001
                     probe["input"] = {"available": False, "why": "unavailable"}
+                    probe["narrate"] = {"available": False, "why": "unavailable"}
+                try:
+                    from mycore import screensense as _ss
+                    probe["ocr"] = _ss.ocr_preflight()
+                except Exception:  # noqa: BLE001
+                    probe["ocr"] = {"available": False, "langs": [],
+                                    "why": "unavailable"}
             except Exception:  # noqa: BLE001 — capability face never 500s
                 pass
             return self._json(probe)
@@ -13190,6 +13199,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "cancelled": 1 if ratelimit_mod.cancel(key) else 0})
         if path == "/api/computer/ocr":
             return self._handle_computer_ocr()
+        if path == "/api/computer/see":
+            return self._handle_computer_see()
+        if path == "/api/computer/narrate":
+            return self._handle_computer_narrate()
         if path == "/api/computer/plan":
             if not self._require_token():
                 return
@@ -15675,13 +15688,65 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             return self._json({"error": "desktop input unavailable"}, 503)
         name = doc.get("name")
+        lang = str(doc.get("lang") or "auto").strip() or "auto"
         try:
             path = _di.resolve_shot(name) if name else None
-            res = _di.ocr(path, lang=str(doc.get("lang") or "eng"))
+            if lang == "auto":
+                from mycore import screensense as _ss
+                res = _ss.ocr_auto(path)
+            else:
+                res = _di.ocr(path, lang=lang)
         except Exception as e:  # noqa: BLE001
             if type(e).__name__ == "InputError":
                 return self._json({"error": str(e)}, 400)
             return self._json({"error": "OCR failed"}, 500)
+        return self._json({"ok": True, **res})
+
+    def _handle_computer_see(self) -> None:
+        """POST /api/computer/see (Bearer) — one vision description turn."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        name = doc.get("name")
+        question = doc.get("question")
+        if question is not None and not isinstance(question, str):
+            return self._json({"error": "question must be text"}, 400)
+        if isinstance(question, str) and len(question) > 500:
+            return self._json({"error": "question is too long"}, 400)
+        try:
+            from mycore import desktop_input as _di
+            from mycore import screensense as _ss
+            path = _di.resolve_shot(name) if name else None
+            res = _ss.describe(path, question=question or None)
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "InputError":
+                return self._json({"error": str(e)}, 400)
+            sys.stderr.write(f"computer see failed err={type(e).__name__}\n")
+            return self._json({"error": "vision request failed"}, 502)
+        return self._json({"ok": True, **res})
+
+    def _handle_computer_narrate(self) -> None:
+        """POST /api/computer/narrate (Bearer) — speak a short test phrase."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(8 * 1024)
+        if doc is None:
+            return
+        text = doc.get("text")
+        if text is None:
+            text = "This is AiDog speaking on this computer."
+        if not isinstance(text, str) or not text.strip() or len(text) > 300:
+            return self._json({"error": "text must be 1..300 characters"}, 400)
+        try:
+            from mycore import desktop_input as _di
+            res = _di.speak(text.strip())
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "InputError":
+                return self._json({"error": str(e)}, 400)
+            sys.stderr.write(f"computer narrate failed err={type(e).__name__}\n")
+            return self._json({"error": "speech failed"}, 500)
         return self._json({"ok": True, **res})
 
     def _handle_wallet_policy_state(self) -> None:

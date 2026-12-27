@@ -3793,12 +3793,17 @@
             <div class="stat-note" data-i18n="comp.how">How to use: enable computer_use in Advanced settings (or the OPS panel) and run a batch with named controls; nothing runs automatically.</div>
             <label class="bk-box"><input type="checkbox" id="compOn"><span data-i18n="ctl.compOn">let the dog control a named control (press a button / fill a field)</span></label>
             <label class="bk-box"><input type="checkbox" id="compInputOn"><span data-i18n="ctl.compInputOn">allow screenshots, mouse/keyboard and process control</span></label>
-            <div class="stat-note" data-i18n="comp.approvalHint">Every coordinate click, keyboard input/shortcut, sensitive typing and process end needs a fresh approval from you here (Clone fleet approvals card) or from Telegram with /computer approve.</div>
+            <label class="bk-box"><input type="checkbox" id="compNarrate"><span data-i18n="comp.narrateOn">Speak alerts through this computer's speakers (away and mission reports)</span></label>
+            <div class="stat-note" data-i18n="comp.narrateHint">Off by default. When on, the computer reads the alert aloud with its built-in speech voice while you are away.</div>
+            <div class="stat-note" id="compOcrInfo"></div>
+            <div class="stat-note" data-i18n="comp.approvalHint">Every coordinate click, keyboard input/shortcut, sensitive typing and process end needs a fresh approval from you here (Clone fleet approvals card) or from Telegram with the Approve button / /computer approve.</div>
             <div class="stat-note" data-i18n="comp.saveHint">These switches save with the Access card's SAVE button below (same settings file).</div>
             <div class="stat-note" data-i18n="comp.galleryHint">Screenshots stay in this computer's local state folder (the newest 20 are kept).</div>
             <div class="ctl-actions">
               <button class="btn" id="compShot" type="button" data-i18n="comp.takeShot">TAKE SCREENSHOT</button>
               <button class="btn" id="compOcr" type="button" data-i18n="comp.readText">READ TEXT (OCR)</button>
+              <button class="btn" id="compSee" type="button" data-i18n="comp.see">ASK WHAT IS ON SCREEN</button>
+              <button class="btn" id="compSpeak" type="button" data-i18n="comp.testVoice">TEST VOICE</button>
               <span class="save-state" id="compMsg" role="status"></span>
             </div>
             <div class="stat-note" data-i18n="comp.gallery">Recent screenshots</div>
@@ -3806,6 +3811,9 @@
             <img id="compShotPreview" alt="" hidden
                  style="max-width:100%;border:1px solid var(--line);border-radius:6px;">
             <pre class="stat-note" id="compOcrOut" hidden
+                 style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
+            <div class="stat-note" data-i18n="comp.seeHint">Sends the newest screenshot to the configured model for a short description. If that model does not accept images, it says so plainly.</div>
+            <pre class="stat-note" id="compSeeOut" hidden
                  style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
           </div>
 

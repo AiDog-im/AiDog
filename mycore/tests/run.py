@@ -38134,6 +38134,7 @@ def main() -> int:
         test_desk_p0,
         test_desktop_input,
         test_desktop_cmd,
+        test_screensense,
         test_walletpolicy,
         test_studio_preview,
         test_aipay,
@@ -41877,6 +41878,326 @@ def test_walletpolicy() -> None:
                       for w in ("private_key", "mnemonic", "seed phrase"))
                   and "seed phrase" not in W.render_text().lower()
                   or "No seed phrase" in W.render_text())
+        finally:
+            if saved_state is None:
+                os.environ.pop("AIDOG_MC_STATE", None)
+            else:
+                os.environ["AIDOG_MC_STATE"] = saved_state
+
+
+def test_screensense() -> None:
+    """Screen understanding: OCR language auto-pick, vision turn, host voice
+    alerts, Telegram approval buttons, and narration hooks."""
+    from unittest.mock import patch as _patch
+    from mycore import desktop_input as DI
+    from mycore import desktop_cmd as DC
+    from mycore import screensense as SS
+
+    # ---------------------------------------------- OCR language pick ----
+    check("ss: language pick prefers Chinese+English when both exist",
+          SS.pick_lang(["eng", "chi_sim", "osd"]) == "chi_sim+eng"
+          and SS.pick_lang(["eng"]) == "eng"
+          and SS.pick_lang(["chi_sim"]) == "chi_sim"
+          and SS.pick_lang([]) == "")
+    seen_cmd = []
+
+    def fake_tess(argv, env=None):
+        seen_cmd.append(list(argv))
+        if "--list-langs" in argv:
+            return (0, "List of available languages (3):\neng\nchi_sim\nosd\n", "")
+        if "chi_sim+eng" in argv:
+            return (0, "hello \u4e16\u754c\n", "")
+        return (0, "", "")
+
+    saved_state = os.environ.get("AIDOG_MC_STATE")
+    with tempfile.TemporaryDirectory(prefix="ss_") as td:
+        os.environ["AIDOG_MC_STATE"] = str(Path(td) / "state")
+        try:
+            check("ss: preflight reports installed OCR packs",
+                  SS.ocr_preflight(which=lambda n: "tess",
+                                   runner=fake_tess)["pick"] == "chi_sim+eng"
+                  and SS.ocr_preflight(which=lambda n: None)["available"] is False)
+            shots = DI.shots_dir()
+            (shots / "shot-20260101-000001-1.png").write_bytes(
+                b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+            got = SS.ocr_auto(runner=fake_tess, which=lambda n: "tess")
+            check("ss: OCR auto picks chi_sim+eng and returns text",
+                  got["lang"] == "chi_sim+eng" and "hello" in got["text"],
+                  (got, seen_cmd[-1:]))
+
+            # ------------------------------------------ vision describe ----
+            calls = []
+
+            class FakeClient:
+                def __init__(self, answer=None, err=None):
+                    self.answer = answer
+                    self.err = err
+
+                def chat(self, messages, tools=None, **kw):
+                    calls.append((messages, tools))
+                    if self.err:
+                        raise self.err
+                    return {"choices": [{"message": {
+                        "content": self.answer if self.answer is not None else "A browser window"}}]}
+
+            res = SS.describe(client=FakeClient())
+            msg = calls[-1][0][0]["content"]
+            check("ss: vision sends the screenshot as a data URL image block",
+                  res["ok"] and res["text"] == "A browser window"
+                  and msg[1]["type"] == "image_url"
+                  and msg[1]["image_url"]["url"].startswith("data:image/png;base64,")
+                  and calls[-1][1] is None, (res, msg[0]))
+            q = SS.describe(question="which button?", client=FakeClient("Save"))
+            check("ss: a custom question rides the text block",
+                  calls[-1][0][0]["content"][0]["text"] == "which button?"
+                  and q["text"] == "Save")
+
+            class E400(Exception):
+                status = 400
+
+            rej = SS.describe(client=FakeClient(err=E400("HTTP 400 bad request")))
+            check("ss: a text-only endpoint is an honest vision_rejected",
+                  rej["ok"] and rej["vision_rejected"] and rej["text"] == ""
+                  and "vision support" in rej["note"], rej)
+            empty = SS.describe(client=FakeClient(answer=""))
+            check("ss: an empty model answer reports empty_answer",
+                  empty["ok"] and empty["text"] == ""
+                  and empty["reason"] == "empty_answer", empty)
+            try:
+                SS.describe(client=FakeClient(err=RuntimeError("boom")))
+                boom = False
+            except DI.InputError as e:
+                boom = "vision call failed" in str(e)
+            check("ss: a model failure is a clear InputError", boom)
+
+            # --------------------------------------------- explain mix ----
+            def empty_tess(argv, env=None):
+                if "--list-langs" in argv:
+                    return (0, "List of available languages (1):\neng\n", "")
+                return (0, "", "")
+
+            ex = SS.explain(client=FakeClient("A dialog says Save"), which=lambda n: "tess",
+                            runner=empty_tess)
+            check("ss: explain uses OCR then falls back to vision",
+                  ex["engine"] == "vision" and "Save" in ex["text"], ex)
+            ex2 = SS.explain(vision=False, which=lambda n: None)
+            check("ss: explain stays OCR-only when vision is off",
+                  ex2["engine"] == "" and "missing" in ex2["note"].lower(), ex2)
+
+            # ------------------------------------------- host speakers ----
+            calls_ps = []
+
+            def win_runner(argv, env=None):
+                calls_ps.append((argv, env))
+                if len(calls_ps) == 1:
+                    Path(env["AIDOG_DIN_PATH"]).write_bytes(b"RIFF0000WAVE")
+                return (0, "DONE\n", "")
+
+            sp = DI.speak("Alert from the host", sys_platform="win32",
+                          runner=win_runner)
+            check("ss: Windows host speech narrates then plays via SAPI",
+                  sp["ok"] and sp["played"] and len(calls_ps) == 2
+                  and sp["path"].endswith("alert.wav"), (sp, len(calls_ps)))
+            mac_calls = []
+
+            def mac_runner(argv, env=None):
+                mac_calls.append(list(argv))
+                if argv[0] == "/usr/bin/say":
+                    out = argv[argv.index("-o") + 1]
+                    Path(out).write_bytes(b"RIFFmac")
+                return (0, "", "")
+
+            mac = DI.speak("hi", Path(td) / "m.wav", sys_platform="macos",
+                           runner=mac_runner,
+                           which=lambda n: "/usr/bin/" + n if n in ("say", "afplay") else None)
+            check("ss: macOS host speech uses say then afplay",
+                  mac["ok"] and mac["played"]
+                  and mac_calls[0][0].endswith("say")
+                  and mac_calls[-1][0].endswith("afplay"), mac_calls)
+            (Path(td) / "tone.wav").write_bytes(b"RIFF0000WAVE")
+            try:
+                DI.play_audio(Path(td) / "tone.wav", sys_platform="linux",
+                              runner=lambda a, e=None: (0, "", ""),
+                              which=lambda n: None)
+                noplay = False
+            except DI.InputError as e:
+                noplay = "playback" in str(e)
+            check("ss: missing audio player answers honestly", noplay)
+
+            # ------------------------- desktop_cmd new parser + buttons ----
+            check("ss: /computer see and narrate parse",
+                  DC.parse("see what is this") == {"verb": "see",
+                                                    "question": "what is this"}
+                  and DC.parse("narrate on")["key"] == "narrate_alerts"
+                  and DC.parse("narrate off")["value"] is False)
+            pd = DC.press_data("f-test-cb1", "a")
+            check("ss: approval button data round-trips safely",
+                  pd == "cp:f-test-cb1:a"
+                  and DC.parse_press(pd) == ("f-test-cb1", "a")
+                  and DC.parse_press("cp:../x:a") is None
+                  and DC.press_data("bad id", "a") == "")
+
+            # ------------------------------- service /computer extensions ---
+            import types as _types
+            from mycore import service as _svc
+            from lib import i18n as _i18n
+            (Path(td) / "web").mkdir(exist_ok=True)
+            (Path(td) / "web" / "settings.json").write_text(json.dumps({
+                "computer_use": {"enabled": True, "input_enabled": True,
+                                 "narrate_alerts": False}}), encoding="utf-8")
+            writes = []
+            logs = []
+
+            class CStub:
+                log = _types.SimpleNamespace(write=lambda *a, **k: logs.append(a))
+                repo = Path(td)
+                state = Path(td) / "state"
+                dry_run = True
+                lang = "en"
+                _kb = None
+
+                def _t(self, key, fallback=None, **kw):
+                    return _i18n.fmt("en", key, fallback, **kw)
+                def _settings_doc(self):
+                    return {"computer_use": {"enabled": True,
+                                             "input_enabled": True,
+                                             "narrate_alerts": False}}
+                def _write_settings_top(self, key, block):
+                    writes.append((key, dict(block)))
+                def _now(self):
+                    return 3000.0
+
+            stub = CStub()
+            sub = _svc.ChatService._computer_command
+            from mycore import computer_use as CU
+            on_cfg = {"enabled": True, "input_enabled": True,
+                      "narrate_alerts": False, "approval": "high",
+                      "max_steps": 10, "max_wait_ms": 5000,
+                      "retry_ms": 250, "max_retries": 6}
+            with _patch.object(CU, "read_settings", lambda: dict(on_cfg)), \
+                 _patch.object(SS, "describe",
+                               lambda **kw: {"ok": True,
+                                             "text": "Notepad is open",
+                                             "question": kw.get("question", ""),
+                                             "vision_rejected": False}):
+                seen = sub(stub, 111, "see what is this")
+            check("ss: /computer see returns the model description",
+                  "Notepad is open" in seen, seen[:120])
+            with _patch.object(CU, "read_settings", lambda: dict(on_cfg)), \
+                 _patch.object(SS, "describe",
+                               lambda **kw: {"ok": True, "text": "",
+                                             "vision_rejected": True,
+                                             "note": "no vision"}):
+                rejected = sub(stub, 111, "see")
+            check("ss: /computer see explains a text-only endpoint",
+                  "does not accept images" in rejected, rejected[:120])
+            narr = sub(stub, 111, "narrate on")
+            check("ss: /computer narrate on writes narrate_alerts",
+                  "Host voice" in narr and writes[-1][0] == "computer_use"
+                  and writes[-1][1]["narrate_alerts"] is True, (narr, writes[-1:]))
+            with _patch.object(CU, "read_settings",
+                               lambda: {"enabled": False,
+                                        "input_enabled": False,
+                                        "narrate_alerts": False}):
+                stat = sub(CStub(), 111, "status")
+            check("ss: /computer status names the host voice switch",
+                  "host voice: OFF" in stat, stat[:160])
+            with _patch.object(DC, "propose",
+                               lambda *a, **k: {"ok": False,
+                                                "kind": "approval_required",
+                                                "plan_id": "f-test-cb1",
+                                                "summary": "mouse"}):
+                prop = sub(CStub(), 111, "click 10 20")
+                kb = CStub()._kb
+            # capture the keyboard from the instance the call ran on
+            stub2 = CStub()
+            with _patch.object(DC, "propose",
+                               lambda *a, **k: {"ok": False,
+                                                "kind": "approval_required",
+                                                "plan_id": "f-test-cb1",
+                                                "summary": "mouse"}):
+                prop = sub(stub2, 111, "click 10 20")
+            rows = ((stub2._kb or {}).get("inline_keyboard") or [])
+            check("ss: high-risk /computer proposal carries Approve/Reject buttons",
+                  "f-test-cb1" in prop and len(rows) == 1 and len(rows[0]) == 2
+                  and rows[0][0]["callback_data"] == "cp:f-test-cb1:a"
+                  and rows[0][1]["callback_data"] == "cp:f-test-cb1:r", (prop, stub2._kb))
+
+            # narration hook only when switched on
+            logs.clear()
+            stub.log = _types.SimpleNamespace(
+                write=lambda *a, **k: logs.append(a))
+            _svc.ChatService._narrate_host(stub, "Away alert text")
+            off_first = list(logs)
+            stub._settings_doc = lambda: {"computer_use": {"narrate_alerts": True}}
+            _svc.ChatService._narrate_host(stub, "Away alert text")
+            check("ss: narration hook stays silent unless enabled, then dry-run logs",
+                  off_first == [] and any("DRYRUN_NARRATE" in str(x)
+                                          for x in logs), logs)
+            mic = []
+
+            class MStub:
+                def _origin_deliver(self, origin, text, **kw):
+                    return "tg"
+                def _narrate_host(self, text):
+                    mic.append(text)
+
+            mlabel = _svc.ChatService._mission_deliver(
+                MStub(), {"origin": 111}, "Mission finished: 3 files")
+            check("ss: a delivered mission report is spoken on the host",
+                  mlabel == "tg" and mic == ["Mission finished: 3 files"], mic)
+
+            # ------------------------------- Telegram approval button flow --
+            with _patch.object(_svc.ChatService, "_t", CStub._t):
+                pass    # only to keep linter quiet; real methods below use stub
+
+            def nowf():
+                return 4000.0
+
+            fake = FakeTgTransport()
+            saved_tok = os.environ.get("MYCORE_TG_TOKEN")
+            os.environ["MYCORE_TG_TOKEN"] = "second-bot-TEST-token"
+            svc = _svc.ChatService(Path(td) / "svc_state", frozenset({111}),
+                                   transport=fake, chat=lambda *a, **k: None,
+                                   now=nowf, repo=en_repo(Path(td)))
+            DC._save({"f-test-cb1": {"ts": 3990.0, "expires_at": 4900.0,
+                                     "steps": [{"op": "mouse"}],
+                                     "summary": "click", "chat": 111}})
+            pressed = []
+
+            def fake_approve(pid, **kw):
+                pressed.append((pid, kw.get("chat_id")))
+                return {"ok": True, "kind": "done"}
+
+            press = {"callback_query": {
+                "id": "cq-dc-1", "from": {"id": 111},
+                "message": {"message_id": 7, "chat": {"id": 111},
+                            "text": "Proposed: click"},
+                "data": "cp:f-test-cb1:a"}}
+            with _patch.object(DC, "approve", fake_approve):
+                svc.handle_callback_query(press)
+            check("ss: tapping Approve runs the plan once for this chat",
+                  pressed == [("f-test-cb1", 111)], pressed)
+            check("ss: the proposal message is repainted without buttons",
+                  len(fake.edits) == 1 and "Approved" in fake.edits[0][2]
+                  and "Proposed: click" in fake.edits[0][2]
+                  and (fake.edit_markups[-1] or {}).get("inline_keyboard") == [],
+                  (fake.edits, fake.edit_markups))
+            check("ss: the tap is acknowledged with the outcome",
+                  fake.answers and "Approved" in fake.answers[-1][1], fake.answers)
+
+            # stale plan / wrong chat cannot be approved by a button
+            DC._save({"f-test-cb1": {"ts": 3990.0, "expires_at": 4900.0,
+                                     "steps": [{"op": "mouse"}],
+                                     "summary": "click", "chat": 222}})
+            svc.handle_callback_query(press)
+            check("ss: a button from another chat is refused as stale",
+                  len(pressed) == 1 and "no longer valid" in fake.answers[-1][1],
+                  fake.answers[-1:])
+            if saved_tok is None:
+                os.environ.pop("MYCORE_TG_TOKEN", None)
+            else:
+                os.environ["MYCORE_TG_TOKEN"] = saved_tok
         finally:
             if saved_state is None:
                 os.environ.pop("AIDOG_MC_STATE", None)

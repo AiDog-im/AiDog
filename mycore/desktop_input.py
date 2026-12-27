@@ -644,15 +644,16 @@ def ocr(path: str | Path | None = None, *, lang: str = "eng",
             "truncated": len(text) > cap, "engine": "tesseract"}
 
 
-def _monitor_capability(sys_platform: str | None = None) -> dict:
+def _monitor_capability(sys_platform: str | None = None,
+                        which=shutil.which) -> dict:
     plat = _platform(sys_platform)
     if plat == "windows":
         return {"platform": "windows", "available": bool(
-            shutil.which("powershell.exe") or shutil.which("powershell")),
+            which("powershell.exe") or which("powershell")),
             "backend": "sapi", "why": ""}
     if plat == "macos":
-        return {"platform": "macos", "available": bool(shutil.which("say")),
-                "backend": "say", "why": "" if shutil.which("say")
+        return {"platform": "macos", "available": bool(which("say")),
+                "backend": "say", "why": "" if which("say")
                 else "say was not found"}
     return {"platform": plat, "available": False, "backend": "",
             "why": "monitor narration is Windows/macOS only"}
@@ -666,7 +667,7 @@ def monitor_narrate(text: object, out: str | Path, *,
     if not body or len(body) > 3000:
         raise InputError("narration text must be 1..3000 characters")
     plat = _platform(sys_platform)
-    cap = _monitor_capability(sys_platform)
+    cap = _monitor_capability(sys_platform, which=which)
     if not cap["available"]:
         raise InputError(cap["why"] or "speech engine unavailable")
     dest = Path(out)
@@ -691,7 +692,8 @@ Write-Output 'DONE'
         tmp = dest.with_suffix(".txt")
         tmp.write_text(body, encoding="utf-8")
         try:
-            rc, o, e = _run(["say", "-o", str(dest), "--file-format=WAVE",
+            rc, o, e = _run([which("say") or "say", "-o", str(dest),
+                             "--file-format=WAVE",
                              "--data-format=LEI16@22050", "-f", str(tmp)],
                             env=_env(), runner=runner, timeout=40)
         finally:
@@ -706,3 +708,88 @@ Write-Output 'DONE'
             raise InputError("narration produced no audio")
     return {"ok": True, "path": str(dest),
             "bytes": dest.stat().st_size if dest.is_file() else 0}
+
+
+def narrate_capability(sys_platform: str | None = None, *,
+                       which=shutil.which) -> dict:
+    """Public capability report for host speaker alerts."""
+    return _monitor_capability(sys_platform, which=which)
+
+
+def play_audio(path: str | Path, *, sys_platform: str | None = None,
+               runner=None, which=shutil.which) -> dict:
+    """Play a local audio file through this computer's speakers."""
+    src = Path(path)
+    if not src.is_file():
+        raise InputError("audio file not found")
+    plat = _platform(sys_platform)
+    if plat == "windows":
+        ps = r"""
+$ProgressPreference='SilentlyContinue'
+$sp=New-Object Media.SoundPlayer $env:AIDOG_DIN_PATH
+$sp.PlaySync()
+Write-Output 'DONE'
+"""
+        rc, o, e = _ps(_encoded(ps), {**_env(),
+                                      "AIDOG_DIN_PATH": str(src)},
+                       runner=runner)
+        if rc != 0 or "DONE" not in o:
+            msg = (e or o or f"exit {rc}").strip().splitlines()[-1:] or [""]
+            raise InputError("audio playback failed: " + msg[0][:120])
+        return {"ok": True, "bytes": src.stat().st_size, "engine": "windows"}
+    if plat == "macos":
+        exe = which("afplay")
+        if not exe:
+            raise InputError("audio playback unavailable: afplay was not found")
+        rc, o, e = _run([exe, str(src)], env=_env(), runner=runner, timeout=120)
+        if rc != 0:
+            msg = (e or o or f"exit {rc}").strip().splitlines()[-1:] or [""]
+            raise InputError("audio playback failed: " + msg[0][:120])
+        return {"ok": True, "bytes": src.stat().st_size, "engine": "afplay"}
+    for name in ("paplay", "aplay"):
+        exe = which(name)
+        if exe:
+            rc, o, e = _run([exe, str(src)], env=_env(), runner=runner,
+                            timeout=120)
+            if rc == 0:
+                return {"ok": True, "bytes": src.stat().st_size,
+                        "engine": name}
+            msg = (e or o or f"exit {rc}").strip().splitlines()[-1:] or [""]
+            raise InputError("audio playback failed: " + msg[0][:120])
+    raise InputError("audio playback unavailable: no player was found")
+
+
+_SPEAK_LOCK = None
+
+
+def _speak_lock():
+    global _SPEAK_LOCK
+    if _SPEAK_LOCK is None:
+        import threading
+        _SPEAK_LOCK = threading.Lock()
+    return _SPEAK_LOCK
+
+
+def speak(text: object, out: str | Path | None = None, *,
+          sys_platform: str | None = None, runner=None,
+          which=shutil.which) -> dict:
+    """Synthesize and play one short host sentence (bounded, single flight)."""
+    body = " ".join(str(text or "").split())
+    if not body:
+        raise InputError("nothing to speak")
+    if len(body) > 600:
+        body = body[:600]
+    lock = _speak_lock()
+    if not lock.acquire(blocking=False):
+        raise InputError("speech is already playing")
+    try:
+        dest = Path(out) if out is not None else (
+            pp.state_dir(REPO) / "desktop" / "alerts" / "alert.wav")
+        made = monitor_narrate(body, dest, sys_platform=sys_platform,
+                               runner=runner, which=which)
+        played = play_audio(dest, sys_platform=sys_platform, runner=runner,
+                            which=which)
+        return {"ok": True, "path": made["path"], "bytes": made["bytes"],
+                "played": bool(played.get("ok")), "engine": played.get("engine")}
+    finally:
+        lock.release()

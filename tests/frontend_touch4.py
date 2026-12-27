@@ -371,6 +371,13 @@ class Api:
         self.chan_fail = False
         self.hist_fail = False
         self.settings_posts: list[dict] = []   # recorded POST /api/settings
+        # Desktop-control extras: capability fixture + recorded posts.
+        self.comp_doc: dict | None = None
+        self.comp_gets: list[str] = []
+        self.comp_posts: list[dict] = []
+        self.comp_post_docs: dict = {}
+        self.comp_shots: list[dict] = []
+        self.comp_shot_bytes: bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 16
         self.discover_auth: list[str] = []     # recorded POST /api/models/discover headers
         # Car I: every /api/chat/history query string the page asked for —
         # the checklist's bounded read is asserted by COUNTING these.
@@ -760,6 +767,41 @@ class Api:
             return route.fulfill(json={
                 "ok": True, "models": [{"id": "local-alpha"}],
                 "total": 1})
+        if path == "/api/computer/capability" and method == "GET":
+            self.comp_gets.append(path)
+            default = {
+                "platform": "win32", "backend": "uia", "available": True,
+                "why": "", "enabled": False, "input_enabled": False,
+                "approval": "high", "narrate_alerts": False,
+                "input": {"available": True, "backend": "win32-input"},
+                "narrate": {"available": True, "backend": "sapi"},
+                "ocr": {"available": True, "engine": "tesseract",
+                        "langs": ["eng", "chi_sim"], "pick": "chi_sim+eng",
+                        "why": ""},
+            }
+            return route.fulfill(json=dict(self.comp_doc)
+                                 if self.comp_doc is not None else default)
+        if path == "/api/computer/screenshots" and method == "GET":
+            return route.fulfill(json={"ok": True, "shots": list(self.comp_shots)})
+        if path.startswith("/api/computer/screenshots/") and method == "GET":
+            return route.fulfill(status=200, body=self.comp_shot_bytes,
+                                 content_type="image/png")
+        if path in ("/api/computer/ocr", "/api/computer/see",
+                    "/api/computer/narrate", "/api/computer/run"):
+            self.comp_posts.append(
+                {"path": path, "auth": route.request.headers.get("authorization") or "",
+                 "body": (lambda raw: (json.loads(raw) if raw else {}))(
+                     route.request.post_data or "")})
+            if path == "/api/computer/ocr":
+                return route.fulfill(json={"ok": True, "text": "Hello screen",
+                                           "chars": 12, "lang": "chi_sim+eng"})
+            if path == "/api/computer/see":
+                return route.fulfill(json={"ok": True, "text": "Notepad is open",
+                                           "vision_rejected": False})
+            if path == "/api/computer/narrate":
+                return route.fulfill(json={"ok": True, "played": True})
+            return route.fulfill(json={"ok": True, "steps": [
+                {"path": "/state/desktop/shots/shot-x.png", "bytes": 9}]})
         if method == "POST" and path == "/api/settings":
             # Novice car (C): the preset save leg — record the EXACT body the
             # single writer sent and answer like the real server does.
@@ -4150,6 +4192,97 @@ def test_settings_fold_and_shellbar(browser) -> list[str]:
         page2.close()
     check("SB-4 fold and shellbar legs raise zero page errors", not errors,
           str(errors[:3]))
+    return errors
+
+
+
+def test_computer_ui_extras(browser) -> list[str]:
+    """Eyes card extras: voice alerts switch + TEST VOICE, OCR language info,
+    ASK WHAT IS ON SCREEN, Bearer-gated posts, and SAVE carrying narrate."""
+    errors: list[str] = []
+    api = Api()
+    page, errs = open_console(browser, api, view="settings",
+                              expand_cards=False)
+    errors += errs
+    try:
+        page.wait_for_timeout(300)
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_timeout(120)
+        page.click("#eyesCard > h2")
+        page.wait_for_timeout(150)
+        ui = page.evaluate("""() => ({
+          narr: !!document.getElementById('compNarrate'),
+          narrDisabled: document.getElementById('compNarrate')?.disabled,
+          narrChecked: document.getElementById('compNarrate')?.checked,
+          speak: !!document.getElementById('compSpeak'),
+          speakDisabled: document.getElementById('compSpeak')?.disabled,
+          see: !!document.getElementById('compSee'),
+          ocrInfo: document.getElementById('compOcrInfo')?.textContent || '',
+        })""")
+        check("CX-1 the Eyes card shows voice-alert switch, voice test, screen question, OCR packs",
+              ui["narr"] and ui["narrDisabled"] is False
+              and ui["narrChecked"] is False and ui["speak"]
+              and ui["speakDisabled"] is False and ui["see"]
+              and "chi_sim" in ui["ocrInfo"] and "eng" in ui["ocrInfo"], str(ui))
+        page.check("#compOn")
+        page.check("#compInputOn")
+        page.check("#compNarrate")
+        page.click("#compSpeak")
+        page.wait_for_timeout(250)
+        spoke = page.evaluate("() => document.getElementById('compMsg').textContent")
+        page.click("#compSee")
+        page.wait_for_timeout(300)
+        seeBox = page.evaluate("""() => ({
+          out: document.getElementById('compSeeOut')?.textContent || '',
+          hidden: document.getElementById('compSeeOut')?.hidden})""")
+        posts = [p for p in api.comp_posts if p["path"] in (
+            "/api/computer/narrate", "/api/computer/see")]
+        check("CX-2 TEST VOICE posts Bearer and reports it played",
+              len(posts) >= 1 and posts[0]["path"] == "/api/computer/narrate"
+              and posts[0]["auth"].startswith("Bearer ")
+              and "played" in spoke.lower(), (spoke, posts[:1]))
+        check("CX-3 ASK WHAT IS ON SCREEN shows the model description",
+              not seeBox["hidden"] and "Notepad is open" in seeBox["out"]
+              and any(p["path"] == "/api/computer/see" for p in posts), str(seeBox))
+        api.settings_posts.clear()
+        page.click("#accessCard > h2")
+        page.wait_for_timeout(120)
+        page.click("#saveBtn")
+        page.wait_for_timeout(400)
+        sent = api.settings_posts[-1] if api.settings_posts else {}
+        cu = sent.get("computer_use") or {}
+        check("CX-4 SAVE carries enabled, input and narrate_alerts together",
+              cu.get("enabled") is True and cu.get("input_enabled") is True
+              and cu.get("narrate_alerts") is True, str(cu))
+        # unsupported host: no voice engine -> switch and button disabled with a reason
+        page.close()
+        page, errs = open_console(browser, api, view="settings",
+                                  expand_cards=False, lang="zh")
+        errors += errs
+        page.wait_for_timeout(300)
+        api.comp_doc = {
+            "platform": "linux", "backend": "", "available": False,
+            "why": "no reader", "enabled": False, "input_enabled": False,
+            "approval": "high", "narrate_alerts": False,
+            "input": {"available": False, "why": "unavailable"},
+            "narrate": {"available": False, "why": "no speech"},
+            "ocr": {"available": False, "langs": [], "why": "tesseract is not installed"},
+        }
+        page.evaluate("() => loadCompStatus()")
+        page.wait_for_timeout(250)
+        off = page.evaluate("""() => ({
+          narrDisabled: document.getElementById('compNarrate')?.disabled,
+          speakDisabled: document.getElementById('compSpeak')?.disabled,
+          ocrInfo: document.getElementById('compOcrInfo')?.textContent || ''})""")
+        check("CX-5 without a speech engine the switch greys out and OCR says it is missing",
+              off["narrDisabled"] is True and off["speakDisabled"] is True
+              and "tesseract" in off["ocrInfo"] and "\u6ca1\u6709\u5b89\u88c5" in off["ocrInfo"],
+              str(off))
+    finally:
+        try:
+            page.close()
+        except Exception:
+            pass
     return errors
 
 
@@ -10209,6 +10342,7 @@ def main() -> int:
             errors += test_write_banner_disclosure(browser, Api())
             errors += test_settings_tier(browser, Api())
             errors += test_settings_fold_and_shellbar(browser)
+            errors += test_computer_ui_extras(browser)
             errors += test_aipay_card(browser)
             errors += test_welcome_banner(browser, Api())
             errors += test_help_start_here(browser, Api())

@@ -31,7 +31,7 @@ import time
 
 DEFAULTS = {"enabled": False, "approval": "high", "max_steps": 10,
             "max_wait_ms": 5000, "retry_ms": 250, "max_retries": 6,
-            "input_enabled": False}
+            "input_enabled": False, "narrate_alerts": False}
 MAX_STEPS_HARD = 20
 MAX_TEXT = 500
 
@@ -65,6 +65,10 @@ def settings_block(raw: object) -> tuple[dict, str]:
         elif key == "input_enabled":
             if not isinstance(val, bool):
                 return out, "computer_use.input_enabled must be true|false"
+            out[key] = val
+        elif key == "narrate_alerts":
+            if not isinstance(val, bool):
+                return out, "computer_use.narrate_alerts must be true|false"
             out[key] = val
         else:
             lo, hi = (1, MAX_STEPS_HARD) if key == "max_steps" else (

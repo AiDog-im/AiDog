@@ -129,10 +129,10 @@ So the bar now has a **third size** and a clock:
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6172/6172** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6198/6198** ·
   `python3 tests/web_console_p3.py` → **1318/1318** ·
   `python3 tests/frontend_touch4.py` → **1397/1397** · `npm --prefix desktop
-  test` → **185/185** · locale packs **3634** keys per pack.
+  test` → **185/185** · locale packs **3655** keys per pack.
 
 The lanes: desktop `hudframe.test.mjs` (20 legs — the docked corner on one and
 on two displays, the resting and open widths, a page that needs 74px getting
