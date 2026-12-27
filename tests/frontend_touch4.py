@@ -3928,6 +3928,33 @@ def test_settings_fold_and_shellbar(browser) -> list[str]:
                   bodyDisplay: body ? getComputedStyle(body).display : '',
                   h2text: h ? h.textContent.trim() : ''};
         }""")
+        compui = page.evaluate("""() => ({
+          on: !!document.getElementById('compOn'),
+          onChecked: document.getElementById('compOn')?.checked,
+          input: !!document.getElementById('compInputOn'),
+          inputDisabled: document.getElementById('compInputOn')?.disabled,
+          shot: document.getElementById('compShot')?.textContent.trim(),
+          ocr: document.getElementById('compOcr')?.textContent.trim(),
+          gallery: !!document.getElementById('compShots'),
+          hint: document.querySelector('[data-i18n="comp.approvalHint"]')?.textContent.trim()
+        })""")
+        check("SF-0c the Eyes card offers plain switches, screenshot/OCR buttons and a gallery",
+              compui["on"] and compui["onChecked"] is False
+              and compui["input"] and compui["inputDisabled"] is True
+              and bool(compui["shot"]) and bool(compui["ocr"])
+              and compui["gallery"] and bool(compui["hint"])
+              and "approval" in compui["hint"].lower(), str(compui))
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_timeout(120)
+        page.click("#eyesCard > h2")
+        page.wait_for_timeout(100)
+        page.check("#compOn")
+        page.wait_for_timeout(80)
+        en = page.evaluate("""() => ({
+          inputDisabled: document.getElementById('compInputOn').disabled,
+          input: document.getElementById('compInputOn').checked})""")
+        check("SF-0d turning desktop control on enables the desktop-input choice",
+              en["inputDisabled"] is False and en["input"] is False, str(en))
         check("SF-1 every Settings card starts folded to its title row",
               first["total"] >= 7 and first["folded"] == first["total"]
               and first["h2role"] == "button"
@@ -4017,6 +4044,8 @@ def test_settings_fold_and_shellbar(browser) -> list[str]:
     finally:
         page.close()
 
+    en = _pack("en")
+    zh = _pack("zh")
     shell_init = """window.aidogShell = {
       isElectron: true, platform: 'win32',
       minimize() {}, toggleMaximize() {}, hideWindow() {},

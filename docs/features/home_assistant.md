@@ -277,9 +277,9 @@ request is in flight.
 
 ## 7. Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6150/6150** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6172/6172** ·
   `python3 tests/web_console_p3.py` → **1318/1318** ·
-  `python3 tests/frontend_touch4.py` → **1397/1397** · locale packs **3596**
+  `python3 tests/frontend_touch4.py` → **1397/1397** · locale packs **3634**
   keys per pack.
 - **Car HOME-3 lanes**: core `homeact:` (**54** legs — the closed whitelist
   walked pair by pair, the plan store's window and cap, the model's two verbs

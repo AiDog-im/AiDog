@@ -567,3 +567,142 @@ def processes(action: object = "list", *, pid: object = None,
         out = "\n".join(norm)
     rows = parse_process_lines(out, cap_n)
     return {"ok": True, "processes": rows, "count": len(rows)}
+
+
+# ------------------------------------------------ screenshot list / OCR ----
+def shots_dir() -> Path:
+    return _shots_dir()
+
+
+def list_shots(limit: int = 12) -> list[dict]:
+    """Recent screenshots (newest first): name, bytes, ts only (no path)."""
+    try:
+        files = sorted(_shots_dir().glob("shot-*.png"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    out = []
+    for p in files[:max(1, min(int(limit or 12), SHOT_KEEP))]:
+        try:
+            st = p.stat()
+            out.append({"name": p.name, "bytes": st.st_size,
+                        "ts": round(st.st_mtime, 3)})
+        except OSError:
+            continue
+    return out
+
+
+def latest_shot() -> Path | None:
+    shots = list_shots(1)
+    if not shots:
+        return None
+    p = _shots_dir() / shots[0]["name"]
+    return p if p.is_file() else None
+
+
+def resolve_shot(name: object) -> Path:
+    """Validate a screenshot name (no paths) and return its file under shots/."""
+    text = str(name or "").strip()
+    if not re.fullmatch(r"shot-[A-Za-z0-9._-]{1,80}\.png", text):
+        raise InputError("invalid screenshot name")
+    p = (_shots_dir() / text).resolve()
+    if _shots_dir().resolve() not in p.parents or not p.is_file():
+        raise InputError("screenshot not found")
+    return p
+
+
+def ocr(path: str | Path | None = None, *, lang: str = "eng",
+        runner=None, which=shutil.which, max_chars: int = 4000) -> dict:
+    """Optional local OCR with tesseract (if installed). Honest refusal else."""
+    if not re.fullmatch(r"[A-Za-z0-9_+.-]{1,40}", str(lang or "")):
+        raise InputError("lang must look like eng or eng+chi_sim")
+    if path is None:
+        p = latest_shot()
+        if p is None:
+            raise InputError("no screenshot yet")
+    else:
+        p = Path(path)
+        try:
+            p = resolve_shot(p.name) if p.parent.name != "shots" else p
+        except InputError:
+            if not p.is_file():
+                raise InputError("screenshot not found") from None
+    if not p.is_file():
+        raise InputError("screenshot not found")
+    exe = (os.environ.get("AIDOG_TESSERACT") or "").strip() or which("tesseract")
+    if not exe:
+        raise InputError("OCR engine missing: install tesseract locally "
+                         "(no download was attempted)")
+    rc, out, err = _run([exe, str(p), "stdout", "-l", str(lang)],
+                        env=_env(), runner=runner, timeout=30)
+    if rc != 0:
+        msg = (err or out or f"exit {rc}").strip().splitlines()[-1:] or [""]
+        raise InputError("OCR failed: " + msg[0][:120])
+    text = " ".join(str(out or "").split())
+    cap = max(100, min(4000, int(max_chars or 4000)))
+    return {"ok": True, "text": text[:cap], "chars": len(text),
+            "truncated": len(text) > cap, "engine": "tesseract"}
+
+
+def _monitor_capability(sys_platform: str | None = None) -> dict:
+    plat = _platform(sys_platform)
+    if plat == "windows":
+        return {"platform": "windows", "available": bool(
+            shutil.which("powershell.exe") or shutil.which("powershell")),
+            "backend": "sapi", "why": ""}
+    if plat == "macos":
+        return {"platform": "macos", "available": bool(shutil.which("say")),
+                "backend": "say", "why": "" if shutil.which("say")
+                else "say was not found"}
+    return {"platform": plat, "available": False, "backend": "",
+            "why": "monitor narration is Windows/macOS only"}
+
+
+def monitor_narrate(text: object, out: str | Path, *,
+                    sys_platform: str | None = None,
+                    runner=None, which=shutil.which) -> dict:
+    """Synthesize a spoken clip to a WAV file (Windows SAPI / macOS say)."""
+    body = str(text or "").strip()
+    if not body or len(body) > 3000:
+        raise InputError("narration text must be 1..3000 characters")
+    plat = _platform(sys_platform)
+    cap = _monitor_capability(sys_platform)
+    if not cap["available"]:
+        raise InputError(cap["why"] or "speech engine unavailable")
+    dest = Path(out)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if plat == "windows":
+        ps = r"""
+$ProgressPreference='SilentlyContinue'
+Add-Type -AssemblyName System.Speech
+$s=New-Object System.Speech.Synthesis.SpeechSynthesizer
+$s.SetOutputToWaveFile($env:AIDOG_DIN_PATH)
+$s.Speak($env:AIDOG_DIN_TEXT)
+$s.Dispose()
+Write-Output 'DONE'
+"""
+        rc, o, e = _ps(_encoded(ps), {
+            **_env(), "AIDOG_DIN_PATH": str(dest),
+            "AIDOG_DIN_TEXT": body}, runner=runner)
+        if rc != 0 or "DONE" not in o:
+            msg = (e or o or f"exit {rc}").strip().splitlines()[-1:] or [""]
+            raise InputError("narration failed: " + msg[0][:120])
+    else:
+        tmp = dest.with_suffix(".txt")
+        tmp.write_text(body, encoding="utf-8")
+        try:
+            rc, o, e = _run(["say", "-o", str(dest), "--file-format=WAVE",
+                             "--data-format=LEI16@22050", "-f", str(tmp)],
+                            env=_env(), runner=runner, timeout=40)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        if rc != 0:
+            raise InputError("narration failed: " + (e or o or str(rc))[:120])
+    if not dest.is_file() or dest.stat().st_size <= 0:
+        if runner is None:
+            raise InputError("narration produced no audio")
+    return {"ok": True, "path": str(dest),
+            "bytes": dest.stat().st_size if dest.is_file() else 0}

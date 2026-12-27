@@ -7879,6 +7879,15 @@ async function saveSettings() {
     const eyTog = document.getElementById("eyesOn");
     payload.eyes = { enabled: !!(eyTog && eyTog.checked) };
   }
+  if (compDirty) {
+    const cOn = document.getElementById("compOn");
+    const cIn = document.getElementById("compInputOn");
+    const enabled = !!(cOn && cOn.checked);
+    payload.computer_use = Object.assign({}, compStored, {
+      enabled: enabled,
+      input_enabled: enabled && !!(cIn && cIn.checked),
+    });
+  }
   // Car HOME-1: the address and the switch travel as the WHOLE block. The
   // bound (`max_entities`) has no control on this card, and a save that sent
   // only the two visible fields would silently reset a stored bound to the
@@ -11564,6 +11573,10 @@ let eyesData = null;
 let eyesDirty = false;
 
 let compData = null;
+let compDirty = false;
+let compStored = {};
+let compShotName = "";
+let compShotUrl = "";
 async function loadCompStatus() {
   try {
     const d = await fetch("/api/computer/capability", { cache: "no-store" })
@@ -11639,6 +11652,154 @@ function paintEyesState() {
   el.textContent = d.enabled === true ? live
     : live + " " + t("eyes.unsaved",
                      "Not saved yet \u2014 press Save to let it read.");
+}
+
+function compSetMsg(text, err) {
+  const el = document.getElementById("compMsg");
+  if (!el) return;
+  el.className = "save-state" + (err ? " err" : "");
+  el.textContent = text || "";
+}
+function compSyncInputToggle() {
+  const on = document.getElementById("compOn");
+  const inp = document.getElementById("compInputOn");
+  if (on && inp) inp.disabled = !on.checked;
+}
+function wireComp() {
+  const on = document.getElementById("compOn");
+  if (on && !on.dataset.wired) {
+    on.dataset.wired = "1";
+    on.addEventListener("change", () => {
+      compDirty = true; compSyncInputToggle();
+      const inp = document.getElementById("compInputOn");
+      if (on && inp && !on.checked) inp.checked = false;
+    });
+  }
+  const inp = document.getElementById("compInputOn");
+  if (inp && !inp.dataset.wired) {
+    inp.dataset.wired = "1";
+    inp.addEventListener("change", () => { compDirty = true; });
+  }
+  const shot = document.getElementById("compShot");
+  if (shot && !shot.dataset.wired) {
+    shot.dataset.wired = "1";
+    shot.addEventListener("click", () => compTakeShot());
+  }
+  const ocr = document.getElementById("compOcr");
+  if (ocr && !ocr.dataset.wired) {
+    ocr.dataset.wired = "1";
+    ocr.addEventListener("click", () => compOcrLatest());
+  }
+  const list = document.getElementById("compShots");
+  if (list && !list.dataset.wired) {
+    list.dataset.wired = "1";
+    list.addEventListener("click", ev => {
+      const b = ev.target.closest("[data-shot]");
+      if (b) compPreviewShot(b.getAttribute("data-shot"));
+    });
+  }
+}
+function compAuthFetch(path, opts) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  const headers = Object.assign({}, (opts && opts.headers) || {});
+  if (token) headers["Authorization"] = "Bearer " + token;
+  return fetch(path, Object.assign({}, opts || {}, { headers: headers }));
+}
+async function compLoadShots() {
+  const box = document.getElementById("compShots");
+  if (!box) return;
+  let shots = [];
+  try {
+    const res = await compAuthFetch("/api/computer/screenshots", { cache: "no-store" });
+    if (res.ok) {
+      const body = await res.json().catch(() => null);
+      shots = (body && Array.isArray(body.shots)) ? body.shots : [];
+    }
+  } catch (e) { shots = []; }
+  if (!shots.length) {
+    box.innerHTML = '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("comp.noShots", "No screenshots yet — turn desktop input on and press TAKE SCREENSHOT.")) +
+      '</span></div>';
+    return;
+  }
+  box.innerHTML = shots.map(x => {
+    const nm = String(x.name || "");
+    const bytes = Number(x.bytes || 0);
+    const ts = Number(x.ts || 0);
+    const when = ts ? new Date(ts * 1000).toLocaleTimeString() : "";
+    return '<div class="ladder-row"><button class="btn" type="button" data-shot="' +
+      escapeHtml(nm) + '">' + escapeHtml(when) + '</button><span class="what">' +
+      escapeHtml(nm + " · " + bytes + " B") + '</span></div>';
+  }).join("");
+}
+async function compPreviewShot(name) {
+  const nm = String(name || "").trim();
+  if (!nm) return;
+  const img = document.getElementById("compShotPreview");
+  try {
+    const res = await compAuthFetch("/api/computer/screenshots/" + encodeURIComponent(nm),
+                                    { cache: "no-store" });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      compSetMsg(exErrText(res, body), true);
+      return;
+    }
+    const blob = await res.blob();
+    if (compShotUrl) { try { URL.revokeObjectURL(compShotUrl); } catch (e) {} }
+    compShotUrl = URL.createObjectURL(blob);
+    compShotName = nm;
+    if (img) { img.src = compShotUrl; img.hidden = false; }
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
+}
+async function compTakeShot() {
+  compSetMsg(t("workdesk.generating", "Working…"), false);
+  try {
+    const res = await compAuthFetch("/api/computer/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ steps: [{ op: "screenshot" }] })
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.ok !== true) {
+      compSetMsg(exErrText(res, body), true);
+      return;
+    }
+    const step = (body.steps || [])[0] || {};
+    const name = String(step.path || "").split(/[\\/]/).pop();
+    compSetMsg(t("comp.shotTaken", "Screenshot saved: {name} ({bytes} B)")
+      .replace("{name}", name || "screenshot")
+      .replace("{bytes}", String(step.bytes || 0)), false);
+    await compLoadShots();
+    if (name) await compPreviewShot(name);
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
+}
+async function compOcrLatest() {
+  const out = document.getElementById("compOcrOut");
+  const name = compShotName || "";
+  compSetMsg(t("workdesk.generating", "Working…"), false);
+  try {
+    const res = await compAuthFetch("/api/computer/ocr", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(name ? { name: name } : {})
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.ok !== true) {
+      compSetMsg(exErrText(res, body), true);
+      return;
+    }
+    const text = String(body.text || "");
+    if (out) {
+      out.hidden = false;
+      out.textContent = text || t("comp.ocrEmpty", "No text was recognised.");
+    }
+    compSetMsg(t("comp.ocrTitle", "Screen text ({chars} chars)")
+      .replace("{chars}", String(body.chars || 0)), false);
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
 }
 
 function wireEyes() {
@@ -13556,9 +13717,22 @@ function initSettingsPanels() {
                               && settings.eyes.enabled === true);
   }
   eyesDirty = false;
+  const cuBlock = (settings && settings.computer_use
+                   && typeof settings.computer_use === "object")
+    ? settings.computer_use : {};
+  compStored = Object.assign({}, cuBlock);
+  const compOnEl = document.getElementById("compOn");
+  const compInputEl = document.getElementById("compInputOn");
+  if (compOnEl) compOnEl.checked = cuBlock.enabled === true;
+  if (compInputEl) compInputEl.checked = cuBlock.input_enabled === true
+    && cuBlock.enabled === true;
+  compDirty = false;
+  compSyncInputToggle();
   wireEyes();
+  wireComp();
   loadEyesStatus();
   loadCompStatus();
+  compLoadShots();
   // Car HOME-1: the house — switch + address prefilled from the stored block,
   // the bound remembered (the card shows no control for it), then ONE read.
   const hBlock = (settings && typeof settings.home === "object" && settings.home)

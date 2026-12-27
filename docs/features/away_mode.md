@@ -87,9 +87,9 @@ typo must not look like a working switch.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6150/6150** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6172/6172** ·
   `python3 tests/web_console_p3.py` → **1318/1318** ·
-  `python3 tests/frontend_touch4.py` → **1397/1397** · locale packs **3596**
+  `python3 tests/frontend_touch4.py` → **1397/1397** · locale packs **3634**
   keys per pack.
 
 The lanes: core `away:` (59 legs — presence, the pure policy's reasons, the

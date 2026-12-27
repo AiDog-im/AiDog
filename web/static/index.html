@@ -3789,7 +3789,24 @@
             <div class="stat-note" data-i18n="eyes.pointer">A look can also say where the pointer is and which control it rests on — so you can point at something instead of describing it. It is still only looking: the pointer is read, never moved.</div>
             <div class="stat-note" data-i18n="comp.hint">Desktop control (optional, off by default): the dog can READ the focused window and control named controls (press a button / type into a field) as checked steps — never coordinates, never a global keyboard or mouse. High-risk controls require an owner-approved plan.</div>
             <div class="stat-note" id="compState" role="status">–</div>
+            <div class="stat-note" data-i18n="comp.remoteHint">From Telegram you can operate this computer with plain commands too: /computer shot, /computer click X Y, /computer type TEXT, /computer key CTRL+S, /computer procs, /computer kill PID. High-risk steps wait for /computer approve &lt;plan_id&gt;.</div>
             <div class="stat-note" data-i18n="comp.how">How to use: enable computer_use in Advanced settings (or the OPS panel) and run a batch with named controls; nothing runs automatically.</div>
+            <label class="bk-box"><input type="checkbox" id="compOn"><span data-i18n="ctl.compOn">let the dog control a named control (press a button / fill a field)</span></label>
+            <label class="bk-box"><input type="checkbox" id="compInputOn"><span data-i18n="ctl.compInputOn">allow screenshots, mouse/keyboard and process control</span></label>
+            <div class="stat-note" data-i18n="comp.approvalHint">Every coordinate click, keyboard input/shortcut, sensitive typing and process end needs a fresh approval from you here (Clone fleet approvals card) or from Telegram with /computer approve.</div>
+            <div class="stat-note" data-i18n="comp.saveHint">These switches save with the Access card's SAVE button below (same settings file).</div>
+            <div class="stat-note" data-i18n="comp.galleryHint">Screenshots stay in this computer's local state folder (the newest 20 are kept).</div>
+            <div class="ctl-actions">
+              <button class="btn" id="compShot" type="button" data-i18n="comp.takeShot">TAKE SCREENSHOT</button>
+              <button class="btn" id="compOcr" type="button" data-i18n="comp.readText">READ TEXT (OCR)</button>
+              <span class="save-state" id="compMsg" role="status"></span>
+            </div>
+            <div class="stat-note" data-i18n="comp.gallery">Recent screenshots</div>
+            <div class="ladder-rows" id="compShots"></div>
+            <img id="compShotPreview" alt="" hidden
+                 style="max-width:100%;border:1px solid var(--line);border-radius:6px;">
+            <pre class="stat-note" id="compOcrOut" hidden
+                 style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
           </div>
 
           <!-- Car V-5 (routines): do it once by hand, then say it in one

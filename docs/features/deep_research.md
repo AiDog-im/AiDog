@@ -127,6 +127,6 @@ the URL.
 - `mycore/ledger.py`: `deep_research` classifies a turn as `research`.
 - `mycore/acp.py`: `TOOL_KINDS["deep_research"] = "search"`.
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6150/6150** ·
-  `python3 tests/web_console_p3.py` → **1318/1318** · locale packs **3596**
+- **Standing gates**: `python3 -m mycore.tests.run` → **6172/6172** ·
+  `python3 tests/web_console_p3.py` → **1318/1318** · locale packs **3634**
   keys per pack.

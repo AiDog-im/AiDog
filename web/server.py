@@ -12799,6 +12799,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(payload)
         if path == "/api/voice":
             return self._json(collect_voice())
+        if path == "/api/computer/screenshots":
+            return self._handle_computer_screenshots()
+        if path.startswith("/api/computer/screenshots/"):
+            return self._handle_computer_screenshots(
+                urllib.parse.unquote(path[len("/api/computer/screenshots/"):]))
         if path == "/api/computer/capability":
             probe = computer_use.platform_probe()
             try:
@@ -13183,6 +13188,8 @@ class Handler(BaseHTTPRequestHandler):
             if not key or not key.startswith("console:"):
                 return self._json({"error": "key must name a console pending row"}, 400)
             return self._json({"ok": True, "cancelled": 1 if ratelimit_mod.cancel(key) else 0})
+        if path == "/api/computer/ocr":
+            return self._handle_computer_ocr()
         if path == "/api/computer/plan":
             if not self._require_token():
                 return
@@ -15637,6 +15644,46 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(facts)
 
     # ---------------------------------------------------- AI wallet (AIPAY) ---
+    def _handle_computer_screenshots(self, name: str | None = None) -> None:
+        """GET /api/computer/screenshots[/name] (Bearer) — local shot list/PNG."""
+        if not self._require_token():
+            return
+        try:
+            from mycore import desktop_input as _di
+        except Exception:  # noqa: BLE001
+            return self._json({"error": "desktop input unavailable"}, 503)
+        if name is None:
+            return self._json({"shots": _di.list_shots(20)})
+        try:
+            p = _di.resolve_shot(name)
+            data = p.read_bytes()
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "InputError":
+                return self._json({"error": str(e)}, 404)
+            return self._json({"error": "screenshot unavailable"}, 404)
+        self._send(200, data, "image/png")
+
+    def _handle_computer_ocr(self) -> None:
+        """POST /api/computer/ocr (Bearer) — optional local tesseract read."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        try:
+            from mycore import desktop_input as _di
+        except Exception:  # noqa: BLE001
+            return self._json({"error": "desktop input unavailable"}, 503)
+        name = doc.get("name")
+        try:
+            path = _di.resolve_shot(name) if name else None
+            res = _di.ocr(path, lang=str(doc.get("lang") or "eng"))
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "InputError":
+                return self._json({"error": str(e)}, 400)
+            return self._json({"error": "OCR failed"}, 500)
+        return self._json({"ok": True, **res})
+
     def _handle_wallet_policy_state(self) -> None:
         """GET /api/wallet — P4 owner policy matrix + pending approvals."""
         try:

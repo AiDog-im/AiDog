@@ -271,7 +271,7 @@ BOT_COMMAND_MAX_NAME = 32             # Telegram's own per-name cap
 BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind",
                                    "budget", "peer", "pick",
                                    "approve", "reject", "desk", "wallet",
-                                   "approvals")
+                                   "approvals", "computer")
 
 # Car N-B (docs/design/adaptive_menu_design.md 2.3): the CLOSED set of command
 # names the usage counter may record. It is the two tuples above — published
@@ -2961,6 +2961,22 @@ class ChatService:
                        encoding="utf-8")
         os.replace(tmp, path)
 
+    def _write_settings_top(self, key: str, block: dict) -> None:
+        """Merge ONE top-level settings block (e.g. computer_use) atomically."""
+        path = pp.settings_path(self.repo)
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            doc = {}
+        if not isinstance(doc, dict):
+            doc = {}
+        doc[key] = block
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, path)
+
     # ------------------------------------------- voice page (car N-A/N-D) ---
     # The persona/tone choice lives in `mycore.conversation` (voicecast owns
     # its grammar); the console card (car P-A2), the inline Voice page and
@@ -3505,6 +3521,8 @@ class ChatService:
             return self._wallet_command(chat_id, arg)
         if name == "approvals":
             return self._approvals_command()
+        if name == "computer":
+            return self._computer_command(chat_id, arg, thread_id=thread_id)
         if name == "forget":
             return self._forget_command(chat_id, arg)
         return self._t("cmd.unknown")
@@ -3659,6 +3677,163 @@ class ChatService:
                 summary=str(r.get("summary") or "")[:100],
                 command=f"/approve {rid}"))
         return "\n".join(lines)
+
+    def _computer_command(self, chat_id: int | str, arg: str,
+                          thread_id: int | None = None) -> str:
+        """`/computer` — owner remote desktop control from Telegram.
+
+        Low-risk reads run directly (status, screenshot, OCR, process list);
+        every high-risk input step (coordinate mouse, global keyboard, process
+        kill) is filed as a fleetplan and needs `/computer approve <plan_id>`
+        typed by the allowlisted owner. Settings toggles write the shared
+        settings file.
+        """
+        from . import computer_use as cu
+        from . import desktop_cmd as dcmd
+        from . import desktop_input as di
+        cfg = cu.read_settings()
+        try:
+            spec = dcmd.parse(arg)
+        except dcmd.CmdError as e:
+            return self._t("cmd.computer.failed", reason=str(e))
+        verb = spec.get("verb")
+        if verb == "toggle":
+            raw_doc = self._settings_doc()
+            block, _err = cu.settings_block(raw_doc.get("computer_use"))
+            key = spec.get("key")
+            val = bool(spec.get("value"))
+            block[key] = val
+            if key == "input_enabled" and val:
+                block["enabled"] = True
+            try:
+                self._write_settings_top("computer_use", block)
+            except OSError:
+                return self._t("cmd.computer.failed", reason="settings_write_failed")
+            self.log.write("COMPUTER_CFG", f"chat={redact_chat(chat_id)}",
+                           f"key={key}", f"value={val}")
+            return self._t("cmd.computer.saved",
+                           enabled=self._t("cmd.computer.state." +
+                                           ("on" if block.get("enabled") else "off")),
+                           input=self._t("cmd.computer.input." +
+                                         ("on" if block.get("input_enabled") else "off")))
+        if verb == "status":
+            cap = cu.platform_probe()
+            inp = di.capability()
+            lines = [self._t(
+                "cmd.computer.status",
+                enabled=self._t("cmd.computer.state." + ("on" if cfg.get("enabled") else "off")),
+                input=self._t("cmd.computer.input." + ("on" if cfg.get("input_enabled") else "off")),
+                backend=str(cap.get("platform") or "?") + " · "
+                        + str(cap.get("backend") or "none") + " · "
+                        + ("available" if cap.get("available")
+                           else str(cap.get("why") or "unavailable")),
+                input_backend=str(inp.get("backend") or "none") + " · "
+                              + ("available" if inp.get("available")
+                                 else str(inp.get("why") or "unavailable")))]
+            try:
+                pend = dcmd.pending(now=self._now())
+            except Exception:  # noqa: BLE001
+                pend = []
+            if pend:
+                lines.append(self._t("cmd.computer.pendingHead", n=str(len(pend))))
+                for p in pend[:5]:
+                    lines.append(self._t("cmd.computer.pendingRow",
+                                         plan_id=p["plan_id"],
+                                         summary=p["summary"],
+                                         n=str(p["steps"])))
+            else:
+                lines.append(self._t("cmd.computer.pendingNone"))
+            lines.append(self._t("cmd.computer.usage"))
+            return "\n".join(lines)
+        if verb == "shot":
+            if not (cfg.get("enabled") and cfg.get("input_enabled")):
+                return self._t("cmd.computer.needInput")
+            try:
+                shot = di.screenshot()
+            except di.InputError as e:
+                return self._t("cmd.computer.shotFailed", reason=str(e))
+            path = Path(shot["path"])
+            if self.dry_run:
+                self.log.write("DRYRUN_SEND_PHOTO",
+                               f"chat={redact_chat(chat_id)}",
+                               "name=desktop-shot")
+                return self._t("cmd.computer.shotDry", bytes=str(shot.get("bytes") or 0))
+            try:
+                self.tg.send_photo(chat_id, path,
+                                   caption=self._t("cmd.computer.shotCaption",
+                                                   bytes=str(shot.get("bytes") or 0)),
+                                   thread_id=thread_id)
+            except Exception as e:  # noqa: BLE001
+                self.log.write("SEND_PHOTO_FAIL",
+                               f"chat={redact_chat(chat_id)}",
+                               "name=desktop-shot", f"err={type(e).__name__}")
+                return self._t("cmd.computer.shotSendFail",
+                               reason=type(e).__name__)
+            self.log.write("COMPUTER_SHOT", f"chat={redact_chat(chat_id)}",
+                           f"bytes={shot.get('bytes') or 0}")
+            return ""
+        if verb == "ocr":
+            if not (cfg.get("enabled") and cfg.get("input_enabled")):
+                return self._t("cmd.computer.needInput")
+            try:
+                got = di.ocr(lang="eng")
+            except di.InputError as e:
+                return self._t("cmd.computer.shotFailed", reason=str(e))
+            return self._t("cmd.computer.ocrTitle",
+                           chars=str(got.get("chars") or 0),
+                           text=(got.get("text") or "-")[:1200])
+        if verb == "procs":
+            if not (cfg.get("enabled") and cfg.get("input_enabled")):
+                return self._t("cmd.computer.needInput")
+            try:
+                got = di.processes("list", limit=200)
+            except di.InputError as e:
+                return self._t("cmd.computer.failed", reason=str(e))
+            flt = str(spec.get("filter") or "").strip().lower()
+            rows = got.get("processes") or []
+            if flt:
+                rows = [r for r in rows
+                        if flt in str(r.get("name") or "").lower()
+                        or flt in str(r.get("title") or "").lower()
+                        or flt == str(r.get("pid"))]
+            if not rows:
+                return self._t("cmd.computer.procsNone")
+            lines = [self._t("cmd.computer.procsHead", n=str(len(rows)))]
+            for r in rows[:12]:
+                lines.append(self._t("cmd.computer.procsRow",
+                                     pid=str(r.get("pid")),
+                                     name=str(r.get("name") or "")[:60],
+                                     title=str(r.get("title") or "")[:60]))
+            return "\n".join(lines)
+        if verb in ("approve", "reject"):
+            if verb == "approve":
+                res = dcmd.approve(spec["plan_id"], cfg=cfg, now=self._now())
+                if res.get("ok"):
+                    self.log.write("COMPUTER_APPROVE", f"chat={redact_chat(chat_id)}",
+                                   f"plan={spec['plan_id']}")
+                    return self._t("cmd.computer.approved",
+                                   plan_id=str(spec["plan_id"]))
+                return self._t("cmd.computer.failed",
+                               reason=str(res.get("error") or "failed"))
+            res = dcmd.reject(spec["plan_id"], now=self._now())
+            if res.get("ok"):
+                return self._t("cmd.computer.rejected",
+                               plan_id=str(spec["plan_id"]))
+            return self._t("cmd.computer.failed",
+                           reason=str(res.get("error") or "failed"))
+        # high-risk input steps: propose (files a plan) or report error
+        res = dcmd.propose(spec, cfg=cfg, now=self._now())
+        if res.get("kind") == "approval_required":
+            pid = str(res.get("plan_id") or "")
+            return self._t("cmd.computer.proposed",
+                           plan_id=pid,
+                           summary=str(res.get("summary") or ""),
+                           approve=f"/computer approve {pid}",
+                           reject=f"/computer reject {pid}")
+        if res.get("ok"):
+            return self._t("cmd.computer.done")
+        return self._t("cmd.computer.failed",
+                       reason=str(res.get("error") or "failed"))
 
     def _desk_command(self) -> str:
         """`/desk` — read-only capability and print-queue summary (P0).

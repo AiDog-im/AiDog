@@ -3876,7 +3876,8 @@ def test_adaptive_menu() -> None:
           tuple(BOT_COMMANDS_UNPUBLISHED) == ("reset", "learn", "forget",
                                              "rewind", "budget", "peer",
                                              "pick", "approve", "reject",
-                                             "desk", "wallet", "approvals")
+                                             "desk", "wallet", "approvals",
+                                             "computer")
           and not set(BOT_COMMANDS_UNPUBLISHED) & set(BOT_COMMANDS),
           str(BOT_COMMANDS_UNPUBLISHED))
     check("n-a menu: both packs describe every published name (<=120 chars)",
@@ -38132,6 +38133,7 @@ def main() -> int:
         test_homeact,
         test_desk_p0,
         test_desktop_input,
+        test_desktop_cmd,
         test_walletpolicy,
         test_studio_preview,
         test_aipay,
@@ -41875,6 +41877,209 @@ def test_walletpolicy() -> None:
                       for w in ("private_key", "mnemonic", "seed phrase"))
                   and "seed phrase" not in W.render_text().lower()
                   or "No seed phrase" in W.render_text())
+        finally:
+            if saved_state is None:
+                os.environ.pop("AIDOG_MC_STATE", None)
+            else:
+                os.environ["AIDOG_MC_STATE"] = saved_state
+
+
+def test_desktop_cmd() -> None:
+    """/computer bot command: parser, low-risk direct run, high-risk fresh
+    approval flow, screenshot gallery/OCR helpers. Hermetic: fake executor."""
+    import time
+    import types as _types
+    from mycore import desktop_cmd as DC
+    from mycore import desktop_input as DI
+
+    # ---------------------------------------------- parser covers the verbs --
+    check("dcmd: empty and status parse to status",
+          DC.parse("")["verb"] == "status" and DC.parse("status")["verb"] == "status")
+    check("dcmd: on/off and input on/off parse",
+          DC.parse("on") == {"verb": "toggle", "key": "enabled", "value": True}
+          and DC.parse("off")["value"] is False
+          and DC.parse("input on") == {"verb": "toggle", "key": "input_enabled",
+                                       "value": True})
+    click = DC.parse("click 12 34 right")
+    check("dcmd: click maps to a high-risk mouse step",
+          click["verb"] == "mouse" and click["action"] == "right_click"
+          and click["steps"] == [{"op": "mouse", "action": "right_click",
+                                  "x": 12, "y": 34}], click)
+    check("dcmd: move/scroll/type/key/kill parse into steps",
+          DC.parse("move 5 6")["steps"][0]["action"] == "move"
+          and DC.parse("scroll -240")["steps"][0] == {
+              "op": "mouse", "action": "scroll", "delta": -240}
+          and DC.parse("type hello world")["steps"] == [
+              {"op": "type_text", "text": "hello world"}]
+          and DC.parse("key CTRL+S")["steps"] == [
+              {"op": "key", "combo": "CTRL+S"}]
+          and DC.parse("kill 1234")["steps"] == [
+              {"op": "process", "action": "kill", "pid": 1234}])
+    procs = DC.parse("procs chrome")
+    check("dcmd: process list with filter parses",
+          procs["verb"] == "procs" and procs["filter"] == "chrome")
+    bad = 0
+    for line in ("click x 1", "click 1", "click 1 2 upside",
+                 "scroll 99999", "key ","kill 4", "type ", "teleport",
+                 "approve", "reject a b", "key HYPER+A"):
+        try:
+            DC.parse(line)
+        except DC.CmdError:
+            bad += 1
+    check("dcmd: malformed commands are refused with a sentence", bad == 11, bad)
+
+    # -------------------------------------- screenshot list / OCR helpers --
+    saved_state = os.environ.get("AIDOG_MC_STATE")
+    with tempfile.TemporaryDirectory(prefix="dcmd_") as td:
+        os.environ["AIDOG_MC_STATE"] = str(Path(td) / "state")
+        try:
+            d = DI.shots_dir()
+            (d / "shot-20260101-000000-1.png").write_bytes(b"\x89PNG\r\n\x1a\nA")
+            (d / "shot-20260101-000001-2.png").write_bytes(b"\x89PNG\r\n\x1a\nB")
+            shots = DI.list_shots()
+            check("di: screenshot list shows newest first with size only",
+                  len(shots) == 2 and all(
+                      set(x) == {"name", "bytes", "ts"} for x in shots)
+                  and shots[0]["bytes"] == 9, shots)
+            try:
+                DI.resolve_shot("../shot-x.png")
+                bad_name = False
+            except DI.InputError:
+                bad_name = True
+            check("di: screenshot name with a path is refused",
+                  bad_name and DI.resolve_shot(
+                      "shot-20260101-000000-1.png").is_file())
+            ocr_res = DI.ocr(lang="eng",
+                             which=lambda n: "C:/t.tesseract",
+                             runner=lambda argv, env=None: (
+                                 0, " hello\n world ", ""))
+            check("di: OCR runs tesseract and returns bounded text",
+                  ocr_res["ok"] and ocr_res["text"] == "hello world"
+                  and ocr_res["engine"] == "tesseract", ocr_res)
+            try:
+                DI.ocr(lang="eng", which=lambda n: None)
+                missing = False
+            except DI.InputError as e:
+                missing = "tesseract" in str(e)
+            check("di: OCR missing engine answers honestly", missing)
+            wav = DI.monitor_narrate(
+                "hello", Path(td) / "say.wav", sys_platform="win32",
+                which=lambda n: "ps.exe",
+                runner=lambda argv, env=None: (
+                    Path(env["AIDOG_DIN_PATH"]).write_bytes(b"RIFF0000WAVE"),
+                    0, "DONE\n", "")[1:])
+            check("di: desktop narration writes a WAV through SAPI",
+                  wav["ok"] and (Path(td) / "say.wav").is_file(), wav)
+
+            # ------------------------------------------ desktop_cmd flow ---
+            seen: list = []
+
+            def fake_exec(steps, **kw):
+                seen.append((steps, kw))
+                if any(s.get("op") == "mouse" for s in steps):
+                    if not kw.get("approval"):
+                        return {"ok": False, "error": "approval_required",
+                                "plan_id": "f-test-plan-1"}
+                if any(s.get("op") == "process" and s.get("action") == "kill"
+                       for s in steps):
+                    if not kw.get("approval"):
+                        return {"ok": False, "error": "approval_required",
+                                "plan_id": "f-test-plan-2"}
+                return {"ok": True, "executed": len(steps), "steps": [
+                    {"n": 1, "op": steps[0].get("op"), "ok": True,
+                     "bytes": 9, "path": str(d / "shot-x.png")}]}
+
+            cfg = {"enabled": True, "input_enabled": True, "approval": "high",
+                   "max_steps": 10, "max_wait_ms": 5000, "retry_ms": 250,
+                   "max_retries": 6}
+            low = DC.propose({"verb": "status", "steps": [{"op": "screenshot"}]},
+                             cfg=cfg, executor=fake_exec, now=1000.0)
+            check("dcmd: low-risk screenshot runs directly",
+                  low["ok"] and low["kind"] == "done", low)
+            high = DC.propose(DC.parse("click 10 20"), cfg=cfg,
+                              executor=fake_exec, now=1000.0)
+            check("dcmd: coordinate click files an approval plan",
+                  high["ok"] is False and high["kind"] == "approval_required"
+                  and high["plan_id"] == "f-test-plan-1", high)
+            pend = DC.pending(now=1001.0)
+            check("dcmd: pending list shows the plan without steps content",
+                  len(pend) == 1 and pend[0]["plan_id"] == "f-test-plan-1"
+                  and pend[0]["steps"] == 1, pend)
+            # approve path: plan must exist in fleetplan preview; fake it
+            from mycore import fleetplan as FP
+            from unittest.mock import patch as _patch
+            prev = {"id": "f-test-plan-1", "digest": "d" * 64,
+                    "expires_at": 2000.0, "preview": {"kind": "computer-use",
+                                                       "steps": [], "tasks": []}}
+            with _patch.object(FP, "owner_preview", lambda pid: prev), \
+                 _patch.object(FP, "decide",
+                               lambda pid, action, digest="": (
+                                   {"id": pid, "status": "approved"}, "")):
+                ok = DC.approve("f-test-plan-1", cfg=cfg, executor=fake_exec,
+                                now=1002.0)
+            check("dcmd: approval runs the exact steps once with the plan id",
+                  ok["ok"] and ok["kind"] == "done"
+                  and seen[-1][1].get("approval") == "f-test-plan-1"
+                  and DC.pending(now=1003.0) == [], (ok, seen[-1]))
+            check("dcmd: an approved plan is gone from pending (no replay)",
+                  DC.approve("f-test-plan-1", cfg=cfg, executor=fake_exec,
+                             now=1004.0)["error"] == "unknown_or_expired")
+            time.sleep(0.01)
+            kill = DC.propose(DC.parse("kill 4321"), cfg=cfg,
+                              executor=fake_exec, now=1005.0)
+            check("dcmd: process kill also needs approval",
+                  kill["kind"] == "approval_required"
+                  and kill["plan_id"] == "f-test-plan-2", kill)
+            with _patch.object(FP, "decide",
+                               lambda pid, action, digest="": (
+                                   {"id": pid, "status": "rejected"}, "")):
+                rej = DC.reject("f-test-plan-2", now=1006.0)
+            check("dcmd: reject closes the plan and clears pending",
+                  rej["ok"] and DC.pending(now=1007.0) == [])
+
+            # ------------------------------------------- /computer command --
+            from mycore import service as _svc
+            writes = []
+
+            class _CStub:
+                log = _types.SimpleNamespace(write=lambda *a, **k: None)
+                repo = Path(td)
+                state = Path(td) / "state"
+                dry_run = True
+                def _t(self, key, **kw):
+                    from lib import i18n as _i18n
+                    return _i18n.fmt("en", key, **kw)
+                def _settings_doc(self):
+                    return {"computer_use": {"enabled": True,
+                                             "input_enabled": True}}
+                def _write_settings_top(self, key, block):
+                    writes.append((key, dict(block)))
+                def _now(self):
+                    return 2000.0
+
+            stub = _CStub()
+            # settings path lives in web/settings.json -> write under repo tmp
+            (Path(td) / "web").mkdir(exist_ok=True)
+            (Path(td) / "web" / "settings.json").write_text(json.dumps({
+                "computer_use": {"enabled": True, "input_enabled": True}}),
+                encoding="utf-8")
+            sub = _svc.ChatService._computer_command
+            st = sub(stub, 111, "")
+            check("dcmd: /computer status explains state, backends and help",
+                  "Desktop control" in st and "Backend" in st
+                  and "Commands:" in st, st[:180])
+            off = sub(stub, 111, "input off")
+            check("dcmd: /computer input off writes settings and says so",
+                  "updated" in off and writes[-1][0] == "computer_use"
+                  and writes[-1][1]["input_enabled"] is False
+                  and writes[-1][1]["enabled"] is True, (off, writes[-1:]))
+            on = sub(stub, 111, "input on")
+            check("dcmd: /computer input on turns both switches on",
+                  writes[-1][1]["input_enabled"] is True
+                  and writes[-1][1]["enabled"] is True, writes[-1])
+            bad_cmd = sub(stub, 111, "click nope 2")
+            check("dcmd: a malformed /computer line answers a sentence",
+                  "Not done" in bad_cmd, bad_cmd[:120])
         finally:
             if saved_state is None:
                 os.environ.pop("AIDOG_MC_STATE", None)
