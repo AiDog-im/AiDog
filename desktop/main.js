@@ -32,13 +32,14 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn, spawnSync } = require('child_process');
-const { resolveRepo, baseUrl } = require('./repo');
+const { resolveRepo, baseUrl, readPinnedPort } = require('./repo');
 const { ensureConsole, stopSpawned } = require('./supervisor');
 const { trayImage } = require('./trayimage.js');
 const { syncDoor, loginItem, DOOR_NAME } = require('./door.js');
 const trayhint = require('./trayhint.js');
 const { trayCopy } = require('./traycopy.js');
 const { ensureTray } = require('./trayonce.js');
+const datadir = require('./datadir.js');
 const { hudMenuCopy, hudMenuState } = require('./hudmenu.js');
 const { coalesce } = require('./coalesce.js');
 const {
@@ -353,7 +354,12 @@ function setupIpc() {
   ipcMain.handle('shell:choose-install', async () => {
     const picked = await pickInstallFolder();
     if (!picked) return { ok: false, reason: 'cancelled' };
-    rememberInstall(app.getPath('userData'), picked);
+    const userData = app.getPath('userData');
+    const prev = otherDataDir(picked, userData);
+    if (prev && !(await confirmSwitchDir(prev, picked))) {
+      return { ok: false, reason: 'cancelled' };
+    }
+    rememberInstall(userData, picked);
     await boot();
     return { ok: true, dir: picked };
   });
@@ -818,6 +824,74 @@ async function pickInstallFolder() {
     /* unreadable folder: the honest answer below */
   }
   return null;
+}
+
+// Switching to a different product folder that holds no data while an earlier
+// folder still holds settings, secrets or chat sessions is surprising: the
+// console just looks empty. Name the folder that kept the data and ask before
+// switching; a person with one folder never sees this.
+function otherDataDir(target, userData) {
+  try {
+    const seen = datadir.previousDataDir(target, userData, fs);
+    if (seen) return seen;
+    const candidates = [readRemembered(userData), state.repo];
+    for (const c of candidates) {
+      if (!c || datadir.sameDir(c, target)) continue;
+      if (datadir.isInstallDir(c, fs) && datadir.dataSummary(c, fs).hasData) return c;
+    }
+    return '';
+  } catch (e) {
+    return '';
+  }
+}
+
+async function askUsePreviousDir(prev, current) {
+  try {
+    const opts = {
+      type: 'question',
+      title: 'AiDog Desktop',
+      message: 'Your previous AiDog folder still holds your console data',
+      detail: 'Earlier settings and chat sessions stay in:\n' + prev +
+        '\n\nThe folder selected now has no console data:\n' + current +
+        '\n\nUse the previous folder instead?',
+      buttons: ['Use the previous folder', 'Keep the current folder'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    };
+    const win = winOrNull();
+    const res = win ? await dialog.showMessageBox(win, opts)
+      : await dialog.showMessageBox(opts);
+    return res && res.response === 0;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function confirmSwitchDir(prev, target) {
+  try {
+    const opts = {
+      type: 'warning',
+      title: 'AiDog Desktop',
+      message: 'Another AiDog folder still holds your console data',
+      detail: 'Earlier settings and chat sessions stay in:\n' + prev +
+        '\n\nThe folder you picked (' + target + ') has no chat data yet.\n' +
+        'Switch anyway? You can switch back later; nothing is deleted.',
+      buttons: ['Keep current folder', 'Switch anyway'],
+      defaultId: 0,
+      cancelId: 0,
+    };
+    const win = winOrNull();
+    const note = win ? dialog.showMessageBoxSync(win, opts)
+      : dialog.showMessageBoxSync(opts);
+    return note === 1;
+  } catch (e) {
+    return false;
+  }
+}
+
+function winOrNull() {
+  return isAlive(state.mainWin) ? state.mainWin : null;
 }
 
 // The install screen: a real page, not an error dialog. It states the one
@@ -1311,13 +1385,34 @@ async function boot() {
   // already on this machine, starts THAT install's console if nothing is
   // listening, and when there is no install it says so and offers the two
   // honest next moves: point at the folder, or download the product.
-  const found =
+  let found =
     discoverInstall({
       env: process.env,
       exeDir: path.dirname(app.getPath('exe')),
       userData,
       platform: process.platform,
     }) || (state.repo ? { dir: state.repo, version: folderVersion(state.repo, fs) } : null);
+
+  // Folder-switch guard: if this window has successfully attached to another
+  // folder before and that folder still holds settings/secrets/sessions while
+  // the folder selected now is empty, ask before silently showing an empty
+  // console. The data stays in the old folder either way; nothing is deleted.
+  if (!SELFTEST) {
+    try {
+      const current = (found && found.dir) || state.repo;
+      const previous = datadir.readHistory(userData, fs)[0] || '';
+      if (current && previous && !datadir.sameDir(previous, current)
+          && datadir.isInstallDir(previous, fs)
+          && datadir.dataSummary(previous, fs).hasData
+          && !datadir.dataSummary(current, fs).hasData
+          && await askUsePreviousDir(previous, current)) {
+        rememberInstall(userData, previous);
+        state.repo = previous;
+        state.base = baseUrl(process.env, readPinnedPort(previous));
+        found = { dir: previous, version: folderVersion(previous, fs) };
+      }
+    } catch (e) { /* guard is advisory: never block boot */ }
+  }
 
   const spawnSpecs = [];
   if (found) {
@@ -1367,6 +1462,10 @@ async function boot() {
   }
   state.console = consoleState;
   state.base = consoleState.base;
+  try {
+    datadir.rememberDir(app.getPath('userData'),
+      (found && found.dir) || state.repo || '', fs);
+  } catch (e) { /* best effort history for the folder-switch guard */ }
   activateStackNative();
 
   // A retry from the install screen replaces that screen with the app.

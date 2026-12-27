@@ -1102,3 +1102,23 @@ download progress in the update panel, in-place product activation, then the
 Electron shell self-update helper relaunching the app. Manual progress shows
 the same phases with a percentage bar. See `desktop_client.md` for the shell
 helper contract and the one-time 0.5.190 bootstrap note for older shells.
+
+
+## Startup verification and folder-switch guard (0.5.218)
+
+- **Encrypted credential store**: `desktop/secretstore.js` reads the product's
+  `secrets.env` in both formats — plain text and the CKX `SAFE` container
+  (v2/v3, PBKDF2-SHA256 + AES-256-GCM) decrypted in memory with the same
+  out-of-tree passphrase file the console uses. The health-signature check
+  therefore still proves the local listener knows `WEB_TOKEN` on installations
+  that enabled encrypted storage; an encrypted store that cannot be unlocked is
+  refused (fail-closed) instead of falling through the "no token yet" skip.
+- **Folder-switch guard**: `desktop/datadir.js` records the folders this window
+  has successfully attached to (`<userData>/data-dirs.json`, bounded to five).
+  Before switching to a different folder that holds no console data while a
+  previously used folder still holds settings/secrets/sessions, the shell names
+  the old folder and asks (default: use the previous folder). Explicit folder
+  picks (`shell:choose-install`) show the same warning. Nothing is deleted.
+- Pure Node tests cover the encrypted reader (v3 round-trip, wrong password,
+  missing passphrase, locked verifyConsole refusal) and the data-folder
+  history/summary (desktop 185/185).

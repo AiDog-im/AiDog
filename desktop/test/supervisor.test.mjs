@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 
@@ -317,6 +319,64 @@ test('W4-02: readWebToken parses the own-line slot (profile-aware)', () => {
   // missing file -> null (fresh install)
   const none = { readFileSync() { throw new Error('enoent'); } };
   assert.equal(readWebToken('/r', {}, none), null);
+});
+
+function encryptFixtureV3(text, password) {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const meta = Buffer.from('{}');
+  const km = crypto.createHash('sha256').update(password, 'utf8').digest();
+  const key = crypto.pbkdf2Sync(km, salt, 1000, 32, 'sha256');
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([c.update(Buffer.from(text, 'utf8')), c.final()]);
+  const head = Buffer.alloc(41);
+  head.write('SAFE', 0, 'latin1');
+  head[4] = 3;
+  head.writeUInt32LE(1000, 5);
+  salt.copy(head, 9);
+  iv.copy(head, 25);
+  head.writeUInt32LE(meta.length, 37);
+  return Buffer.concat([head, meta, ct, c.getAuthTag()]);
+}
+
+test('W4-02: an encrypted store is unlocked in memory and verifies the listener', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aidog-sup-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'secrets.env'),
+      encryptFixtureV3('WEB_TOKEN=enc-tok-1\n', 'pw-enc'));
+    const pass = path.join(tmp, 'pass');
+    fs.writeFileSync(pass, 'pw-enc\n', { mode: 0o600 });
+    const f = makeSignedFetch({ token: 'enc-tok-1', good: true });
+    const ok = await verifyConsole({
+      base: BASE, repo: tmp,
+      env: { AIDOG_SECRETS_PASSPHRASE_FILE: pass },
+      fetchImpl: f.fn, logger: () => {},
+    });
+    assert.equal(ok, true);
+    assert.equal(f.seen.length, 1);
+    assert.ok(f.seen[0].includes('nonce='), f.seen[0]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('W4-02: a locked encrypted store is refused (fail-closed, no skip)', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aidog-sup-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'secrets.env'), Buffer.from('SAFE\x03\x00\x00\x00\x00'));
+    const f = makeSignedFetch({ token: 'sekrit', good: true });
+    const logs = [];
+    const ok = await verifyConsole({
+      base: BASE, repo: tmp,
+      env: { AIDOG_SECRETS_PASSPHRASE_FILE: path.join(tmp, 'absent-pass') },
+      fetchImpl: f.fn, logger: (m) => logs.push(m),
+    });
+    assert.equal(ok, false);
+    assert.equal(f.seen.length, 0);
+    assert.ok(logs.join(' ').includes('encrypted'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 // ---- car HUB-7: the desktop is a CLIENT of the local install ----------

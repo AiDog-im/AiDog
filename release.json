@@ -1,6 +1,6 @@
 {
-  "version": "0.5.217",
+  "version": "0.5.218",
   "date": "2026-12-27",
-  "notes": "## Single Desktop tray icon\n\n- Fixed a startup retry leaving several Desktop tray icons: the running app now keeps exactly one tray icon.\n\nGates: core 6019/6019, smoke 1293/1293, frontend 1384/1384, desktop 174/174, source CJK 0, docs numbers agree, publish gate READY(0).",
-  "notes_zh": "## 桌面托盘只保留一个图标\n\n- 修复启动重试后右下角出现多个 Desktop 托盘图标的问题：应用运行期间只保留一个托盘图标。\n\n门禁：core 6019/6019、smoke 1293/1293、frontend 1384/1384、desktop 174/174、源码 CJK 0、数字一致、发布门 READY(0)。"
+  "notes": "## Safer startup and folder switching\n\n- Improved local connection verification: the Desktop proves the console it attaches to is genuine even when the saved credential file is encrypted at rest, and it refuses an unverified local listener.\n- When switching to a different product folder, the Desktop now tells you where your previous settings and chat history remain before switching, and offers to return to that folder.\n\nGates: core 6019/6019, smoke 1293/1293, frontend 1384/1384, desktop 185/185, source CJK 0, docs numbers agree, publish gate READY(0).",
+  "notes_zh": "## 更安全的启动与目录切换\n\n- 增强本机连接校验：即使保存凭据的文件处于加密状态，桌面窗口也能验证所连接控制台的真实性；无法验证的本地监听会被拒绝。\n- 切换到其他产品目录时，桌面窗口会先提示原来的设置和聊天记录保存在哪里，并提供返回原目录的选择。\n\n门禁：core 6019/6019、smoke 1293/1293、frontend 1384/1384、desktop 185/185、源码 CJK 0、数字一致、发布门 READY(0)。"
 }

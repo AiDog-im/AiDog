@@ -22,6 +22,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { baseUrl, portFromEnv, readPinnedPort } = require('./repo');
+const secretstore = require('./secretstore');
 
 const PROBE_TIMEOUT_MS = 1500;
 const READY_TIMEOUT_MS = 10000;
@@ -44,24 +45,7 @@ function defaultLogger() {
 // when the file or the slot is absent/unreadable; the value never leaves
 // this function except as the verifyConsole key.
 function readWebToken(repo, env, fsLike) {
-  try {
-    const f = fsLike || fs;
-    const e = env || {};
-    const prof = String(e.AIDOG_PROFILE || '').trim();
-    let file;
-    if (prof) {
-      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(prof)) return null;
-      const root = String(e.AIDOG_PROFILES_DIR || '').trim() ||
-        path.join(repo, 'profiles');
-      file = path.join(root, prof, 'secrets.env');
-    } else {
-      file = path.join(repo, 'secrets.env');
-    }
-    const m = /^WEB_TOKEN=(\S[^\r\n]*)$/m.exec(f.readFileSync(file, 'utf8'));
-    return m ? m[1].trim() : null;
-  } catch {
-    return null;
-  }
+  return secretstore.readWebTokenFile(repo, env, fsLike);
 }
 
 // Challenge-response against {base}/api/health?nonce=<hex> (see header).
@@ -73,7 +57,15 @@ async function verifyConsole({ base, repo, env, fetchImpl, readToken, logger }) 
   if (readToken) {
     token = readToken(repo, env);
   } else if (repo) {
-    token = readWebToken(repo, env);
+    const seen = secretstore.inspectWebToken(repo, env);
+    if (seen.encrypted && seen.locked) {
+      // An encrypted store we cannot unlock cannot prove the listener knows
+      // the token; refusing is the fail-closed choice (the plaintext "no
+      // token yet" skip below must not swallow this case).
+      if (logger) logger('encrypted secrets.env could not be unlocked — refusing to attach');
+      return false;
+    }
+    token = seen.token;
   }
   if (!token) return true; // fresh install: no token -> no sig expected
   const nonce = crypto.randomBytes(16).toString('hex');
