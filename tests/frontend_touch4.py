@@ -371,6 +371,7 @@ class Api:
         self.chan_fail = False
         self.hist_fail = False
         self.settings_posts: list[dict] = []   # recorded POST /api/settings
+        self.discover_auth: list[str] = []     # recorded POST /api/models/discover headers
         # Car I: every /api/chat/history query string the page asked for —
         # the checklist's bounded read is asserted by COUNTING these.
         self.history_queries: list[str] = []
@@ -753,6 +754,12 @@ class Api:
                     {"name": "studio", "default": False, "active": True},
                 ],
             })
+        if method == "POST" and path == "/api/models/discover":
+            self.discover_auth.append(
+                route.request.headers.get("authorization") or "")
+            return route.fulfill(json={
+                "ok": True, "models": [{"id": "local-alpha"}],
+                "total": 1})
         if method == "POST" and path == "/api/settings":
             # Novice car (C): the preset save leg — record the EXACT body the
             # single writer sent and answer like the real server does.
@@ -5431,6 +5438,152 @@ def test_novice_checklist(browser) -> list[str]:
               len(scans) == 1 and not cursors,
               str(api6.history_queries))
     page6.close()
+
+    # --- 10. NB32-NB34: GO/deep links reveal cards a filter hides -------
+    setup_notg = {
+        "ready": False, "service": "stopped",
+        "model": {"endpoint": "http://127.0.0.1:3460/v1", "reachable": True},
+        "items": [
+            {"id": "model_endpoint", "required": True, "ok": True,
+             "fmt": True, "state": "reachable"},
+            {"id": "tg_token", "required": True, "ok": False,
+             "fmt": True, "state": "empty"},
+            {"id": "tg_allowlist", "required": True, "ok": False,
+             "fmt": True, "state": "empty"},
+        ],
+    }
+    api7 = Api()
+    api7.setup_doc = setup_notg
+    api7.chan_doc = dict(CHANNELS_DONE)
+    api7.hist_doc = dict(HISTORY_DONE)
+    api7.secrets_doc = dict(SECRETS_FIXTURE)
+    api7.settings_doc = dict(SETTINGS, **{
+        "mycore": {"model": "local-alpha",
+                   "base_url": "http://127.0.0.1:3460/v1",
+                   "models": ["local-alpha", "local-beta"]}})
+    page7, errs7 = open_console(browser, api7, view="overview")
+    errors += errs7
+    if not _wait_attached(page7, "#nbSteps") or not _nbs_wait_settled(page7):
+        check("NB32 the not-token bot fixture settles the checklist",
+              False, "#nbSteps never settled")
+    else:
+        s7 = _nbs_snap(page7)
+        check("NB32 the checklist names the missing Telegram step",
+              "Telegram" in s7["steps"].get("bot", {}).get("text", ""),
+              str(s7["steps"].get("bot")))
+        # Filter Settings down to the Model card with the real search input,
+        # which hides the Telegram card - the owner's reported repro.
+        page7.click('.nav-item[data-view="settings"]')
+        page7.wait_for_timeout(300)
+        page7.fill("#setSearch", "model")
+        page7.wait_for_timeout(200)
+        hidden = page7.evaluate(
+            "() => document.getElementById('tgCard')"
+            ".classList.contains('is-filtered')")
+        check("NB33 the Model search really hides the Telegram card",
+              hidden is True, str(hidden))
+        page7.click('.nav-item[data-view="overview"]')
+        page7.wait_for_timeout(300)
+        page7.click("#nbsBotGo")
+        page7.wait_for_timeout(700)
+        landed = page7.evaluate("""() => {
+          const card = document.getElementById('tgCard');
+          const r = card ? card.getBoundingClientRect() : null;
+          const a = document.activeElement;
+          return {
+            view: (document.querySelector('.view.is-active') || {}).id,
+            filtered: card ? card.classList.contains('is-filtered') : null,
+            vis: !!(r && r.height > 8 && r.top < window.innerHeight
+                    && r.bottom > 0),
+            rowFocus: !!(a && a.closest
+              && a.closest('[data-slot="MYCORE_TG_TOKEN"]')),
+            search: (document.getElementById('setSearch') || {}).value || ""
+          };
+        }""")
+        check("NB33 the bot GO lands on the visible Telegram card",
+              landed["view"] == "view-settings"
+              and landed["filtered"] is False and landed["vis"] is True
+              and landed["search"] == "", str(landed))
+        check("NB33b the bot GO puts focus in the Telegram token row",
+              landed["rowFocus"] is True, str(landed))
+        # actFix for the same slot used to query the wrong list (#credList)
+        page7.click('.nav-item[data-view="settings"]')
+        page7.wait_for_timeout(200)
+        page7.fill("#setSearch", "model")
+        page7.wait_for_timeout(200)
+        page7.evaluate("() => actFix('tg_token')")
+        page7.wait_for_timeout(500)
+        fix7 = page7.evaluate("""() => {
+          const card = document.getElementById('tgCard');
+          const r = card ? card.getBoundingClientRect() : null;
+          const a = document.activeElement;
+          return { filtered: card.classList.contains('is-filtered'),
+                   vis: !!(r && r.height > 8 && r.top < window.innerHeight),
+                   rowFocus: !!(a && a.closest &&
+                     a.closest('[data-slot="MYCORE_TG_TOKEN"]')) };
+        }""")
+        check("NB34 actFix('tg_token') reveals the card and focuses its row",
+              fix7["filtered"] is False and fix7["vis"] is True
+              and fix7["rowFocus"] is True, str(fix7))
+    page7.close()
+
+    # --- 11. NB35-NB38: a non-ASCII token never reaches fetch ------------
+    api8 = Api()
+    api8.setup_doc = dict(SETUP_DONE)
+    api8.chan_doc = dict(CHANNELS_DONE)
+    api8.hist_doc = dict(HISTORY_DONE)
+    api8.secrets_doc = dict(SECRETS_FIXTURE)
+    api8.settings_doc = dict(SETTINGS, **{
+        "mycore": {"model": "local-alpha",
+                   "base_url": "http://127.0.0.1:3460/v1",
+                   "models": ["local-alpha", "local-beta"]}})
+    page8, errs8 = open_console(
+        browser, api8, view="settings",
+        token="\u4e2d\u6587\u6587\u6863# 1")
+    errors += errs8
+    page8.wait_for_timeout(700)
+    quarantined = page8.evaluate("""() => ({
+      token: localStorage.getItem('aidog_token') || '',
+      bad: localStorage.getItem('aidog_token_bad') || ''
+    })""")
+    check("NB35 a stored non-ASCII token is quarantined at boot",
+          quarantined["token"] == "" and len(quarantined["bad"]) > 0,
+          "token_len=%d bad_len=%d" % (len(quarantined["token"]),
+                                       len(quarantined["bad"])))
+    page8.fill("#tokenInput", "\u4e2d\u6587\u6587\u6863")
+    page8.click("#saveBtn")
+    page8.wait_for_timeout(400)
+    save8 = page8.evaluate("""() => ({
+      state: (document.getElementById('saveState') || {}).textContent || '',
+      token: localStorage.getItem('aidog_token') || ''
+    })""")
+    check("NB36 SAVE refuses a non-ASCII token with plain wording",
+          "invalid access token" in save8["state"].lower()
+          or "token" in save8["state"].lower(), save8["state"][:120])
+    check("NB36b the refused value is not stored; no settings POST sent",
+          save8["token"] == "" and not api8.settings_posts,
+          str(save8["token"]) + " posts=" + str(len(api8.settings_posts)))
+    page8.evaluate("() => runDiscover()")
+    page8.wait_for_timeout(300)
+    msg8 = page8.evaluate(
+        "() => (document.getElementById('discMsg') || {}).textContent || ''")
+    check("NB37 discovery with no usable token says so, never a fetch error",
+          "access token" in msg8.lower()
+          and "Failed to execute" not in msg8, msg8[:120])
+    page8.fill("#tokenInput", "fixture-token-valid-1")
+    page8.click("#saveBtn")
+    page8.wait_for_timeout(500)
+    ok8 = page8.evaluate(
+        "() => localStorage.getItem('aidog_token') || ''")
+    page8.evaluate("() => runDiscover()")
+    page8.wait_for_timeout(400)
+    check("NB38 a valid token is stored and sent on the discovery request",
+          ok8 == "fixture-token-valid-1"
+          and any(h == "Bearer fixture-token-valid-1"
+                  for h in api8.discover_auth),
+          str(api8.discover_auth))
+    page8.close()
+
     # NB30/NB31 run before the sweep below on purpose: the zero-page-error
     # check stays the LAST word over the whole run (it covers this leg too).
     check("NB29 zero page errors across the checklist run",

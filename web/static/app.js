@@ -6,6 +6,27 @@
 
 const LANG_KEY = "aidog_lang";
 const TOKEN_KEY = "aidog_token";
+/* A console token travels in an HTTP header: only visible ASCII can be sent.
+   A pasted document (or any non-ASCII text) stored here used to make every
+   fetch throw `String contains non ISO-8859-1 code point` before it left the
+   page. Quarantine such a value at boot so the UI shows the honest "token
+   required" state instead of raw fetch errors, and never send it again. */
+function tokenHeaderSafe(tok) {
+  return typeof tok === "string" && tok.length > 0 && /^[\x21-\x7e]+$/.test(tok);
+}
+(function quarantineBadStoredToken() {
+  try {
+    const raw = localStorage.getItem(TOKEN_KEY);
+    if (!raw) return;
+    const trimmed = String(raw).trim();
+    if (tokenHeaderSafe(trimmed)) {
+      if (trimmed !== raw) localStorage.setItem(TOKEN_KEY, trimmed);
+      return;
+    }
+    localStorage.setItem(TOKEN_KEY + "_bad", raw);
+    localStorage.removeItem(TOKEN_KEY);
+  } catch (e) { /* private mode / storage disabled: nothing to clean */ }
+})();
 const params = new URLSearchParams(location.search);
 const QS_LANG = params.get("lang");  // one-off ?lang= override (beats saved settings.language for this view)
 
@@ -2062,13 +2083,7 @@ if (wbManageEl) {
     const panel = document.getElementById("wbPanel");
     if (panel) panel.hidden = true;
     if (wbToggleEl) wbToggleEl.setAttribute("aria-expanded", "false");
-    setView("settings", true);
-    const block = document.getElementById("profBlock");
-    if (block) {
-      block.scrollIntoView({ block: "center", behavior: "smooth" });
-      const first = block.querySelector("input, button");
-      if (first) first.focus({ preventScroll: true });
-    }
+    settingsDeepLink("profBlock");
   });
 }
 
@@ -2933,7 +2948,7 @@ async function runDiscover() {
   const urlEl = document.getElementById("mycUrl");
   const keyEl = document.getElementById("discKey");
   const token = localStorage.getItem(TOKEN_KEY) || "";
-  if (!token) {
+  if (!token || !tokenHeaderSafe(token)) {
     discMsg({ kind: "raw",
       raw: t("cred.needToken", "access token required — set it in Access") });
     return;
@@ -5024,7 +5039,7 @@ function focusTokenCard() {
   requestAnimationFrame(() => {
     const input = document.getElementById("tokenInput");
     const card = input && input.closest(".card");
-    if (card) card.classList.remove("is-filtered");   // Guided hides cards
+    if (card) revealSettingsCard(card);
     const tier = document.getElementById("setTierHint");
     if (tier) tier.hidden = false;
     actFocusEl(input || card);
@@ -7651,6 +7666,41 @@ async function saveSettings() {
   // (its 400 detail still renders verbatim); this only catches the two
   // shapes a human can spot without a request: a non-http(s) URL in a
   // URL field.
+  if (input && input.value && input.value.trim()) {
+    let probe = input.value.trim();
+    const mProbe = probe.match(/^(?:export\s+)?WEB_TOKEN\s*=\s*(.*)$/);
+    if (mProbe && mProbe[1].trim()) probe = mProbe[1].trim();
+    if (probe.length > 1 &&
+        ((probe[0] === "\x27" && probe[probe.length - 1] === "\x27") ||
+         (probe[0] === '"' && probe[probe.length - 1] === '"'))) {
+      probe = probe.slice(1, -1);
+    }
+    if (!tokenHeaderSafe(probe)) {
+      state.className = "save-state err";
+      state.textContent = t("save.badTokenChars",
+        "invalid access token — paste only the WEB_TOKEN value (visible ASCII characters only; no spaces, Chinese text or whole documents)");
+      markFieldError(input);
+      return;
+    }
+  }
+  if (input && input.value && input.value.trim()) {
+    let probe = input.value.trim();
+    const mProbe = probe.match(/^(?:export\s+)?WEB_TOKEN\s*=\s*(.*)$/);
+    if (mProbe && mProbe[1].trim()) probe = mProbe[1].trim();
+    if (probe.length > 1 &&
+        ((probe[0] === "\x27" && probe[probe.length - 1] === "\x27") ||
+         (probe[0] === '"' && probe[probe.length - 1] === '"'))) {
+      probe = probe.slice(1, -1);
+    }
+    if (!tokenHeaderSafe(probe)) {
+      clearFieldErrors();
+      state.className = "save-state err";
+      state.textContent = t("save.badTokenChars",
+        "invalid access token — paste only the WEB_TOKEN value (visible ASCII characters only; no spaces, Chinese text or whole documents)");
+      markFieldError(input);
+      return;
+    }
+  }
   const urlBad = ["mycUrl", "imgBaseUrl", "ttsBaseUrl", "usageMetricsUrl",
                   "decUrl", "homeUrl"].find(id => {
     const el = document.getElementById(id);
@@ -7683,6 +7733,14 @@ async function saveSettings() {
         ((pasted[0] === "\x27" && pasted[pasted.length - 1] === "\x27") ||
          (pasted[0] === '"' && pasted[pasted.length - 1] === '"'))) {
       pasted = pasted.slice(1, -1);
+    }
+    if (!tokenHeaderSafe(pasted)) {
+      clearFieldErrors();
+      state.className = "save-state err";
+      state.textContent = t("save.badTokenChars",
+        "invalid access token — paste only the WEB_TOKEN value (visible ASCII characters only; no spaces, Chinese text or whole documents)");
+      markFieldError(input);
+      return;
     }
     localStorage.setItem(TOKEN_KEY, pasted);
     chatTokenHint();       // A-6: the door goes away the moment a token exists
@@ -14570,6 +14628,62 @@ function actFocusEl(el) {
   }
 }
 
+/* Deep links into Settings must land on something the operator can SEE.
+   Any card can be hidden by the settings group chip, the in-view search or
+   the Guided/Advanced tier (display:none via .is-filtered); focusing or
+   scrolling a hidden card is a silent no-op, so the click looked like it
+   went to the wrong card (or nowhere). These two helpers are the single
+   reveal posture for every Settings deep link: clear the in-view filter,
+   move the tier to Advanced when the target is outside the Guided set, and
+   open enclosing folds before scrolling/focusing. */
+function settingsCardFor(el) {
+  if (!el) return null;
+  if (el.classList && el.classList.contains("card")) return el;
+  return (el.closest && el.closest(".card")) || null;
+}
+
+function revealSettingsCard(card) {
+  if (!card) return null;
+  if (setTier !== "advanced" && GUIDED_CARDS.indexOf(card.id) < 0) {
+    setTier = "advanced";
+    try { localStorage.setItem(SET_TIER_KEY, "advanced"); } catch (e) {}
+  }
+  setGroup = "all";
+  const searchEl = document.getElementById("setSearch");
+  if (searchEl && searchEl.value) searchEl.value = "";
+  document.querySelectorAll(".set-chip").forEach(b =>
+    b.classList.toggle("is-active", b.dataset.setfilter === "all"));
+  applyTier();
+  card.classList.remove("is-filtered");
+  return openFolds(card);
+}
+
+function settingsDeepLink(target, opts) {
+  setView("settings", true);
+  requestAnimationFrame(() => {
+    const el = typeof target === "string"
+      ? document.getElementById(target) : target;
+    if (!el) return;
+    const card = settingsCardFor(el);
+    if (card) revealSettingsCard(card);
+    openFolds(el);
+    if (opts && opts.focus === false) {
+      try { el.scrollIntoView({ block: "center", behavior: "smooth" }); }
+      catch (e) { el.scrollIntoView(); }
+      return;
+    }
+    actFocusEl(el);
+  });
+}
+
+/* which card owns a credential slot when its row is rendered async */
+const ACT_SLOT_CARD = {
+  WEB_TOKEN: "accessCard",
+  MODEL_API_KEY: "modelCard",
+  MYCORE_TG_TOKEN: "tgCard",
+  AIDOG_TG_ALLOWED_USERS: "tgCard",
+};
+
 /* fix path: deep-link to the control that repairs this item */
 function actFix(id) {
   const fix = ACT_FIX[id];
@@ -14582,25 +14696,40 @@ function actFix(id) {
   setView("settings", true);
   requestAnimationFrame(() => {
     if (fix.slot) {
-      const sel = `#credList [data-slot="${fix.slot}"]`;
-      // Guided settings hides whole cards (display:none via .is-filtered);
-      // focusing a hidden row is a silent no-op — the beginner clicks FIX
-      // and nothing happens (novice pass 2026-12-06, P1). Reveal the target
-      // card first, the same way nbsGoBot does for its deep links.
-      const reveal = (el) => {
-        const card = el && el.closest(".card");
-        if (card) card.classList.remove("is-filtered");
-        return el;
+      const sel = `[data-slot="${fix.slot}"]`;
+      const pick = () => {
+        const rows = document.querySelectorAll(sel);
+        for (const r of rows) {
+          if (r && r.closest(".card")) return r;
+        }
+        return rows[0] || null;
       };
-      const row = document.querySelector(sel);
-      if (row) { actFocusEl(reveal(row)); return; }
+      const focusSlot = el => {
+        if (!el) return false;
+        const card = settingsCardFor(el);
+        if (card) revealSettingsCard(card);
+        actFocusEl(el);
+        return true;
+      };
+      const row = pick();
+      if (row) { focusSlot(row); return; }
+      // the row may not be rendered yet (the credential catalog is async);
+      // reveal its card right away so the landing is never an invisible one
+      const guess = document.getElementById(ACT_SLOT_CARD[fix.slot] || "");
+      if (guess) revealSettingsCard(guess);
       loadCreds().then(() => {
-        const loaded = document.querySelector(sel);
-        if (loaded) actFocusEl(reveal(loaded));
+        const loaded = pick();
+        if (loaded) focusSlot(loaded);
       });
       return;
     }
-    if (fix.field) actFocusEl(document.getElementById(fix.field));
+    if (fix.field) {
+      const el = document.getElementById(fix.field);
+      if (!el) return;
+      const card = settingsCardFor(el);
+      if (card) revealSettingsCard(card);
+      actFocusEl(el);
+    }
   });
 }
 
@@ -16919,16 +17048,9 @@ function orchSkillsDetail(rows) {
 /* deep link: existing navigation only (setView + actFocusEl, the actFix
    posture) — never a second switchboard. Unknown kinds are a no-op. */
 function orchGo(kind) {
-  const focusSettings = sel => {
-    setView("settings", true);
-    requestAnimationFrame(() => {
-      const el = document.querySelector(sel);
-      if (el) actFocusEl(el);
-    });
-  };
-  if (kind === "tools") focusSettings("#toolsOffRow");
-  else if (kind === "chan") focusSettings("#chanList");
-  else if (kind === "slots") focusSettings("#credList");
+  if (kind === "tools") settingsDeepLink("toolsOffRow");
+  else if (kind === "chan") settingsDeepLink("chanList");
+  else if (kind === "slots") settingsDeepLink("credList");
   else if (kind === "web3") setView("exchange", true);
   else if (kind === "skills") setView("skills", true);
 }
@@ -17845,19 +17967,17 @@ function renderFleetApprovals() {
 const fleetGoApprovals = document.getElementById("fleetGoApprovals");
 if (fleetGoApprovals) fleetGoApprovals.addEventListener("click", () => {
   setView("settings", true);
-  const card = document.getElementById("fleetPlanCard");
-  if (card) {
-    // The jump must land on a card the owner can SEE: the shipped Guided
-    // default (2026-12-01) keeps this card out of the six-card set, so the
-    // filter marks it is-filtered (display:none) and a deep link would flash
-    // a highlight on an invisible element. Reveal the target for this visit
-    // the way openBackupCard does for the Backup card — the next explicit
-    // filter action re-applies the tier rule.
-    card.classList.remove("is-filtered");
+  requestAnimationFrame(() => {
+    const card = document.getElementById("fleetPlanCard");
+    if (!card) return;
+    // Reveal the target: a Guided tier / group chip / search hides whole
+    // cards (.is-filtered is display:none) and a deep link must never land
+    // on an invisible card.
+    revealSettingsCard(card);
     card.scrollIntoView({ behavior: "smooth", block: "center" });
     card.classList.add("is-focus");
     setTimeout(() => card.classList.remove("is-focus"), 2400);
-  }
+  });
 });
 
 /* ---------------------------------------------- memory browser (B-11) --- */
@@ -22176,15 +22296,7 @@ function wireSettingsFilter() {
    happens to be active (All + cleared search, chips repainted) and focuses
    it; no write, no second passphrase form, no duplicated controls. */
 function openBackupCard() {
-  setView("settings", true);
-  setGroup = "all";
-  const search = document.getElementById("setSearch");
-  if (search) search.value = "";
-  document.querySelectorAll(".set-chip").forEach(b =>
-    b.classList.toggle("is-active", b.dataset.setfilter === "all"));
-  setApplyFilter();
-  requestAnimationFrame(() =>
-    actFocusEl(document.getElementById("backupCard")));
+  settingsDeepLink("backupCard");
 }
 
 /* --- 2. Exchange nav visibility (localStorage exNav) ----------------- */
@@ -22271,11 +22383,7 @@ function paintChanTgRow() {
   if (!row.dataset.wired) {
     row.dataset.wired = "1";
     row.addEventListener("click", () => {
-      setView("settings", true);     // equal row, same deep-link posture
-      requestAnimationFrame(() => {
-        const card = document.getElementById("tgCard");
-        if (card) { card.scrollIntoView({ block: "center" }); actFocusEl(card); }
-      });
+      settingsDeepLink("tgCard");  // equal row, reveals tgCard like nbsGoBot
     });
   }
   paintRegionNotes();
@@ -23786,20 +23894,15 @@ function nbsRelang() {
 }
 
 function nbsGoBot() {
-  setView("settings", true);
+  // Land on the Telegram card and reveal it: the settings group chip, the
+  // in-view search and the Guided/Advanced tier can all hide the card; a
+  // filtered card made the GO button look like it went to the model card.
+  settingsDeepLink("tgCard");
   requestAnimationFrame(() => {
     const list = document.getElementById("tgCredList");
     const row = list && !list.hidden
       ? list.querySelector('[data-slot="MYCORE_TG_TOKEN"]') : null;
-    if (row) { actFocusEl(row); return; }
-    const card = document.getElementById("tgCard");
-    if (card) {
-      // same reveal as fleetGoApprovals: a filtered card must not stay invisible
-      card.classList.remove("is-filtered");
-      card.scrollIntoView({ block: "center" });
-      card.classList.add("is-focus");
-      setTimeout(() => card.classList.remove("is-focus"), 2400);
-    }
+    if (row) actFocusEl(row);
   });
 }
 

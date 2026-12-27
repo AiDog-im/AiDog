@@ -145,6 +145,10 @@ def main() -> int:
             return 1
         print("auto-update enabled; reloading the Desktop window")
         try:
+            page.evaluate("(t) => localStorage.setItem('aidog_token', t)", token)
+        except Exception as e:
+            print("token seed failed:", type(e).__name__)
+        try:
             page.reload(timeout=15000)
         except Exception as e:
             print("reload disconnected during update:", type(e).__name__)

@@ -14,6 +14,25 @@
 "use strict";
 
 const TOKEN_KEY = "aidog_token";
+/* Same rule as the console: a token travels in an HTTP header and must be
+   visible ASCII. Quarantine a stored non-ASCII value at boot so the door
+   opens honestly instead of every fetch throwing before it leaves the page. */
+function tokenHeaderSafe(tok) {
+  return typeof tok === "string" && tok.length > 0 && /^[\x21-\x7e]+$/.test(tok);
+}
+(function quarantineBadStoredToken() {
+  try {
+    const raw = localStorage.getItem(TOKEN_KEY);
+    if (!raw) return;
+    const trimmed = String(raw).trim();
+    if (tokenHeaderSafe(trimmed)) {
+      if (trimmed !== raw) localStorage.setItem(TOKEN_KEY, trimmed);
+      return;
+    }
+    localStorage.setItem(TOKEN_KEY + "_bad", raw);
+    localStorage.removeItem(TOKEN_KEY);
+  } catch (e) { /* private mode / storage disabled: nothing to clean */ }
+})();
 const MODE_KEY = "aidog_desktop_mode";
 // Car HUB-7: a display choice, not a product setting -- it belongs to this
 // window (localStorage), never to settings.json and never to the console.
@@ -4008,6 +4027,12 @@ function closeDoor() {
 async function useToken() {
   const tok = $("doorInput").value.trim();
   if (!tok) return;
+  if (!tokenHeaderSafe(tok)) {
+    $("doorNote").textContent = t("hub.door.badChars",
+      "That does not look like an access token — paste only the WEB_TOKEN value (letters, digits and symbols, no spaces or other text).");
+    $("doorNote").classList.add("err");
+    return;
+  }
   localStorage.setItem(TOKEN_KEY, tok);
   try {
     const res = await api("/api/console");
