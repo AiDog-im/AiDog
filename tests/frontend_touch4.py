@@ -3859,13 +3859,13 @@ def test_write_banner_disclosure(browser, api: Api) -> list[str]:
 # ADVANCED. Kept as literals on purpose: a silent edit to GUIDED_CARDS in
 # app.js must trip this test rather than quietly reshape the newcomer view.
 GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
-                   "backupCard", "tgCard", "accessCard"]
+                   "backupCard", "tgCard", "walletPolicyCard", "accessCard"]
 # The whole Settings wall (car F added the FRIENDS card: 26 -> 27; car B-7
 # added the MIGRATE card: 27 -> 28; car V-5 added the ROUTINES card: 32 -> 33;
 # car HOME-1 added the HOME card: 34 -> 35). Kept as a literal for the same
 # reason: a card silently vanishing must trip this leg instead of quietly
 # shrinking it.
-SETTINGS_CARD_IDS = 37
+SETTINGS_CARD_IDS = 38
 
 
 def test_aipay_card(browser, api: Api | None = None) -> list[str]:
@@ -4118,9 +4118,9 @@ def test_settings_tier(browser, api: Api) -> list[str]:
     check("GT1 a fresh browser has no stored tier yet",
           s["stored"] is None, str(s))
     check("GT2 it lands on GUIDED, not on the whole-card wall",
-          s["active"] == "guided" and s["shown"] == 6, str(s))
-    check("GT3 the six Guided cards are the newcomer set",
-          len(s["shownIds"]) == 6
+          s["active"] == "guided" and s["shown"] == 7, str(s))
+    check("GT3 the seven Guided cards are the newcomer set",
+          len(s["shownIds"]) == 7
           and set(s["shownIds"]) == set(GUIDED_CARD_IDS), str(s["shownIds"]))
     check("GT4 the other cards are hidden, not removed from the DOM",
           s["total"] == SETTINGS_CARD_IDS, str(s))
@@ -4165,7 +4165,7 @@ def test_settings_tier(browser, api: Api) -> list[str]:
     page.wait_for_timeout(150)
     s = snap()
     check("GT12 focus+Enter switches back to Guided",
-          s["active"] == "guided" and s["shown"] == 6
+          s["active"] == "guided" and s["shown"] == 7
           and s["stored"] == "guided", str(s))
 
     # the copy that tells a newcomer what the two tiers mean

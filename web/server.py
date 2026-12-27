@@ -12576,6 +12576,11 @@ class Handler(BaseHTTPRequestHandler):
             # here: a page may ask what the eyes ARE, never what they saw. A
             # read happens only through the `eyes` tool, behind the switch.
             return self._handle_eyes_state()
+        if path == "/api/wallet":
+            # P4 wallet permissions read model: policy matrix, pending owner
+            # approvals and bounded audit. Tokenless read like /api/broker:
+            # no balance, no address, no credential.
+            return self._handle_wallet_policy_state()
         if path == "/api/aipay":
             # AI wallet read face: live READ-ONLY probes (runtime/tool status,
             # TokensHubs balance) plus persisted never-secret receipt state.
@@ -13246,6 +13251,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_update_stage()
         if path == "/api/doctor/run":
             return self._handle_doctor_run()
+        if path == "/api/wallet/policy":
+            return self._handle_wallet_policy_write()
+        if path.startswith("/api/wallet/approvals/"):
+            return self._handle_wallet_approval_decide(
+                path[len("/api/wallet/approvals/"):])
         if path == "/api/aipay/refresh":
             return self._handle_aipay_state()
         if path == "/api/aipay/topup":
@@ -15613,6 +15623,81 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(facts)
 
     # ---------------------------------------------------- AI wallet (AIPAY) ---
+    def _handle_wallet_policy_state(self) -> None:
+        """GET /api/wallet — P4 owner policy matrix + pending approvals."""
+        try:
+            from mycore import walletpolicy
+            doc = walletpolicy.summary()
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"wallet policy read failed err={type(e).__name__}\n")
+            return self._json({"error": "wallet policy unavailable"}, 503)
+        return self._json({"ok": True, **doc})
+
+    def _handle_wallet_policy_write(self) -> None:
+        """POST /api/wallet/policy (Bearer) — two-step policy edits."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        action = doc.get("action")
+        try:
+            from mycore import walletpolicy
+            if action == "propose":
+                patch = doc.get("patch")
+                if not isinstance(patch, dict):
+                    return self._json({"error": "invalid patch",
+                                       "details": ["patch must be an object"]}, 400)
+                res = walletpolicy.propose_change(patch, actor="console")
+            elif action == "confirm":
+                res = walletpolicy.confirm_change(doc.get("challenge_id"),
+                                                  actor="console")
+            elif action == "cancel":
+                res = walletpolicy.cancel_change(doc.get("challenge_id"),
+                                                 actor="console")
+            else:
+                return self._json(
+                    {"error": "invalid action",
+                     "details": ["action must be one of propose|confirm|cancel"]},
+                    400)
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "PolicyError":
+                return self._json({"error": str(e)}, 400)
+            sys.stderr.write(f"wallet policy write failed err={type(e).__name__}\n")
+            return self._json({"error": "wallet policy write failed"}, 503)
+        if not res.get("ok"):
+            err = str(res.get("error") or "refused")
+            code = 409 if "already used" in err else (
+                404 if "unknown" in err else 400)
+            return self._json({"error": err}, code)
+        out = dict(res)
+        if isinstance(out.get("policy"), dict):
+            out.pop("policy", None)
+        return self._json(out)
+
+    def _handle_wallet_approval_decide(self, wa_id: str) -> None:
+        """POST /api/wallet/approvals/<wa_id> (Bearer) — owner console decision."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        action = doc.get("action")
+        if action not in ("approve", "reject"):
+            return self._json({"error": "invalid action",
+                               "details": ["action must be approve|reject"]}, 400)
+        try:
+            from mycore import walletpolicy
+            res = walletpolicy.console_decide(
+                urllib.parse.unquote(wa_id), action, actor="console")
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"wallet approval failed err={type(e).__name__}\n")
+            return self._json({"error": "wallet approval failed"}, 503)
+        if not res.get("ok"):
+            return self._json({"error": str(res.get("error") or "refused")},
+                              int(res.get("code") or 409))
+        return self._json(res)
+
     def _handle_aipay_state(self) -> None:
         """GET /api/aipay and POST /api/aipay/refresh (Bearer WEB_TOKEN).
 

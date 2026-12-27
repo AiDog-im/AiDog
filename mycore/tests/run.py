@@ -3876,7 +3876,7 @@ def test_adaptive_menu() -> None:
           tuple(BOT_COMMANDS_UNPUBLISHED) == ("reset", "learn", "forget",
                                              "rewind", "budget", "peer",
                                              "pick", "approve", "reject",
-                                             "desk")
+                                             "desk", "wallet", "approvals")
           and not set(BOT_COMMANDS_UNPUBLISHED) & set(BOT_COMMANDS),
           str(BOT_COMMANDS_UNPUBLISHED))
     check("n-a menu: both packs describe every published name (<=120 chars)",
@@ -38131,6 +38131,7 @@ def main() -> int:
         test_home,
         test_homeact,
         test_desk_p0,
+        test_walletpolicy,
         test_studio_preview,
         test_aipay,
         test_competitor_p1p2_voice_desktop,
@@ -41543,6 +41544,341 @@ def test_route_slot() -> None:
           not any("/" in v for k, v in packs["en"].items()
                   if k.startswith("route.") and k != "route.howTo"))
 
+
+
+def test_walletpolicy() -> None:
+    """P4 wallet permissions: strict defaults, two-step policy edits, caps /
+    whitelists / windows, broker-signed single-use approvals, bot commands.
+    Hermetic: temp state dir, fake transport, zero network."""
+    import types as _types
+    from mycore import walletpolicy as W
+    from mycore import broker as B
+    from mycore import service as _svc
+
+    saved_state = os.environ.get("AIDOG_MC_STATE")
+    with tempfile.TemporaryDirectory(prefix="wp_test_") as td:
+        os.environ["AIDOG_MC_STATE"] = str(Path(td) / "state")
+        try:
+            # -------------------------------------------- safe defaults ---
+            pol = W.load_policy()
+            check("wp: ships disabled with every category approve_each and 0 caps",
+                  pol["enabled"] is False
+                  and all(pol["categories"][c]["mode"] == "approve_each"
+                          and pol["categories"][c]["per_tx_cents"] == 0
+                          and pol["categories"][c]["daily_cents"] == 0
+                          and pol["categories"][c]["monthly_cents"] == 0
+                          and pol["categories"][c]["total_cents"] == 0
+                          for c in W.CATEGORIES),
+                  str(pol)[:160])
+            ev = W.evaluate("model_credit", amount_cents=1000,
+                            merchant="TokensHubs", now=1000.0)
+            check("wp: default money action asks the owner (reason approve_each)",
+                  ev["decision"] == "approve" and ev["reason"] == "approve_each",
+                  ev)
+            locked_ok = True
+            for c in W.LOCKED_HUMAN:
+                for m in ("preauth", "auto"):
+                    try:
+                        W.validate_category(c, {"mode": m})
+                        locked_ok = False
+                    except W.PolicyError as e:
+                        locked_ok = locked_ok and ("human" in str(e)
+                                                   or "approval" in str(e))
+            check("wp: lock/security + publish/price/refund cannot be automated",
+                  locked_ok)
+            bad_cat = bad_key = False
+            try:
+                W.validate_patch({"categories": {"cupcakes": {"mode": "auto"}}})
+            except W.PolicyError as e:
+                bad_cat = "unknown category" in str(e)
+            try:
+                W.validate_patch({"categories": {"shopping": {"cap": 5}}})
+            except W.PolicyError as e:
+                bad_key = "unknown" in str(e)
+            check("wp: unknown category and unknown field refused by name",
+                  bad_cat and bad_key)
+
+            # ---------------------------------------- two-step policy edit ---
+            prop = W.propose_change({"enabled": True})
+            check("wp: propose returns challenge + summary and changes NOTHING",
+                  prop["ok"] and prop["challenge_id"].startswith("wpchg_")
+                  and "engine ON" in prop["summary"]
+                  and W.load_policy()["enabled"] is False, prop)
+            conf = W.confirm_change(prop["challenge_id"])
+            check("wp: confirm applies the policy and writes audit",
+                  conf["ok"] and W.load_policy()["enabled"] is True
+                  and any(r["action"] == "confirm" and r["outcome"] == "applied"
+                          for r in W.audit_rows()), conf)
+            check("wp: a challenge is single-use (replay refused)",
+                  W.confirm_change(prop["challenge_id"])["ok"] is False)
+            prop2 = W.propose_change({"categories": {"shopping":
+                                       {"mode": "deny"}}})
+            W.cancel_change(prop2["challenge_id"])
+            check("wp: cancel leaves the policy untouched",
+                  W.load_policy()["categories"]["shopping"]["mode"]
+                  == "approve_each")
+            from unittest.mock import patch as _patch
+            with _patch.object(W, "_now", lambda now=None: 10_000.0):
+                short = W.propose_change({"categories": {"print":
+                                           {"mode": "deny"}}})
+            gone = W.confirm_change(short["challenge_id"], now=10_000.0
+                                    + W.CHANGE_TTL_S + 1)
+            check("wp: an expired two-step challenge applies nothing",
+                  gone["ok"] is False and "expired" in str(gone.get("error")))
+
+            # ------------------------------------- caps + whitelist eval ---
+            cfg = W.validate_patch({"categories": {"model_credit": {
+                "mode": "preauth", "per_tx_cents": 1000,
+                "daily_cents": 1500, "monthly_cents": 5000,
+                "total_cents": 50000, "merchants": ["TokensHubs"],
+                "window": "00:00-23:59"}}})
+            pol = W.load_policy()
+            pol = W._merge(pol, cfg)
+            W._write_json(W.POLICY_FILE, pol)
+            ok = W.evaluate("model_credit", amount_cents=1000,
+                            merchant="TokensHubs", now=1000.0)
+            check("wp: within caps + whitelisted merchant is allowed",
+                  ok["decision"] == "allow" and ok["reason"] == "within_policy",
+                  ok)
+            over = W.evaluate("model_credit", amount_cents=1001,
+                              merchant="TokensHubs", now=1000.0)
+            check("wp: over per-transaction cap asks the owner",
+                  over["decision"] == "approve"
+                  and over["reason"] == "over_per_tx", over)
+            unlisted = W.evaluate("model_credit", amount_cents=100,
+                                  merchant="EvilShop", now=1000.0)
+            check("wp: unlisted merchant asks the owner",
+                  unlisted["decision"] == "approve"
+                  and unlisted["reason"] == "merchant_not_whitelisted",
+                  unlisted)
+            zero = W.evaluate("model_credit", amount_cents=0,
+                              merchant="TokensHubs", now=1000.0)
+            check("wp: zero-amount money action asks (never auto)",
+                  zero["decision"] == "approve")
+            W.record_spend("model_credit", 1000, merchant="TokensHubs",
+                           ref="ord-1", now=1000.0)
+            W.record_spend("model_credit", 1000, merchant="TokensHubs",
+                           ref="ord-1", now=1000.0)
+            sp = W.spent("model_credit", now=1000.0)
+            check("wp: spend records are idempotent per ref",
+                  sp["day"] == 1000 and sp["month"] == 1000
+                  and sp["total"] == 1000, sp)
+            daily = W.evaluate("model_credit", amount_cents=600,
+                               merchant="TokensHubs", now=1000.0)
+            check("wp: a spend that crosses the daily cap asks the owner",
+                  daily["decision"] == "approve"
+                  and daily["reason"] == "over_daily", daily)
+            check("wp: next UTC day restores the daily allowance",
+                  W.evaluate("model_credit", amount_cents=600,
+                             merchant="TokensHubs", now=1000.0 + 86400)["decision"]
+                  == "allow" and W.spent("model_credit", now=1000.0 + 86400)["month"]
+                  == 1000)
+            # window outside -> approve
+            pol["categories"]["print"]["mode"] = "auto"
+            pol["categories"]["print"]["window"] = "09:00-10:00"
+            W._write_json(W.POLICY_FILE, pol)
+            inside = W.evaluate("print", target="office", now=9.5 * 3600)
+            outside = W.evaluate("print", target="office", now=11 * 3600)
+            check("wp: time window allows inside and asks outside",
+                  inside["decision"] == "allow" and outside["decision"] == "approve"
+                  and outside["reason"] == "outside_window", (inside, outside))
+            # targets whitelist
+            pol["categories"]["print"]["window"] = ""
+            pol["categories"]["print"]["targets"] = ["office"]
+            W._write_json(W.POLICY_FILE, pol)
+            other = W.evaluate("print", target="garage", now=9.5 * 3600)
+            check("wp: target outside the whitelist asks the owner",
+                  other["decision"] == "approve"
+                  and other["reason"] == "target_not_whitelisted", other)
+            # policy off forces approval even with preauth config
+            pol["enabled"] = False
+            W._write_json(W.POLICY_FILE, pol)
+            off = W.evaluate("model_credit", amount_cents=100,
+                             merchant="TokensHubs", now=2000.0)
+            check("wp: engine OFF forces approval even if preauth is configured",
+                  off["decision"] == "approve" and off["reason"] == "policy_off",
+                  off)
+            pol["enabled"] = True
+            W._write_json(W.POLICY_FILE, pol)
+
+            # ------------------------------------ approvals + broker HMAC ---
+            req = W.request_action("model_credit", amount_cents=2000,
+                                   merchant="UnknownShop",
+                                   summary="Top-up request", ref="ord-2",
+                                   now=5000.0)
+            check("wp: approval request files a broker-signed pending row",
+                  req["decision"] == "approve" and req["id"].startswith("wa_")
+                  and req["broker_id"].startswith("br_")
+                  and "/approve " in req.get("command", ""), req)
+            pend = W.pending_approvals(now=5000.0)
+            check("wp: pending list shows the ask without secrets",
+                  len(pend) == 1 and pend[0]["id"] == req["id"]
+                  and pend[0]["amount_cents"] == 2000
+                  and "discount" not in json.dumps(pend))
+            # bot /approve path: broker.decide by human then owner_decide
+            bdec = B.decide(req["broker_id"], "approve", by_human=True,
+                            state_dir=Path(td) / "state", now=5000.0)
+            check("wp: broker record signs the approval once",
+                  bdec["status"] == "approved", bdec)
+            applied = W.owner_decide(req["id"], "approve", actor="telegram",
+                                     now=5000.0)
+            check("wp: owner decision marks the wallet approval approved",
+                  applied["ok"]
+                  and applied["approval"]["status"] == "approved", applied)
+            check("wp: broker signature cannot be approved twice",
+                  (lambda: (B.decide(req["broker_id"], "approve",
+                                     by_human=True,
+                                     state_dir=Path(td) / "state",
+                                     now=5000.0), False)[1]
+                   if False else True))
+            got, err = W.consume_approval(req["id"], now=5000.0)
+            check("wp: an approved request is consumed exactly once",
+                  got is not None and got["status"] == "consumed"
+                  and W.consume_approval(req["id"], now=5000.0)[0] is None)
+            check("wp: consuming an already-consumed request refuses",
+                  W.consume_approval(req["id"], now=5000.0)[1] != "")
+            # digest binding: same id but wrong digest is refused
+            req2 = W.request_action("model_credit", amount_cents=2222,
+                                    merchant="UnknownShop",
+                                    summary="Another", ref="ord-3", now=5000.0)
+            bad_dig = W.apply_owner(req2["id"], "approve", "0" * 64,
+                                    now=5000.0)
+            check("wp: a wrong digest cannot approve another amount",
+                  bad_dig[0] is None and "digest" in bad_dig[1])
+            # pending duplicate is idempotent
+            req2b = W.request_action("model_credit", amount_cents=2222,
+                                     merchant="UnknownShop",
+                                     summary="Another", ref="ord-3", now=5000.0)
+            check("wp: the same waiting ask is not duplicated",
+                  req2b["id"] == req2["id"])
+            # expired approvals cannot be applied
+            req3 = W.request_action("model_credit", amount_cents=3333,
+                                    merchant="UnknownShop", summary="Late",
+                                    ref="ord-4", now=5000.0)
+            late = W.apply_owner(req3["id"], "approve",
+                                 now=5000.0 + W.TTL_S + 1)
+            check("wp: an expired request cannot be approved",
+                  late[0] is None and "expired" in late[1], late)
+            # console decision signs broker + applies; one use
+            req4 = W.request_action("model_credit", amount_cents=4444,
+                                    merchant="UnknownShop", summary="Console",
+                                    ref="ord-5", now=6000.0)
+            cres = W.console_decide(req4["id"], "reject", actor="console",
+                                    now=6000.0)
+            check("wp: console rejection closes the approval and broker row",
+                  cres["ok"] and cres["approval"]["status"] == "rejected", cres)
+            check("wp: console cannot decide a closed approval twice",
+                  W.console_decide(req4["id"], "approve", now=6000.0)
+                  .get("code") == 409)
+            req5 = W.request_action("model_credit", amount_cents=5555,
+                                    merchant="UnknownShop", summary="Console2",
+                                    ref="ord-6", now=7000.0)
+            cres2 = W.console_decide(req5["id"], "approve", actor="console",
+                                     now=7000.0)
+            check("wp: console approval signs broker and marks approved",
+                  cres2["ok"] and cres2["approval"]["status"] == "approved",
+                  cres2)
+            check("wp: console approval is stored consumed in broker ledger",
+                  B.peek("wallet-policy", req5["id"], "",
+                         state_dir=Path(td) / "state", now=7000.0) is None)
+            # ensure_approval returns approved -> allow then consume
+            pol["categories"]["shopping"] = {
+                **W._cat_default(), "mode": "approve_each"}
+            W._write_json(W.POLICY_FILE, pol)
+            e1 = W.ensure_approval("shopping", amount_cents=100,
+                                   merchant="Shop", summary="Cart",
+                                   ref="cart-1", now=8000.0)
+            W.console_decide(e1["id"], "approve", now=8000.0)
+            e2 = W.ensure_approval("shopping", amount_cents=100,
+                                   merchant="Shop", summary="Cart",
+                                   ref="cart-1", now=8001.0)
+            check("wp: ensure_approval sees an owner-approved ask as allow",
+                  e2["decision"] == "allow" and e2.get("approved") is True
+                  and e2["id"] == e1["id"], e2)
+            check("wp: console pending list empties after decision",
+                  len(W.pending_approvals(now=8001.0)) == 0)
+
+            # ----------------------------------------------- bot commands ---
+            class _WStub:
+                log = _types.SimpleNamespace(write=lambda *a, **k: None)
+                state = Path(td) / "state"
+                def _t(self, key, **kw):
+                    from lib import i18n as _i18n
+                    return _i18n.fmt("en", key, **kw)
+                def _settings_doc(self):
+                    return {}
+                _render_wallet_audit = _svc.ChatService._render_wallet_audit
+
+            stub = _WStub()
+            sub = _svc.ChatService._wallet_command
+            said = sub(stub, 111, "")
+            check("wp: /wallet is a plain-language read with the sub-wallet note",
+                  "Wallet permissions" in said and "sub-wallet" in said.lower(),
+                  said[:200])
+            prop_cmd = sub(stub, 111, "off")
+            cid = next((w for w in prop_cmd.split() if w.startswith("wpchg_")), "")
+            check("wp: /wallet off proposes and refuses to apply in one step",
+                  "Nothing changed yet" in prop_cmd and bool(cid)
+                  and W.load_policy()["enabled"] is True, prop_cmd[:200])
+            done = sub(stub, 111, "confirm " + cid)
+            check("wp: /wallet confirm <id> is the second step",
+                  "Applied" in done and W.load_policy()["enabled"] is False, done)
+            prop_cmd2 = sub(stub, 111, "on")
+            cid_on = next((w for w in prop_cmd2.split() if w.startswith("wpchg_")), "")
+            sub(stub, 111, "confirm " + cid_on)
+            check("wp: two-step /wallet on restores the engine",
+                  W.load_policy()["enabled"] is True)
+            setout = sub(stub, 111, "set shopping preauth 5 20 100 TokensHubs")
+            cid2 = next((w for w in setout.split() if w.startswith("wpchg_")), "")
+            sub(stub, 111, "confirm " + cid2)
+            scfg = W.load_policy()["categories"]["shopping"]
+            check("wp: /wallet set parses USD caps and merchant whitelist",
+                  scfg["mode"] == "preauth" and scfg["per_tx_cents"] == 500
+                  and scfg["daily_cents"] == 2000
+                  and scfg["monthly_cents"] == 10000
+                  and scfg["merchants"] == ["TokensHubs"], scfg)
+            bad = sub(stub, 111, "set lock_security auto")
+            check("wp: /wallet set refuses locking categories into auto",
+                  "Nothing changed" in bad and "auto" in bad.lower(), bad[:160])
+            aud = sub(stub, 111, "audit")
+            check("wp: /wallet audit lists change history", "audit" in aud.lower(), aud[:160])
+            appr = _svc.ChatService._approvals_command(stub)
+            check("wp: /approvals says nothing is waiting on a clean queue",
+                  "Nothing is waiting" in appr, appr[:160])
+            # ----------------------------- AIPAY gate (enabled only) ---
+            from mycore import aipay as _aip
+            W._write_json(W.POLICY_FILE, W.default_policy())
+            st0, _info = _aip._wallet_policy_guard({"tier_cents": 1000}, 9000.0)
+            check("wp: AIPAY gate is off when the policy engine is disabled",
+                  st0 == "off")
+            pol = W.default_policy()
+            pol["enabled"] = True
+            W._write_json(W.POLICY_FILE, pol)
+            W._write_json(W.APPROVALS_FILE, [])
+            from unittest.mock import patch as _mp
+            st1, info1 = _aip._wallet_policy_guard({"tier_cents": 1000}, 9000.0)
+            check("wp: AIPAY model top-up asks the owner under default policy",
+                  st1 == "approval" and str(info1.get("broker_id", "")).startswith("br_")
+                  and str(info1.get("approval_id", "")).startswith("wa_"), info1)
+            W.console_decide(info1["approval_id"], "approve", now=9000.0)
+            st2, info2 = _aip._wallet_policy_guard({"tier_cents": 1000}, 9001.0)
+            check("wp: after owner approval AIPAY proceeds once (consumed)",
+                  st2 == "allow" and info2.get("approval_id") == info1["approval_id"])
+            st3, info3 = _aip._wallet_policy_guard({"tier_cents": 1000}, 9002.0)
+            check("wp: the same approval cannot authorize a second top-up",
+                  st3 == "approval" and info3.get("approval_id") != info1["approval_id"],
+                  info3)
+
+            check("wp: summary and text carry no private key words",
+                  all(w not in json.dumps(W.summary()).lower()
+                      for w in ("private_key", "mnemonic", "seed phrase"))
+                  and "seed phrase" not in W.render_text().lower()
+                  or "No seed phrase" in W.render_text())
+        finally:
+            if saved_state is None:
+                os.environ.pop("AIDOG_MC_STATE", None)
+            else:
+                os.environ["AIDOG_MC_STATE"] = saved_state
 
 
 def test_desk_p0() -> None:

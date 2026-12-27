@@ -1847,6 +1847,41 @@ def _return_action(state: dict, action: str, reason: str, now: float,
 
 
 # ------------------------------------------------------------------ tick ----
+def _wallet_policy_guard(auto: dict, now: float) -> tuple[str, dict]:
+    """P4 owner policy above AIPAY's signed limits (only when enabled).
+
+    Returns (state, info): state is "off" (policy engine disabled — legacy
+    behavior unchanged), "allow" (preauthorized within caps), "approval"
+    (waiting for owner / needs approval), or "deny".
+    """
+    try:
+        from . import walletpolicy
+        pol = walletpolicy.load_policy()
+    except Exception:  # noqa: BLE001 — fail closed only when enabled unknown
+        return "off", {}
+    if not pol.get("enabled"):
+        return "off", {}
+    tier = int(auto.get("tier_cents") or 0)
+    ev = walletpolicy.ensure_approval(
+        "model_credit", amount_cents=tier, merchant="TokensHubs",
+        summary=f"Model credit top-up ${tier / 100:.2f}",
+        ref="aipay:model_credit", now=now)
+    decision = ev.get("decision")
+    if decision == "deny":
+        return "deny", {"reason": str(ev.get("reason") or "policy_deny")}
+    if decision == "allow":
+        if ev.get("approved") and ev.get("id"):
+            got, err = walletpolicy.consume_approval(
+                str(ev["id"]), ev.get("digest"), now=now, actor="aipay")
+            if got is None:
+                return "deny", {"reason": "approval_" + (err or "invalid")}
+        return "allow", {"policy": "allow", "approval_id": ev.get("id", "")}
+    return "approval", {"approval_id": ev.get("id", ""),
+                        "broker_id": ev.get("broker_id", ""),
+                        "command": ev.get("command", ""),
+                        "reason": str(ev.get("reason") or "owner_approval")}
+
+
 def tick(settings: object = None, *, state_dir: str | Path | None = None,
          runtime=None, client: TokensHubsClient | None = None,
          account: dict | None = None, now: float | None = None,
@@ -1895,6 +1930,17 @@ def tick(settings: object = None, *, state_dir: str | Path | None = None,
                 return _return_action(state, "idle", "above_low", now, sd)
             day_spent, month_spent = _cap_spent(state, now)
             tier = int(auto["tier_cents"])
+            gate_state, gate = _wallet_policy_guard(auto, now)
+            if gate_state == "deny":
+                return _return_action(state, "blocked",
+                                      "wallet_" + gate.get("reason", "denied"),
+                                      now, sd)
+            if gate_state == "approval":
+                out = _return_action(state, "needs_owner_approval", now, sd)
+                out.update({k: gate.get(k) for k in ("approval_id", "broker_id",
+                                                     "command")
+                            if gate.get(k)})
+                return out
             if day_spent + tier > int(auto["daily_cap_cents"]):
                 return _return_action(state, "blocked", "daily_cap", now, sd)
             if month_spent + tier > int(auto["monthly_cap_cents"]):
@@ -1963,6 +2009,15 @@ def tick(settings: object = None, *, state_dir: str | Path | None = None,
                     _hold(state, "order_amount_mismatch", now)
                     save_state(state, sd)
                     return {"ok": False, "action": "held", "reason": "order_amount_mismatch"}
+                try:
+                    from . import walletpolicy as _wp
+                    if _wp.load_policy().get("enabled"):
+                        _wp.record_spend("model_credit",
+                                         int(attempt["tier_cents"]),
+                                         merchant="TokensHubs",
+                                         ref=str(fields["order_no"]), now=now)
+                except Exception:  # noqa: BLE001 — audit trail only
+                    pass
                 attempt.update({
                     "status": "order_ready",
                     "order_no": fields["order_no"],

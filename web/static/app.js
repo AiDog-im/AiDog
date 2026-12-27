@@ -207,6 +207,7 @@ async function loadLang(lang) {
   if (eyesData) paintEyesState();
   if (homePlans) paintHomePlans();
   paintDeskState();
+  paintWalletPolicy();
   if (ladderData) paintLadderStatus();
   if (routeData) paintRouteStatus();
   if (routineData) paintRoutineStatus();
@@ -12154,6 +12155,301 @@ function wireDesk() {
   }
 }
 
+/* P4 wallet permissions card — novice-first: plain choices per category,
+   two-step save (review -> confirm), and owner approval buttons. Writes use
+   the Bearer token the model cannot reach; reads are tokenless. */
+let wpData = null;
+let wpDraft = null;
+let wpChallenge = null;
+let wpBusy = false;
+
+function wpCatLabel(cat) {
+  return t("cmd.wallet.cat." + cat, String(cat || ""));
+}
+function wpModeLabel(mode) {
+  return t("wp.mode." + mode, String(mode || ""));
+}
+function wpUsd(cents) {
+  const n = Number(cents || 0) / 100;
+  return isFinite(n) ? (Math.round(n * 100) / 100).toString() : "0";
+}
+function wpCents(raw) {
+  const n = Number(String(raw == null ? "" : raw).replace(/[^0-9.]/g, ""));
+  return isFinite(n) && n >= 0 ? Math.round(n * 100) : 0;
+}
+function wpCloneCats(rows) {
+  const out = {};
+  (rows || []).forEach(r => {
+    out[r.category] = {
+      mode: r.mode || "approve_each",
+      per_tx_cents: Number(r.per_tx_cents || 0),
+      daily_cents: Number(r.daily_cents || 0),
+      monthly_cents: Number(r.monthly_cents || 0),
+      total_cents: Number(r.total_cents || 0),
+      merchants: (r.merchants || []).slice(),
+      targets: (r.targets || []).slice(),
+      window: r.window || "",
+      second_confirm: r.second_confirm !== false
+    };
+  });
+  return out;
+}
+function wpRow(cat, locked) {
+  const cfg = (wpDraft && wpDraft.cats[cat]) || {mode: "approve_each"};
+  const lockedSet = ["lock_security", "commerce_publish", "commerce_price",
+                     "commerce_refund"];
+  const isLocked = locked || lockedSet.indexOf(cat) >= 0;
+  const money = ["model_credit", "shopping"].indexOf(cat) >= 0;
+  const modes = isLocked ? ["approve_each", "deny"]
+    : ["approve_each", "preauth", "auto", "deny"];
+  const select = '<select data-wp-mode="' + escapeHtml(cat) + '"' + (isLocked ? " disabled" : "") + '>' +
+    modes.map(m => '<option value="' + m + '"' + (cfg.mode === m ? " selected" : "") + '>' +
+      escapeHtml(wpModeLabel(m)) + '</option>').join("") + '</select>';
+  let extra = "";
+  if (isLocked) {
+    extra = '<div class="stat-note">' + escapeHtml(t("wp.lockedNote",
+      "Always asks you — automatic execution is refused for safety.")) + '</div>';
+  } else if (cfg.mode === "preauth" || cfg.mode === "auto") {
+    if (money) {
+      extra = '<div class="ctl-row"><label>' + escapeHtml(t("wp.perTx", "Per action")) +
+        ' ($)</label><input type="number" min="0" step="0.01" data-wp-cap="' + escapeHtml(cat) +
+        '" data-wp-key="per_tx_cents" value="' + escapeHtml(wpUsd(cfg.per_tx_cents)) + '"></div>' +
+        '<div class="ctl-row"><label>' + escapeHtml(t("wp.daily", "Per day")) +
+        ' ($)</label><input type="number" min="0" step="0.01" data-wp-cap="' + escapeHtml(cat) +
+        '" data-wp-key="daily_cents" value="' + escapeHtml(wpUsd(cfg.daily_cents)) + '"></div>' +
+        '<div class="ctl-row"><label>' + escapeHtml(t("wp.monthly", "Per month")) +
+        ' ($)</label><input type="number" min="0" step="0.01" data-wp-cap="' + escapeHtml(cat) +
+        '" data-wp-key="monthly_cents" value="' + escapeHtml(wpUsd(cfg.monthly_cents)) + '"></div>' +
+        '<div class="ctl-row"><label>' + escapeHtml(t("wp.merchants", "Allowed merchants / providers")) +
+        '</label><input type="text" data-wp-cap="' + escapeHtml(cat) +
+        '" data-wp-key="merchants" value="' + escapeHtml((cfg.merchants || []).join(", ")) +
+        '" placeholder="' + escapeHtml(t("wp.merchantsPh", "e.g. TokensHubs")) + '"></div>' +
+        '<div class="stat-note">' + escapeHtml(t("wp.noteMoney",
+          "Money categories only run automatically when the engine is on, a per-action cap is above 0, and the merchant is in your allowed list.")) + '</div>';
+    } else {
+      extra = '<div class="ctl-row"><label>' + escapeHtml(t("wp.targets",
+        "Allowed devices / targets (optional, comma separated)")) +
+        '</label><input type="text" data-wp-cap="' + escapeHtml(cat) +
+        '" data-wp-key="targets" value="' + escapeHtml((cfg.targets || []).join(", ")) +
+        '" placeholder="' + escapeHtml(t("wp.targetsPh", "leave empty = any device in this category")) + '"></div>';
+    }
+  }
+  return '<div class="ladder-row" data-wp-cat="' + escapeHtml(cat) + '">' +
+    '<span class="what">' + escapeHtml(wpCatLabel(cat)) + '</span>' + select +
+    '</div>' + extra;
+}
+function paintWalletPolicy() {
+  if (!wpData) return;
+  if (!wpDraft) wpDraft = { enabled: !!wpData.enabled, cats: wpCloneCats(wpData.categories) };
+  const stateEl = document.getElementById("wpState");
+  if (stateEl) {
+    stateEl.textContent = t(wpData.enabled ? "wp.stateOn" : "wp.stateOff",
+      wpData.enabled ? "Automatic decisions are enabled inside the limits you set."
+        : "Safe default: the dog asks you before every action and every payment.");
+  }
+  const chk = document.getElementById("wpEnabled");
+  if (chk) chk.checked = !!wpDraft.enabled;
+  const box = document.getElementById("wpRows");
+  if (box) {
+    const lockedSet = ["lock_security", "commerce_publish", "commerce_price",
+                       "commerce_refund"];
+    const im = ["model_credit", "shopping"];
+    const rows = (wpData.categories || []).map(r => r.category);
+    const money = rows.filter(c => im.indexOf(c) >= 0);
+    const home = rows.filter(c => im.indexOf(c) < 0 && lockedSet.indexOf(c) < 0);
+    const locked = rows.filter(c => lockedSet.indexOf(c) >= 0);
+    box.innerHTML =
+      '<div class="stat-note">' + escapeHtml(t("wp.groupMoney", "Money")) + '</div>' +
+      money.map(c => wpRow(c, false)).join("") +
+      '<div class="stat-note">' + escapeHtml(t("wp.groupHome", "Home & computer actions")) + '</div>' +
+      home.map(c => wpRow(c, false)).join("") +
+      '<div class="stat-note">' + escapeHtml(t("wp.groupLocked", "Always needs you (cannot be automated)")) + '</div>' +
+      locked.map(c => wpRow(c, true)).join("");
+  }
+  const conf = document.getElementById("wpConfirm");
+  const title = document.getElementById("wpConfirmTitle");
+  if (conf) {
+    if (wpChallenge) {
+      if (title) title.hidden = false;
+      conf.innerHTML = '<div class="ladder-row"><span>' +
+        escapeHtml(String(wpChallenge.summary || "")) + '</span></div>' +
+        '<div class="ctl-actions"><button class="btn primary" type="button" id="wpConfirmBtn">' +
+        escapeHtml(t("wp.confirmBtn", "Confirm and apply")) + '</button>' +
+        '<button class="btn" type="button" id="wpCancelBtn">' +
+        escapeHtml(t("wp.cancelBtn", "Cancel")) + '</button></div>';
+    } else {
+      if (title) title.hidden = true;
+      conf.innerHTML = "";
+    }
+  }
+  const ap = document.getElementById("wpApprovals");
+  if (ap) {
+    const rows = Array.isArray(wpData.pending) ? wpData.pending : [];
+    ap.innerHTML = rows.length ? rows.map(p => {
+      const id = String(p.id || "");
+      return '<div class="ladder-row" data-wp-approval="' + escapeHtml(id) + '">' +
+        '<span>' + escapeHtml(String(p.summary || p.category || "")) + '</span>' +
+        '<span class="what">' + escapeHtml(String(p.merchant || "") +
+          (p.amount_cents ? " $" + wpUsd(p.amount_cents) : "")) + '</span>' +
+        '<button class="btn" type="button" data-wp-approve="' + escapeHtml(id) + '">' +
+        escapeHtml(t("wp.approve", "Approve")) + '</button>' +
+        '<button class="btn" type="button" data-wp-reject="' + escapeHtml(id) + '">' +
+        escapeHtml(t("wp.reject", "Reject")) + '</button></div>';
+    }).join("") : '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("wp.noApprovals", "Nothing is waiting for you.")) + '</span></div>';
+  }
+  const au = document.getElementById("wpAudit");
+  if (au) {
+    const rows = Array.isArray(wpData.audit) ? wpData.audit : [];
+    au.innerHTML = rows.length ? rows.slice(0, 12).map(r => {
+      let line = t("wp.auditRow", "{action} · {outcome} · {ref} {reason}");
+      line = line.replace("{action}", String(r.action || ""))
+        .replace("{outcome}", String(r.outcome || ""))
+        .replace("{ref}", String(r.ref || ""))
+        .replace("{reason}", String(r.reason || ""));
+      return '<div class="ladder-row"><span class="what">' + escapeHtml(line) + '</span></div>';
+    }).join("") : '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("wp.noAudit", "No activity yet.")) + '</span></div>';
+  }
+}
+async function loadWalletPolicy() {
+  try {
+    const res = await fetch("/api/wallet", { cache: "no-store" });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body && Array.isArray(body.categories)) {
+      wpData = body;
+      if (!wpDraft) wpDraft = { enabled: !!body.enabled, cats: wpCloneCats(body.categories) };
+    }
+  } catch (e) { /* keep last paint */ }
+  paintWalletPolicy();
+}
+function wpMsg(text, err) {
+  const el = document.getElementById("wpMsg");
+  if (!el) return;
+  el.className = "save-state" + (err ? " err" : "");
+  el.textContent = text;
+}
+async function wpPost(path, doc) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { wpMsg(t("wp.needToken", "This needs your access token first (Settings → Access)."), true); return null; }
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+    body: JSON.stringify(doc || {})
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    wpMsg(t("wp.serverRefused", "Refused: {reason}").replace("{reason}", exErrText(res, body)), true);
+    return null;
+  }
+  return body;
+}
+async function wpPropose() {
+  if (wpBusy || !wpDraft) return;
+  const chk = document.getElementById("wpEnabled");
+  wpDraft.enabled = !!(chk && chk.checked);
+  const categories = wpDraft.cats;
+  wpBusy = true;
+  try {
+    const body = await wpPost("/api/wallet/policy", { action: "propose",
+      patch: { enabled: wpDraft.enabled, categories: categories } });
+    if (body && body.ok) {
+      wpChallenge = body;
+      wpMsg(t("wp.proposed", "Review the change, then confirm."), false);
+    } else if (body && body.error) {
+      wpMsg(t("wp.saveFail", "Could not save: {reason}").replace("{reason}", body.error), true);
+    }
+  } finally { wpBusy = false; paintWalletPolicy(); }
+}
+async function wpConfirm() {
+  if (wpBusy || !wpChallenge) return;
+  wpBusy = true;
+  try {
+    const body = await wpPost("/api/wallet/policy", { action: "confirm", challenge_id: wpChallenge.challenge_id });
+    if (body && body.ok) {
+      wpChallenge = null; wpDraft = null;
+      wpMsg(t("wp.applied", "Saved. The change was applied and logged."), false);
+      await loadWalletPolicy();
+    } else if (body && body.error) {
+      wpMsg(t("wp.saveFail", "Could not save: {reason}").replace("{reason}", body.error), true);
+    }
+  } finally { wpBusy = false; paintWalletPolicy(); }
+}
+async function wpCancel() {
+  if (wpBusy || !wpChallenge) return;
+  wpBusy = true;
+  try {
+    await wpPost("/api/wallet/policy", { action: "cancel", challenge_id: wpChallenge.challenge_id });
+    wpChallenge = null;
+    wpMsg(t("wp.cancelled", "Cancelled — nothing changed."), false);
+  } finally { wpBusy = false; paintWalletPolicy(); }
+}
+async function wpDecide(id, action) {
+  if (wpBusy || !id) return;
+  wpBusy = true;
+  try {
+    const body = await wpPost("/api/wallet/approvals/" + encodeURIComponent(id), { action: action });
+    if (body && body.ok) {
+      wpMsg(t(action === "approve" ? "wp.approved" : "wp.rejected",
+        action === "approve" ? "Approved — it is recorded and single-use." : "Refused — nothing will happen."), false);
+      await loadWalletPolicy();
+    }
+  } finally { wpBusy = false; paintWalletPolicy(); }
+}
+function wireWalletPolicy() {
+  const rows = document.getElementById("wpRows");
+  if (rows && !rows.dataset.wired) {
+    rows.dataset.wired = "1";
+    rows.addEventListener("change", ev => {
+      if (!wpDraft) return;
+      const sel = ev.target.closest("[data-wp-mode]");
+      if (sel) {
+        const cat = sel.getAttribute("data-wp-mode");
+        if (wpDraft.cats[cat]) {
+          wpDraft.cats[cat].mode = sel.value;
+          paintWalletPolicy();
+        }
+        return;
+      }
+      const inp = ev.target.closest("[data-wp-cap]");
+      if (inp) {
+        const cat = inp.getAttribute("data-wp-cap");
+        const key = inp.getAttribute("data-wp-key");
+        if (wpDraft.cats[cat]) {
+          if (key === "merchants" || key === "targets") {
+            wpDraft.cats[cat][key] = String(inp.value || "").split(",").map(x => x.trim()).filter(Boolean);
+          } else {
+            wpDraft.cats[cat][key] = wpCents(inp.value);
+          }
+        }
+      }
+    });
+  }
+  const save = document.getElementById("wpSave");
+  if (save && !save.dataset.wired) {
+    save.dataset.wired = "1";
+    save.addEventListener("click", () => wpPropose());
+  }
+  const conf = document.getElementById("wpConfirm");
+  if (conf && !conf.dataset.wired) {
+    conf.dataset.wired = "1";
+    conf.addEventListener("click", ev => {
+      if (ev.target.closest("#wpConfirmBtn")) { wpConfirm(); return; }
+      if (ev.target.closest("#wpCancelBtn")) wpCancel();
+    });
+  }
+  const ap = document.getElementById("wpApprovals");
+  if (ap && !ap.dataset.wired) {
+    ap.dataset.wired = "1";
+    ap.addEventListener("click", ev => {
+      const ok = ev.target.closest("[data-wp-approve]");
+      if (ok) { wpDecide(ok.getAttribute("data-wp-approve"), "approve"); return; }
+      const no = ev.target.closest("[data-wp-reject]");
+      if (no) wpDecide(no.getAttribute("data-wp-reject"), "reject");
+    });
+  }
+}
+
 let ladderData = null;
 
 async function loadLadderStatus() {
@@ -13244,6 +13540,8 @@ function initSettingsPanels() {
   wireHomePlans();
   wireDesk();
   loadDeskState();
+  wireWalletPolicy();
+  loadWalletPolicy();
   loadHomeStatus();
   loadHomePlans();
   aipayPrefill();
@@ -22376,7 +22674,8 @@ let setGroup = "all";
    in both tiers. */
 const SET_TIER_KEY = "aidog_settings_tier";
 const GUIDED_CARDS = ["consoleCard", "usageCard", "modelCard",
-                      "backupCard", "tgCard", "accessCard"];
+                      "backupCard", "tgCard", "walletPolicyCard",
+                      "accessCard"];
 let setTier = (() => {
   try {
     const v = localStorage.getItem(SET_TIER_KEY);

@@ -10199,6 +10199,78 @@ def mutating_suite(*, report=True) -> int:
                         token)
     check("desk: browser upload refuses without explicit confirmation",
           _up1_s == 400 and "confirm" in json.dumps(_up1), str(_up1)[:160])
+
+    # --- P4 wallet permissions: tokenless read, Bearer two-step writes ---
+    _w_s, _w = get("/api/wallet")
+    check("wallet: GET /api/wallet is tokenless and ships strict defaults",
+          _w_s == 200 and isinstance(_w, dict) and _w.get("ok") is True
+          and _w.get("enabled") is False
+          and len(_w.get("categories", [])) == 13
+          and all(c.get("mode") == "approve_each"
+                  and c.get("per_tx_cents") == 0
+                  for c in _w.get("categories", []))
+          and isinstance(_w.get("pending"), list)
+          and not any(c.get("category") == "withdraw" for c in _w.get("categories", [])),
+          str(_w)[:200])
+    _w0_s, _ = post("/api/wallet/policy", {"action": "propose",
+                                           "patch": {"enabled": True}}, None)
+    check("wallet: policy propose without Bearer is 401", _w0_s == 401, _w0_s)
+    _w1_s, _w1 = post("/api/wallet/policy", {"action": "propose",
+                                             "patch": {"enabled": True}}, token)
+    check("wallet: propose returns a challenge and leaves policy OFF",
+          _w1_s == 200 and _w1.get("ok") is True
+          and str(_w1.get("challenge_id", "")).startswith("wpchg_")
+          and "policy" not in _w1
+          and get("/api/wallet")[1].get("enabled") is False, str(_w1)[:200])
+    _w2_s, _w2 = post("/api/wallet/policy",
+                      {"action": "confirm",
+                       "challenge_id": _w1.get("challenge_id")}, token)
+    check("wallet: confirm applies the change (step 2)",
+          _w2_s == 200 and _w2.get("ok") is True
+          and get("/api/wallet")[1].get("enabled") is True, str(_w2)[:160])
+    _w3_s, _ = post("/api/wallet/policy",
+                    {"action": "confirm",
+                     "challenge_id": _w1.get("challenge_id")}, token)
+    check("wallet: a confirmed challenge cannot be replayed",
+          _w3_s in (400, 404, 409), _w3_s)
+    _w4_s, _w4 = post("/api/wallet/policy",
+                      {"action": "propose",
+                       "patch": {"categories": {"lock_security":
+                                                {"mode": "auto"}}}}, token)
+    check("wallet: lock/security auto is refused by the server",
+          _w4_s == 400 and "lock_security" in json.dumps(_w4), str(_w4)[:160])
+    _w5_s, _w5 = post("/api/wallet/policy",
+                      {"action": "propose",
+                       "patch": {"categories": {"model_credit":
+                                                {"mode": "preauth",
+                                                 "per_tx_cents": 500,
+                                                 "merchants": ["TokensHubs"]}}}},
+                      token)
+    check("wallet: valid money policy proposes with caps + whitelist",
+          _w5_s == 200 and _w5.get("ok") is True, str(_w5)[:200])
+    post("/api/wallet/policy", {"action": "cancel",
+                                "challenge_id": _w5.get("challenge_id")}, token)
+    _wa_s, _ = post("/api/wallet/approvals/wa_nope",
+                    {"action": "approve"}, None)
+    check("wallet: approval decision without Bearer is 401", _wa_s == 401)
+    _wa2_s, _ = post("/api/wallet/approvals/wa_nope",
+                     {"action": "approve"}, token)
+    check("wallet: unknown approval id is 404", _wa2_s == 404, _wa2_s)
+    _wa3_s, _ = post("/api/wallet/approvals/wa_nope",
+                     {"action": "magic"}, token)
+    check("wallet: bad approval verb is 400", _wa3_s == 400, _wa3_s)
+    _w6_s, _w6 = get("/api/wallet")
+    check("wallet: read model carries audit rows and no key material",
+          _w6_s == 200 and len(_w6.get("audit", [])) >= 2
+          and "private" not in json.dumps(_w6).lower()
+          and "mnemonic" not in json.dumps(_w6).lower(), str(_w6)[:160])
+    # restore OFF so the fixture leaves no policy enabled
+    _wr_s, _wr = post("/api/wallet/policy",
+                      {"action": "propose", "patch": {"enabled": False}}, token)
+    if _wr_s == 200:
+        post("/api/wallet/policy", {"action": "confirm",
+                                    "challenge_id": _wr.get("challenge_id")},
+             token)
     post_raw("/api/settings", {"language": setting}, bearer=token)
 
     return summary()

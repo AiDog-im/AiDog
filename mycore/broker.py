@@ -60,8 +60,8 @@ STATE_VERSION = 1
 
 # The requests this build can gate. A kind is a FAMILY of decision, not a
 # tool name: the console asks for one, the plan store owns the payload.
-KINDS: tuple[str, ...] = ("exchange-plan", "fleet-plan")
-MONEY_KINDS: tuple[str, ...] = KINDS
+KINDS: tuple[str, ...] = ("exchange-plan", "fleet-plan", "wallet-policy")
+MONEY_KINDS: tuple[str, ...] = ("exchange-plan", "fleet-plan")
 
 DEFAULTS: dict = {
     "enabled": True,      # a money approval should need a human out of the box

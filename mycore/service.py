@@ -270,7 +270,8 @@ BOT_COMMAND_MAX_NAME = 32             # Telegram's own per-name cap
 # never quietly go unpublished.
 BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind",
                                    "budget", "peer", "pick",
-                                   "approve", "reject", "desk")
+                                   "approve", "reject", "desk", "wallet",
+                                   "approvals")
 
 # Car N-B (docs/design/adaptive_menu_design.md 2.3): the CLOSED set of command
 # names the usage counter may record. It is the two tuples above — published
@@ -3500,11 +3501,165 @@ class ChatService:
             return self._version_command()
         if name == "desk":
             return self._desk_command()
+        if name == "wallet":
+            return self._wallet_command(chat_id, arg)
+        if name == "approvals":
+            return self._approvals_command()
         if name == "forget":
             return self._forget_command(chat_id, arg)
         return self._t("cmd.unknown")
 
     # ------------------------------- car N-A: the five new bot entries ---
+    def _wallet_command(self, chat_id: int | str, arg: str) -> str:
+        """`/wallet` — owner wallet permissions from Telegram (P4).
+
+        Read-only by default. Changes are two-step: `set`/`on`/`off` propose
+        and print `/wallet confirm <id>`; only the allowlisted owner reaches
+        this method (Telegram sender check happens before `_command`).
+        """
+        from . import walletpolicy
+        parts = (arg or "").strip().split()
+        verb = parts[0].lower() if parts else "show"
+        try:
+            if verb in ("propose", "confirm", "cancel", "audit"):
+                if verb == "confirm":
+                    if len(parts) < 2:
+                        return self._t("cmd.wallet.usage")
+                    res = walletpolicy.confirm_change(parts[1], actor="telegram")
+                    if not res.get("ok"):
+                        return self._t("cmd.wallet.bad", reason=str(
+                            res.get("error") or "refused"))
+                    self.log.write("WALLET_POLICY", "action=confirm",
+                                   f"actor=telegram")
+                    return self._t("cmd.wallet.confirmed")
+                if verb == "cancel":
+                    if len(parts) < 2:
+                        return self._t("cmd.wallet.usage")
+                    res = walletpolicy.cancel_change(parts[1], actor="telegram")
+                    return (self._t("cmd.wallet.cancelled") if res.get("ok")
+                            else self._t("cmd.wallet.bad",
+                                         reason=str(res.get("error") or "unknown")))
+                if verb == "audit":
+                    return self._render_wallet_audit(walletpolicy.audit_rows(12))
+            if verb in ("on", "off"):
+                res = walletpolicy.propose_change(
+                    {"enabled": verb == "on"}, actor="telegram")
+                self.log.write("WALLET_POLICY", "step=propose",
+                               f"enabled={verb}")
+                return self._t("cmd.wallet.proposed",
+                               id=res["challenge_id"],
+                               summary=str(res.get("summary") or "")[:200],
+                               command=res.get("confirm_command", ""))
+            if verb == "set":
+                if len(parts) < 3:
+                    return self._t("cmd.wallet.usage")
+                cat, mode = parts[1].lower(), parts[2].lower()
+                patch_cat = {"mode": mode}
+                try:
+                    if len(parts) > 3 and parts[3]:
+                        patch_cat["per_tx_cents"] = int(round(float(parts[3]) * 100))
+                    if len(parts) > 4 and parts[4]:
+                        patch_cat["daily_cents"] = int(round(float(parts[4]) * 100))
+                    if len(parts) > 5 and parts[5]:
+                        patch_cat["monthly_cents"] = int(round(float(parts[5]) * 100))
+                except ValueError:
+                    return self._t("cmd.wallet.bad", reason="amount")
+                if len(parts) > 6 and parts[6]:
+                    patch_cat["merchants"] = [x for x in parts[6].split(",") if x]
+                res = walletpolicy.propose_change(
+                    {"categories": {cat: patch_cat}}, actor="telegram")
+                self.log.write("WALLET_POLICY", "step=propose", f"cat={cat}",
+                               f"mode={mode}")
+                return self._t("cmd.wallet.proposed",
+                               id=res["challenge_id"],
+                               summary=str(res.get("summary") or "")[:200],
+                               command=res.get("confirm_command", ""))
+        except walletpolicy.PolicyError as e:
+            return self._t("cmd.wallet.bad", reason=str(e))
+        except Exception as e:  # noqa: BLE001 — one honest line, never a crash
+            self.log.write("WALLET_CMD_ERR", f"err={type(e).__name__}")
+            return self._t("cmd.wallet.bad", reason=type(e).__name__)
+        # default: readable summary
+        try:
+            doc = walletpolicy.summary()
+            lines = [self._t("cmd.wallet.title",
+                             state=self._t("cmd.wallet.state." +
+                                           ("on" if doc["enabled"] else "off")))]
+            bal = self._t("cmd.wallet.balanceUnknown")
+            try:
+                from . import aipay as _aipay
+                status = _aipay.collect_status(self._settings_doc(), probe=True)
+                ts = status.get("tokenshubs") or {}
+                if ts.get("state") == "ok" and ts.get("balance_usd") is not None:
+                    bal = self._t("cmd.wallet.balance",
+                                  usd=str(ts["balance_usd"]))
+                else:
+                    bal = self._t("cmd.wallet.balanceNone",
+                                  reason=str(ts.get("reason") or "offline"))
+            except Exception:  # noqa: BLE001
+                pass
+            lines.append(bal)
+            lines.append(self._t("cmd.wallet.hint"))
+            for row in doc["categories"]:
+                if row["mode"] == "approve_each" and row["category"] not in (
+                        "model_credit", "shopping"):
+                    continue
+                key = ("cmd.wallet.mode." + row["mode"])
+                lines.append(self._t(
+                    "cmd.wallet.row",
+                    category=self._t("cmd.wallet.cat." + row["category"]),
+                    mode=self._t(key) if key else row["mode"]))
+                if row["category"] in ("model_credit", "shopping"):
+                    lines.append(self._t(
+                        "cmd.wallet.caps",
+                        per=f"{row['per_tx_cents']/100:.2f}",
+                        day=f"{row['daily_cents']/100:.2f}",
+                        month=f"{row['monthly_cents']/100:.2f}",
+                        merchants=", ".join(row["merchants"]) or "-"))
+            pending = doc.get("pending") or []
+            lines.append(self._t("cmd.wallet.pendingHeading", n=str(len(pending))))
+            for p in pending[:4]:
+                br = p.get("broker_id") or ""
+                lines.append(self._t(
+                    "cmd.wallet.pendingRow", id=br,
+                    summary=str(p.get("summary") or p.get("category") or "")[:80],
+                    command=f"/approve {br}"))
+            lines.append(self._t("cmd.wallet.setHint"))
+            return "\n".join(lines)
+        except Exception as e:  # noqa: BLE001
+            return self._t("cmd.wallet.bad", reason=type(e).__name__)
+
+    def _render_wallet_audit(self, rows: list[dict]) -> str:
+        if not rows:
+            return self._t("cmd.wallet.auditNone")
+        lines = [self._t("cmd.wallet.auditTitle")]
+        for row in rows[:12]:
+            lines.append(self._t(
+                "cmd.wallet.auditRow", action=str(row.get("action") or ""),
+                outcome=str(row.get("outcome") or ""),
+                ref=str(row.get("ref") or "")[:24],
+                reason=str(row.get("reason") or "")[:60]))
+        return "\n".join(lines)
+
+    def _approvals_command(self) -> str:
+        """`/approvals` — everything waiting for your signature (read-only)."""
+        from . import broker as broker_mod
+        try:
+            rows = broker_mod.pending(state_dir=self.state)
+        except Exception:  # noqa: BLE001
+            rows = []
+        if not rows:
+            return self._t("cmd.approvals.none")
+        lines = [self._t("cmd.approvals.title", n=str(len(rows)))]
+        for r in rows[:8]:
+            rid = str(r.get("id") or "")
+            lines.append(self._t(
+                "cmd.approvals.row", id=rid,
+                kind=str(r.get("kind") or ""),
+                summary=str(r.get("summary") or "")[:100],
+                command=f"/approve {rid}"))
+        return "\n".join(lines)
+
     def _desk_command(self) -> str:
         """`/desk` — read-only capability and print-queue summary (P0).
 
@@ -3967,6 +4122,13 @@ class ChatService:
             if err == "unknown plan id":
                 return "unknown"
             return "expired" if "expired" in (err or "") else "pending"
+        if kind == "wallet-policy":
+            from . import walletpolicy as wpmod
+            res = wpmod.owner_decide(ref, verb, actor="telegram")
+            if res.get("ok"):
+                return "done"
+            err = str(res.get("error") or "")
+            return "unknown" if "unknown" in err else "pending"
         return "unknown"
 
     def _peer_command(self, chat_id: int | str, arg: str,

@@ -3913,6 +3913,27 @@
             </div>
           </div>
 
+          <!-- P4 wallet permissions: novice-first, plain choices per category,
+               two-step save, owner approval queue (Bearer for writes). -->
+          <div class="card" data-setgroup="general creds" id="walletPolicyCard">
+            <h2 data-i18n="wp.title">Spending &amp; action permissions</h2>
+            <div class="stat-note" data-i18n="wp.intro">AiDog can only spend from its own sub-wallet that you fund, and it must always ask you before doing anything you have not explicitly allowed. Everything starts as “ask me every time” with 0 limits.</div>
+            <div class="stat-note" id="wpState" role="status">–</div>
+            <label class="bk-box"><input type="checkbox" id="wpEnabled"><span data-i18n="wp.enable">Allow automatic decisions inside the limits below</span></label>
+            <div class="ladder-rows" id="wpRows"></div>
+            <div class="ctl-actions">
+              <button class="btn primary" id="wpSave" type="button" data-i18n="wp.saveStep1">Review changes</button>
+              <span class="save-state" id="wpMsg" role="status"></span>
+            </div>
+            <div class="stat-note" id="wpConfirmTitle" data-i18n="wp.confirmTitle" hidden>Please confirm — nothing has changed yet:</div>
+            <div class="ladder-rows" id="wpConfirm"></div>
+            <h3 data-i18n="wp.approvals">Waiting for your approval</h3>
+            <div class="ladder-rows" id="wpApprovals"></div>
+            <h3 data-i18n="wp.audit">Recent activity</h3>
+            <div class="ladder-rows" id="wpAudit"></div>
+            <div class="stat-note" data-i18n="wp.privacy">Limits are a safety ceiling: the signed AIPAY limit is still the hard cap. No seed phrase or private key ever enters the chat, and withdrawals or transfers out do not exist.</div>
+          </div>
+
           <!-- Access card: first-run onboarding (0.5.48 car 5) — what the
                token IS (secrets.env's WEB_TOKEN, named on purpose so the owner
                can match it against the file) and why the page never rewrites
