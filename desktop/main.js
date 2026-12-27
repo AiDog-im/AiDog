@@ -38,6 +38,7 @@ const { trayImage } = require('./trayimage.js');
 const { syncDoor, loginItem, DOOR_NAME } = require('./door.js');
 const trayhint = require('./trayhint.js');
 const { trayCopy } = require('./traycopy.js');
+const { ensureTray } = require('./trayonce.js');
 const { hudMenuCopy, hudMenuState } = require('./hudmenu.js');
 const { coalesce } = require('./coalesce.js');
 const {
@@ -1165,8 +1166,9 @@ function syncTrayChecks() {
   buildTrayMenu();
 }
 
-function buildTrayMenu() {
-  if (!state.tray) return;
+function buildTrayMenu(trayArg) {
+  const target = trayArg || state.tray;
+  if (!target) return;
   const hasHud = isAlive(state.hudWin);
   // Car HUB-28: the words are the page's (it owns the locale packs); the shell
   // renders them and falls back to English until the page has said something.
@@ -1226,38 +1228,41 @@ function buildTrayMenu() {
     { type: 'separator' },
     { label: copy.quit, click: () => quitApp() },
   ]);
-  state.tray.setContextMenu(menu);
+  target.setContextMenu(menu);
 }
 
 function createTray() {
-  let tray;
-  try {
-    // Car HUB-15 (owner report): the menu bar drew the 128px mark at its own
-    // pixel width, clipped to bar height -- a logo several logos wide. The
-    // status area expects a bar-sized image (18pt on macOS, with @2x), so that
-    // is what it gets; the artwork is the ruled one, untouched.
-    tray = new Tray(trayImage({
-      platform: process.platform,
-      nativeImage,
-      // The glyph, not the ruled PNG: that file is the artwork on the page's
-      // own white with no alpha, so a menu bar would draw a visible white tile
-      // (near-black appearance especially). `deploy/tray_glyph.py` derives the
-      // same artwork with the background keyed out.
-      source: path.join(__dirname, 'assets', 'tray-glyph.png'),
-    }));
-  } catch (err) {
-    log(`tray unavailable: ${err.message}`);
-    return null;
-  }
-  tray.setToolTip("AiDog Desktop");
-  try {
-    tray.on('click', () => openConsole());
-  } catch {
-    /* click-to-open is not supported on every platform */
-  }
-  state.tray = tray;
-  buildTrayMenu();
-  return tray;
+  // One icon per app, even when a failed boot is retried: reuse the live tray
+  // instead of constructing another Tray on every call.
+  return ensureTray(state, () => {
+    let tray;
+    try {
+      // Car HUB-15 (owner report): the menu bar drew the 128px mark at its own
+      // pixel width, clipped to bar height -- a logo several logos wide. The
+      // status area expects a bar-sized image (18pt on macOS, with @2x), so that
+      // is what it gets; the artwork is the ruled one, untouched.
+      tray = new Tray(trayImage({
+        platform: process.platform,
+        nativeImage,
+        // The glyph, not the ruled PNG: that file is the artwork on the page's
+        // own white with no alpha, so a menu bar would draw a visible white tile
+        // (near-black appearance especially). `deploy/tray_glyph.py` derives the
+        // same artwork with the background keyed out.
+        source: path.join(__dirname, 'assets', 'tray-glyph.png'),
+      }));
+    } catch (err) {
+      log(`tray unavailable: ${err.message}`);
+      return null;
+    }
+    tray.setToolTip("AiDog Desktop");
+    try {
+      tray.on('click', () => openConsole());
+    } catch {
+      /* click-to-open is not supported on every platform */
+    }
+    buildTrayMenu(tray);
+    return tray;
+  });
 }
 
 // ---------------------------------------------------------------------------

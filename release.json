@@ -1,6 +1,6 @@
 {
-  "version": "0.5.216",
+  "version": "0.5.217",
   "date": "2026-12-27",
-  "notes": "## Settings shortcuts and access token validation\n\n- Fixed Settings shortcuts: the onboarding checklist GO buttons, FIX/GO actions, channel rows and palette jumps now always reveal the card they target, even while a search, group filter or compact tier hides it.\n- The Telegram checklist GO now opens the Telegram bot card instead of leaving a hidden card behind.\n- The Access token box now checks pasted tokens before saving: pasting unrelated text or a whole document shows a plain error instead of breaking every request, and model discovery now explains when a usable access token is missing.\n- The Desktop window uses the same token validation on its unlock screen.\n\nGates: core 6019/6019, smoke 1293/1293, frontend 1384/1384, desktop 170/170, source CJK 0, docs numbers agree, publish gate READY(0).",
-  "notes_zh": "## 设置快捷入口与访问令牌校验修复\n\n- 修复设置快捷入口：首次引导清单的「前往」、修复按钮、渠道行与命令面板跳转现在总会显示目标卡片，即使它被搜索、分组或精简层级隐藏。\n- 总览里 Telegram 步骤的「前往」现在会打开 Telegram 机器人卡片，不再停留在隐藏的模型卡片上。\n- Access 令牌输入框会在保存前校验粘贴内容：误贴整段文档或其他文字时给出清晰提示，不再导致所有请求失败；模型发现也会在缺少可用访问令牌时给出明确说明。\n- Desktop 窗口的解锁输入同样使用令牌校验。\n\n门禁：core 6019/6019、smoke 1293/1293、frontend 1384/1384、desktop 170/170、源码 CJK 0、数字一致、发布门 READY(0)。"
+  "notes": "## Single Desktop tray icon\n\n- Fixed a startup retry leaving several Desktop tray icons: the running app now keeps exactly one tray icon.\n\nGates: core 6019/6019, smoke 1293/1293, frontend 1384/1384, desktop 174/174, source CJK 0, docs numbers agree, publish gate READY(0).",
+  "notes_zh": "## 桌面托盘只保留一个图标\n\n- 修复启动重试后右下角出现多个 Desktop 托盘图标的问题：应用运行期间只保留一个托盘图标。\n\n门禁：core 6019/6019、smoke 1293/1293、frontend 1384/1384、desktop 174/174、源码 CJK 0、数字一致、发布门 READY(0)。"
 }
