@@ -105,7 +105,7 @@ nothing.
 
 - **Standing gates**: `python3 -m mycore.tests.run` → **6117/6117** ·
   `python3 tests/web_console_p3.py` → **1318/1318** ·
-  `python3 tests/frontend_touch4.py` → **1397/1397** · locale packs **3580**
+  `python3 tests/frontend_touch4.py` → **1397/1397** · locale packs **3588**
   keys per pack.
 
 The lanes: core `ladder:` (57 legs — the four steps and their order, the

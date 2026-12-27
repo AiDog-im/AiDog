@@ -3786,6 +3786,9 @@
             <div class="stat-note" id="eyesState" role="status">–</div>
             <div class="stat-note" data-i18n="eyes.limit">One look returns a bounded list of controls, labels only. Nothing it reads is written to disk or logged, and a window is only read when something asks.</div>
             <div class="stat-note" data-i18n="eyes.pointer">A look can also say where the pointer is and which control it rests on — so you can point at something instead of describing it. It is still only looking: the pointer is read, never moved.</div>
+            <div class="stat-note" data-i18n="comp.hint">Desktop control (optional, off by default): the dog can READ the focused window and control named controls (press a button / type into a field) as checked steps — never coordinates, never a global keyboard or mouse. High-risk controls require an owner-approved plan.</div>
+            <div class="stat-note" id="compState" role="status">–</div>
+            <div class="stat-note" data-i18n="comp.how">How to use: enable computer_use in Advanced settings (or the OPS panel) and run a batch with named controls; nothing runs automatically.</div>
           </div>
 
           <!-- Car V-5 (routines): do it once by hand, then say it in one
@@ -4082,7 +4085,7 @@
      the single announcement channel, so an action is never read twice. -->
 <div class="sr-only" id="actAnnounce" role="status" aria-atomic="true"></div>
 <div id="updToast" role="status" hidden
-     style="position:fixed;top:calc(var(--topbar-h,56px) + 12px);left:50%;transform:translateX(-50%);z-index:70;max-width:min(560px,92vw);background:#fff;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:10px;box-shadow:0 8px 24px rgba(0,22,51,.18);padding:10px 14px;font-size:var(--fs-sub);color:var(--navy);overflow-wrap:anywhere;"></div>
+     style="position:fixed;top:max(44px, calc(var(--topbar-h,56px) + 12px));left:50%;transform:translateX(-50%);max-width:min(560px,92vw);background:#fff;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:10px;box-shadow:0 8px 24px rgba(0,22,51,.18);padding:10px 14px;font-size:var(--fs-sub);color:var(--navy);overflow-wrap:anywhere;"></div>
 
 <!-- The owner-facing FORGET confirmation (the tombstone ledger, D1/D10).
      ONE dialog serves every forget surface: the memory entries, the

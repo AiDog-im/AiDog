@@ -3893,7 +3893,16 @@ def test_settings_fold_and_shellbar(browser) -> list[str]:
                               expand_cards=False)
     errors += errs
     try:
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(350)
+        comp = page.evaluate("""() => {
+          const st = document.getElementById('compState');
+          const hint = document.querySelector('[data-i18n="comp.hint"]');
+          return {state: st ? st.textContent : '', hint: hint ? hint.textContent : '',
+                  inEyes: !!(st && st.closest('#eyesCard'))};
+        }""")
+        check("SF-0 the Eyes card also states the desktop-control backend and limits",
+              comp["inEyes"] and "Backend on this machine" in comp["state"]
+              and "Desktop control" in comp["hint"], str(comp))
         first = page.evaluate("""() => {
           const cards = [...document.querySelectorAll('#view-settings .set-grid > .card')];
           const visible = cards.filter(c => !c.classList.contains('is-filtered'));
@@ -4053,6 +4062,48 @@ def test_settings_fold_and_shellbar(browser) -> list[str]:
               and en_titles["max"] == en["hub.win.max"]
               and en_titles["close"] == en["hub.win.close"]
               and en_titles["aria"] == en["hub.win.close"], str(en_titles))
+        # A check-update toast must sit ABOVE the shell title row and topbar.
+        page2.evaluate("() => updToast('CHECK-UPDATE-TEST', false)")
+        page2.wait_for_timeout(120)
+        toast = page2.evaluate("""() => {
+          const el = document.getElementById('updToast');
+          const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2,
+                                                 r.top + r.height / 2);
+          const sb = document.getElementById('shellBar').getBoundingClientRect();
+          return {visible: !el.hidden, text: el.textContent,
+                  top: r.top, sbBottom: sb.bottom,
+                  z: getComputedStyle(el).zIndex,
+                  hitsToast: !!(hit && hit.closest('#updToast')),
+                  coversHeader: r.top >= sb.bottom - 1};
+        }""")
+        check("SB-5 the update-check toast sits above the shell title row and is hittable",
+              toast["visible"] and toast["text"] == "CHECK-UPDATE-TEST"
+              and toast["hitsToast"] and int(toast["z"]) > 130
+              and toast["coversHeader"], str(toast))
+        # The command palette overlay must cover header and content.
+        page2.evaluate("() => document.getElementById('cmdkBtn').click()")
+        page2.wait_for_timeout(150)
+        palette = page2.evaluate("""() => {
+          const layer = document.getElementById('cmdkLayer');
+          const box = document.querySelector('.cmdk');
+          const r = box.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2,
+                                                 r.top + 22);
+          const tr = document.getElementById('shellBar')
+            .querySelector('.shellbar-title').getBoundingClientRect();
+          const topHit = document.elementFromPoint(tr.left + 4,
+                                                   tr.top + tr.height / 2);
+          return {visible: !layer.hidden,
+                  z: parseInt(getComputedStyle(layer).zIndex, 10),
+                  hitsPalette: !!(hit && hit.closest('#cmdkLayer')),
+                  headerBlocked: !!(topHit && topHit.closest('#cmdkLayer'))};
+        }""")
+        check("SB-6 the command palette layer covers the header (no overlap)",
+              palette["visible"] and palette["z"] > 130
+              and palette["hitsPalette"] and palette["headerBlocked"],
+              str(palette))
+        page2.keyboard.press("Escape")
     finally:
         page2.close()
     check("SB-4 fold and shellbar legs raise zero page errors", not errors,

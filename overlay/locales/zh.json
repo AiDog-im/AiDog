@@ -3578,5 +3578,13 @@
   "wp.noteMoney": "花钱类别只有在引擎开启、单笔限额大于 0、且商户在允许列表里时才会自动执行。",
   "wp.serverRefused": "被拒绝：{reason}",
   "wp.saveFail": "保存失败：{reason}",
-  "set.fold.tip": "点击展开或收起"
+  "set.fold.tip": "点击展开或收起",
+  "ops.widthHint": "这一节列出每个功能背后的结构化能力。日常使用的开关在「设置」里，名称与此处一致。",
+  "comp.hint": "桌面控制（可选，默认关闭）：智能狗可以读取当前窗口，并按名字操作控件（按一个按钮 / 在一个输入框里填字）作为受检步骤 —— 不按坐标，不接管全局键盘鼠标。Windows 走可访问性树，macOS 走辅助功能。删除、支付、确认、关闭等高风险控件需要你批准的方案。可在「设置 → 高级 → computer_use」或下面的操作台面板开启。",
+  "comp.title": "桌面控制",
+  "comp.enabled": "设置中桌面控制：{s}",
+  "comp.backend": "本机后端：{p} · {b} · {a}",
+  "comp.available": "可用",
+  "comp.unavailable": "不可用",
+  "comp.how": "用法：在「设置 → 高级 → computer_use」开启（或操作台 → computer use）并用命名控件发起批次；不会自动执行。"
 }

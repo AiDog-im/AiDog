@@ -3911,3 +3911,23 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
 }
 #view-settings .set-grid > .card.is-folded { padding-bottom: 16px; }
 #view-settings .set-grid > .card.is-folded > h2 { margin-bottom: 0; }
+
+
+/* =============================================================== *
+ *  Overlay stacking (owner report 2026-12-27)                    *
+ *  Dialogs, the command palette and toasts must always sit ABOVE *
+ *  the desktop shell title row, the topbar and page content.     *
+ *  Base order: content 1 / topbar 120 / shellbar 130 /            *
+ *  palette 200 / alert + native dialog 260 / toast 300.          *
+ * =============================================================== */
+.cmdk-layer { z-index: 200 !important; }
+.alert-layer { z-index: 260 !important; }
+dialog[open] { z-index: 260; }
+.mem-dialog::backdrop { z-index: 255; }
+#updToast {
+  position: fixed !important;
+  top: max(44px, calc(var(--topbar-h, 56px) + 12px)) !important;
+  z-index: 300 !important;
+}
+html.shell-host #updToast { top: max(50px, calc(var(--topbar-h, 56px) + 52px)) !important; }
+#authToast, .auth-toast { z-index: 300 !important; }

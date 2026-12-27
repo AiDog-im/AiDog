@@ -209,6 +209,7 @@ async function loadLang(lang) {
   if (homeData) paintHomeState();
   if (aipayData) paintAipay();
   if (eyesData) paintEyesState();
+  paintCompState();
   if (homePlans) paintHomePlans();
   paintDeskState();
   paintWalletPolicy();
@@ -11562,6 +11563,30 @@ function paintLedgerStatus() {
 let eyesData = null;
 let eyesDirty = false;
 
+let compData = null;
+async function loadCompStatus() {
+  try {
+    const d = await fetch("/api/computer/capability", { cache: "no-store" })
+      .then(r => r.ok ? r.json() : null);
+    if (d && typeof d === "object") compData = d;
+  } catch (e) { /* keep last */ }
+  paintCompState();
+}
+function paintCompState() {
+  const el = document.getElementById("compState");
+  if (!el) return;
+  const d = compData;
+  if (!d || typeof d !== "object") {
+    el.textContent = t("eyes.state.unknown", "Desktop control status could not be read yet.");
+    return;
+  }
+  const p = String(d.platform || "?"), b = String(d.backend || "none");
+  const av = d.available ? t("comp.available", "available")
+                         : (t("comp.unavailable", "unavailable") + (d.why ? " — " + String(d.why) : ""));
+  el.textContent = t("comp.backend", "Backend on this machine: {p} · {b} · {a}")
+    .replace("{p}", p).replace("{b}", b).replace("{a}", av);
+}
+
 async function loadEyesStatus() {
   try {
     eyesData = await fetch("/api/eyes", { cache: "no-store" })
@@ -13530,6 +13555,7 @@ function initSettingsPanels() {
   eyesDirty = false;
   wireEyes();
   loadEyesStatus();
+  loadCompStatus();
   // Car HOME-1: the house — switch + address prefilled from the stored block,
   // the bound remembered (the card shows no control for it), then ONE read.
   const hBlock = (settings && typeof settings.home === "object" && settings.home)

@@ -3578,5 +3578,13 @@
   "wp.noteMoney": "Money categories only run automatically when the engine is on, a per-action cap is above 0, and the merchant is in your allowed list.",
   "wp.serverRefused": "Refused: {reason}",
   "wp.saveFail": "Could not save: {reason}",
-  "set.fold.tip": "click to expand / collapse"
+  "set.fold.tip": "click to expand / collapse",
+  "ops.widthHint": "This section lists the structured capability behind each feature. Plain-language switches live in Settings — the sections here mirror those same names.",
+  "comp.hint": "Desktop control (optional, off by default): the dog can READ the focused window and control named controls (press a button / type into a field) as checked steps — never coordinates, never a global keyboard or mouse. Windows uses the accessibility tree; macOS uses Accessibility. High-risk controls (delete, pay, confirm, close, etc.) require an owner-approved plan. Enable it in Settings → Advanced → computer_use, or use the OPS panel below.",
+  "comp.title": "Desktop control",
+  "comp.enabled": "Desktop control enabled in settings: {s}",
+  "comp.backend": "Backend on this machine: {p} · {b} · {a}",
+  "comp.available": "available",
+  "comp.unavailable": "unavailable",
+  "comp.how": "How to use: enable Settings → Advanced → computer_use (or OPS → computer use) and run a batch with named controls; nothing runs automatically."
 }
