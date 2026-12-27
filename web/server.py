@@ -12800,7 +12800,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/voice":
             return self._json(collect_voice())
         if path == "/api/computer/capability":
-            return self._json(computer_use.platform_probe())
+            probe = computer_use.platform_probe()
+            try:
+                cfg = computer_use.read_settings()
+                probe = dict(probe)
+                probe["enabled"] = bool(cfg.get("enabled"))
+                probe["input_enabled"] = bool(cfg.get("input_enabled"))
+                probe["approval"] = str(cfg.get("approval") or "high")
+                try:
+                    from mycore import desktop_input as _di
+                    probe["input"] = _di.capability()
+                except Exception:  # noqa: BLE001
+                    probe["input"] = {"available": False, "why": "unavailable"}
+            except Exception:  # noqa: BLE001 — capability face never 500s
+                pass
+            return self._json(probe)
         if path == "/api/voice/session":
             if not self._require_token():
                 return

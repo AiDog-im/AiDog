@@ -284,11 +284,19 @@
     var cap = state.data.computer || {};
     var sample = JSON.stringify([
       { op: "check", window: "Notepad", role: "Edit", name: "Text editor" },
-      { op: "wait", ms: 200 }
+      { op: "mouse", action: "click", x: 400, y: 300 },
+      { op: "type_text", text: "hello" },
+      { op: "key", combo: "CTRL+S" },
+      { op: "process", action: "list", limit: 20 }
     ], null, 2);
+    var inp = cap.input || {};
     slot.innerHTML = '<div class="ops-row ops-muted">' + tr("ops.capability", "capability") + ': ' +
       esc((cap.platform || "?") + " · " + (cap.backend || "none") + " · " + (cap.available ? "available" : (cap.why || "unavailable"))) + '</div>' +
-      '<textarea id="opCuSteps" rows="6">' + esc(sample) + '</textarea>' +
+      '<div class="ops-row ops-muted">' + tr("ops.inputCapability", "desktop input") + ': ' +
+      esc((inp.backend || "none") + " · " + (inp.available ? "available" : (inp.why || "unavailable"))) + ' · ' +
+      esc(cap.input_enabled ? "ON" : "OFF") + '</div>' +
+      '<div class="ops-muted">' + esc(tr("ops.inputHint", "High-risk steps (coordinate mouse, global keyboard/type, process kill) always need an owner-approved plan id. Enable computer_use.input_enabled first.")) + '</div>' +
+      '<textarea id="opCuSteps" rows="8">' + esc(sample) + '</textarea>' +
       '<div class="ops-row"><button data-ops="cu-plan">' + esc(tr("ops.plan", "Plan")) + '</button>' +
       '<input id="opCuApproval" placeholder="approval plan id (for high-risk)" maxlength="120">' +
       '<button class="primary" data-ops="cu-run">' + esc(tr("ops.run", "Run batch")) + '</button></div>' +

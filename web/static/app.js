@@ -11583,8 +11583,11 @@ function paintCompState() {
   const p = String(d.platform || "?"), b = String(d.backend || "none");
   const av = d.available ? t("comp.available", "available")
                          : (t("comp.unavailable", "unavailable") + (d.why ? " — " + String(d.why) : ""));
+  const inputLine = d.input_enabled
+    ? t("comp.inputOn", "Desktop input: ON (screenshots, coordinate mouse, global keyboard, process list/kill; high-risk steps need your approval).")
+    : t("comp.inputOff", "Desktop input: off (screenshots, coordinate mouse, global keyboard, process list/kill are disabled).");
   el.textContent = t("comp.backend", "Backend on this machine: {p} · {b} · {a}")
-    .replace("{p}", p).replace("{b}", b).replace("{a}", av);
+    .replace("{p}", p).replace("{b}", b).replace("{a}", av) + " · " + inputLine;
 }
 
 async function loadEyesStatus() {

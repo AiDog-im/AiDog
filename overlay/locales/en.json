@@ -3580,11 +3580,19 @@
   "wp.saveFail": "Could not save: {reason}",
   "set.fold.tip": "click to expand / collapse",
   "ops.widthHint": "This section lists the structured capability behind each feature. Plain-language switches live in Settings — the sections here mirror those same names.",
-  "comp.hint": "Desktop control (optional, off by default): the dog can READ the focused window and control named controls (press a button / type into a field) as checked steps — never coordinates, never a global keyboard or mouse. Windows uses the accessibility tree; macOS uses Accessibility. High-risk controls (delete, pay, confirm, close, etc.) require an owner-approved plan. Enable it in Settings → Advanced → computer_use, or use the OPS panel below.",
+  "comp.hint": "Desktop control (optional, off by default): the dog can READ the focused window and control named controls (press a button / type into a field) as checked steps. When desktop input is also enabled it can take screenshots, move/click/scroll the pointer by coordinates, send global keyboard shortcuts/text, and list or end processes — every click, keystroke and process kill needs your fresh approval. Nothing runs automatically.",
   "comp.title": "Desktop control",
   "comp.enabled": "Desktop control enabled in settings: {s}",
   "comp.backend": "Backend on this machine: {p} · {b} · {a}",
   "comp.available": "available",
   "comp.unavailable": "unavailable",
-  "comp.how": "How to use: enable Settings → Advanced → computer_use (or OPS → computer use) and run a batch with named controls; nothing runs automatically."
+  "comp.how": "How to use: enable computer_use (and input_enabled for mouse/keyboard/screenshot/process) in Advanced settings or the OPS panel; named-control batches and high-risk input batches wait for your approval when required.",
+  "ladderCard.why": "What it does: helps the dog choose the most predictable way to act on this computer (script/API first). Read-only here — it records what worked; it has no switch or button you need to set. Turning it off is done in the settings file (ladder.enabled).",
+  "routineCard.why": "What it does: a routine is a learned sequence of button presses (made by the hands/eyes feature). This panel only lists learned routines and shows the command; nothing here runs a routine.",
+  "brokerCard.why": "What it does: the approval broker is a signed, single-use approval list for money and high-risk plans. This panel only shows requests waiting for your signature; you approve them by the terminal command or /approve in Telegram. No settings live here.",
+  "routeCard.why": "What it does: the model router picks the cheapest of three slots for each question. This panel only shows the slots and what was measured; to use a cheap model, configure route.cheap_model in the settings file (shown below). No switch here.",
+  "comp.inputOn": "Desktop input: ON (screenshots, coordinate mouse, global keyboard, process list/kill; high-risk steps need your approval).",
+  "comp.inputOff": "Desktop input: off (screenshots, coordinate mouse, global keyboard, process list/kill are disabled).",
+  "ops.inputCapability": "desktop input",
+  "ops.inputHint": "High-risk steps (coordinate mouse, global keyboard/type, process kill) always need an owner-approved plan id. Enable computer_use.input_enabled first."
 }

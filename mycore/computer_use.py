@@ -12,10 +12,13 @@ Trust boundary (fail-closed):
     reset/shutdown/formatted texts) require an owner approval plan bound to
     the exact step list (fleetplan store); a batch without that approval is
     refused and files a pending plan instead of acting;
-  * only Windows UIA is implemented today through mycore.eyes; every other
-    platform answers an honest capability refusal (no fake success);
-  * no process kill, no global mouse/keyboard, no coordinate clicks — UIA
-    invoke/setvalue only, scoped to the explicitly named window;
+  * accessibility steps (check/verify/act/type on a named control) use
+    Windows UIA / macOS Accessibility through mycore.eyes / macdesktop;
+  * optional first-class input (`computer_use.input_enabled`, default OFF):
+    screenshot, mouse move/click/scroll by coordinates, global keyboard
+    type/key, and process list/kill through mycore.desktop_input; every
+    pointer/keyboard/kill step is high-risk and ALWAYS needs a fresh owner
+    approval plan (one use, digest-bound);
   * bounded steps/waits/text lengths; errors stop the batch with step index.
 
 English comments per repo i18n policy (Chinese risk words as \\u escapes).
@@ -27,7 +30,8 @@ import sys
 import time
 
 DEFAULTS = {"enabled": False, "approval": "high", "max_steps": 10,
-            "max_wait_ms": 5000, "retry_ms": 250, "max_retries": 6}
+            "max_wait_ms": 5000, "retry_ms": 250, "max_retries": 6,
+            "input_enabled": False}
 MAX_STEPS_HARD = 20
 MAX_TEXT = 500
 
@@ -57,6 +61,10 @@ def settings_block(raw: object) -> tuple[dict, str]:
         elif key == "approval":
             if val not in ("high", "all", "none"):
                 return out, "computer_use.approval must be high|all|none"
+            out[key] = val
+        elif key == "input_enabled":
+            if not isinstance(val, bool):
+                return out, "computer_use.input_enabled must be true|false"
             out[key] = val
         else:
             lo, hi = (1, MAX_STEPS_HARD) if key == "max_steps" else (
@@ -120,7 +128,7 @@ def normalise_steps(raw_steps: object, max_steps: int = 10) -> list[dict]:
         if kind in ("click", "activate"):
             kind = "act"
             verb = "activate"
-        elif kind in ("type", "setvalue", "set_value"):
+        elif kind in ("setvalue", "set_value"):
             kind = "act"
             verb = "setvalue"
         elif kind == "act":
@@ -128,6 +136,88 @@ def normalise_steps(raw_steps: object, max_steps: int = 10) -> list[dict]:
         else:
             verb = ""
         step = {"n": i, "op": kind}
+        if kind == "screenshot":
+            step["high_risk"] = False
+            out.append(step)
+            continue
+        if kind == "mouse":
+            act = str(raw.get("action") or "click").strip().lower()
+            if act not in ("move", "click", "double_click", "right_click",
+                           "middle_click", "scroll"):
+                raise ValueError(f"step {i}: mouse action must be move|click|"
+                                 "double_click|right_click|middle_click|scroll")
+            step["action"] = act
+            x, y = raw.get("x"), raw.get("y")
+            if x is not None or y is not None:
+                if isinstance(x, bool) or isinstance(y, bool) \
+                        or not isinstance(x, int) or not isinstance(y, int) \
+                        or not 0 <= x <= 10000 or not 0 <= y <= 10000:
+                    raise ValueError(f"step {i}: x and y must be integers 0..10000")
+                step["x"], step["y"] = x, y
+            elif act != "scroll":
+                raise ValueError(f"step {i}: mouse {act} needs x and y")
+            if act == "scroll":
+                delta = raw.get("delta", 0)
+                if isinstance(delta, bool) or not isinstance(delta, int) \
+                        or not -1200 <= delta <= 1200:
+                    raise ValueError(f"step {i}: delta must be an integer -1200..1200")
+                step["delta"] = delta
+            step["high_risk"] = True
+            step["always_approve"] = True
+            out.append(step)
+            continue
+        if kind in ("type_text", "typetext"):
+            kind = "type_text"
+            text = raw.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f"step {i}: type needs non-empty text")
+            if len(text) > 500:
+                raise ValueError(f"step {i}: text must be <= 500 characters")
+            step["text"] = text
+            step["high_risk"] = True
+            step["always_approve"] = True
+            out.append(step)
+            continue
+        if kind == "key":
+            combo = raw.get("combo")
+            if not isinstance(combo, str) or not combo.strip():
+                raise ValueError(f"step {i}: key needs combo like CTRL+S")
+            from . import desktop_input as _di
+            try:
+                _di.parse_combo(combo)
+            except Exception as e:  # noqa: BLE001
+                raise ValueError(f"step {i}: {e}") from None
+            step["combo"] = combo.strip()[:80]
+            step["high_risk"] = True
+            step["always_approve"] = True
+            out.append(step)
+            continue
+        if kind == "process":
+            act = str(raw.get("action") or "list").strip().lower()
+            if act not in ("list", "kill"):
+                raise ValueError(f"step {i}: process action must be list|kill")
+            step["action"] = act
+            if act == "kill":
+                pid = raw.get("pid")
+                if isinstance(pid, bool) or not isinstance(pid, int):
+                    raise ValueError(f"step {i}: pid must be an integer")
+                from . import desktop_input as _di
+                try:
+                    _di._check_pid(pid)
+                except Exception as e:  # noqa: BLE001
+                    raise ValueError(f"step {i}: {e}") from None
+                step["pid"] = pid
+                step["high_risk"] = True
+                step["always_approve"] = True
+            else:
+                step["high_risk"] = False
+                limit = raw.get("limit", 100)
+                if isinstance(limit, bool) or not isinstance(limit, int) \
+                        or not 1 <= limit <= 200:
+                    raise ValueError(f"step {i}: limit must be 1..200")
+                step["limit"] = limit
+            out.append(step)
+            continue
         if kind == "wait":
             ms = raw.get("ms", 250)
             if isinstance(ms, bool) or not isinstance(ms, (int, float)) \
@@ -170,8 +260,14 @@ def plan_batch(raw_steps: object, cfg: dict | None = None,
         steps = normalise_steps(raw_steps, int(cfg.get("max_steps") or 10))
     except ValueError as e:
         return {"ok": False, "error": str(e), "steps": []}
+    input_ops = {"screenshot", "mouse", "type_text", "key", "process"}
+    uses_input = any(s.get("op") in input_ops for s in steps)
+    if uses_input and not cfg.get("input_enabled"):
+        return {"ok": False, "error": "desktop input is off — enable "
+                "computer_use.input_enabled first", "steps": []}
     high = [s["n"] for s in steps if s.get("high_risk")]
-    needs = bool(high) and cfg.get("approval") != "none"
+    always = any(s.get("always_approve") for s in steps)
+    needs = bool(high) and (cfg.get("approval") != "none" or always)
     if cfg.get("approval") == "all":
         needs = True
     return {"ok": True, "enabled": bool(cfg.get("enabled")), "steps": steps,
@@ -219,10 +315,28 @@ def _default_look_fn(step: dict) -> dict:
     return eyes.look(limit=80, window=step.get("window") or None)
 
 
+def _default_input_fn(step: dict) -> dict:
+    from . import desktop_input as di
+    op = step["op"]
+    if op == "screenshot":
+        return di.screenshot()
+    if op == "mouse":
+        return di.mouse(step.get("action"), step.get("x"), step.get("y"),
+                        delta=int(step.get("delta") or 0))
+    if op == "type_text":
+        return di.keyboard("type", text=step.get("text"))
+    if op == "key":
+        return di.keyboard("key", combo=step.get("combo"))
+    if op == "process":
+        return di.processes(step.get("action"),
+                            pid=step.get("pid"), limit=int(step.get("limit") or 100))
+    raise ValueError("unknown input op")
+
+
 def execute_batch(raw_steps: object, *, approval: str = "",
                   cfg: dict | None = None, plan_fn=None, act_fn=None,
                   look_fn=None, sleep_fn=None, probe_fn=None,
-                  runner=None) -> dict:
+                  runner=None, input_fn=None) -> dict:
     """Run one bounded batch. Never raises; returns per-step results.
 
     Approval: when `needs_approval`, an owner-approved fleetplan id must be
@@ -268,6 +382,37 @@ def execute_batch(raw_steps: object, *, approval: str = "",
         op = step["op"]
         rec = {"n": step["n"], "op": op}
         try:
+            if op in ("screenshot", "mouse", "type_text", "key", "process"):
+                if not cfg.get("input_enabled"):
+                    rec.update({"ok": False, "error": "input_disabled"})
+                    results.append(rec)
+                    return {"ok": False, "error": "input_disabled",
+                            "failed_step": step["n"], "steps": results,
+                            "executed": executed}
+                fn = input_fn or _default_input_fn
+                out_in = fn(step)
+                ok_in = bool((out_in or {}).get("ok")) if isinstance(out_in, dict) else False
+                if ok_in and op in ("screenshot", "mouse", "type_text", "key",
+                                    "process"):
+                    if "done" in (out_in or {}):
+                        ok_in = bool(out_in.get("done", True))
+                rec["ok"] = ok_in
+                if isinstance(out_in, dict):
+                    for k in ("path", "bytes", "width", "height", "action",
+                              "pid", "count", "processes"):
+                        if k in out_in:
+                            rec[k] = out_in[k]
+                if not ok_in:
+                    rec["error"] = str((out_in or {}).get("error") or "input_failed") \
+                        if isinstance(out_in, dict) else "input_failed"
+                if ok_in:
+                    executed += 1
+                results.append(rec)
+                if not ok_in:
+                    return {"ok": False, "error": rec["error"],
+                            "failed_step": step["n"], "steps": results,
+                            "executed": executed}
+                continue
             if op == "wait":
                 sleep_fn(min(step["ms"], int(cfg.get("max_wait_ms") or 5000)) / 1000.0)
                 rec["ok"] = True

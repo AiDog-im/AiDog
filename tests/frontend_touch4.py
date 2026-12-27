@@ -3902,7 +3902,20 @@ def test_settings_fold_and_shellbar(browser) -> list[str]:
         }""")
         check("SF-0 the Eyes card also states the desktop-control backend and limits",
               comp["inEyes"] and "Backend on this machine" in comp["state"]
+              and "Desktop input" in comp["state"]
               and "Desktop control" in comp["hint"], str(comp))
+        ledger = page.evaluate("""() => {
+          const out = {};
+          for (const [id, key] of [['ladderCard','ladderCard.why'],
+              ['routineCard','routineCard.why'],['brokerCard','brokerCard.why'],
+              ['routeCard','routeCard.why']]) {
+            const el = document.querySelector('#' + id + ' [data-i18n="' + key + '"]');
+            out[id] = el ? el.textContent.trim() : '';
+          }
+          return out;
+        }""")
+        check("SF-0b read-only ledger panels state their purpose in plain words",
+              all(len(v) >= 20 for v in ledger.values()), str(ledger))
         first = page.evaluate("""() => {
           const cards = [...document.querySelectorAll('#view-settings .set-grid > .card')];
           const visible = cards.filter(c => !c.classList.contains('is-filtered'));

@@ -3768,6 +3768,7 @@
           <div class="card" data-setgroup="general" id="ladderCard">
             <h2 data-i18n="sec.ladder">Action ladder</h2>
             <div class="stat-note" data-i18n="ladder.hint">When something has to touch this machine, the most predictable means is tried first: a script or an API call, then a keyboard shortcut, then the accessibility tree, then a click on the screen. Each step records whether it worked, so a task that worked once is reused without asking the model again.</div>
+            <div class="stat-note" data-i18n="ladderCard.why">What it does: helps the dog choose the most predictable way to act on this computer.</div>
             <div class="ladder-rows" id="ladderTiers"></div>
             <div class="stat-note" data-i18n="ladder.tasks">Tasks this machine remembers</div>
             <div class="ladder-rows" id="ladderTasks"></div>
@@ -3800,6 +3801,7 @@
           <div class="card" data-setgroup="general" id="routineCard">
             <h2 data-i18n="sec.routines">Routines</h2>
             <div class="stat-note" data-i18n="rt.hint">A routine is a sequence of presses you did once by hand: press these things, in this order. The dog writes it down from what it watched you confirm, so next time it is one command instead of one description per button. It presses controls only &mdash; it never types, so a password you typed once cannot be stored in a routine.</div>
+            <div class="stat-note" data-i18n="routineCard.why">What it does: a routine is a learned sequence of button presses.</div>
             <div class="ladder-rows" id="routineRows"></div>
             <div class="stat-note" id="routineStatus" role="status">&ndash;</div>
             <div class="stat-note" data-i18n="rt.limit">This window can list a routine and copy the line that runs it. It can never run one: a page that can start a routine is a page that can press five buttons.</div>
@@ -3808,6 +3810,7 @@
           <div class="card" data-setgroup="general" id="brokerCard">
             <h2 data-i18n="sec.broker">Approval broker</h2>
             <div class="stat-note" data-i18n="broker.hint">Moving money needs your signature, and this window can ask for one but can never give one. A request waiting here is signed either in a terminal (one command, copied below) or by you typing /approve in your own chat with the bot.</div>
+            <div class="stat-note" data-i18n="brokerCard.why">What it does: the approval broker is a signed, single-use approval list.</div>
             <div class="ladder-rows" id="brokerRows"></div>
             <div class="stat-note" id="brokerAltered" role="status" hidden></div>
             <div class="stat-note" data-i18n="broker.limit">This stops the model, a bug and a replayed request. A program that already runs as you and reads your files is past what software can check — that needs a separate device.</div>
@@ -3823,6 +3826,7 @@
           <div class="card" data-setgroup="general" id="routeCard">
             <h2 data-i18n="sec.route">Model slots</h2>
             <div class="stat-note" data-i18n="route.hint">A short question does not need the most capable model. Three slots answer in this order of cost: the cheap model you name, the model you configured, and that same model with its thinking raised. The choice is made from facts the turn already has — the words, an attachment, a block of code, how long the conversation is, and whether this shape of question came back last time. No extra model call is ever spent on the choice.</div>
+            <div class="stat-note" data-i18n="routeCard.why">What it does: the model router picks the cheapest of three slots for each question.</div>
             <div class="ladder-rows" id="routeSlots"></div>
             <div class="stat-note" data-i18n="route.savedHead">What the cheap slot answered</div>
             <div class="ladder-rows" id="routeSaved"></div>

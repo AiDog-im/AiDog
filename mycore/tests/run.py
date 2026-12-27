@@ -38131,6 +38131,7 @@ def main() -> int:
         test_home,
         test_homeact,
         test_desk_p0,
+        test_desktop_input,
         test_walletpolicy,
         test_studio_preview,
         test_aipay,
@@ -41875,6 +41876,302 @@ def test_walletpolicy() -> None:
                   and "seed phrase" not in W.render_text().lower()
                   or "No seed phrase" in W.render_text())
         finally:
+            if saved_state is None:
+                os.environ.pop("AIDOG_MC_STATE", None)
+            else:
+                os.environ["AIDOG_MC_STATE"] = saved_state
+
+
+def test_desktop_input() -> None:
+    """Owner-requested full local desktop input: screenshots, coordinate mouse,
+    global keyboard/type, process list/kill. Default OFF; high-risk steps need
+    a fresh owner-approved plan (even when approval='none'); honest backends."""
+    import contextlib
+    import io
+    from mycore import desktop_input as DI
+    from mycore import computer_use as CU
+    from mycore import fleetplan as _fp
+
+    # ------------------------------------------------ capability honesty ---
+    win = DI.capability("win32", which=lambda n: "C:/ps.exe")
+    mac = DI.capability("darwin", which=lambda n: "/usr/bin/" + n)
+    lin = DI.capability("linux", which=lambda n: "/usr/bin/" + n)
+    check("din: capability names Windows/macOS backends and refuses Linux",
+          win["available"] and win["backend"] == "win32-input"
+          and mac["available"] and mac["backend"] == "macos-quartz"
+          and lin["available"] is False and "Windows and macOS" in lin["why"],
+          (win, mac, lin))
+
+    # ------------------------------------------------ validation grammar --
+    mods, key = DI.parse_combo("ctrl+shift+s")
+    check("din: combo parses modifiers + key",
+          mods == ["CTRL", "SHIFT"] and key == "S", (mods, key))
+    mods2, key2 = DI.parse_combo("CTRL+ENTER")
+    check("din: named keys parse in combos",
+          mods2 == ["CTRL"] and key2 == "ENTER", (mods2, key2))
+    bad_combo = 0
+    for bad in ("", "CTRL", "HYPER+S", "CTRL+NOTAKEY", "A+B+C+D+E+F+G"):
+        try:
+            DI.parse_combo(bad)
+        except DI.InputError:
+            bad_combo += 1
+    check("din: bad combos refused by grammar", bad_combo == 5, bad_combo)
+    bad_pid = 0
+    for bad in (0, 4, True, -1, os.getpid(), "123", 9_999_999):
+        try:
+            DI._check_pid(bad)
+        except DI.InputError:
+            bad_pid += 1
+    check("din: unsafe or malformed pids are refused",
+          bad_pid == 7, bad_pid)
+
+    with tempfile.TemporaryDirectory(prefix="din_") as td:
+        tdp = Path(td)
+        # -------------------------------------------- fake runners -------
+        calls = []
+        WIN_WHICH = lambda n: "C:/ps.exe" if "powershell" in n else None
+
+        def win_runner(argv, env=None):
+            calls.append((argv, dict(env or {})))
+            e = env or {}
+            if e.get("AIDOG_DIN_PATH"):
+                Path(e["AIDOG_DIN_PATH"]).write_bytes(b"\x89PNG\r\n\x1a\nX")
+                return 0, "DONE\t1920\t1080\n", ""
+            if e.get("AIDOG_DIN_KIND"):
+                return 0, "DONE\n", ""
+            if e.get("AIDOG_DIN_ACTION"):
+                return 0, "DONE\n", ""
+            if e.get("AIDOG_DIN_PID"):
+                return 0, "DONE\t" + e["AIDOG_DIN_PID"] + "\n", ""
+            return 0, "12\tnotepad\tUntitled - Notepad\n", ""
+
+        shot = DI.screenshot(tdp / "shot.png", sys_platform="win32",
+                             runner=win_runner, which=WIN_WHICH)
+        check("din: Windows screenshot writes a PNG and reports dimensions",
+              shot["ok"] and shot["width"] == 1920 and shot["height"] == 1080
+              and (tdp / "shot.png").is_file()
+              and shot["bytes"] > 0, shot)
+        m = DI.mouse("click", 120, 240, sys_platform="win32",
+                     runner=win_runner, which=WIN_WHICH)
+        env = calls[-1][1]
+        check("din: coordinate click carries action + coordinates via env",
+              m["ok"] and m["done"] and env["AIDOG_DIN_ACTION"] == "click"
+              and env["AIDOG_DIN_X"] == "120" and env["AIDOG_DIN_Y"] == "240",
+              (m, env))
+        ms = DI.mouse("scroll", delta=-240, sys_platform="win32",
+                      runner=win_runner, which=WIN_WHICH)
+        check("din: scroll needs no coordinates and passes delta",
+              ms["ok"] and calls[-1][1]["AIDOG_DIN_DELTA"] == "-240")
+        bad_mouse = 0
+        for kwargs in ({"action": "teleport", "x": 1, "y": 1},
+                       {"action": "click", "x": 99999, "y": 1},
+                       {"action": "click"},
+                       {"action": "scroll", "delta": 99999}):
+            try:
+                DI.mouse(sys_platform="win32", runner=win_runner, **kwargs)
+            except DI.InputError:
+                bad_mouse += 1
+        check("din: invalid mouse actions/coords/deltas refused", bad_mouse == 4,
+              bad_mouse)
+
+        kc = DI.keyboard("key", combo="ctrl+shift+s", sys_platform="win32",
+                         runner=win_runner, which=WIN_WHICH)
+        env = calls[-1][1]
+        check("din: global shortcut sends ordered virtual key codes",
+              kc["ok"] and env["AIDOG_DIN_CODES"] == "17,16,83", env)
+        kt = DI.keyboard("type", text="hello world", sys_platform="win32",
+                         runner=win_runner, which=WIN_WHICH)
+        env = calls[-1][1]
+        check("din: global text typing carries the text via env",
+              kt["ok"] and env["AIDOG_DIN_TEXT"] == "hello world"
+              and env["AIDOG_DIN_KIND"] == "text", env)
+
+        plist = DI.processes("list", sys_platform="win32", runner=win_runner, which=WIN_WHICH)
+        check("din: Windows process list parses pid/name/title",
+              plist["ok"] and plist["count"] == 1
+              and plist["processes"][0] == {"pid": 12, "name": "notepad",
+                                            "title": "Untitled - Notepad"},
+              plist)
+        pkill = DI.processes("kill", pid=1234, sys_platform="win32",
+                             runner=win_runner, which=WIN_WHICH)
+        check("din: kill sends the validated PID and reports DONE",
+              pkill["ok"] and pkill["pid"] == 1234
+              and calls[-1][1]["AIDOG_DIN_PID"] == "1234", pkill)
+
+        # macOS runner: argv carries the JXA script + args, screencapture path
+        mac_calls = []
+        MAC_WHICH = lambda n: "/usr/bin/" + n
+
+        def mac_runner(argv, env=None):
+            mac_calls.append(list(argv))
+            if argv and argv[0] == "screencapture":
+                Path(argv[2]).write_bytes(b"\x89PNG\r\n\x1a\nX")
+                return 0, "", ""
+            if argv and argv[0] == "ps":
+                return 0, "  101 /usr/bin/Finder\n  202 /Applications/Safari.app/Contents/MacOS/Safari\n", ""
+            if argv and argv[0] == "kill":
+                return 0, "", ""
+            return 0, "DONE\n", ""
+
+        mshot = DI.screenshot(tdp / "mac.png", sys_platform="darwin",
+                              runner=mac_runner,
+                              which=MAC_WHICH)
+        check("din: macOS screenshot uses screencapture and verifies bytes",
+              mshot["ok"] and (tdp / "mac.png").is_file()
+              and mac_calls[-1][0] == "screencapture", mshot)
+        mm = DI.mouse("move", 10, 20, sys_platform="darwin", runner=mac_runner,
+                              which=MAC_WHICH)
+        check("din: macOS mouse passes the JXA move script + point",
+              mm["ok"] and "JavaScript" in mac_calls[-1]
+              and mac_calls[-1][-4:] == ["move", "10", "20", "0"],
+              mac_calls[-1][-5:])
+        mk = DI.keyboard("key", combo="cmd+c", sys_platform="darwin",
+                         runner=mac_runner,
+                              which=MAC_WHICH)
+        check("din: macOS shortcut maps cmd to command down + key code",
+              mk["ok"] and "command down" in mac_calls[-1]
+              and mac_calls[-1][-1] == "", mac_calls[-1][-4:])
+        mt = DI.keyboard("type", text="hi", sys_platform="darwin",
+                         runner=mac_runner,
+                              which=MAC_WHICH)
+        check("din: macOS type passes text to System Events",
+              mt["ok"] and "hi" in mac_calls[-1], mac_calls[-1][-5:])
+        mpl = DI.processes("list", sys_platform="darwin", runner=mac_runner,
+                              which=MAC_WHICH)
+        check("din: macOS ps list parses pid + basename",
+              mpl["ok"] and mpl["processes"][0]["name"] == "Finder"
+              and mpl["processes"][1]["pid"] == 202, mpl)
+        mkl = DI.processes("kill", pid=999, sys_platform="darwin",
+                           runner=mac_runner,
+                              which=MAC_WHICH)
+        check("din: macOS kill uses TERM on the validated pid",
+              mkl["ok"] and mac_calls[-1] == ["kill", "-TERM", "999"],
+              mac_calls[-1])
+
+        # ------------------------------------------ computer_use gating ---
+        saved_settings = os.environ.get("AIDOG_SETTINGS_FILE")
+        saved_state = os.environ.get("AIDOG_MC_STATE")
+        os.environ["AIDOG_SETTINGS_FILE"] = str(tdp / "settings.json")
+        os.environ["AIDOG_MC_STATE"] = str(tdp / "state")
+        try:
+            p = tdp / "settings.json"
+            p.write_text(json.dumps({"computer_use": {
+                "enabled": True, "approval": "high", "max_steps": 10,
+                "max_wait_ms": 5000, "retry_ms": 25, "max_retries": 1}}),
+                encoding="utf-8")
+            cfg0 = CU.read_settings()
+            check("din: input_enabled ships OFF even when computer_use is on",
+                  cfg0["input_enabled"] is False)
+            rej = CU.plan_batch([{"op": "screenshot"}])
+            check("din: input steps are refused while input_enabled is OFF",
+                  rej["ok"] is False and "desktop input is off" in rej["error"],
+                  rej)
+            p.write_text(json.dumps({"computer_use": {
+                "enabled": True, "approval": "none", "max_steps": 10,
+                "max_wait_ms": 5000, "retry_ms": 25, "max_retries": 1,
+                "input_enabled": True}}), encoding="utf-8")
+            cfg = CU.read_settings()
+            check("din: input_enabled=true round-trips",
+                  cfg["input_enabled"] is True and cfg["approval"] == "none")
+            shot_plan = CU.plan_batch([{"op": "screenshot"}], cfg)
+            check("din: screenshot is allowed without approval once enabled",
+                  shot_plan["ok"] and shot_plan["needs_approval"] is False,
+                  shot_plan)
+            mouse_plan = CU.plan_batch([
+                {"op": "mouse", "action": "click", "x": 10, "y": 20},
+                {"op": "type_text", "text": "hello"},
+                {"op": "key", "combo": "ctrl+s"},
+                {"op": "process", "action": "kill", "pid": 1234}], cfg)
+            check("din: mouse/keyboard/kill are high-risk and need approval even with approval=none",
+                  mouse_plan["ok"] and mouse_plan["needs_approval"] is True
+                  and mouse_plan["high_risk_steps"] == [1, 2, 3, 4],
+                  mouse_plan)
+            list_plan = CU.plan_batch([{"op": "process", "action": "list"}], cfg)
+            check("din: process listing is low-risk (no approval)",
+                  list_plan["ok"] and list_plan["needs_approval"] is False)
+            bad_steps = [
+                [{"op": "mouse", "action": "click", "x": -1, "y": 1}],
+                [{"op": "mouse", "action": "click"}],
+                [{"op": "key", "combo": "BAD+S"}],
+                [{"op": "type_text", "text": ""}],
+                [{"op": "process", "action": "kill", "pid": 4}],
+                [{"op": "process", "action": "explode"}],
+            ]
+            bad_ok = all(CU.plan_batch(x, cfg)["ok"] is False for x in bad_steps)
+            check("din: invalid input steps are refused by plan", bad_ok)
+            # execute: screenshot runs without approval; mouse without approval
+            # is refused and files a fresh plan; approved once runs once.
+            seen = []
+
+            def fake_input(step):
+                seen.append(step["op"])
+                if step["op"] == "screenshot":
+                    return {"ok": True, "path": str(tdp / "s.png"), "bytes": 9}
+                if step["op"] == "process" and step.get("action") == "list":
+                    return {"ok": True, "count": 1,
+                            "processes": [{"pid": 1, "name": "init", "title": ""}]}
+                if step["op"] == "mouse":
+                    return {"ok": True, "done": True, "action": step["action"]}
+                return {"ok": True, "done": True}
+
+            probe_ok = lambda: {"available": True, "backend": "uia",
+                                "platform": "windows"}
+            shot_run = CU.execute_batch([{"op": "screenshot"}], cfg=cfg,
+                                        input_fn=fake_input,
+                                        sleep_fn=lambda s: None,
+                                        probe_fn=probe_ok)
+            check("din: enabled screenshot executes and reports its file",
+                  shot_run["ok"] and seen == ["screenshot"]
+                  and shot_run["steps"][0].get("bytes") == 9, shot_run)
+            blocked = CU.execute_batch(
+                [{"op": "mouse", "action": "click", "x": 10, "y": 20}],
+                cfg=cfg, input_fn=fake_input, sleep_fn=lambda s: None,
+                probe_fn=probe_ok)
+            check("din: coordinate click without approval is refused and filed",
+                  blocked["ok"] is False and blocked["error"] == "approval_required"
+                  and blocked.get("plan_id") and seen == ["screenshot"],
+                  blocked)
+            fplan = _fp.get_plan(blocked["plan_id"])
+            _fp.decide(blocked["plan_id"], "approve", fplan["digest"])
+            ran = CU.execute_batch(
+                [{"op": "mouse", "action": "click", "x": 10, "y": 20}],
+                approval=blocked["plan_id"], cfg=cfg, input_fn=fake_input,
+                sleep_fn=lambda s: None, probe_fn=probe_ok)
+            check("din: approved coordinate click executes once",
+                  ran["ok"] and ran["executed"] == 1
+                  and seen == ["screenshot", "mouse"], ran)
+            replay = CU.execute_batch(
+                [{"op": "mouse", "action": "click", "x": 10, "y": 20}],
+                approval=blocked["plan_id"], cfg=cfg, input_fn=fake_input,
+                sleep_fn=lambda s: None, probe_fn=probe_ok)
+            check("din: input approval is single-use (replay refused)",
+                  replay["ok"] is False and replay["error"] == "approval_invalid",
+                  replay)
+            pl_run = CU.execute_batch(
+                [{"op": "process", "action": "list", "limit": 5}], cfg=cfg,
+                input_fn=fake_input, sleep_fn=lambda s: None,
+                probe_fn=probe_ok)
+            check("din: process list runs without approval and reports count",
+                  pl_run["ok"] and pl_run["steps"][0].get("count") == 1,
+                  pl_run)
+            # old accessibility steps are unchanged (no approval when approval=none)
+            acc = CU.execute_batch(
+                [{"op": "act", "window": "Editor", "role": "Button",
+                  "name": "OK", "verb": "activate"}],
+                cfg=cfg, plan_fn=lambda s: {"ok": True},
+                act_fn=lambda s: {"ok": True, "done": True},
+                look_fn=lambda s: {"window": "Editor", "rows": []},
+                sleep_fn=lambda s: None, probe_fn=probe_ok)
+            check("din: existing accessibility act path still works",
+                  acc["ok"] and acc["executed"] == 1, acc)
+            bad_cfg = CU.settings_block({"input_enabled": "yes"})
+            check("din: non-boolean input_enabled is refused by settings grammar",
+                  bad_cfg[1] != "" and "input_enabled" in bad_cfg[1], bad_cfg)
+        finally:
+            if saved_settings is None:
+                os.environ.pop("AIDOG_SETTINGS_FILE", None)
+            else:
+                os.environ["AIDOG_SETTINGS_FILE"] = saved_settings
             if saved_state is None:
                 os.environ.pop("AIDOG_MC_STATE", None)
             else:
