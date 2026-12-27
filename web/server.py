@@ -12593,6 +12593,13 @@ class Handler(BaseHTTPRequestHandler):
             # decides through the sibling POST, and `POST /api/home` itself
             # stays 404 (do_POST has no branch for it).
             return self._handle_home_plans()
+        if path == "/api/desk":
+            # P0 desk toolkit read face: measured document/media/print
+            # capabilities and the print-request queue. Tokenless read, no
+            # absolute paths and no credentials.
+            return self._handle_desk_state()
+        if path == "/api/desk/plans":
+            return self._handle_desk_plans()
         if path == "/api/routines":
             # Car V-5: read face — the routines this machine has learned from
             # confirmed presses, and the exact line that runs one. There is no
@@ -13264,6 +13271,13 @@ class Handler(BaseHTTPRequestHandler):
             # suite pins that it answers 404.
             return self._handle_home_plan_decide(
                 path[len("/api/home/plans/"):])
+        if path.startswith("/api/desk/plans/"):
+            return self._handle_desk_plan_decide(
+                path[len("/api/desk/plans/"):])
+        if path == "/api/desk/generate":
+            return self._handle_desk_generate()
+        if path == "/api/desk/upload":
+            return self._handle_desk_upload()
         if path.startswith("/api/agent/settings-plans/"):
             return self._handle_agent_settings_plan_decide(
                 path[len("/api/agent/settings-plans/"):])
@@ -15885,6 +15899,222 @@ class Handler(BaseHTTPRequestHandler):
                            "status": (row or {}).get("status"),
                            "plan": _homeact.row(row or {}),
                            "result": result})
+
+    def _handle_desk_state(self) -> None:
+        """GET /api/desk — P0 desk capabilities (measured, tokenless read)."""
+        try:
+            from mycore import docgen, media, printjob
+            docs = docgen.detect()
+            med = media.detect()
+            printers = printjob.list_printers()
+        except Exception as e:  # noqa: BLE001 — a read face never 500s
+            sys.stderr.write(f"desk read failed err={type(e).__name__}\n")
+            return self._json({"error": "desk capabilities unavailable"}, 503)
+        outputs = []
+        try:
+            from mycore import verifier as _vr
+            for r in _vr.load_outputs()[:10]:
+                outputs.append({"name": Path(str(r.get("path") or "")).name,
+                                "kind": str(r.get("kind") or ""),
+                                "bytes": int(r.get("bytes") or 0),
+                                "ts": r.get("ts")})
+        except Exception:  # noqa: BLE001 — ledger is optional
+            outputs = []
+        return self._json({
+            "documents": docs,
+            "media": med,
+            "printers": printers,
+            "print_waiting": len([x for x in printjob.summarize(50)
+                                  if x.get("status") == "pending"]),
+            "outputs": outputs,
+        })
+
+    def _handle_desk_plans(self) -> None:
+        """GET /api/desk/plans — print requests waiting for the owner."""
+        try:
+            from mycore import printjob
+            rows = printjob.summarize()
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"desk plans read failed err={type(e).__name__}\n")
+            return self._json({"error": "print request store unavailable"}, 503)
+        safe = []
+        for r in rows:
+            item = dict(r)
+            item.pop("path", None)
+            safe.append(item)
+        return self._json({"plans": safe, "ttl_sec": printjob.TTL_S,
+                           "max_pending": printjob.MAX_PENDING,
+                           "read_only": True})
+
+    def _handle_desk_plan_decide(self, plan_id: str) -> None:
+        """POST /api/desk/plans/<id> — the owner's print decision (Bearer)."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        action = doc.get("action")
+        if not isinstance(action, str) or action not in ("approve", "reject"):
+            return self._json(
+                {"error": "invalid action",
+                 "details": ["action must be one of approve|reject"]}, 400)
+        pid = str(urllib.parse.unquote(plan_id) or "").strip()
+        if not pid:
+            return self._json({"error": "not found"}, 404)
+        try:
+            from mycore import printjob
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"desk decide import failed err={type(e).__name__}\n")
+            return self._json({"error": "print request store unavailable"}, 503)
+        plan = printjob.get_plan(pid)
+        if plan is None:
+            return self._json({"error": "unknown request id"}, 404)
+        if plan.get("status") != printjob.PENDING:
+            return self._json(
+                {"error": f"that request is {plan.get('status')}, not waiting"},
+                409)
+        decided, err = printjob.decide(pid, action)
+        if decided is None:
+            return self._json({"error": err or "decision failed"}, 409)
+        if action == "reject":
+            return self._json({"ok": True, "plan_id": pid,
+                               "status": "rejected",
+                               "plan": printjob.row(decided)})
+        try:
+            result, err = printjob.execute(
+                pid, roots=(str(REPO.resolve()), str(MYCORE_STATE_DIR.resolve()),
+                            str(Path(tempfile.gettempdir()).resolve())))
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"desk print failed err={type(e).__name__}\n")
+            return self._json({"error": "the print request could not be carried out",
+                               "plan_id": pid}, 502)
+        if result is None:
+            return self._json({"error": err or "unknown request id"}, 404)
+        row = printjob.get_plan(pid)
+        return self._json({"ok": result.get("state") == "ok",
+                           "plan_id": pid,
+                           "status": (row or {}).get("status"),
+                           "plan": printjob.row(row or {}),
+                           "result": result})
+
+    def _handle_desk_generate(self) -> None:
+        """POST /api/desk/generate — Bearer-gated document/media generation."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        kind = str(doc.get("kind") or "").strip().lower()
+        if kind not in ("pdf", "html", "md", "csv", "xlsx", "chart",
+                        "report", "video"):
+            return self._json(
+                {"error": "invalid kind",
+                 "details": ["kind must be one of pdf|html|md|csv|xlsx|"
+                             "chart|report|video"]}, 400)
+        out_dir = (MYCORE_STATE_DIR / "desk" / "outputs").resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        default_name = {"pdf": "report.pdf", "html": "report.html",
+                        "md": "report.md", "csv": "data.csv",
+                        "xlsx": "data.xlsx", "chart": "chart.svg",
+                        "report": "report.pdf", "video": "video.mp4"}[kind]
+        raw_name = str(doc.get("filename") or default_name)
+        safe_name = "".join(c for c in raw_name
+                            if c.isalnum() or c in "._-")[:120] or default_name
+        if not safe_name.lower().endswith("." + default_name.rsplit(".", 1)[1]):
+            safe_name = default_name
+        out = (out_dir / safe_name).resolve()
+        if out_dir not in out.parents:
+            return self._json({"error": "invalid filename"}, 400)
+        try:
+            from mycore import docgen, media, tools, verifier
+        except Exception as e:  # noqa: BLE001
+            return self._json({"error": f"desk unavailable ({type(e).__name__})"},
+                              503)
+        try:
+            if kind == "report":
+                res = docgen.make_report(
+                    out, title=str(doc.get("title") or "Report"),
+                    content=str(doc.get("content") or ""),
+                    rows=doc.get("rows"), chart=doc.get("chart")
+                    if isinstance(doc.get("chart"), dict) else None,
+                    lang=str(doc.get("lang") or "en"))
+            elif kind == "chart":
+                res = docgen.make_chart(
+                    str(doc.get("chart_kind") or "bar"),
+                    doc.get("labels") or [], doc.get("values") or [], out,
+                    title=str(doc.get("title") or ""))
+            elif kind == "video":
+                roots = (str(REPO.resolve()), str(MYCORE_STATE_DIR.resolve()),
+                         str(Path(tempfile.gettempdir()).resolve()))
+                imgs = [str(tools.resolve_inside(str(x), roots))
+                        for x in (doc.get("images") or [])]
+                audio = doc.get("audio")
+                if audio:
+                    audio = str(tools.resolve_inside(str(audio), roots))
+                subs = doc.get("subtitles")
+                if subs:
+                    subs = str(tools.resolve_inside(str(subs), roots))
+                res = media.make_video(
+                    imgs, out, audio=audio, subtitles=subs,
+                    narration_text=doc.get("narration_text"),
+                    lang=str(doc.get("lang") or "en"),
+                    seconds_per_image=doc.get("seconds_per_image") or 3.0)
+            else:
+                res = docgen.make_document(
+                    kind, out, title=str(doc.get("title") or "Report"),
+                    content=str(doc.get("content") or ""),
+                    rows=doc.get("rows"), sheets=doc.get("sheets"),
+                    labels=doc.get("labels"), values=doc.get("values"),
+                    chart_kind=str(doc.get("chart_kind") or "bar"),
+                    lang=str(doc.get("lang") or "en"),
+                    renderer=doc.get("renderer"))
+        except tools.ToolError as e:
+            return self._json({"error": str(e)}, 400)
+        except Exception as e:  # noqa: BLE001 — module refusals carry sentences
+            if type(e).__name__ in ("DocError", "MediaError"):
+                return self._json({"error": str(e)}, 400)
+            sys.stderr.write(f"desk generate failed err={type(e).__name__}\n")
+            return self._json({"error": "generation failed"}, 500)
+        verifier.record_output(res["path"], res["format"],
+                               source="desk_http", meta=res)
+        check = verifier.verify(res["path"], {"kind": res["format"]})
+        out_doc = dict(res)
+        out_doc["verified"] = check["ok"]
+        out_doc.pop("path", None)
+        out_doc["output_name"] = Path(res["path"]).name
+        if not check["ok"]:
+            return self._json({"error": "generated file failed verification",
+                               "failures": check["failures"]}, 500)
+        return self._json({"ok": True, "name": out_doc["output_name"],
+                           **{k: v for k, v in out_doc.items()
+                              if k != "output_name"}})
+
+    def _handle_desk_upload(self) -> None:
+        """POST /api/desk/upload — Bearer + confirm: attach a local file to a
+        file input in the open headless browser (owner console only; no model
+        tool reaches this)."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        if doc.get("confirm") is not True:
+            return self._json(
+                {"error": "confirmation required",
+                 "details": ["set confirm: true to upload a local file"]}, 400)
+        ref = str(doc.get("ref") or "")
+        path = str(doc.get("path") or "")
+        try:
+            from mycore import browser
+            roots = (str(REPO.resolve()), str(MYCORE_STATE_DIR.resolve()),
+                     str(Path(tempfile.gettempdir()).resolve()))
+            msg = browser.upload_file(ref, path, roots=roots, confirm=True)
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "ToolError":
+                return self._json({"error": str(e)}, 400)
+            sys.stderr.write(f"desk upload failed err={type(e).__name__}\n")
+            return self._json({"error": "upload failed"}, 500)
+        return self._json({"ok": True, "detail": msg})
 
     def _handle_studio_file(self) -> None:
         """GET /api/studio/file?path=<relative> -- one text file, one read.

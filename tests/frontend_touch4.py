@@ -3865,7 +3865,7 @@ GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
 # car HOME-1 added the HOME card: 34 -> 35). Kept as a literal for the same
 # reason: a card silently vanishing must trip this leg instead of quietly
 # shrinking it.
-SETTINGS_CARD_IDS = 36
+SETTINGS_CARD_IDS = 37
 
 
 def test_aipay_card(browser, api: Api | None = None) -> list[str]:
@@ -4082,7 +4082,7 @@ def test_aipay_card(browser, api: Api | None = None) -> list[str]:
 
 
 def test_settings_tier(browser, api: Api) -> list[str]:
-    """Pass 2 of the novice-usability run: the Settings wall (36 cards).
+    """Pass 2 of the novice-usability run: the Settings wall (37 cards).
 
     A fresh browser must land on GUIDED — the six cards a newcomer touches,
     group chips folded away — never on the wall. ADVANCED is one click or

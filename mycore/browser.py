@@ -733,6 +733,166 @@ def _next_shot_path() -> Path:
     return d / f"shot-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{_shot_seq}.png"
 
 
+def desk_dir() -> Path:
+    """Where browser downloads and screenshot archives live (profile state)."""
+    from lib import profile_paths as _pp
+    d = _pp.state_dir(REPO) / "desk" / "browser"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def archive_shot(path: Path) -> Path:
+    """Keep a copy of a screenshot with a bounded manifest for later review."""
+    shots = desk_dir() / "shots"
+    shots.mkdir(parents=True, exist_ok=True)
+    dest = shots / path.name
+    try:
+        shutil.copyfile(path, dest)
+        rows = [{"ts": round(time.time(), 3), "name": dest.name,
+                 "bytes": dest.stat().st_size}] + list_archive()
+        (desk_dir() / "shots.json").write_text(
+            json.dumps(rows[:100], indent=1) + "\n", encoding="utf-8")
+        try:
+            from . import verifier
+            verifier.record_output(dest, "png", source="browser_screenshot")
+        except Exception:  # noqa: BLE001 — archiving is best-effort
+            pass
+    except OSError:
+        return path
+    return dest
+
+
+def list_archive(limit: int = 20) -> list[dict]:
+    try:
+        doc = json.loads((desk_dir() / "shots.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(doc, list):
+        return []
+    return [r for r in doc if isinstance(r, dict)][:max(1, min(int(limit or 20), 100))]
+
+
+def _wait_download(directory: Path, before: set[str], timeout: float = 30.0) -> Path:
+    deadline = time.time() + timeout
+    partial: Path | None = None
+    while time.time() < deadline:
+        names = {p.name for p in directory.iterdir() if p.is_file()}
+        new = sorted(names - before)
+        complete = [n for n in new if not n.endswith(".crdownload")
+                    and not n.endswith(".part")]
+        if complete:
+            cand = directory / complete[0]
+            if cand.stat().st_size > 0:
+                return cand
+        for n in new:
+            if n.endswith(".crdownload"):
+                partial = directory / n
+        time.sleep(0.25)
+    if partial is not None:
+        raise ToolError(f"download did not finish within {int(timeout)}s")
+    raise ToolError(f"no download file appeared within {int(timeout)}s")
+
+
+def download(url: str, name: str | None = None, timeout: float = 30.0) -> str:
+    """browser_download: let the browser fetch a URL into the desk archive."""
+    u = _check_url(url)
+    dest = desk_dir() / "downloads"
+    dest.mkdir(parents=True, exist_ok=True)
+    with _LOCK:
+        b = _ensure()
+        try:
+            b.cdp.call("Browser.setDownloadBehavior",
+                       {"behavior": "allow", "downloadPath": str(dest),
+                        "eventsEnabled": True}, timeout=10)
+        except ToolError:
+            b.cdp.call("Page.setDownloadBehavior",
+                       {"behavior": "allow", "downloadPath": str(dest)},
+                       session=b.sid, timeout=10)
+        before = {p.name for p in dest.iterdir() if p.is_file()}
+        try:
+            b.cdp.call("Page.navigate", {"url": u}, session=b.sid,
+                       timeout=NAV_TIMEOUT)
+        except ToolError:
+            pass  # a direct download can close the navigation early
+        got = _wait_download(dest, before, timeout=timeout)
+        final = got
+        if name:
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(name))[:120] or got.name
+            if safe != got.name:
+                final = dest / safe
+                os.replace(got, final)
+        size = final.stat().st_size
+        try:
+            from . import verifier
+            verifier.record_output(final, source="browser_download")
+        except Exception:  # noqa: BLE001
+            pass
+    return f"{final} ({size} bytes)"
+
+
+def _upload_roots(roots) -> tuple[str, ...]:
+    if roots:
+        return tuple(str(Path(r).resolve()) for r in roots)
+    return (str(REPO.resolve()), str(Path(tempfile.gettempdir()).resolve()))
+
+
+def upload_file(ref: str, path: str, *, roots=None, confirm: bool = False
+                ) -> str:
+    """browser_upload (owner console only): set one file input to a local file.
+
+    The model cannot reach this function: there is no tool wrapper. The HTTP
+    route that calls it requires the owner's Bearer token and `confirm: true`
+    because uploading sends a local file to whatever site is open."""
+    if not confirm:
+        raise ToolError("upload requires explicit owner confirmation")
+    n = _ref_index(ref)
+    p = Path(str(path or "")).expanduser()
+    try:
+        p = p.resolve(strict=True)
+    except OSError:
+        raise ToolError(f"file not found: {str(path)[:120]}") from None
+    if not p.is_file():
+        raise ToolError("upload target must be a regular file")
+    if p.stat().st_size > 50 * 1024 * 1024:
+        raise ToolError("upload target is larger than 50 MB")
+    allowed = False
+    for root in _upload_roots(roots):
+        try:
+            p.relative_to(root)
+            allowed = True
+            break
+        except ValueError:
+            continue
+    if not allowed:
+        raise ToolError("upload target is outside the allowed folders")
+    with _LOCK:
+        b = _require()
+        js = ("(function () {" + _JS_HELPERS + r"""
+  var els = interactive();
+  var el = els[%d - 1];
+  if (!el) return JSON.stringify({ok:false, reason:'notfound'});
+  if (el.tagName !== 'INPUT' || el.type !== 'file')
+    return JSON.stringify({ok:false, reason:'notfile'});
+  el.setAttribute('data-aidog-upload', '1');
+  return JSON.stringify({ok:true, found:true});
+})()""" % n)
+        d = _as_obj(_evaluate(js))
+        if not d.get("ok"):
+            raise ToolError(f"@e{n} is not a file input ({d.get('reason')})")
+        node = b.cdp.call("Runtime.evaluate",
+                          {"expression": "(function(){" + _JS_HELPERS +
+                           "var el=document.querySelector('[data-aidog-upload=\"1\"]');"
+                           "return el;})()",
+                           "returnByValue": False}, session=b.sid, timeout=15)
+        obj_id = (node.get("result") or {}).get("objectId")
+        if not obj_id:
+            raise ToolError("could not resolve the file input")
+        b.cdp.call("DOM.setFileInputFiles",
+                   {"files": [str(p)], "objectId": obj_id},
+                   session=b.sid, timeout=15)
+    return f"attached {p.name} ({p.stat().st_size} bytes) to @e{n}"
+
+
 # -------------------------------------------------------------- tool entries ---
 
 def open_url(url: str) -> str:
@@ -839,7 +999,9 @@ def screenshot() -> str:
     size = path.stat().st_size
     if size <= 0:
         raise ToolError(f"screenshot file is empty: {path}")
-    return f"{path} ({size} bytes)"
+    archived = archive_shot(path)
+    suffix = (f" · archived {archived}" if archived != path else "")
+    return f"{path} ({size} bytes){suffix}"
 
 
 def close() -> str:

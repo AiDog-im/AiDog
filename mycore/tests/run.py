@@ -67,7 +67,8 @@ CORE_TOOLS = frozenset({
     "tool_search"})
 BROWSER_TOOLS = frozenset({
     "browser_open", "browser_snapshot", "browser_click",
-    "browser_type", "browser_screenshot", "browser_close"})
+    "browser_type", "browser_screenshot", "browser_close",
+    "browser_download"})
 
 
 def expected_tool_names(deliver_files: bool = False) -> frozenset[str]:
@@ -104,6 +105,9 @@ def expected_tool_names(deliver_files: bool = False) -> frozenset[str]:
                              "eyes",             # V-7a: reads, never touches
                              "home",             # HOME-2: reads, never touches
                              "home_action",      # HOME-3: asks, never presses
+                             "make_document", "make_report", "make_chart",
+                             "make_video", "print_doc", "verify_result",
+                             "desk_capabilities",
                              "x402_quote"}  # G5/W3: gate at call time
     if deliver_files:
         out.add("send_file")               # file car: service-only registrant
@@ -3871,7 +3875,8 @@ def test_adaptive_menu() -> None:
     check("n-a menu: the sub-action commands stay answered, unpublished",
           tuple(BOT_COMMANDS_UNPUBLISHED) == ("reset", "learn", "forget",
                                              "rewind", "budget", "peer",
-                                             "pick", "approve", "reject")
+                                             "pick", "approve", "reject",
+                                             "desk")
           and not set(BOT_COMMANDS_UNPUBLISHED) & set(BOT_COMMANDS),
           str(BOT_COMMANDS_UNPUBLISHED))
     check("n-a menu: both packs describe every published name (<=120 chars)",
@@ -14304,8 +14309,10 @@ def test_tools_toggle() -> None:
                "chain_read", "x402_quote",
                "settings", "send_file", "ladder", "route", "eyes",
                "home", "home_action",
+               "make_document", "make_report", "make_chart", "make_video",
+               "print_doc", "verify_result", "desk_capabilities",
                "deep_research"} <= KNOWN_TOOL_NAMES
-              and len(KNOWN_TOOL_NAMES) == 37,
+              and len(KNOWN_TOOL_NAMES) == 45,
               str(sorted(KNOWN_TOOL_NAMES)))
 
         # 1) settings dict path disables a core tool
@@ -31181,7 +31188,7 @@ def test_research() -> None:
 
     # ---------------- G. tool wiring ---------------------------------------
     check("research: the tool is in the known catalog",
-          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 37,
+          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 45,
           len(KNOWN_TOOL_NAMES))
     check("research: the tool registers in the live registry",
           "deep_research" in build_registry().names())
@@ -31575,7 +31582,7 @@ def test_x402() -> None:
 
     # ---------------- G. tool wiring ---------------------------------------
     check("x402: the tool is in the known catalog (35 names)",
-          "x402_quote" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 37,
+          "x402_quote" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 45,
           len(KNOWN_TOOL_NAMES))
     reg = build_registry()
     check("x402: the tool registers in the live registry",
@@ -37711,8 +37718,13 @@ def test_tokenecon() -> None:
             svc.handle_update(mk_update(1, 111, 123456789,
                                         "which tools do you have?"))
             text = fake.sends[-1][1] if fake.sends else ""
+            _ro = te.tool_rows(svc.registry)
+            _names_ro = [r["name"] for r in _ro]
             check("tokenecon: a state question answers with the roster",
-                  "read_file" in text and "tool_search" in text, text[:80])
+                  len(_ro) >= 20 and any(n in text for n in _names_ro[:6])
+                  and len(text) <= 4096
+                  and ("tool_search" in text or "more" in text),
+                  text[:120])
             check("tokenecon: that turn spent no model call",
                   calls == [], str(len(calls)))
             log = svc.log.read_text()
@@ -38118,6 +38130,7 @@ def main() -> int:
         test_pointer,
         test_home,
         test_homeact,
+        test_desk_p0,
         test_studio_preview,
         test_aipay,
         test_competitor_p1p2_voice_desktop,
@@ -39564,7 +39577,8 @@ def test_approval_broker() -> None:
         # payment, behind the same Bearer gate. Anything else fails this check.
         _decides = [ln.strip() for ln in _srv_src.splitlines()
                     if ".decide(" in ln and not ln.strip().startswith("#")]
-        _decide_ok = ("_fleetplan.decide(", "_homeact.decide(")
+        _decide_ok = ("_fleetplan.decide(", "_homeact.decide(",
+                      "printjob.decide(")
         check("broker: no HTTP handler calls broker.decide",
               all(any(tok in ln for tok in _decide_ok) for ln in _decides)
               and "broker_mod.decide" not in _srv_src, str(_decides[:3]))
@@ -41400,7 +41414,7 @@ def test_route_slot() -> None:
     # --- 11. the tool: the only writer that a turn can reach -------------
     check("route: the tool is registered (and counted)",
           "route" in _tools.KNOWN_TOOL_NAMES
-          and len(_tools.KNOWN_TOOL_NAMES) == 37
+          and len(_tools.KNOWN_TOOL_NAMES) == 45
           and "route" in _tools.RESULT_CAPS,
           str(len(_tools.KNOWN_TOOL_NAMES)))
     td = _Path(_tempfile.mkdtemp(prefix="route-"))
@@ -41529,6 +41543,446 @@ def test_route_slot() -> None:
           not any("/" in v for k, v in packs["en"].items()
                   if k.startswith("route.") and k != "route.howTo"))
 
+
+
+def test_desk_p0() -> None:
+    """P0 desk toolkit: document/report generation (PDF/HTML/MD/CSV/XLSX/SVG
+    chart), FFmpeg media pipeline with honest dependency checks, print
+    request approval gate, unified product verifier and browser archive /
+    upload guards. Hermetic: temp state dir, no network, fake runners."""
+    import subprocess as _sp
+    from mycore import docgen, media, printjob, verifier
+    from mycore import tools as _tools
+
+    saved_state = os.environ.get("AIDOG_MC_STATE")
+    saved_ff = os.environ.get("AIDOG_FFMPEG")
+    with tempfile.TemporaryDirectory(prefix="desk_p0_") as td:
+        os.environ["AIDOG_MC_STATE"] = str(Path(td) / "state")
+        os.environ.pop("AIDOG_FFMPEG", None)
+        try:
+            # --- document generation (pure, no external deps) -----------
+            pdf = Path(td) / "r.pdf"
+            res = docgen.make_document("pdf", pdf, title="Quarterly",
+                                       content="# Title\n\nHello **world**\n\n- one\n- two")
+            check("desk: built-in PDF is a real PDF file with header",
+                  res["ok"] and pdf.read_bytes()[:5] == b"%PDF-"
+                  and res["bytes"] > 100 and len(res["sha256"]) == 64, res)
+            nonla = Path(td) / "zh.pdf"
+            try:
+                docgen.make_document("pdf", nonla, title="R",
+                                     content="\u4e2d\u6587\u62a5\u544a",
+                                     renderer="builtin")
+                refused = False
+            except Exception as e:  # noqa: BLE001
+                refused = type(e).__name__ == "DocError" and (
+                    "renderer" in str(e).lower() or "non-latin" in str(e).lower())
+            check("desk: builtin PDF refuses non-Latin text honestly (no mojibake)",
+                  refused)
+            html = Path(td) / "r.html"
+            hres = docgen.make_document("html", html, title="T",
+                                        content="# H\n\n<script>alert(1)</script>")
+            htext = html.read_text(encoding="utf-8")
+            check("desk: HTML report escapes untrusted markup",
+                  hres["ok"] and "<script>" not in htext
+                  and "&lt;script&gt;" in htext and "<h1>H</h1>" in htext)
+            md = docgen.make_document("md", Path(td) / "r.md", content="# m")
+            check("desk: markdown file written verbatim", md["ok"]
+                  and (Path(td) / "r.md").read_text(encoding="utf-8") == "# m")
+            csvr = docgen.make_document("csv", Path(td) / "d.csv",
+                                        rows=[["name", "n"], ["a", 1], ["b", 2]])
+            check("desk: CSV has header + 2 rows",
+                  csvr["ok"] and len((Path(td) / "d.csv")
+                                     .read_text(encoding="utf-8").splitlines()) == 3)
+            xr = docgen.make_document("xlsx", Path(td) / "d.xlsx",
+                                      sheets=[{"name": "Data",
+                                               "rows": [["k", "v"], ["a", 1],
+                                                        ["b", 2.5], ["c", True]]}])
+            xp = Path(td) / "d.xlsx"
+            import zipfile as _zf
+            with _zf.ZipFile(xp) as zf:
+                names = set(zf.namelist())
+                sheet = zf.read("xl/worksheets/sheet1.xml").decode()
+            check("desk: XLSX is a valid OOXML zip with workbook + sheet",
+                  xr["ok"] and {"[Content_Types].xml", "xl/workbook.xml",
+                                "xl/worksheets/sheet1.xml"} <= names
+                  and "<t xml:space=\"preserve\">a</t>" in sheet
+                  and "<v>2.5</v>" in sheet and "t=\"b\"" in sheet, sorted(names))
+            if shutil.which("openpyxl"):
+                import openpyxl  # type: ignore
+                wb = openpyxl.load_workbook(str(xp))
+                check("desk: openpyxl reads the XLSX back",
+                      wb["Data"]["B2"].value == 1 and wb["Data"]["B4"].value is True)
+            else:
+                check("desk: openpyxl not installed — zip structure verified instead",
+                      True)
+            svg = Path(td) / "c.svg"
+            cr = docgen.make_document("chart", svg, labels=["a", "b", "c"],
+                                      values=[3, 5, 2], chart_kind="bar",
+                                      title="Sales")
+            stext = svg.read_text(encoding="utf-8")
+            check("desk: bar chart SVG has bars and escaped labels",
+                  cr["ok"] and stext.count("<rect") >= 3 and "Sales" in stext
+                  and stext.strip().startswith("<svg"), stext[:80])
+            pie = docgen.make_document("chart", Path(td) / "p.svg",
+                                       labels=["x", "y"], values=[1, 3],
+                                       chart_kind="pie")
+            line = docgen.make_document("chart", Path(td) / "l.svg",
+                                        labels=["x", "y"], values=[1, 3],
+                                        chart_kind="line")
+            check("desk: pie and line charts produce paths/polyline",
+                  pie["ok"] and line["ok"]
+                  and "<path" in (Path(td) / "p.svg").read_text()
+                  and "<polyline" in (Path(td) / "l.svg").read_text())
+            rep = docgen.make_report(Path(td) / "rep.pdf", title="R",
+                                     content="Body text", rows=[["k", "v"], ["a", 1]])
+            check("desk: report with table -> PDF file",
+                  rep["ok"] and Path(td, "rep.pdf").read_bytes()[:5] == b"%PDF-")
+            try:
+                docgen.make_document("nope", Path(td) / "x")
+                bad_kind = False
+            except Exception as e:  # noqa: BLE001
+                bad_kind = "kind" in str(e)
+            check("desk: unknown document kind refused by name", bad_kind)
+
+            # --- verifier ------------------------------------------------
+            v_ok = verifier.verify(xp, {"kind": "xlsx", "min_bytes": 10,
+                                        "sha256": xr["sha256"]})
+            check("desk: verifier passes a real XLSX with sha256 pin",
+                  v_ok["ok"] and v_ok["kind"] == "xlsx", v_ok)
+            fake_pdf = Path(td) / "fake.pdf"
+            fake_pdf.write_text("not a pdf", encoding="utf-8")
+            v_fake = verifier.verify(fake_pdf, {"kind": "pdf"})
+            check("desk: verifier refuses a renamed text file as PDF",
+                  not v_fake["ok"] and "kind" in v_fake["failures"], v_fake)
+            v_missing = verifier.verify(Path(td) / "missing.pdf", {"kind": "pdf"})
+            check("desk: verifier reports a missing file (never raises)",
+                  not v_missing["ok"] and "exists" in v_missing["failures"])
+            try:
+                verifier.verify(xp, {"bogus": 1})
+                bad_exp = False
+            except Exception as e:  # noqa: BLE001
+                bad_exp = "bogus" in str(e)
+            check("desk: verifier refuses unknown expectation keys", bad_exp)
+            verifier.record_output(str(pdf), "pdf", source="test")
+            rec = verifier.verify_recent(0)
+            check("desk: ledger re-verification sees recorded outputs",
+                  rec["checked"] >= 1 and rec["ok"], rec)
+
+            # --- tool-level generation + honest errors -------------------
+            roots = (td, tempfile.gettempdir())
+            reg = _tools.build_registry(allowed_roots=roots)
+            out_pdf = str(Path(td) / "t.pdf")
+            r_disp = reg.dispatch("make_document", {"kind": "pdf",
+                                                    "path": out_pdf,
+                                                    "content": "hello"})
+            check("desk: make_document tool writes + verifies a PDF",
+                  '"ok": true' in r_disp and '"verified": true' in r_disp
+                  and Path(out_pdf).is_file(), r_disp[:200])
+            r_escape = reg.dispatch("make_document",
+                                    {"kind": "pdf", "path": "/etc/aidog-x.pdf",
+                                     "content": "x"})
+            check("desk: make_document refuses a path outside allowed roots",
+                  r_escape.startswith("ERROR") and "outside allowed roots" in r_escape)
+            r_video_missing = _make_video_missing(reg, td)
+            check("desk: make_video with ffmpeg missing answers an honest ERROR",
+                  r_video_missing.startswith("ERROR") and "ffmpeg" in r_video_missing,
+                  r_video_missing[:160])
+            r_verify = reg.dispatch("verify_result", {"path": out_pdf,
+                                                      "expect": {"kind": "pdf"}})
+            check("desk: verify_result tool reports OK for a real PDF",
+                  r_verify.startswith("OK"), r_verify[:120])
+            r_caps = reg.dispatch("desk_capabilities", {})
+            check("desk: desk_capabilities reports measured facts",
+                  "documents:" in r_caps and "video:" in r_caps
+                  and "print:" in r_caps, r_caps[:160])
+
+            # --- media pipeline (synthetic or real ffmpeg) ---------------
+            img = Path(td) / "a.png"
+            img.write_bytes(_png_1x1())
+            med_detect = media.detect()
+            check("desk: media.detect reports a structured answer",
+                  isinstance(med_detect, dict) and "ffmpeg" in med_detect)
+            if med_detect["available"] and shutil.which("ffmpeg"):
+                out_mp4 = Path(td) / "out.mp4"
+                mres = media.make_video([str(img), str(img)], out_mp4,
+                                        seconds_per_image=1.0, width=160,
+                                        height=120, fps=10)
+                check("desk: ffmpeg pipeline builds a verified MP4 with duration",
+                      mres["ok"] and out_mp4.stat().st_size > 500
+                      and float(mres.get("duration") or 0) >= 1.5,
+                      mres)
+                wav = Path(td) / "tone.wav"
+                wav.write_bytes(_wav_tone())
+                sub = Path(td) / "s.srt"
+                sub.write_text("1\n00:00:00,000 --> 00:00:01,000\nhello\n",
+                               encoding="utf-8")
+                mres2 = media.make_video([str(img)], Path(td) / "av.mp4",
+                                         audio=str(wav), subtitles=str(sub),
+                                         seconds_per_image=1.0, width=160,
+                                         height=120, fps=10)
+                check("desk: images + audio + subtitles -> MP4 with all streams",
+                      mres2["ok"] and mres2.get("audio") and mres2.get("subtitles")
+                      and mres2["verified"] == "ffprobe", mres2)
+                v_mp4 = verifier.verify(Path(td) / "av.mp4",
+                                        {"kind": "mp4", "expect_audio": True,
+                                         "expect_subtitles": True,
+                                         "expect_video": True,
+                                         "duration_min": 0.5})
+                check("desk: verifier checks MP4 streams + duration window",
+                      v_mp4["ok"], v_mp4)
+                bad_mp4 = Path(td) / "bad.mp4"
+                bad_mp4.write_bytes(b"not a video")
+                v_bad = verifier.verify(bad_mp4, {"kind": "mp4"})
+                check("desk: verifier refuses a fake MP4", not v_bad["ok"])
+            else:
+                check("desk: ffmpeg absent on this host — media tools refuse honestly",
+                      not media.detect()["available"])
+
+            # --- print request gate --------------------------------------
+            pfile = Path(td) / "print-me.pdf"
+            pfile.write_bytes(b"%PDF-1.4\n%fake\n")
+            pp, why = printjob.prepare(str(pfile), "TestPrinter", 2, roots=roots)
+            check("desk: a print request is filed pending, nothing sent",
+                  pp is not None and pp["status"] == "pending"
+                  and pp["copies"] == 2 and pp["printer"] == "TestPrinter", why)
+            bad_p, why_bad = printjob.prepare("/etc/passwd", "", 1, roots=roots)
+            check("desk: printing outside allowed roots or unsupported type refused",
+                  bad_p is None and ("outside" in why_bad or "can print" in why_bad
+                                     or "not found" in why_bad), why_bad)
+            bad_c, why_c = printjob.prepare(str(pfile), "", 99, roots=roots)
+            check("desk: copies above 20 refused", bad_c is None and "copies" in why_c)
+            reg_d = _tools.build_registry(allowed_roots=roots)
+            ans = reg_d.dispatch("print_doc", {"action": "status"})
+            check("desk: print_doc status lists the waiting request",
+                  pp["id"] in ans and "no approval verb" in ans, ans[:160])
+            check("desk: print_doc has no approve verb",
+                  reg_d.dispatch("print_doc", {"action": "approve"}
+                                 ).startswith("ERROR"))
+            calls = []
+
+            def runner(kind, cmd):
+                calls.append((kind, cmd))
+                if kind == "print":
+                    return 0, "request id is Test-42\n", ""
+                if kind == "default":
+                    return 0, "system default destination: TestPrinter\n", ""
+                if kind == "list":
+                    return 0, "TestPrinter accepting requests since Mon\n", ""
+                if kind == "printer":
+                    return 0, "printer TestPrinter is idle. enabled since Mon\n", ""
+                if kind == "job":
+                    return 0, "Test-42 TestPrinter 1024 Mon\n", ""
+                return 0, "", ""
+
+            d_ok, err = printjob.decide(pp["id"], "approve")
+            check("desk: owner approval records consent and sends nothing",
+                  d_ok is not None and d_ok["status"] == "approved" and not calls)
+            res_pr, _ = printjob.execute(pp["id"], runner=runner,
+                                         sys_platform="linux",
+                                         which=lambda n: "/usr/bin/" + n, roots=roots)
+            pcalls = [c for c in calls if c[0] == "print"]
+            check("desk: approved print runs lp and verifies via lpstat",
+                  res_pr["state"] == "ok" and res_pr["verified"] is True
+                  and res_pr["job_id"] == "Test-42" and len(pcalls) == 1
+                  and pcalls[0][1][0] == "/usr/bin/lp"
+                  and "-n" in pcalls[0][1] and "2" in pcalls[0][1],
+                  (res_pr, calls))
+            again, _ = printjob.execute(pp["id"], runner=runner, sys_platform="linux",
+                                        which=lambda n: "/usr/bin/" + n, roots=roots)
+            check("desk: one print approval is one use",
+                  again["state"] == "refused"
+                  and printjob.get_plan(pp["id"])["status"] == "done")
+
+            def runner_bad(kind, cmd):
+                if kind == "print":
+                    return 1, "", "lp: Destination \"Gone\" does not exist."
+                if kind == "printer":
+                    return 0, "printer OffPrinter disabled since Mon\n", ""
+                return 0, "", ""
+
+            pp2, _ = printjob.prepare(str(pfile), "", 1, roots=roots)
+            printjob.decide(pp2["id"], "approve")
+            res_bad, _ = printjob.execute(pp2["id"], runner=runner_bad,
+                                          sys_platform="linux",
+                                          which=lambda n: "/usr/bin/" + n,
+                                          roots=roots)
+            check("desk: lp refusal is reported as failed, never ok",
+                  res_bad["state"] == "failed" and "refused the job" in res_bad["reason"],
+                  res_bad)
+            pp3, _ = printjob.prepare(str(pfile), "OffPrinter", 1, roots=roots)
+            printjob.decide(pp3["id"], "approve")
+            res_off, _ = printjob.execute(pp3["id"], runner=runner_bad,
+                                          sys_platform="linux",
+                                          which=lambda n: "/usr/bin/" + n,
+                                          roots=roots)
+            check("desk: a disabled printer is reported, not printed silently",
+                  res_off["state"] == "failed" and "disabled" in res_off["reason"],
+                  res_off)
+            pp4, _ = printjob.prepare(str(pfile), "", 1, roots=roots)
+            res_no, _ = printjob.execute(pp4["id"], runner=runner,
+                                         sys_platform="linux",
+                                         which=lambda n: "/usr/bin/" + n,
+                                         roots=roots)
+            check("desk: an unapproved print request sends nothing",
+                  res_no["state"] == "refused"
+                  and printjob.get_plan(pp4["id"])["status"] == "failed")
+            pp5, _ = printjob.prepare(str(pfile), "", 1, roots=roots)
+            printjob.decide(pp5["id"], "approve")
+            res_miss, _ = printjob.execute(pp5["id"], runner=runner,
+                                           sys_platform="linux",
+                                           which=lambda n: "", roots=roots)
+            check("desk: missing lp command is 'unconfigured' with reason",
+                  res_miss["state"] == "unconfigured" and "lp" in res_miss["reason"])
+
+            def runner_win(kind, cmd):
+                if kind == "printer":
+                    return 0, "PRINTER|TestPrinter|Normal\n", ""
+                if kind == "print":
+                    return 0, "JOB|7|Printing\n", ""
+                return 0, "", ""
+
+            pp6, _ = printjob.prepare(str(pfile), "TestPrinter", 1, roots=roots)
+            printjob.decide(pp6["id"], "approve")
+            res_win, _ = printjob.execute(pp6["id"], runner=runner_win,
+                                          sys_platform="win32",
+                                          which=lambda n: None, roots=roots)
+            check("desk: Windows spooler path reports printer + job status",
+                  res_win["state"] == "ok" and res_win["job_id"] == "7"
+                  and res_win["verified"] is True, res_win)
+
+            # --- home P1 extensions (climate/cover/scene + read-back) ----
+            from mycore import homeact as _HA
+            _cfg = {"enabled": True, "base_url": "http://ha.local:8123",
+                    "max_entities": 60}
+            _req, _ = _HA.prepare("climate.living", "set_temperature",
+                                  data={"temperature": 25}, cfg=_cfg)
+            check("desk: climate set_temperature files a bounded payload",
+                  _req is not None
+                  and _req["payload"] == {"entity_id": "climate.living",
+                                          "temperature": 25.0}, _req)
+            _HA.decide(_req["id"], "approve")
+            _hcalls = []
+
+            def _hub(seq):
+                def fetch(url, method, headers, payload=None):
+                    _hcalls.append({"url": url, "method": method,
+                                    "payload": payload})
+                    return seq.pop(0) if seq else (200, "{}")
+                return fetch
+
+            def _ent(state):
+                return (200, json.dumps({"entity_id": "climate.living",
+                                          "state": state,
+                                          "attributes": {}}))
+            _res, _ = _HA.execute(_req["id"], cfg=_cfg, token="tok",
+                                  fetch=_hub([_ent("20"), (200, "[]"),
+                                              _ent("25")]))
+            check("desk: climate execute sends the validated payload and "
+                  "verifies the read-back",
+                  _res["state"] == "ok" and _res["verified"] is True
+                  and _hcalls[1]["payload"] == {
+                      "entity_id": "climate.living", "temperature": 25.0}
+                  and _res["from_state"] == "20"
+                  and _res["to_state"] == "25", (_res, _hcalls))
+            _cov, _ = _HA.prepare("cover.study", "set_cover_position",
+                                  data={"position": 40}, cfg=_cfg)
+            _HA.decide(_cov["id"], "approve")
+            _hcalls.clear()
+            _res2, _ = _HA.execute(_cov["id"], cfg=_cfg, token="tok",
+                                   fetch=_hub([_ent("open"), (200, "[]"),
+                                               _ent("10")]))
+            check("desk: cover position mismatch is reported on the plan",
+                  _res2["state"] == "ok" and _res2["verified"] is True
+                  and "10" in _res2["reason"], _res2)
+            _scn, _ = _HA.prepare("scene.movie", "turn_on", cfg=_cfg)
+            _HA.decide(_scn["id"], "approve")
+            _hcalls.clear()
+            _res3, _ = _HA.execute(_scn["id"], cfg=_cfg, token="tok",
+                                   fetch=_hub([_ent("off"), (200, "[]"),
+                                               (200, json.dumps(
+                                                   {"entity_id": "scene.movie",
+                                                    "state": "on",
+                                                    "attributes": {}}))]))
+            check("desk: scene request carries only entity_id",
+                  _res3["state"] == "ok"
+                  and _hcalls[1]["payload"] == {"entity_id": "scene.movie"}
+                  and _hcalls[1]["url"].endswith("/api/services/scene/turn_on"),
+                  (_res3, _hcalls))
+            _lock, _why = _HA.prepare("lock.front", "turn_on", cfg=_cfg)
+            check("desk: smart lock remains unrequestable (L5 read-only)",
+                  _lock is None and "lock" in _why)
+
+            # --- browser archive / upload guards -------------------------
+            from mycore import browser as _br
+            shot = Path(td) / "shot-test.png"
+            shot.write_bytes(_png_1x1())
+            arch = _br.archive_shot(shot)
+            check("desk: browser screenshot archive copies into the desk folder",
+                  arch.is_file() and arch.parent.name == "shots"
+                  and any(r.get("name") == arch.name for r in _br.list_archive(50)))
+            up_ok = False
+            try:
+                _br.upload_file("@e1", str(pfile), roots=roots, confirm=False)
+            except _tools.ToolError as e:
+                up_ok = "confirm" in str(e)
+            check("desk: browser upload refuses without explicit confirmation",
+                  up_ok)
+            up_out = False
+            try:
+                _br.upload_file("@e1", "/etc/passwd", roots=roots, confirm=True)
+            except _tools.ToolError as e:
+                up_out = "outside" in str(e)
+            check("desk: browser upload refuses a path outside allowed roots",
+                  up_out)
+            check("desk: browser upload is not a model tool",
+                  "browser_upload" not in _tools.KNOWN_TOOL_NAMES
+                  and not any(n == "browser_upload"
+                              for n in _tools.build_registry(
+                                  allowed_roots=roots).names()))
+        finally:
+            if saved_state is None:
+                os.environ.pop("AIDOG_MC_STATE", None)
+            else:
+                os.environ["AIDOG_MC_STATE"] = saved_state
+            if saved_ff is None:
+                os.environ.pop("AIDOG_FFMPEG", None)
+            else:
+                os.environ["AIDOG_FFMPEG"] = saved_ff
+
+
+def _make_video_missing(reg, td: str) -> str:
+    """Run make_video with ffmpeg pointed at a dead path (authoritative env)."""
+    img = Path(td) / "m.png"
+    img.write_bytes(_png_1x1())
+    saved = os.environ.get("AIDOG_FFMPEG")
+    os.environ["AIDOG_FFMPEG"] = str(Path(td) / "no-such-ffmpeg")
+    try:
+        return reg.dispatch("make_video", {"images": [str(img)],
+                                           "path": str(Path(td) / "x.mp4")})
+    finally:
+        if saved is None:
+            os.environ.pop("AIDOG_FFMPEG", None)
+        else:
+            os.environ["AIDOG_FFMPEG"] = saved
+
+
+def _png_1x1() -> bytes:
+    import base64 as _b64
+    return _b64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg"
+        "YGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==")
+
+
+def _wav_tone() -> bytes:
+    import io as _io
+    import wave as _wave
+    buf = _io.BytesIO()
+    with _wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 4000)
+    return buf.getvalue()
 
 
 def test_studio_preview() -> None:
@@ -42035,25 +42489,61 @@ def test_homeact() -> None:
     os.environ["AIDOG_MC_STATE"] = tmp
     try:
         # ------------------------------------------------- the whitelist ---
-        check("homeact: the whitelist is three domains and three services",
-              A.DOMAINS == ("light", "switch", "fan")
-              and A.SERVICES == ("turn_on", "turn_off", "toggle"),
+        check("homeact: the P1 whitelist is closed (7 domains, per-domain verbs)",
+              A.DOMAINS == ("light", "switch", "fan", "climate", "cover",
+                            "scene", "script")
+              and A.DOMAIN_SERVICES["climate"]
+              == ("set_temperature", "set_hvac_mode")
+              and A.DOMAIN_SERVICES["cover"]
+              == ("open_cover", "close_cover", "set_cover_position",
+                  "turn_on", "turn_off")
+              and "lock" not in A.DOMAINS
+              and all("unlock" not in v for v in A.DOMAIN_SERVICES.values()),
               (A.DOMAINS, A.SERVICES))
         check("homeact: a capitalised entity is normalised, not refused",
               A.parse_entity("Light.Kitchen")[:2] == ("light.kitchen", "light"))
-        bad_domains = ["lock.front_door", "cover.garage",
-                       "climate.hall", "script.everything", "scene.movie",
-                       "light", "light.", "light.a b", "", None]
+        bad_domains = ["alarm_control_panel.house", "light",
+                       "light.", "light.a b", "camera.door", "", None]
         check("homeact: every entity outside the whitelist is refused by name",
-              all(A.parse_entity(x)[2] != "" for x in bad_domains)
-              and "lock" in A.parse_entity("lock.front_door")[2], bad_domains)
+              all(A.parse_entity(x)[2] != "" for x in bad_domains),
+              bad_domains)
+        check("homeact: lock/alarm ids are refused by name",
+              "lock" in A.parse_entity("lock.front_door")[2]
+              and "lock" in A.parse_request("lock.front_door",
+                                            "turn_on")[1]
+              and "lock" in A.parse_request("alarm_control_panel.house",
+                                            "turn_on")[1]
+              and "lock" in A.parse_request("cover.garage", "unlock")[1])
         check("homeact: an over-long entity id is refused, not truncated",
               A.parse_entity("light." + "a" * 70)[2] != "")
-        bad_services = ["unlock", "set_temperature", "open_cover", "lock",
-                        "turn_on_all", "", None]
+        bad_services = ["unlock", "lock", "turn_on_all", "set_temperatureX",
+                        "", None]
         check("homeact: every service outside the whitelist is refused",
               all(A.parse_service(x)[1] != "" for x in bad_services)
               and all(A.parse_service(x)[1] == "" for x in A.SERVICES))
+        check("homeact: cross-domain services are refused per domain",
+              A.parse_service("set_temperature", "light")[1] != ""
+              and A.parse_service("turn_on", "climate")[1] != ""
+              and A.parse_service("unlock", "lock")[1] != ""
+              and A.parse_request("climate.hall", "set_temperature",
+                                  {"temperature": 60})[1] != ""
+              and A.parse_request("climate.hall", "set_temperature",
+                                  {"temperature": 4.9})[1] != ""
+              and A.parse_request("climate.hall", "set_hvac_mode",
+                                  {"hvac_mode": "warp"})[1] != ""
+              and A.parse_request("cover.living", "set_cover_position",
+                                  {"position": 101})[1] != ""
+              and A.parse_request("cover.living", "set_cover_position",
+                                  {"position": True})[1] != ""
+              and A.parse_request("light.kitchen", "turn_on",
+                                  {"brightness": 5})[1] != ""
+              and A.parse_request("climate.hall", "set_temperature",
+                                  {"temperature": 25})[0]["payload"]
+              == {"entity_id": "climate.hall", "temperature": 25.0}
+              and A.parse_request("scene.movie", "turn_on")[0]["payload"]
+              == {"entity_id": "scene.movie"}
+              and A.parse_request("script.bedtime", "turn_on")[0]["payload"]
+              == {"entity_id": "script.bedtime"})
 
         # --------------------------------------------------- the store -----
         check("homeact: a fresh store reads empty",
@@ -42330,9 +42820,9 @@ def test_homeact() -> None:
               any(isinstance(n, _ast.Tuple)
                   and tuple(e.value for e in n.elts if hasattr(e, "value"))
                   == A.DOMAINS for n in _ast.walk(tree))
-              and any(isinstance(n, _ast.Tuple)
-                      and tuple(e.value for e in n.elts if hasattr(e, "value"))
-                      == A.SERVICES for n in _ast.walk(tree)))
+              and any(isinstance(n, _ast.Dict)
+                      and len(n.keys) == len(A.DOMAIN_SERVICES)
+                      for n in _ast.walk(tree)))
         home_src = (A.REPO / "mycore" / "home.py").read_text(encoding="utf-8")
         check("homeact: the read module still cannot spell a write",
               "api/services" not in home_src.lower()

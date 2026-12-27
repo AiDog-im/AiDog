@@ -94,7 +94,11 @@ RESULT_CAPS: dict[str, int] = {
     "settings": 6000,
     # G5: the research report is one dense Markdown document (self-bounded
     # to 9500 chars in mycore/research.py; this cap is the backstop)
-    "deep_research": 10000}
+    "deep_research": 10000,
+    # P0 desk toolkit: short confirmations + measured file facts
+    "make_document": 4000, "make_report": 4000, "make_video": 4000,
+    "make_chart": 3000, "print_doc": 3000, "verify_result": 5000,
+    "desk_capabilities": 3000, "browser_download": 4000}
 # Same-session dedupe: a result at least this long must be byte-identical to be
 # suppressed (content-addressed, so an edited file / a changed quote never
 # collides). The store keeps only (seq, chars, tool) per hash — bounded memory.
@@ -185,7 +189,13 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset({
     # (build_registry deliver_files=True — the service): capability-honest
     # registration, browser_* style, so a console/CLI model never queues a
     # file nobody will send.
-    "send_file"})
+    "send_file",
+    # P0 desk toolkit (report/PDF/XLSX/chart, video, print request, verifier,
+    # browser download). Always registered; each resolves at CALL time and
+    # answers honest capability/refusal lines. print_doc has no approve verb
+    # (the owner approves in the console); browser_upload is NOT a tool.
+    "make_document", "make_report", "make_chart", "make_video",
+    "print_doc", "verify_result", "desk_capabilities", "browser_download"})
 
 # settings key mycore.tools_off + env MYCORE_TOOLS_OFF (owner-approved design)
 TOOLS_OFF_ENV = "MYCORE_TOOLS_OFF"
@@ -2135,7 +2145,8 @@ def _home(limit: object = None, match: object = None) -> str:
 
 
 def _home_action(action: object = "status", entity_id: object = None,
-                 service: object = None, id: object = None) -> str:
+                 service: object = None, id: object = None,
+                 data: object = None) -> str:
     """The `home_action` tool body (car HOME-3): ASK, never press.
 
     `request` files one owner-approval plan, `status` reads the queue, and
@@ -2147,9 +2158,199 @@ def _home_action(action: object = "status", entity_id: object = None,
     from . import homeact  # local import: tools stays import-light
     try:
         return homeact.tool_answer(action, entity_id=entity_id,
-                                   service=service, id=id)
+                                   service=service, id=id, data=data)
     except homeact.ActionError as e:
         raise ToolError(str(e)) from None
+
+
+def _inside(path: object, roots) -> Path:
+    """Resolve a tool-supplied path inside the allowed roots."""
+    return resolve_inside(str(path or ""), roots)
+
+
+def _desk_capabilities() -> str:
+    from . import docgen, media, printjob
+    doc = docgen.detect()
+    med = media.detect()
+    printers = printjob.list_printers()
+    lines = [
+        "desk capabilities (measured on this machine)",
+        "documents: " + ", ".join(doc["formats"])
+        + " | pdf backends: " + (", ".join(doc["pdf"]["backends"]) or "none")
+        + " | builtin pdf: latin-1 text",
+        "xlsx: builtin | csv: builtin | charts: " + ", ".join(doc["chart"]["kinds"]),
+        "video: ffmpeg " + ("found" if med["available"] else "MISSING ("
+                            + med["ffmpeg_reason"] + ")")
+        + " | ffprobe " + ("found" if med["ffprobe"] else "MISSING"),
+        "print: " + (str(len(printers.get("printers") or [])) + " printer(s)"
+                     + (" — default: " + printers.get("default") if printers.get("default") else "")
+                     if not printers.get("error") else "query failed: " + printers["error"]),
+    ]
+    return "\n".join(lines)
+
+
+def _make_document(kind: object, path: object, *, title: object = "Report",
+                   content: object = "", rows: object = None,
+                   sheets: object = None, labels: object = None,
+                   values: object = None, chart_kind: object = "bar",
+                   lang: object = "en", renderer: object = None,
+                   roots=None) -> str:
+    from . import docgen, verifier
+    try:
+        out = _inside(path, roots)
+        res = docgen.make_document(str(kind or ""), out, title=str(title or "Report"),
+                                   content=str(content or ""), rows=rows,
+                                   sheets=sheets, labels=labels, values=values,
+                                   chart_kind=str(chart_kind or "bar"),
+                                   lang=str(lang or "en"),
+                                   renderer=str(renderer) if renderer else None)
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001 — map module errors to honest lines
+        if type(e).__name__ == "DocError":
+            raise ToolError(str(e)) from None
+        raise ToolError(f"document generation failed ({type(e).__name__})") from None
+    verifier.record_output(res["path"], res["format"], source="make_document",
+                           meta=res)
+    rep = verifier.verify(res["path"], {"kind": res["format"]})
+    res["verified"] = rep["ok"]
+    if not rep["ok"]:
+        raise ToolError("generated file failed verification: "
+                        + ", ".join(rep["failures"]))
+    return json.dumps(res, ensure_ascii=False)
+
+
+def _make_report(path: object, *, title: object = "Report",
+                 content: object = "", rows: object = None,
+                 chart: object = None, lang: object = "en",
+                 renderer: object = None, roots=None) -> str:
+    from . import verifier
+    try:
+        out = _inside(path, roots)
+        res = docgen.make_report(out, title=str(title or "Report"),
+                                 content=str(content or ""), rows=rows,
+                                 chart=chart if isinstance(chart, dict) else None,
+                                 lang=str(lang or "en"),
+                                 renderer=str(renderer) if renderer else None)
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ == "DocError":
+            raise ToolError(str(e)) from None
+        if isinstance(e, ToolError):
+            raise
+        raise ToolError(f"report generation failed ({type(e).__name__})") from None
+    verifier.record_output(res["path"], res["format"], source="make_report",
+                           meta=res)
+    rep = verifier.verify(res["path"], {"kind": res["format"]})
+    res["verified"] = rep["ok"]
+    if not rep["ok"]:
+        raise ToolError("generated report failed verification: "
+                        + ", ".join(rep["failures"]))
+    return json.dumps(res, ensure_ascii=False)
+
+
+def _make_chart(kind: object, labels: object, values: object,
+                path: object, title: object = "", roots=None) -> str:
+    from . import verifier
+    try:
+        out = _inside(path, roots)
+        res = docgen.make_chart(str(kind or "bar"), labels, values, out,
+                                title=str(title or ""))
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ == "DocError":
+            raise ToolError(str(e)) from None
+        if isinstance(e, ToolError):
+            raise
+        raise ToolError(f"chart generation failed ({type(e).__name__})") from None
+    verifier.record_output(res["path"], "svg", source="make_chart", meta=res)
+    res["verified"] = verifier.verify(res["path"], {"kind": "svg"})["ok"]
+    return json.dumps(res, ensure_ascii=False)
+
+
+def _make_video(images: object, path: object, *, audio: object = None,
+                subtitles: object = None, narration_text: object = None,
+                lang: object = "en", seconds_per_image: object = 3.0,
+                width: object = 1280, height: object = 720,
+                roots=None) -> str:
+    from . import media, verifier
+    try:
+        out = _inside(path, roots)
+        img_list = []
+        if isinstance(images, (list, tuple)):
+            for item in images:
+                img_list.append(str(_inside(item, roots)))
+        else:
+            raise ToolError("images must be a list of file paths")
+        audio_p = str(_inside(audio, roots)) if audio else None
+        sub_p = str(_inside(subtitles, roots)) if subtitles else None
+        res = media.make_video(img_list, out, audio=audio_p,
+                               subtitles=sub_p,
+                               narration_text=str(narration_text)
+                               if narration_text else None,
+                               lang=str(lang or "en"),
+                               seconds_per_image=seconds_per_image,
+                               width=width, height=height)
+    except ToolError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ == "MediaError":
+            raise ToolError(str(e)) from None
+        raise ToolError(f"video generation failed ({type(e).__name__})") from None
+    verifier.record_output(res["path"], "mp4", source="make_video", meta=res)
+    return json.dumps(res, ensure_ascii=False)
+
+
+def _print_doc(action: object = "status", path: object = None,
+               printer: object = None, copies: object = 1,
+               id: object = None, *, roots=None) -> str:
+    from . import printjob
+    try:
+        return printjob.tool_answer(action, path, printer, copies, id,
+                                    roots=roots)
+    except printjob.PrintError as e:
+        raise ToolError(str(e)) from None
+
+
+def _verify_result(path: object = None, expect: object = None,
+                   since: object = None) -> str:
+    from . import verifier
+    if since is not None and path is None:
+        try:
+            ts = float(since)
+        except (TypeError, ValueError):
+            raise ToolError("since must be an epoch timestamp") from None
+        res = verifier.verify_recent(ts)
+        if not res["checked"]:
+            return f"no generated files recorded since {ts:.0f} — nothing verified"
+        lines = [f"checked {res['checked']} generated file(s): "
+                 + ("all pass" if res["ok"] else f"{len(res['failed'])} failed")]
+        for r in res["results"]:
+            lines.append(("  pass " if r["ok"] else "  FAIL ")
+                         + str(r["path"])
+                         + ("" if r["ok"] else " (" + ", ".join(r["failures"]) + ")"))
+        return "\n".join(lines)
+    if not path:
+        raise ToolError("path is required (or since=<epoch>)")
+    try:
+        return verifier.tool_report(path, expect if isinstance(expect, dict)
+                                    else None)
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ == "VerifyError":
+            raise ToolError(str(e)) from None
+        raise ToolError(f"verification failed ({type(e).__name__})") from None
+
+
+def _browser_download(url: object, name: object = None,
+                      timeout: object = 30) -> str:
+    from . import browser as browser_mod
+    if not browser_mod.available():
+        raise ToolError("browser binary not found — cannot download")
+    try:
+        sec = float(timeout if timeout is not None else 30)
+    except (TypeError, ValueError):
+        sec = 30.0
+    sec = max(5.0, min(sec, 300.0))
+    return browser_mod.download(str(url or ""), str(name) if name else None,
+                                timeout=sec)
 
 
 def _route(action: object, text: object = None, slot: object = None,
@@ -2610,14 +2811,15 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
     # approve verb is the whole safety property (the owner's consent is a
     # console route with the Bearer token), and the core suite pins it.
     r.register("home_action",
-               "Ask the owner to switch ONE light, switch or fan on, off or "
-               "toggle. This tool only FILES the request: the owner sees it "
-               "in the console and presses the button, so nothing happens "
-               "until they do, and there is no way for you to approve your "
-               "own ask. Only light/switch/fan with turn_on/turn_off/toggle "
-               "(locks, covers, heating and scripts are out of scope). "
-               "Requires settings home.enabled=true (ships OFF) and the "
-               "HA_TOKEN slot.",
+               "Ask the owner to control ONE home entity (P1): light/switch/"
+               "fan (turn_on/turn_off/toggle); climate (set_temperature with "
+               "temperature 5..40, or set_hvac_mode with hvac_mode); cover "
+               "(open_cover/close_cover/set_cover_position with position "
+               "0..100, or turn_on/turn_off); scene or script (turn_on). "
+               "Smart locks and alarms are ALWAYS refused. This tool only "
+               "FILES the request — the owner approves in the console, then "
+               "the new state is read back and verified. Requires settings "
+               "home.enabled=true (ships OFF) and the HA_TOKEN slot.",
                {"type": "object", "properties": {
                    "action": {"type": "string",
                               "enum": ["request", "status", "withdraw"],
@@ -2634,12 +2836,17 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                                "enum": ["turn_on", "turn_off", "toggle"],
                                "description": "For action=request: what to "
                                               "do with it."},
+                   "data": {"type": "object",
+                            "description": "For action=request: optional "
+                                           "payload fields (temperature, "
+                                           "hvac_mode, or position)."},
                    "id": {"type": "string",
                           "description": "For action=withdraw: the request "
                                          "id that 'status' printed."}},
                 "required": ["action"]},
-               lambda action="status", entity_id=None, service=None, id=None:
-                   _home_action(action, entity_id, service, id))
+               lambda action="status", entity_id=None, service=None, id=None,
+                      data=None:
+                   _home_action(action, entity_id, service, id, data))
     # Car V-3 (routing slots): ALWAYS registered — the settings block and the
     # missing cheap model resolve at CALL time as honest refusals. The tool
     # decides; it never calls a model (a router that spent a call to save a
@@ -2685,6 +2892,121 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                       history_turns=None:
                    _route(action, text, slot, shape, tokens_in, tokens_out,
                           escalated, history_turns, state_dir))
+    # --- P0 desk toolkit (report/PDF/XLSX/chart, video, print, verify) ---
+    # Always registered; capability and missing-dependency refusals resolve
+    # at CALL time as honest ERROR lines (same contract as backup_run).
+    r.register("desk_capabilities",
+               "Report what this machine can generate right now: document "
+               "formats and PDF renderers, XLSX/CSV/chart support, ffmpeg/"
+               "ffprobe presence and the OS printers. Run this before "
+               "promising a format.",
+               {"type": "object", "properties": {}},
+               _desk_capabilities)
+    r.register("make_document",
+               "Generate a real document file and verify it. kind=pdf|html|md "
+               "uses `content` (Markdown or HTML); kind=csv uses `rows`; "
+               "kind=xlsx uses `sheets` ([{name,rows}]) or `rows`; "
+               "kind=chart writes an SVG from `labels` + `values` "
+               "(chart_kind=bar|line|pie). Returns measured path/bytes/sha256, "
+               "or an honest error naming the missing dependency.",
+               {"type": "object", "properties": {
+                   "kind": {"type": "string",
+                            "enum": ["pdf", "html", "md", "csv", "xlsx",
+                                     "chart"]},
+                   "path": _STR, "title": _STR, "content": _STR,
+                   "chart_kind": {"type": "string",
+                                  "enum": ["bar", "line", "pie"]},
+                   "lang": _STR, "renderer": _STR},
+                "required": ["kind", "path"]},
+               lambda kind, path, title="Report", content="", rows=None,
+                      sheets=None, labels=None, values=None,
+                      chart_kind="bar", lang="en", renderer=None:
+                   _make_document(kind, path, title=title, content=content,
+                                  rows=rows, sheets=sheets, labels=labels,
+                                  values=values, chart_kind=chart_kind,
+                                  lang=lang, renderer=renderer, roots=roots))
+    r.register("make_report",
+               "Build a Markdown report (title + content, optional table "
+               "`rows` and optional `chart` {kind,labels,values,title}) into "
+               "one HTML or PDF file (.html/.pdf by path suffix) and verify "
+               "it. Returns measured path/bytes/sha256.",
+               {"type": "object", "properties": {
+                   "path": _STR, "title": _STR, "content": _STR,
+                   "lang": _STR, "renderer": _STR,
+                   "chart": {"type": "object"}},
+                "required": ["path"]},
+               lambda path, title="Report", content="", rows=None, chart=None,
+                      lang="en", renderer=None:
+                   _make_report(path, title=title, content=content, rows=rows,
+                                chart=chart, lang=lang, renderer=renderer,
+                                roots=roots))
+    r.register("make_chart",
+               "Write an SVG chart (bar|line|pie) from labels and numbers to "
+               "`path` and verify it. Returns measured path/bytes/sha256.",
+               {"type": "object", "properties": {
+                   "kind": {"type": "string",
+                            "enum": ["bar", "line", "pie"]},
+                   "labels": {"type": "array", "items": _STR},
+                   "values": {"type": "array", "items": {"type": "number"}},
+                   "path": _STR, "title": _STR},
+                "required": ["kind", "labels", "values", "path"]},
+               lambda kind, labels, values, path, title="":
+                   _make_chart(kind, labels, values, path, title, roots=roots))
+    r.register("make_video",
+               "Compose local images + optional audio (or TTS narration_text) "
+               "+ optional subtitles (.srt/.ass/.vtt) into a verified MP4 "
+               "with ffmpeg. Returns measured duration/codec/bytes, or an "
+               "honest error when ffmpeg/ffprobe is missing. Use send_file "
+               "afterwards to deliver it.",
+               {"type": "object", "properties": {
+                   "images": {"type": "array", "items": _STR,
+                              "description": "Local image paths in order."},
+                   "path": _STR,
+                   "audio": _STR, "subtitles": _STR, "narration_text": _STR,
+                   "lang": _STR,
+                   "seconds_per_image": {"type": "number",
+                                         "minimum": 0.2, "maximum": 60},
+                   "width": {"type": "integer"},
+                   "height": {"type": "integer"}},
+                "required": ["images", "path"]},
+               lambda images, path, audio=None, subtitles=None,
+                      narration_text=None, lang="en", seconds_per_image=3.0,
+                      width=1280, height=720:
+                   _make_video(images, path, audio=audio,
+                               subtitles=subtitles,
+                               narration_text=narration_text, lang=lang,
+                               seconds_per_image=seconds_per_image,
+                               width=width, height=height, roots=roots))
+    r.register("print_doc",
+               "Ask the owner to print a local file (pdf/txt/png/jpg) on an "
+               "OS printer. This tool only FILES the request (owner approves "
+               "in Settings, Desk); there is no approve verb. action=request "
+               "needs path (+ optional printer, copies); status lists waiting "
+               "requests; withdraw takes one back (needs id).",
+               {"type": "object", "properties": {
+                   "action": {"type": "string",
+                              "enum": ["request", "status", "withdraw"]},
+                   "path": _STR, "printer": _STR,
+                   "copies": {"type": "integer", "minimum": 1,
+                              "maximum": 20},
+                   "id": _STR},
+                "required": ["action"]},
+               lambda action="status", path=None, printer=None, copies=1,
+                      id=None:
+                   _print_doc(action, path, printer, copies, id,
+                              roots=roots))
+    r.register("verify_result",
+               "Verify a generated file is real: exists, non-empty, format "
+               "measured from bytes, optional sha256 pin, duration window and "
+               "audio/subtitle streams. Pass path (+ optional expect) or "
+               "since=<epoch> to re-verify every file recorded since then.",
+               {"type": "object", "properties": {
+                   "path": _STR,
+                   "expect": {"type": "object"},
+                   "since": {"type": "number"}},
+                "required": []},
+               lambda path=None, expect=None, since=None:
+                   _verify_result(path, expect, since))
     # --- car 4b: browser automation (capability-honest, like MCP fail-soft) ---
     # The six browser_* tools register ONLY when a browser binary is
     # discoverable (fast probe — discovery never launches anything). No
@@ -2723,6 +3045,16 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                        "Close the headless browser session and delete its temporary profile.",
                        {"type": "object", "properties": {}},
                        browser_mod.close)
+            r.register("browser_download",
+                       "Download a URL with the local headless browser into "
+                       "the desk archive (data/.../desk/browser/downloads) "
+                       "and return its path and size.",
+                       {"type": "object", "properties": {
+                           "url": _STR, "name": _STR,
+                           "timeout": {"type": "integer"}},
+                        "required": ["url"]},
+                       lambda url, name=None, timeout=30:
+                           _browser_download(url, name, timeout))
         else:
             r.browser_note = "browser binary not found"
     except Exception as e:  # noqa: BLE001 — probe must never break the registry

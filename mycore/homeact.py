@@ -80,8 +80,30 @@ SERVICE_PATH = "/api/services/{domain}/{service}"
 # The closed whitelist. Both tuples are the whole surface: a domain outside
 # DOMAINS or a service outside SERVICES is refused by name, and the core suite
 # walks the grid that is NOT in here against a transport that would fail.
-DOMAINS: tuple[str, ...] = ("light", "switch", "fan")
-SERVICES: tuple[str, ...] = ("turn_on", "turn_off", "toggle")
+DOMAINS: tuple[str, ...] = ("light", "switch", "fan", "climate", "cover",
+                            "scene", "script")
+# Entities whose domain is a smart lock / alarm are refused by name: the lock
+# is the highest-sensitivity class and this build holds NO lock service.
+LOCK_DOMAINS: tuple[str, ...] = ("lock", "alarm_control_panel")
+# Services per domain. Locks are never listed; scene/script take one entity
+# and have no payload. Capped numeric fields: climate.temperature 5..40,
+# cover.position 0..100.
+DOMAIN_SERVICES: dict[str, tuple[str, ...]] = {
+    "light": ("turn_on", "turn_off", "toggle"),
+    "switch": ("turn_on", "turn_off", "toggle"),
+    "fan": ("turn_on", "turn_off", "toggle"),
+    "climate": ("set_temperature", "set_hvac_mode"),
+    "cover": ("open_cover", "close_cover", "set_cover_position",
+              "turn_on", "turn_off"),
+    "scene": ("turn_on",),
+    "script": ("turn_on",),
+}
+SERVICES: tuple[str, ...] = tuple(
+    dict.fromkeys(svc for svcs in DOMAIN_SERVICES.values() for svc in svcs))
+HVAC_MODES: tuple[str, ...] = ("auto", "heat", "cool", "heat_cool", "dry",
+                               "fan_only", "off")
+TEMP_MIN, TEMP_MAX = 5.0, 40.0
+POS_MIN, POS_MAX = 0, 100
 
 # The eight words an action can answer with (see the module docstring).
 ACT_STATES: tuple[str, ...] = ("off", "unconfigured", "unauth", "unreachable",
@@ -110,7 +132,12 @@ _EID_RE = re.compile(r"^([a-z0-9_]{1,32})\.([a-z0-9_]{1,64})$")
 
 # The verb a person reads in front of an entity name. Kept here so the tool's
 # own sentence and the CLI agree; the console has its own words in the packs.
-VERB_WORDS = {"turn_on": "turn on", "turn_off": "turn off", "toggle": "flip"}
+VERB_WORDS = {"turn_on": "turn on", "turn_off": "turn off", "toggle": "flip",
+              "set_temperature": "set temperature on",
+              "set_hvac_mode": "set mode on",
+              "open_cover": "open",
+              "close_cover": "close",
+              "set_cover_position": "set position on"}
 
 
 # ------------------------------------------------------------- validation ---
@@ -138,15 +165,71 @@ def parse_entity(raw: object) -> tuple[str, str, str]:
     return text, domain, ""
 
 
-def parse_service(raw: object) -> tuple[str, str]:
-    """One allowed service name, or "" and why not. Case-insensitive."""
-    text = str(raw if raw is not None else "").strip().lower()
-    if not text:
-        return "", "which action? one of " + ", ".join(SERVICES)
-    if text not in SERVICES:
-        return "", (f"'{text}' is not one of this door's actions "
-                    f"({', '.join(SERVICES)})")
-    return text, ""
+def parse_service(raw: object, domain: str | None = None
+                  ) -> tuple[str, str]:
+    """Check one service name against the closed list for its domain."""
+    if not isinstance(raw, str):
+        return "", "service must be a string"
+    svc = raw.strip().lower()
+    if not svc:
+        return "", "service is required"
+    if domain is not None:
+        allowed = DOMAIN_SERVICES.get(domain, ())
+        if svc not in allowed:
+            return "", (f"service '{svc}' is not allowed for {domain} "
+                        f"(allowed: {', '.join(allowed)})")
+        return svc, ""
+    if svc not in SERVICES:
+        return "", (f"service '{svc}' is not one this door makes "
+                    f"(allowed: {', '.join(SERVICES)})")
+    return svc, ""
+
+
+def parse_request(entity_id: object, service: object,
+                  data: object = None) -> tuple[dict | None, str]:
+    """Validate one request: entity, service for its domain, bounded payload.
+
+    Returns (request, "") or (None, reason). The request dict is exactly what
+    gets stored and later sent: `{"entity_id": ...}` plus at most one capped
+    field (`temperature`, `hvac_mode` or `position`)."""
+    raw_domain = str(entity_id or "").strip().lower().split(".", 1)[0]
+    if raw_domain in LOCK_DOMAINS:
+        return None, ("a smart lock or alarm cannot be operated from here — "
+                      "no lock request exists in this build")
+    eid, domain, why = parse_entity(entity_id)
+    if why:
+        return None, why
+    svc, why = parse_service(service, domain)
+    if why:
+        return None, why
+    body: dict = {"entity_id": eid}
+    if not isinstance(data, dict):
+        data = {}
+    if svc == "set_temperature":
+        val = data.get("temperature")
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None, "set_temperature needs a numeric temperature"
+        if not TEMP_MIN <= float(val) <= TEMP_MAX:
+            return None, (f"temperature must be within {TEMP_MIN:g}..{TEMP_MAX:g}")
+        body["temperature"] = float(val)
+    elif svc == "set_hvac_mode":
+        mode = str(data.get("hvac_mode") or "").strip().lower()
+        if mode not in HVAC_MODES:
+            return None, ("hvac_mode must be one of: " + ", ".join(HVAC_MODES))
+        body["hvac_mode"] = mode
+    elif svc == "set_cover_position":
+        pos = data.get("position")
+        if isinstance(pos, bool) or not isinstance(pos, int) \
+                or not POS_MIN <= pos <= POS_MAX:
+            return None, (f"position must be an integer {POS_MIN}..{POS_MAX}")
+        body["position"] = pos
+    elif data:
+        extra = sorted(str(k) for k in data if k not in ("entity_id",))
+        if extra:
+            return None, ("this service takes no extra field (got: "
+                          + ", ".join(extra[:4]) + ")")
+    return {"entity_id": eid, "domain": domain, "service": svc,
+            "payload": body}, ""
 
 
 def _text(value: object, cap: int) -> str:
@@ -218,6 +301,8 @@ def row(plan: dict) -> dict:
             "from_state": str(plan.get("from_state") or ""),
             "to_state": str(plan.get("to_state") or ""),
             "result": str(plan.get("result") or ""),
+            "payload": dict(plan.get("payload") or {}),
+            "verified": bool(plan.get("verified")),
             "reason": str(plan.get("reason") or "")}
 
 
@@ -229,6 +314,7 @@ def summarize(limit: int = 20) -> list[dict]:
 
 # ----------------------------------------------------------- model side ---
 def prepare(entity_id: object, service: object, *,
+            data: object = None,
             cfg: dict | None = None) -> tuple[dict | None, str]:
     """File ONE request: the model's whole power (proposal, never a write).
 
@@ -240,12 +326,10 @@ def prepare(entity_id: object, service: object, *,
         return None, ("the house is off — ask the owner to switch on 'let the "
                       "dog read my home's state' in Settings, Home. Nothing "
                       "was filed.")
-    eid, domain, why = parse_entity(entity_id)
-    if why:
+    req, why = parse_request(entity_id, service, data)
+    if req is None:
         return None, why
-    svc, why = parse_service(service)
-    if why:
-        return None, why
+    eid, domain, svc = req["entity_id"], req["domain"], req["service"]
     plans = load_plans()
     pending = [p for p in plans if p.get("status") == PENDING]
     if len(pending) >= MAX_PENDING:
@@ -258,7 +342,7 @@ def prepare(entity_id: object, service: object, *,
     now = round(time.time(), 3)
     plan = {"id": _nid(), "ts": now, "expires_at": round(now + TTL_S, 3),
             "status": PENDING, "entity_id": eid, "domain": domain,
-            "service": svc}
+            "service": svc, "payload": req["payload"]}
     plans.insert(0, plan)
     _save(_trim(plans))
     return plan, ""
@@ -312,8 +396,50 @@ def decide(plan_id: object, action: object) -> tuple[dict | None, str]:
     return None, "unknown request id"
 
 
+def _verify_note(req: dict, from_state: str, to_state: str) -> str:
+    """Compare the read-back state with what the request asked for."""
+    svc = req["service"]
+    payload = req["payload"]
+    if svc == "set_temperature":
+        want = payload.get("temperature")
+        try:
+            got = float(to_state)
+        except (TypeError, ValueError):
+            return f"read back '{to_state}' — could not confirm the target temperature"
+        if abs(got - float(want)) > 0.5:
+            return f"state read back {to_state} (target {want:g})"
+        return ""
+    if svc == "set_hvac_mode":
+        want = str(payload.get("hvac_mode") or "")
+        if to_state.lower() != want:
+            return f"state read back '{to_state}' (target '{want}')"
+        return ""
+    if svc == "set_cover_position":
+        try:
+            got = float(to_state)
+        except (TypeError, ValueError):
+            return f"read back '{to_state}' — could not confirm the position"
+        if abs(got - float(payload.get("position") or 0)) > 2:
+            return f"position read back {to_state} (target {payload.get('position')})"
+        return ""
+    if svc in ("turn_on", "open_cover"):
+        if to_state.lower() in ("off", "closed", "unavailable"):
+            return f"state read back '{to_state}' — the change is not visible yet"
+        return ""
+    if svc in ("turn_off", "close_cover"):
+        if to_state.lower() in ("on", "open", "unavailable"):
+            return f"state read back '{to_state}' — the change is not visible yet"
+        return ""
+    if svc == "toggle":
+        if to_state == from_state:
+            return f"state unchanged ('{to_state}')"
+        return ""
+    return ""
+
+
 def _finish(plan: dict, state: str, *, reason: str = "", from_state: str = "",
-            to_state: str = "", status: str | None = None) -> dict:
+            to_state: str = "", status: str | None = None,
+            verified: bool = False) -> dict:
     """Close one plan in the store and answer the console's model.
 
     One writer for every ending, so `result` (the word), the two state fields
@@ -334,6 +460,7 @@ def _finish(plan: dict, state: str, *, reason: str = "", from_state: str = "",
             p["from_state"] = from_state
         if to_state:
             p["to_state"] = to_state
+        p["verified"] = bool(verified)
         if reason:
             p["reason"] = _text(reason, REASON_MAX)
         plan = p
@@ -481,10 +608,11 @@ def execute(plan_id: object, *, cfg: dict | None = None, fetch=None,
     domain = str(plan.get("domain") or "")
     service = str(plan.get("service") or "")
     # Re-validate the STORED row: a hand-edited store is not a credential.
-    if parse_entity(eid)[2] or parse_service(service)[1] \
-            or parse_entity(eid)[1] != domain:
+    req, why = parse_request(eid, service, plan.get("payload") or {})
+    if req is None or req["domain"] != domain:
         return _finish(plan, "refused",
                        reason="the stored request is not one this door makes"), ""
+    payload = req["payload"]
     call = fetch or _http
     head = _headers(tok)
 
@@ -507,7 +635,7 @@ def execute(plan_id: object, *, cfg: dict | None = None, fetch=None,
 
     # 5. the call itself.
     status, _body, word, why = _ask(call, _service_url(base, domain, service),
-                                    "POST", head, {"entity_id": eid})
+                                    "POST", head, payload)
     if word:
         return _finish(plan, word, reason=why, from_state=from_state), ""
     if status not in (200, 201):
@@ -521,10 +649,11 @@ def execute(plan_id: object, *, cfg: dict | None = None, fetch=None,
                                   urllib.parse.quote(eid, safe="."),
                                   "GET", head)
     to_state = _state_of(body)[0] if status == 200 else ""
-    unread = ("the hub accepted it, and the new state could not be read back"
-              if not to_state else "")
+    verified = bool(to_state)
+    note = ("the hub accepted it, and the new state could not be read back"
+            if not to_state else _verify_note(req, from_state, to_state))
     return _finish(plan, "ok", from_state=from_state, to_state=to_state,
-                   reason=unread), ""
+                   reason=note, verified=verified), ""
 
 
 # --------------------------------------------------------------- words ---
@@ -610,8 +739,8 @@ class ActionError(Exception):
 
 
 def tool_answer(action: object = "status", entity_id: object = None,
-                service: object = None, id: object = None, *, cfg: dict | None = None
-                ) -> str:
+                service: object = None, id: object = None, *,
+                data: object = None, cfg: dict | None = None) -> str:
     """The `home_action` tool's whole answer.
 
     Three verbs only: `request` (file a proposal), `status` (what is waiting),
@@ -622,11 +751,15 @@ def tool_answer(action: object = "status", entity_id: object = None,
     block, _err = (home_mod.settings_block(cfg) if cfg is not None
                    else home_mod.live_settings())
     if act == "request":
-        plan, why = prepare(entity_id, service, cfg=block)
+        plan, why = prepare(entity_id, service, data=data, cfg=block)
         if plan is None:
             raise ActionError(why)
         verb = VERB_WORDS.get(plan["service"], plan["service"])
-        return (f"asked — '{verb} {plan['entity_id']}' is waiting for the "
+        detail = ""
+        for key in ("temperature", "hvac_mode", "position"):
+            if key in (plan.get("payload") or {}):
+                detail = f" ({key} {plan['payload'][key]})"
+        return (f"asked — '{verb} {plan['entity_id']}{detail}' is waiting for the "
                 f"owner in Settings, Home (request {plan['id']}, good for "
                 f"{TTL_S // 60} minutes). NOTHING has been sent: the owner "
                 "presses the button, not you.")

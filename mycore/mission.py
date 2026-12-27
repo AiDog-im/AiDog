@@ -628,7 +628,8 @@ def build_manifest(settings: dict, slot_names=(), present=None, *,
             browser_ok = False
     if not browser_ok:
         tools -= {"browser_open", "browser_snapshot", "browser_click",
-                  "browser_type", "browser_screenshot", "browser_close"}
+                  "browser_type", "browser_screenshot", "browser_close",
+                  "browser_download"}
     if connector_ok is None:
         try:
             from . import connectors as _connectors

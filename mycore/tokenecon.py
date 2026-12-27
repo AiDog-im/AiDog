@@ -263,6 +263,17 @@ def classify(text: object, *, block: object = None) -> dict | None:
 
 
 # ------------------------------------------------------------------ facts ---
+def _first_sentence(text: str, cap: int = 96) -> str:
+    """First sentence of a tool description (the zero-token roster's line)."""
+    line = " ".join(str(text or "").split())
+    for mark in (". ", "; ", " — "):
+        idx = line.find(mark)
+        if 0 < idx <= cap:
+            line = line[:idx]
+            break
+    return line[:cap]
+
+
 def tool_rows(registry) -> list[dict]:
     """[{name, description}] straight off the registry (short one-liners)."""
     rows: list[dict] = []
@@ -271,9 +282,53 @@ def tool_rows(registry) -> list[dict]:
         return rows
     for name in sorted(tools):
         tool = tools[name]
-        desc = " ".join(str(getattr(tool, "description", "") or "").split())
-        rows.append({"name": name, "description": desc[:160]})
+        short = _first_sentence(getattr(tool, "description", "") or "")
+        rows.append({"name": name, "description": short})
     return rows
+
+
+TG_TEXT_BUDGET = 3800            # Telegram's 4096 cap with room to spare
+
+
+def render_tools_fit(rows: list[dict], t, *, lazy: bool = False) -> str:
+    """The roster fitted under Telegram's message cap.
+
+    With a long registry the full list would be truncated by the transport,
+    hiding the later tools (the list is alphabetical). That looks like a
+    tool that does not exist — so when the rendered roster exceeds the
+    budget, keep the head line, a bounded slice of rows, and one honest
+    "+N more — ask by name via tool_search" tail instead of a silent cut.
+    """
+    full = render_tools(rows, t, lazy=lazy)
+    if len(full) <= TG_TEXT_BUDGET:
+        return full
+    head = _fmt(t, "tok.tools.head",
+                "From the local tool registry — {n} tools, no model call:",
+                n=len(rows))
+    lines = [head]
+    used = len(head) + 120
+    shown = 0
+    for r in rows:
+        item = _fmt(t, "tok.tools.item", "- {name}: {desc}",
+                    name=r["name"], desc=r["description"])
+        if used + len(item) + 1 > TG_TEXT_BUDGET:
+            break
+        lines.append(item)
+        used += len(item) + 1
+        shown += 1
+    rest = len(rows) - shown
+    if rest > 0:
+        lines.append(_fmt(t, "tok.tools.more",
+                          "+{n} more — ask for one by name (tool_search)",
+                          n=rest))
+    if lazy:
+        lines.append(_fmt(
+            t, "tok.tools.lazy",
+            "Ask for one by name and only its schema is loaded; a tool not "
+            "listed above does not exist."))
+    lines.append(_fmt(t, "tok.footer",
+                      "(answered from local facts — no model call, no tokens)"))
+    return "\n".join(lines)
 
 
 def slot_rows(venues: list[str] | None = None) -> list[dict]:
@@ -415,7 +470,7 @@ def try_answer(text: object, *, registry=None, version: str = "",
         rows = tool_rows(registry)
         if not rows:                     # no registry = no honest roster
             return None
-        body = render_tools(rows, t, lazy=bool(cfg["lazy_tools"]))
+        body = render_tools_fit(rows, t, lazy=bool(cfg["lazy_tools"]))
     elif kind == "slots":
         rows = slot_rows(req["venues"] or None)
         if not rows:

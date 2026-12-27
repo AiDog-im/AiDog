@@ -270,7 +270,7 @@ BOT_COMMAND_MAX_NAME = 32             # Telegram's own per-name cap
 # never quietly go unpublished.
 BOT_COMMANDS_UNPUBLISHED: tuple = ("reset", "learn", "forget", "rewind",
                                    "budget", "peer", "pick",
-                                   "approve", "reject")
+                                   "approve", "reject", "desk")
 
 # Car N-B (docs/design/adaptive_menu_design.md 2.3): the CLOSED set of command
 # names the usage counter may record. It is the two tuples above — published
@@ -3498,11 +3498,53 @@ class ChatService:
             return self._fleet_command(arg)
         if name == "version":
             return self._version_command()
+        if name == "desk":
+            return self._desk_command()
         if name == "forget":
             return self._forget_command(chat_id, arg)
         return self._t("cmd.unknown")
 
     # ------------------------------- car N-A: the five new bot entries ---
+    def _desk_command(self) -> str:
+        """`/desk` — read-only capability and print-queue summary (P0).
+
+        Writes nothing and approves nothing: printing stays a human decision
+        in the console's Desk card, and this command only says what the local
+        machine can do right now (documents, ffmpeg, printers, waiting asks).
+        """
+        from . import docgen, media, printjob
+        lines = [self._t("cmd.desk.title")]
+        docs = docgen.detect()
+        lines.append(self._t(
+            "cmd.desk.doc",
+            formats=", ".join(str(x) for x in docs["formats"]),
+            backends=", ".join(str(x) for x in docs["pdf"]["backends"])
+            or "builtin"))
+        med = media.detect()
+        lines.append(self._t("cmd.desk.video") if med.get("available")
+                     else self._t("cmd.desk.noFfmpeg"))
+        printers = printjob.list_printers()
+        if printers.get("error"):
+            lines.append(self._t("cmd.desk.printOff",
+                                 reason=str(printers["error"])[:120]))
+        else:
+            names = [str(r.get("name")) for r in printers.get("printers") or []]
+            lines.append(self._t("cmd.desk.print",
+                                 count=str(len(names)),
+                                 names=", ".join(names[:4]) or "-"))
+        waiting = [r for r in printjob.summarize()
+                   if r.get("status") == "pending"]
+        if waiting:
+            lines.append(self._t("cmd.desk.waiting", n=str(len(waiting))))
+            for r in waiting[:4]:
+                lines.append("  " + str(r.get("id")) + "  "
+                             + str(r.get("name")) + " -> "
+                             + (str(r.get("printer")) or "default"))
+        else:
+            lines.append(self._t("cmd.desk.none"))
+        lines.append(self._t("cmd.desk.console"))
+        return "\n".join(lines)
+
     def _image_command(self, chat_id: int | str, arg: str,
                        thread_id: int | None = None) -> str:
         """`/image <what to draw>` — the generate_image tool, asked for.
@@ -6250,6 +6292,29 @@ class ChatService:
                         "impact": mission_mod.ZH["approve_impact"],
                         "next": mission_mod.ZH["approve_next"]})
         finished = mode == "exec" and mission_mod.should_finish(rec, marks)
+        if finished:
+            # P0 unified result verifier: a mission may not seal as done while
+            # a file it generated during its lifetime fails verification.
+            try:
+                from . import verifier as _verifier
+                _ver = _verifier.verify_recent(rec.get("created_at") or 0)
+                if not _ver.get("ok") and _ver.get("checked"):
+                    finished = False
+                    bad = [Path(str(r.get("path") or "")).name
+                           for r in _ver.get("failed") or []]
+                    msg = ("generated file check failed: "
+                           + ", ".join(sorted(set(bad))[:5]))
+                    rec.setdefault("gaps", [])
+                    if msg not in rec["gaps"]:
+                        rec["gaps"].append(mission_mod.scrub(msg))
+                    events.append({
+                        "kind": "degraded", "level": "WARN",
+                        "fact": mission_mod.ZH["degraded_fact"].format(
+                            g=mission_mod.scrub(msg)[:200]),
+                        "impact": mission_mod.ZH["degraded_impact"],
+                        "next": mission_mod.ZH["degraded_next"]})
+            except Exception:  # noqa: BLE001 — never break the mission loop
+                pass
         if finished:
             mission_mod.transition(rec, "done", nowt)
             mission_mod.append_event(path, rec["id"], "state",

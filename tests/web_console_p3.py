@@ -7701,10 +7701,11 @@ def mutating_suite(*, report=True) -> int:
     _kt = (caps2.get("mycore") or {}).get("known_tools") \
         if isinstance(caps2, dict) else None
     from mycore.tools import KNOWN_TOOL_NAMES as _KTN
-    check("GET capabilities mycore.known_tools == 37 sorted names",
-          isinstance(_kt, list) and len(_kt) == 37
+    check("GET capabilities mycore.known_tools == 45 sorted names",
+          isinstance(_kt, list) and len(_kt) == 45
           and "home" in _kt and "home_action" in _kt
-          and _kt == sorted(_KTN) and len(set(_kt)) == 37,
+          and "make_document" in _kt and "print_doc" in _kt
+          and _kt == sorted(_KTN) and len(set(_kt)) == 45,
           f"n={len(_kt) if isinstance(_kt, list) else _kt}")
 
     # --- 1.4 GET /api/cron: read-only sanitized job list ---
@@ -10137,6 +10138,67 @@ def mutating_suite(*, report=True) -> int:
 
     check("hub10: the switch never echoes a key or a path",
           "secrets" not in json.dumps(health_doc), "answer names a file")
+
+    # --- P0 desk toolkit: read faces tokenless, writes Bearer-gated ----
+    _dk_s, _dk = get("/api/desk")
+    check("desk: GET /api/desk answers tokenless measured capabilities",
+          _dk_s == 200 and isinstance(_dk, dict)
+          and "documents" in _dk and "media" in _dk and "printers" in _dk
+          and isinstance(_dk.get("outputs"), list)
+          and isinstance(_dk.get("documents", {}).get("formats"), list)
+          and "ffmpeg" in _dk.get("media", {})
+          and isinstance(_dk.get("printers", {}).get("printers"), list),
+          str(_dk)[:200])
+    check("desk: GET /api/desk leaks no path or secret",
+          "secrets" not in json.dumps(_dk) and "/tmp" not in json.dumps(_dk)
+          and "path" not in json.dumps(_dk), str(_dk)[:200])
+    _dp_s, _dp = get("/api/desk/plans")
+    check("desk: GET /api/desk/plans is a tokenless read model",
+          _dp_s == 200 and isinstance(_dp, dict)
+          and _dp.get("read_only") is True and isinstance(_dp.get("plans"), list)
+          and _dp.get("max_pending") == 4, str(_dp)[:200])
+    _du_s, _ = post("/api/desk/plans/pr_nope", {"action": "approve"}, None)
+    check("desk: print approval without a Bearer is 401", _du_s == 401, _du_s)
+    _dk2_s, _ = post("/api/desk/plans/pr_nope", {"action": "approve"}, token)
+    check("desk: unknown print request id is 404", _dk2_s == 404, _dk2_s)
+    _dk3_s, _ = post("/api/desk/plans/pr_nope", {"action": "magic"}, token)
+    check("desk: bad decision verb is 400", _dk3_s == 400, _dk3_s)
+    _db_s, _ = post("/api/desk", {"whatever": 1}, token)
+    check("desk: POST /api/desk is not a route", _db_s in (404, 405), _db_s)
+    _dg0_s, _ = post("/api/desk/generate", {"kind": "md"}, None)
+    check("desk: generation without a Bearer is 401", _dg0_s == 401, _dg0_s)
+    _dg1_s, _ = post("/api/desk/generate", {"kind": "exe"}, token)
+    check("desk: generation refuses an unknown kind by name",
+          _dg1_s == 400 and "kind" in json.dumps(_), str(_)[:160])
+    _dg2_s, _dg2 = post("/api/desk/generate",
+                         {"kind": "md", "title": "Smoke",
+                          "content": "# Hello\n\nbody", "filename": "smoke.md"},
+                         token)
+    check("desk: Bearer generation writes and verifies a real file",
+          _dg2_s == 200 and _dg2.get("ok") is True
+          and _dg2.get("verified") is True and _dg2.get("name") == "smoke.md"
+          and _dg2.get("bytes", 0) > 0 and "path" not in _dg2,
+          str(_dg2)[:200])
+    _dg3_s, _dg3 = post("/api/desk/generate",
+                         {"kind": "report", "title": "Smoke",
+                          "content": "report body", "filename": "smoke.pdf"},
+                         token)
+    check("desk: Bearer generation produces a verified PDF report",
+          _dg3_s == 200 and _dg3.get("ok") is True
+          and _dg3.get("verified") is True and _dg3.get("format") == "pdf",
+          str(_dg3)[:200])
+    _dkf_s, _dkf = get("/api/desk")
+    check("desk: generated files surface in the recent output ledger",
+          _dkf_s == 200
+          and any(o.get("name") == "smoke.md" for o in _dkf.get("outputs", [])),
+          str(_dkf.get("outputs"))[:200])
+    _up0_s, _ = post("/api/desk/upload", {"ref": "@e1", "path": "x",
+                                          "confirm": True}, None)
+    check("desk: browser upload without a Bearer is 401", _up0_s == 401, _up0_s)
+    _up1_s, _up1 = post("/api/desk/upload", {"ref": "@e1", "path": "x"},
+                        token)
+    check("desk: browser upload refuses without explicit confirmation",
+          _up1_s == 400 and "confirm" in json.dumps(_up1), str(_up1)[:160])
     post_raw("/api/settings", {"language": setting}, bearer=token)
 
     return summary()

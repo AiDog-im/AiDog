@@ -206,6 +206,7 @@ async function loadLang(lang) {
   if (aipayData) paintAipay();
   if (eyesData) paintEyesState();
   if (homePlans) paintHomePlans();
+  paintDeskState();
   if (ladderData) paintLadderStatus();
   if (routeData) paintRouteStatus();
   if (routineData) paintRoutineStatus();
@@ -11817,8 +11818,12 @@ function homePlanRow(p) {
   const busy = homePlanBusy[id];
   const yes = t("home.plan.yes", "DO IT");
   const no = t("home.plan.no", "NO");
-  const said = t("home.plan.ask", "{verb} {name}")
+  let said = t("home.plan.ask", "{verb} {name}")
     .replace("{verb}", verb).replace("{name}", name);
+  const pl = (p && p.payload && typeof p.payload === "object") ? p.payload : {};
+  if (pl.temperature !== undefined) said += " (" + pl.temperature + " °C)";
+  if (pl.hvac_mode !== undefined) said += " (" + pl.hvac_mode + ")";
+  if (pl.position !== undefined) said += " (" + pl.position + ")";
   return '<div class="ladder-row" data-home-plan="' + escapeHtml(id) + '">' +
     '<span>' + escapeHtml(said) + '</span>' +
     '<span class="what">' + escapeHtml(homePlanLeft(p)) + '</span>' +
@@ -11847,8 +11852,11 @@ function homeActSentence(r) {
       ? "Done \u2014 {verb} {name}: was {from}, now {to}."
       : "Done \u2014 the hub accepted it; it read {from} before, and the new "
         + "state could not be read back.";
-    return t(key, fallback).replace("{verb}", verb).replace("{name}", name)
-      .replace("{from}", from || "\u2014").replace("{to}", to);
+    let line = t(key, fallback).replace("{verb}", verb)
+      .replace("{name}", name).replace("{from}", from || "\u2014")
+      .replace("{to}", to);
+    if (why) line += " \u00b7 " + why;
+    return line;
   }
   const falls = {
     off: "Not done \u2014 the house is switched off in Settings, Home. "
@@ -11938,6 +11946,212 @@ function wireHomePlans() {
     const no = ev.target.closest("[data-home-no]");
     if (no) homeDecide(no.getAttribute("data-home-no"), "reject");
   });
+}
+
+/* P0 Desk card: measured local capabilities, the print-request approval
+   queue (owner presses PRINT/REFUSE; the request carries a Bearer token),
+   a direct report generator, and the bounded output ledger. Reads are
+   tokenless; writes never are. */
+let deskData = null;
+let deskPlansData = null;
+let deskOutputsData = [];
+let deskPlanBusy = {};
+
+function deskCapRow(label, value, cls) {
+  return '<div class="ladder-row"><span class="what">' + escapeHtml(label) +
+    '</span><span' + (cls ? ' class="' + cls + '"' : '') + '>' +
+    escapeHtml(String(value)) + '</span></div>';
+}
+
+function paintDeskState() {
+  const capsBox = document.getElementById("deskCaps");
+  const prBox = document.getElementById("deskPrinters");
+  const planBox = document.getElementById("deskPlans");
+  const outBox = document.getElementById("deskOutputs");
+  if (capsBox && deskData && typeof deskData === "object") {
+    const docs = deskData.documents || {};
+    const med = deskData.media || {};
+    capsBox.innerHTML =
+      deskCapRow(t("workdesk.caps", "Capabilities") + " · formats",
+                 (docs.formats || []).join(", ")) +
+      deskCapRow("PDF", (docs.pdf && docs.pdf.backends && docs.pdf.backends.length)
+        ? docs.pdf.backends.join(", ") : "builtin (Latin-1 text)") +
+      deskCapRow("video", med.available
+        ? "ffmpeg " + String(med.ffmpeg || "found")
+        : t("cmd.desk.noFfmpeg", "ffmpeg missing"));
+    const printers = deskData.printers || {};
+    if (prBox) {
+      const rows = Array.isArray(printers.printers) ? printers.printers : [];
+      prBox.innerHTML = printers.error
+        ? '<div class="ladder-row"><span class="what">' +
+          escapeHtml(printers.error) + '</span></div>'
+        : (rows.length ? rows.map(r => deskCapRow(
+            String(r.name || "") + (r.default ? " ★" : ""),
+            String(r.status || ""))).join("")
+          : '<div class="ladder-row"><span class="what">' +
+            escapeHtml(t("workdesk.noPrinters", "No printer reported")) +
+            '</span></div>');
+    }
+  }
+  if (planBox) {
+    const rows = (deskPlansData && Array.isArray(deskPlansData.plans))
+      ? deskPlansData.plans.filter(p => p && p.status === "pending") : [];
+    planBox.innerHTML = rows.length ? rows.map(p => {
+      const id = String(p.id || "");
+      const busy = deskPlanBusy[id];
+      const copies = Number(p.copies || 1);
+      const label = String(p.name || "") +
+        (copies > 1 ? " ×" + copies : "") +
+        (p.printer ? " → " + p.printer : "");
+      return '<div class="ladder-row" data-desk-plan="' + escapeHtml(id) + '">' +
+        '<span>' + escapeHtml(label) + '</span>' +
+        '<button class="btn" type="button" data-desk-do="' + escapeHtml(id) + '"' +
+        (busy ? ' disabled' : '') + '>' +
+        escapeHtml(t("workdesk.approve", "PRINT")) + '</button>' +
+        '<button class="btn" type="button" data-desk-no="' + escapeHtml(id) + '"' +
+        (busy ? ' disabled' : '') + '>' +
+        escapeHtml(t("workdesk.reject", "REFUSE")) + '</button></div>';
+    }).join("") : '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("workdesk.noPlans", "No print request is waiting")) +
+      '</span></div>';
+  }
+  if (outBox) {
+    const rows = Array.isArray(deskOutputsData) ? deskOutputsData : [];
+    outBox.innerHTML = rows.length ? rows.map(r => {
+      const name = String(r.name || String(r.path || "").split("/").pop() || "");
+      const kind = String(r.kind || "file");
+      const size = Number(r.bytes || 0);
+      return '<div class="ladder-row"><span>' + escapeHtml(name) +
+        '</span><span class="what">' + escapeHtml(kind + " · " + size + " B") +
+        '</span></div>';
+    }).join("") : '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("workdesk.noOutputs", "No generated files yet")) +
+      '</span></div>';
+  }
+}
+
+async function loadDeskState() {
+  try {
+    const [stateRes, plansRes] = await Promise.all([
+      fetch("/api/desk", { cache: "no-store" }),
+      fetch("/api/desk/plans", { cache: "no-store" })
+    ]);
+    if (stateRes.ok) {
+      deskData = await stateRes.json();
+      deskOutputsData = Array.isArray(deskData.outputs) ? deskData.outputs : [];
+    }
+    const pb = await plansRes.json().catch(() => null);
+    if (plansRes.ok && pb && Array.isArray(pb.plans)) deskPlansData = pb;
+  } catch (e) { /* keep the last paint when offline */ }
+  paintDeskState();
+}
+
+async function deskDecide(id, action) {
+  id = String(id || "");
+  if (!id || deskPlanBusy[id]) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  const msg = document.getElementById("deskMsg");
+  if (!token) {
+    if (msg) { msg.className = "save-state err";
+      msg.textContent = t("save.needToken", "token required"); }
+    return;
+  }
+  deskPlanBusy[id] = action;
+  paintDeskState();
+  try {
+    const res = await fetch("/api/desk/plans/" + encodeURIComponent(id), {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ action: action }) });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body && body.ok) {
+      if (msg) { msg.className = "save-state";
+        msg.textContent = action === "reject"
+          ? t("workdesk.done", "Done")
+          : t("workdesk.printed", "Sent to the printer"); }
+    } else {
+      if (msg) { msg.className = "save-state err";
+        msg.textContent = (action === "approve"
+          ? t("workdesk.printFail", "The printer did not accept it") + " · "
+          : "") + exErrText(res, body); }
+    }
+  } catch (e) {
+    if (msg) { msg.className = "save-state err";
+      msg.textContent = String(e).slice(0, 160); }
+  } finally {
+    delete deskPlanBusy[id];
+    loadDeskState();
+  }
+}
+
+async function deskGenerate(kind) {
+  const msg = document.getElementById("deskMsg");
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) {
+    if (msg) { msg.className = "save-state err";
+      msg.textContent = t("save.needToken", "token required"); }
+    return;
+  }
+  const titleEl = document.getElementById("deskTitle");
+  const contentEl = document.getElementById("deskContent");
+  const title = titleEl ? String(titleEl.value || "") : "";
+  const content = contentEl ? String(contentEl.value || "") : "";
+  if (!content.trim()) {
+    if (msg) { msg.className = "save-state err"; msg.textContent = "—"; }
+    return;
+  }
+  if (msg) { msg.className = "save-state";
+    msg.textContent = t("workdesk.generating", "Generating…"); }
+  try {
+    const res = await fetch("/api/desk/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ kind: kind, title: title || "Report",
+                             content: content }) });
+    const body = await res.json().catch(() => null);
+    if (res.ok && body && body.ok) {
+      if (msg) { msg.className = "save-state";
+        msg.textContent = (body.name || "file") + " · " +
+          Number(body.bytes || 0) + " B" +
+          (body.verified ? " · " + t("workdesk.verified", "Verified") : ""); }
+    } else {
+      if (msg) { msg.className = "save-state err";
+        msg.textContent = exErrText(res, body); }
+    }
+  } catch (e) {
+    if (msg) { msg.className = "save-state err";
+      msg.textContent = String(e).slice(0, 160); }
+  }
+}
+
+function wireDesk() {
+  const btn = document.getElementById("deskRefresh");
+  if (btn && !btn.dataset.wired) {
+    btn.dataset.wired = "1";
+    btn.addEventListener("click", () => loadDeskState());
+  }
+  const plans = document.getElementById("deskPlans");
+  if (plans && !plans.dataset.wired) {
+    plans.dataset.wired = "1";
+    plans.addEventListener("click", ev => {
+      const doIt = ev.target.closest("[data-desk-do]");
+      if (doIt) { deskDecide(doIt.getAttribute("data-desk-do"), "approve"); return; }
+      const no = ev.target.closest("[data-desk-no]");
+      if (no) deskDecide(no.getAttribute("data-desk-no"), "reject");
+    });
+  }
+  const pdf = document.getElementById("deskMakePdf");
+  if (pdf && !pdf.dataset.wired) {
+    pdf.dataset.wired = "1";
+    pdf.addEventListener("click", () => deskGenerate("report"));
+  }
+  const html = document.getElementById("deskMakeHtml");
+  if (html && !html.dataset.wired) {
+    html.dataset.wired = "1";
+    html.addEventListener("click", () => deskGenerate("html"));
+  }
 }
 
 let ladderData = null;
@@ -13028,6 +13242,8 @@ function initSettingsPanels() {
   homeDirty = false;
   wireHome();
   wireHomePlans();
+  wireDesk();
+  loadDeskState();
   loadHomeStatus();
   loadHomePlans();
   aipayPrefill();
