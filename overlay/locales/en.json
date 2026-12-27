@@ -1628,7 +1628,7 @@
   "ov.techHide": "hide technical details",
   "set.tierGuided": "GUIDED",
   "set.tierAdvanced": "ADVANCED",
-  "set.tierHint": "Guided shows the six cards most people touch; Advanced opens every card — nothing is ever removed, and Access and Backup stay visible in both.",
+  "set.tierHint": "Guided shows the seven cards most people touch; Advanced opens every card — nothing is ever removed, and Access and Backup stay visible in both.",
   "save.dirty": "unsaved changes",
   "sec.ledger": "Usage reporting",
   "led.hint": "one anonymous report per day: model names, request counts and token totals. Never prompts, files, paths or credentials. The install id is a random per-install pseudonym — not a device or account fingerprint; deleting its state file resets it. Off = nothing leaves this machine.",
@@ -3577,5 +3577,6 @@
   "wp.privacy": "Limits are a safety ceiling: the signed AIPAY limit is still the hard cap. No seed phrase or private key ever enters the chat, and withdrawals or transfers out do not exist.",
   "wp.noteMoney": "Money categories only run automatically when the engine is on, a per-action cap is above 0, and the merchant is in your allowed list.",
   "wp.serverRefused": "Refused: {reason}",
-  "wp.saveFail": "Could not save: {reason}"
+  "wp.saveFail": "Could not save: {reason}",
+  "set.fold.tip": "click to expand / collapse"
 }

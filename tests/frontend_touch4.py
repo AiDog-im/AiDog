@@ -1061,17 +1061,30 @@ class Api:
         return route.abort()
 
 
+_CARD_IDS_FOR_FOLD = re.findall(
+    r'<div class="card"[^>]*\bid="([^"]+)"',
+    (ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8"))
+SET_FOLD_EXPAND_INIT = (
+    "try{window.localStorage.setItem('aidog_set_fold', %s)}catch(e){}"
+    % json.dumps(json.dumps({cid: 1 for cid in _CARD_IDS_FOR_FOLD},
+                            separators=(",", ":"))))
+
+
 def open_console(browser, api: Api, *, lang: str | None = "en", width: int = 1280,
                  view: str = "chat", status: dict | None = None,
                  standalone: bool = False, extra: str = "",
                  token: str | None = TOKEN, locale: str | None = None,
-                 init: str | None = None):
+                 init: str | None = None, expand_cards: bool = True):
     if status is not None:
         api.status = dict(status)
     page = browser.new_page(viewport={"width": width, "height": 900},
                              service_workers="block", locale=locale)
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    if expand_cards:
+        # Existing interaction legs treat settings cards as open; the folding
+        # default and its persistence have their own dedicated legs below.
+        page.add_init_script(SET_FOLD_EXPAND_INIT)
     if init:
         page.add_init_script(init)
     # car A-6: `token=None` opens the console the way a FIRST-TIME visitor
@@ -3866,6 +3879,185 @@ GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
 # reason: a card silently vanishing must trip this leg instead of quietly
 # shrinking it.
 SETTINGS_CARD_IDS = 38
+
+
+def test_settings_fold_and_shellbar(browser) -> list[str]:
+    """Settings cards fold to their titles and remember the choice; the shell
+    title row stays above scrolled content and its buttons speak the console
+    language."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    strip = "try{window.localStorage.removeItem('aidog_set_fold')}catch(e){}"
+
+    page, errs = open_console(browser, Api(), view="settings",
+                              expand_cards=False)
+    errors += errs
+    try:
+        page.wait_for_timeout(300)
+        first = page.evaluate("""() => {
+          const cards = [...document.querySelectorAll('#view-settings .set-grid > .card')];
+          const visible = cards.filter(c => !c.classList.contains('is-filtered'));
+          const folded = visible.filter(c => c.classList.contains('is-folded'));
+          const h = document.querySelector('#consoleCard > h2');
+          const body = document.querySelector('#consoleCard > :not(h2)');
+          return {total: visible.length, folded: folded.length,
+                  h2role: h ? h.getAttribute('role') : '',
+                  expanded: h ? h.getAttribute('aria-expanded') : '',
+                  bodyDisplay: body ? getComputedStyle(body).display : '',
+                  h2text: h ? h.textContent.trim() : ''};
+        }""")
+        check("SF-1 every Settings card starts folded to its title row",
+              first["total"] >= 7 and first["folded"] == first["total"]
+              and first["h2role"] == "button"
+              and first["expanded"] == "false"
+              and first["bodyDisplay"] == "none", str(first))
+        check("SF-2 a folded title still names its card",
+              bool(first["h2text"]), str(first["h2text"]))
+        page.click("#consoleCard > h2")
+        page.wait_for_timeout(120)
+        opened = page.evaluate("""() => {
+          const c = document.getElementById('consoleCard');
+          const h = c.querySelector('h2');
+          const body = c.querySelector(':not(h2)');
+          let saved = {};
+          try { saved = JSON.parse(localStorage.getItem('aidog_set_fold') || '{}'); }
+          catch (e) {}
+          return {folded: c.classList.contains('is-folded'),
+                  expanded: h.getAttribute('aria-expanded'),
+                  display: body ? getComputedStyle(body).display : '',
+                  saved};
+        }""")
+        check("SF-3 clicking a card title expands it and saves the choice",
+              opened["folded"] is False and opened["expanded"] == "true"
+              and opened["display"] != "none"
+              and opened["saved"].get("consoleCard") == 1, str(opened))
+        page.reload()
+        page.wait_for_timeout(300)
+        restored = page.evaluate("""() => {
+          const c = document.getElementById('consoleCard');
+          const other = document.getElementById('walletPolicyCard');
+          return {open: !c.classList.contains('is-folded'),
+                  otherOpen: other ? !other.classList.contains('is-folded') : true,
+                  expanded: c.querySelector('h2').getAttribute('aria-expanded')};
+        }""")
+        check("SF-4 reload restores the remembered open card and keeps others folded",
+              restored["open"] is True and restored["expanded"] == "true"
+              and restored["otherOpen"] is False, str(restored))
+        page.click("#consoleCard > h2")
+        page.wait_for_timeout(120)
+        page.reload()
+        page.wait_for_timeout(300)
+        reclosed = page.evaluate("""() => {
+          const c = document.getElementById('consoleCard');
+          let saved = {};
+          try { saved = JSON.parse(localStorage.getItem('aidog_set_fold') || '{}'); }
+          catch (e) {}
+          return {folded: c.classList.contains('is-folded'), saved};
+        }""")
+        check("SF-5 collapsing is remembered too (returns folded on reload)",
+              reclosed["folded"] is True
+              and reclosed["saved"].get("consoleCard") == 0, str(reclosed))
+        page.focus("#walletPolicyCard > h2")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(120)
+        kb = page.evaluate("""() => document.getElementById('walletPolicyCard')
+            .classList.contains('is-folded')""")
+        check("SF-6 Enter on a focused title toggles the card", kb is False)
+        page.evaluate("() => settingsDeepLink('homeCard')")
+        page.wait_for_timeout(250)
+        deep = page.evaluate("""() => {
+          const c = document.getElementById('homeCard');
+          return {tier: localStorage.getItem('aidog_settings_tier'),
+                  folded: c.classList.contains('is-folded'),
+                  visible: !c.classList.contains('is-filtered')};
+        }""")
+        check("SF-7 a deep link opens the target card and reveals it",
+              deep["folded"] is False and deep["visible"] is True, str(deep))
+        page.evaluate("() => { setView('settings', true); }")
+        page.fill("#setSearch", "printer")
+        page.wait_for_timeout(180)
+        searched = page.evaluate("""() => {
+          const c = document.getElementById('workdeskCard');
+          return {visible: !c.classList.contains('is-filtered'),
+                  folded: c.classList.contains('is-folded')};
+        }""")
+        check("SF-8 searching Settings opens a matching folded card",
+              searched["visible"] is True and searched["folded"] is False,
+              str(searched))
+        page.fill("#setSearch", "")
+        page.wait_for_timeout(180)
+        cleared = page.evaluate("""() => {
+          const c = document.getElementById('workdeskCard');
+          return {folded: c.classList.contains('is-folded')};
+        }""")
+        check("SF-9 clearing search restores the remembered folded state",
+              cleared["folded"] is True, str(cleared))
+    finally:
+        page.close()
+
+    shell_init = """window.aidogShell = {
+      isElectron: true, platform: 'win32',
+      minimize() {}, toggleMaximize() {}, hideWindow() {},
+      setTrayLang() {},
+    };"""
+    page2, errs2 = open_console(browser, Api(), view="overview",
+                                 lang="zh", init=shell_init)
+    errors += errs2
+    try:
+        page2.wait_for_selector("#shellBar", state="visible", timeout=8000)
+        page2.evaluate("""() => {
+          const spacer = document.createElement('div');
+          spacer.id = 'sfScrollSpacer';
+          spacer.style.height = '4000px';
+          document.querySelector('.main').appendChild(spacer);
+          window.scrollTo(0, 1400);
+        }""")
+        page2.wait_for_timeout(250)
+        bar = page2.evaluate("""() => {
+          const sb = document.getElementById('shellBar');
+          const t = sb.querySelector('.shellbar-title');
+          const bmin = document.getElementById('shellWinMin');
+          const r = sb.getBoundingClientRect();
+          const tr = t.getBoundingClientRect();
+          const br = bmin.getBoundingClientRect();
+          const topT = document.elementFromPoint(tr.left + 4, tr.top + tr.height / 2);
+          const topB = document.elementFromPoint(br.left + br.width / 2,
+                                                 br.top + br.height / 2);
+          return {scrollY: window.scrollY, top: r.top, height: r.height,
+                  z: getComputedStyle(sb).zIndex,
+                  titleHit: !!(topT && topT.closest('#shellBar')),
+                  btnHit: !!(topB && topB.closest('#shellBar')),
+                  minTitle: bmin.title, minAria: bmin.getAttribute('aria-label'),
+                  maxTitle: document.getElementById('shellWinMax').title,
+                  closeTitle: document.getElementById('shellWinClose').title};
+        }""")
+        check("SB-1 the shell title row stays fixed on top while content scrolls",
+              bar["scrollY"] > 1000 and abs(bar["top"]) <= 1
+              and bar["height"] == 38 and bar["titleHit"] and bar["btnHit"],
+              str(bar))
+        check("SB-2 window controls use the current console language",
+              bar["minTitle"] == zh["hub.win.min"]
+              and bar["minAria"] == zh["hub.win.min"]
+              and bar["maxTitle"] == zh["hub.win.max"]
+              and bar["closeTitle"] == zh["hub.win.close"], str(bar))
+        page2.click("#langBtn")
+        page2.wait_for_function(
+            "() => document.documentElement.lang === 'en'", timeout=4000)
+        en_titles = page2.evaluate("""() => ({
+          min: document.getElementById('shellWinMin').title,
+          max: document.getElementById('shellWinMax').title,
+          close: document.getElementById('shellWinClose').title,
+          aria: document.getElementById('shellWinClose').getAttribute('aria-label')})""")
+        check("SB-3 switching language re-translates the window control tooltips",
+              en_titles["min"] == en["hub.win.min"]
+              and en_titles["max"] == en["hub.win.max"]
+              and en_titles["close"] == en["hub.win.close"]
+              and en_titles["aria"] == en["hub.win.close"], str(en_titles))
+    finally:
+        page2.close()
+    check("SB-4 fold and shellbar legs raise zero page errors", not errors,
+          str(errors[:3]))
+    return errors
 
 
 def test_aipay_card(browser, api: Api | None = None) -> list[str]:
@@ -9923,6 +10115,7 @@ def main() -> int:
             errors += test_banner_default_and_packs(browser, Api())
             errors += test_write_banner_disclosure(browser, Api())
             errors += test_settings_tier(browser, Api())
+            errors += test_settings_fold_and_shellbar(browser)
             errors += test_aipay_card(browser)
             errors += test_welcome_banner(browser, Api())
             errors += test_help_start_here(browser, Api())

@@ -133,9 +133,11 @@ html.shell-host .shellbar {
   display: flex; align-items: center; gap: 10px;
   height: 38px; padding: 0 0 0 12px;
   background: #fbfdfe; border-bottom: 1px solid var(--line-solid);
-  position: sticky; top: 0; z-index: 30;
-  -webkit-app-region: drag; user-select: none;
+  position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 130;
+  -webkit-app-region: drag; user-select: none; isolation: isolate;
 }
+html.shell-host body { padding-top: 38px; }
+html.shell-host .shell { min-height: calc(100vh - 38px); }
 html.shell-host[data-shell-platform="darwin"] .shellbar { padding-left: 78px; }
 .shellbar-title { font-size: 12px; font-weight: 600; color: var(--muted); }
 .shellbar-ctls { margin-left: auto; display: flex; align-items: stretch; -webkit-app-region: no-drag; }
@@ -143,11 +145,12 @@ html.shell-host[data-shell-platform="darwin"] .shellbar-ctls { display: none; }
 .shellbar-btn {
   width: 38px; height: 38px; padding: 0; border: 0; background: transparent;
   color: var(--muted); display: grid; place-items: center; cursor: pointer;
+  position: relative; z-index: 1; pointer-events: auto;
 }
 .shellbar-btn:hover { background: #e9eef4; color: var(--text); }
 .shellbar-btn.close:hover { background: #e81123; color: #fff; }
 .shellbar-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
-html.shell-host .topbar { top: 38px; }
+html.shell-host .topbar { top: 38px; z-index: 120; }
 html.shell-host .sidebar {
   top: calc(var(--topbar-h, 56px) + 38px);
   min-height: calc(100vh - var(--topbar-h, 56px) - 38px);
@@ -3881,3 +3884,30 @@ a.btn.ext-link { display: inline-flex; align-items: center; text-decoration: non
   border-radius: 999px; overflow: hidden; background: var(--line); }
 .update-progress i { display: block; height: 100%; width: 0%;
   background: var(--blue); transition: width .2s linear; }
+
+
+/* =============================================================== *
+ *  Settings card folding (novice pass, 2026-12-27)                *
+ *  Every settings card starts folded to its title row so the wall *
+ *  reads as a list of headings; a click on the heading row opens  *
+ *  it. The open/closed choice is remembered per card in           *
+ *  localStorage and restored on the next visit. Deep links,       *
+ *  search and the compass caller open the target before focusing  *
+ *  it (revealSettingsCard / openFolds), so nothing lands hidden.  *
+ * =============================================================== */
+#view-settings .set-grid > .card.is-folded > :not(h2) { display: none !important; }
+#view-settings .set-grid > .card > h2 { cursor: pointer; user-select: none; }
+#view-settings .set-grid > .card > h2::before {
+  content: "\25B8"; width: auto; height: auto; background: none;
+  box-shadow: none; transform: none; border-radius: 0;
+  font-size: 11px; line-height: 1; color: var(--muted); order: -1;
+  transition: transform .15s ease;
+}
+#view-settings .set-grid > .card:not(.is-folded) > h2::before {
+  transform: rotate(90deg);
+}
+#view-settings .set-grid > .card > h2:focus-visible {
+  outline: 2px solid var(--blue); outline-offset: 2px;
+}
+#view-settings .set-grid > .card.is-folded { padding-bottom: 16px; }
+#view-settings .set-grid > .card.is-folded > h2 { margin-bottom: 0; }

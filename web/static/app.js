@@ -169,6 +169,10 @@ async function loadLang(lang) {
   document.querySelectorAll("[data-i18n-alt]").forEach(el => {
     el.alt = t(el.dataset.i18nAlt, el.alt);
   });
+  document.querySelectorAll("[data-i18n-aria]").forEach(el => {
+    const v = t(el.dataset.i18nAria, el.getAttribute("aria-label") || "");
+    if (v) el.setAttribute("aria-label", v);
+  });
   applyStaticText();
   renderStatus(); renderUsage(); renderSelf(selfData); renderVersion(); renderVoice();
   // Car CONS-5: dynamic chrome painted by t() at fetch time has no data-i18n
@@ -15169,6 +15173,7 @@ function revealSettingsCard(card) {
     b.classList.toggle("is-active", b.dataset.setfilter === "all"));
   applyTier();
   card.classList.remove("is-filtered");
+  revealCardFold(card);
   return openFolds(card);
 }
 
@@ -22683,6 +22688,80 @@ let setTier = (() => {
   } catch (e) { return "guided"; }   // private mode: the shipped default
 })();
 
+/* Settings cards fold to their heading row; the choice is remembered per
+   card in localStorage (aidog_set_fold = JSON map id -> 1 open / 0 folded). */
+const SET_FOLD_KEY = "aidog_set_fold";
+let setFoldMap = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SET_FOLD_KEY) || "{}");
+    return (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
+  } catch (e) { return {}; }
+})();
+function saveSetFoldMap() {
+  try { localStorage.setItem(SET_FOLD_KEY, JSON.stringify(setFoldMap)); }
+  catch (e) { /* private mode: this visit only */ }
+}
+function settingsCardFolded(card) {
+  if (!card) return false;
+  if (card.dataset && card.dataset.foldForced === "1") return false;
+  const id = card.id || "";
+  const v = id ? setFoldMap[id] : undefined;
+  return v !== 1 && v !== true;   // default: folded until the user opens it
+}
+function applySettingsFold(card) {
+  if (!card || !card.id) return;
+  const folded = settingsCardFolded(card);
+  card.classList.toggle("is-folded", folded);
+  const h2 = card.querySelector(":scope > h2");
+  if (h2) {
+    h2.setAttribute("role", "button");
+    h2.setAttribute("tabindex", "0");
+    h2.setAttribute("aria-expanded", folded ? "false" : "true");
+    h2.setAttribute("title", t("set.fold.tip", folded ? "click to expand" : "click to collapse"));
+  }
+}
+function setCardFold(card, open, remember = true) {
+  if (!card || !card.id) return;
+  if (open) {
+    const h2 = card.querySelector(":scope > h2");
+    if (h2) { h2.setAttribute("aria-expanded", "true");
+      h2.removeAttribute("aria-hidden"); }
+  }
+  card.dataset.foldForced = open ? "1" : "0";
+  card.classList.toggle("is-folded", !open);
+  if (remember) {
+    setFoldMap[card.id] = open ? 1 : 0;
+    saveSetFoldMap();
+  }
+}
+function initSettingsFold() {
+  const grid = document.querySelector("#view-settings .set-grid");
+  if (!grid) return;
+  grid.querySelectorAll(":scope > .card").forEach(card => {
+    if (!card.id) return;
+    applySettingsFold(card);
+    if (card.dataset.foldWired) return;
+    card.dataset.foldWired = "1";
+    const h2 = card.querySelector(":scope > h2");
+    if (!h2) return;
+    const toggle = () => {
+      const open = card.classList.contains("is-folded");
+      setCardFold(card, open, true);
+      applySettingsFold(card);
+    };
+    h2.addEventListener("click", toggle);
+    h2.addEventListener("keydown", ev => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
+    });
+  });
+}
+function revealCardFold(card) {
+  /* Deep links and the compass open the target card and remember that choice
+     so it cannot silently collapse again on the very next filter pass. */
+  if (card && card.classList.contains("is-folded")) setCardFold(card, true, true);
+  if (card) applySettingsFold(card);
+}
+
 function applyTier() {
   const tools = document.getElementById("setTools");
   const wrap = document.getElementById("setWrap");
@@ -22698,6 +22777,7 @@ function applyTier() {
       b.classList.toggle("is-active", b.dataset.setfilter === "all"));
   }
   setApplyFilter();
+  initSettingsFold();
 }
 
 function setApplyFilter() {
@@ -22759,6 +22839,16 @@ function setApplyFilter() {
     if (!show) card.querySelectorAll(".is-filtered").forEach(el =>
       el.classList.remove("is-filtered"));
     card.classList.toggle("is-filtered", !show);
+    if (q) {
+      if (card.classList.contains("is-folded")) card.classList.remove("is-folded");
+      if (card.dataset.foldForced === "1") card.dataset.foldForced = "";
+      const h2s = card.querySelector(":scope > h2");
+      if (h2s) h2s.setAttribute("aria-expanded", "true");
+    } else if (card.querySelector(":scope > h2")) {
+      // restore the user's remembered state once the search is cleared
+      delete card.dataset.foldForced;
+      applySettingsFold(card);
+    }
     if (tierOk && searchOk) {
       counts.all += 1;
       const owned = groups.includes("always")
@@ -23735,6 +23825,7 @@ function cmdkGotoSettings(cardId, rowIndex) {
   setApplyFilter();
   const card = document.getElementById(cardId);
   if (!card) return;
+  revealCardFold(card);
   const rows = cmdkCardRows(card);
   const hit = (typeof rowIndex === "number" && rowIndex >= 0)
     ? rows[rowIndex] : null;
