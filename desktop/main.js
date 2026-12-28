@@ -60,6 +60,12 @@ const oldguard = require('./oldguard.js');
 
 const argv = process.argv.slice(1);
 const SELFTEST = argv.includes('--selftest');
+// Some Windows machines (GPU drivers, remote sessions, VMs) paint Electron
+// windows solid white when Chromium uses hardware acceleration. The Desktop
+// is a text-and-card UI, not a game: software rendering costs nothing visible
+// and starts reliably everywhere. Opt back in with AIDOG_HW_ACCEL=1.
+const SOFTWARE_GL = process.platform === 'win32' && process.env.AIDOG_HW_ACCEL !== '1';
+if (SOFTWARE_GL) app.disableHardwareAcceleration();
 // One Desktop per OS user: the lock lives under Electron's userData, shared by
 // versioned downloads and the stable resident exe alike. A second launch wakes
 // the first window instead of growing a second tray icon.
@@ -87,11 +93,70 @@ const state = {
   selftestTimer: null,
   selftestDone: false,
   activateRequested: false,
+  rendererReloads: 0,
 };
 
 function log(msg) {
   if (SELFTEST) return; // keep selftest stdout to exactly one line
   console.error(`[aidog-desktop] ${msg}`);
+  diagLog(msg);
+}
+
+function diagLog(msg) {
+  if (SELFTEST) return;
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  const targets = [];
+  if (state.repo) targets.push(path.join(state.repo, 'state', 'desktop.log'));
+  try {
+    if (!state.repo) targets.push(path.join(app.getPath('userData'), 'desktop.log'));
+  } catch { /* userData unavailable very early */ }
+  for (const file of targets) {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, line);
+    } catch { /* diagnostics must never break boot */ }
+  }
+}
+
+// Record renderer failures (crashes, failed loads, console errors) into
+// state/desktop.log so a white window on a remote machine leaves a readable
+// cause instead of silence. A crashed renderer gets one automatic reload.
+function attachRendererDiagnostics(win, which) {
+  try {
+    win.webContents.on('console-message', (event, level, message, line, sourceId) => {
+      let lvl = level;
+      let msg = message;
+      let src = sourceId;
+      if (event && typeof event === 'object' && typeof event.message === 'string') {
+        lvl = event.level;
+        msg = event.message;
+        src = event.sourceId;
+      }
+      const isErr = lvl === 3 || lvl === 'error';
+      if (isErr) diagLog(`renderer[${which}] ${String(msg).slice(0, 500)} ${src || ''}:${line || 0}`);
+    });
+    win.webContents.on('did-fail-load', (_event, code, desc, url, isMainFrame) => {
+      if (isMainFrame === false) return;
+      diagLog(`load-fail[${which}] code=${code} desc=${desc} url=${url || ''}`);
+    });
+    win.webContents.on('unresponsive', () => diagLog(`unresponsive[${which}]`));
+    win.webContents.on('render-process-gone', (_event, details) => {
+      const reason = (details && details.reason) || 'unknown';
+      const exitCode = (details && details.exitCode) || 0;
+      diagLog(`renderer-gone[${which}] reason=${reason} exit=${exitCode}`);
+      if (state.quitting || !isAlive(win)) return;
+      if (state.rendererReloads >= 3) {
+        diagLog(`renderer-reload-limit[${which}]`);
+        return;
+      }
+      state.rendererReloads += 1;
+      setTimeout(() => {
+        if (!isAlive(win) || state.quitting) return;
+        diagLog(`renderer-reload[${which}] attempt=${state.rendererReloads}`);
+        try { win.webContents.reload(); } catch { /* window closed meanwhile */ }
+      }, 600);
+    });
+  } catch { /* diagnostics are best-effort */ }
 }
 
 function isAlive(win) {
@@ -627,8 +692,12 @@ function trackLoad(win, which) {
 function protectFromCapture(win) {
   // AiDog's own windows must never appear inside a desktop screenshot the
   // dog takes of the screen (it would see itself and could click itself).
-  // Electron maps this to WDA_EXCLUDEFROMCAPTURE on Windows and
-  // NSWindowSharingNone on macOS.
+  // Electron maps this to NSWindowSharingNone on macOS. Windows is excluded
+  // only during the capture itself by the Python screenshot helper: asking
+  // DWM for permanent WDA_EXCLUDEFROMCAPTURE on every window rendered some
+  // Windows GPU stacks / remote sessions solid white (report 2026-12-28,
+  // v0.5.233), so the shell no longer opts Windows into that window state.
+  if (process.platform !== 'darwin') return;
   try { win.setContentProtection(true); } catch (err) { log('content protection unavailable'); }
 }
 
@@ -655,6 +724,7 @@ function createMainWindow(url) {
     webPreferences: commonWebPrefs(),
   });
   win._aidogOpacity = 1.0;
+  attachRendererDiagnostics(win, 'main');
   protectFromCapture(win);
   win.on('close', (event) => {
     // The setup screen has no app behind it: closing it must quit, not
@@ -790,6 +860,7 @@ function createHudWindow(url) {
     ...(process.platform === 'darwin' ? { vibrancy: 'ultra-dark' } : {}),
   });
   win._aidogOpacity = 1.0;
+  attachRendererDiagnostics(win, 'hud');
   protectFromCapture(win);
   win.setAlwaysOnTop(true);
   // Default position: bottom-right of the primary display work area. Car
@@ -1484,6 +1555,7 @@ async function boot() {
   }
   state.console = consoleState;
   state.base = consoleState.base;
+  diagLog(`boot version=${app.getVersion()} platform=${process.platform} electron=${process.versions.electron} softwareGL=${SOFTWARE_GL} base=${state.base}`);
   try {
     datadir.rememberDir(app.getPath('userData'),
       (found && found.dir) || state.repo || '', fs);

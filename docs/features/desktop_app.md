@@ -1121,4 +1121,12 @@ helper contract and the one-time 0.5.190 bootstrap note for older shells.
   picks (`shell:choose-install`) show the same warning. Nothing is deleted.
 - Pure Node tests cover the encrypted reader (v3 round-trip, wrong password,
   missing passphrase, locked verifyConsole refusal) and the data-folder
-  history/summary (desktop 191/191).
+  history/summary (desktop 192/192).
+  White-window guard (v0.5.235, report 2026-12-28): on Windows the shell
+  starts with `app.disableHardwareAcceleration()` unless `AIDOG_HW_ACCEL=1`
+  (some GPU drivers and remote sessions painted the window solid white),
+  renderer crashes/load failures are appended to `<repo>/state/desktop.log`
+  and a crashed renderer reloads up to 3 times; Windows content exclusion
+  moves to a capture-time `SetWindowDisplayAffinity(0x11)` toggle in the
+  screenshot helper (restored right after the grab) so `setContentProtection`
+  is only applied on macOS.

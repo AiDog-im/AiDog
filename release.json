@@ -1,6 +1,6 @@
 {
-  "version": "0.5.234",
+  "version": "0.5.235",
   "date": "2026-12-28",
-  "notes": "## Voice interruption now also works while the model is thinking\n\n- In a desktop voice conversation you can speak over AiDog while it is still working on the previous answer; the previous turn is interrupted and your new sentence continues naturally with the same live microphone.\n\nGates: core 6217/6217, smoke 1320/1320, frontend 1414/1414, desktop 191/191, source CJK 0, docs numbers agree, publish gate READY(0).",
-  "notes_zh": "## 模型思考中也可以语音打断\n\n- 桌面语音对话中，智能狗还在处理上一句回答时你就可以开口；上一轮会被打断，你说的话沿用当前麦克风直接进入下一轮对话。\n\n门禁：core 6217/6217、smoke 1320/1320、frontend 1414/1414、desktop 191/191、源码 CJK 0、数字一致、发布门 READY(0)。"
+  "notes": "## Desktop starts reliably on Windows\n\n- Fixed the desktop window showing a blank white screen on some Windows computers; the desktop now starts with software rendering by default on Windows for wider GPU and remote-session compatibility.\n- If the window still fails to load, the desktop records the cause in `state/desktop.log` and reloads a crashed view automatically.\n- AiDog's own windows stay excluded from screenshots AiDog takes of the screen, without changing the window's display mode for the whole session.\n\nGates: core 6217/6217, smoke 1320/1320, frontend 1414/1414, desktop 192/192, source CJK 0, docs numbers agree, publish gate READY(0).",
+  "notes_zh": "## 桌面端在 Windows 上更可靠地启动\n\n- 修复部分 Windows 电脑上桌面窗口一片空白的问题；Windows 默认改用软件渲染启动桌面，兼容更多显卡驱动与远程桌面环境。\n- 如果窗口仍然加载失败，桌面端会把原因写入 `state/desktop.log`，并在视图崩溃后自动重新载入。\n- AiDog 截屏时仍会排除自己的窗口，但不再让窗口在整个会话里保持特殊的显示模式。\n\n闸：core 6217/6217、smoke 1320/1320、frontend 1414/1414、desktop 192/192、source CJK 0、docs numbers 一致、publish gate READY(0)。"
 }

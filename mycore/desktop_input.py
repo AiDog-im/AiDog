@@ -205,13 +205,61 @@ def _encoded(script: str) -> str:
 PS_SHOT = r"""
 $ProgressPreference='SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-$b=[System.Windows.Forms.SystemInformation]::VirtualScreen
-$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height
-$g=[System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($b.Left,$b.Top,0,0,$b.Size)
-$bmp.Save($env:AIDOG_DIN_PATH,[System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose(); $bmp.Dispose()
-Write-Output ("DONE`t{0}`t{1}" -f $b.Width,$b.Height)
+if (-not ('DinCap' -as [type])) {
+Add-Type @"
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public class DinCap {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
+  public static IntPtr[] Protect() {
+    var pids = new HashSet<uint>();
+    try {
+      foreach (var p in Process.GetProcesses()) {
+        try {
+          string n = p.ProcessName;
+          if (n.StartsWith("AiDog", StringComparison.OrdinalIgnoreCase)) pids.Add((uint)p.Id);
+        } catch {}
+      }
+    } catch {}
+    var hits = new List<IntPtr>();
+    if (pids.Count == 0) return hits.ToArray();
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      if (pids.Contains(pid)) {
+        if (SetWindowDisplayAffinity(h, 0x11)) hits.Add(h);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return hits.ToArray();
+  }
+  public static void Restore(IntPtr[] hits) {
+    foreach (var h in hits) {
+      try { SetWindowDisplayAffinity(h, 0); } catch {}
+    }
+  }
+}
+"@
+}
+$hits=@()
+try {
+  $hits=[DinCap]::Protect()
+  $b=[System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height
+  $g=[System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($b.Left,$b.Top,0,0,$b.Size)
+  $bmp.Save($env:AIDOG_DIN_PATH,[System.Drawing.Imaging.ImageFormat]::Png)
+  $g.Dispose(); $bmp.Dispose()
+  Write-Output ("DONE`t{0}`t{1}" -f $b.Width,$b.Height)
+} finally {
+  if ($hits -ne $null -and $hits.Length -gt 0) { [DinCap]::Restore($hits) }
+}
 """
 
 PS_MOUSE = r"""
