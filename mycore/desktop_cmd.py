@@ -187,7 +187,9 @@ def propose(spec: dict, *, cfg=None, executor=None,
         plan_id = str(res["plan_id"])
         row = {"ts": stamp, "expires_at": stamp + TTL_S,
                "steps": steps, "summary": spec.get("verb") or "action"}
-        if isinstance(chat_id, int) and not isinstance(chat_id, bool):
+        if (isinstance(chat_id, int) and not isinstance(chat_id, bool)) \
+                or (isinstance(chat_id, str)
+                    and 1 <= len(chat_id) <= 200):
             row["chat"] = chat_id
         doc[plan_id] = row
         _save(doc)
@@ -210,7 +212,7 @@ def approve(plan_id: object, *, cfg=None, executor=None,
     if not row:
         return {"ok": False, "kind": "error", "error": "unknown_or_expired"}
     owner = row.get("chat")
-    if chat_id is not None and isinstance(owner, int) and owner != chat_id:
+    if chat_id is not None and owner is not None and owner != chat_id:
         return {"ok": False, "kind": "error", "error": "wrong_chat"}
     from . import computer_use as cu
     from . import fleetplan
@@ -243,7 +245,7 @@ def reject(plan_id: object, *, now: float | None = None,
     if not row:
         return {"ok": False, "kind": "error", "error": "unknown_or_expired"}
     owner = row.get("chat")
-    if chat_id is not None and isinstance(owner, int) and owner != chat_id:
+    if chat_id is not None and owner is not None and owner != chat_id:
         return {"ok": False, "kind": "error", "error": "wrong_chat"}
     from . import fleetplan
     fleetplan.decide(pid, "reject")

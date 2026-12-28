@@ -38135,6 +38135,7 @@ def main() -> int:
         test_desktop_input,
         test_desktop_cmd,
         test_screensense,
+        test_computer_channels,
         test_walletpolicy,
         test_studio_preview,
         test_aipay,
@@ -41883,6 +41884,101 @@ def test_walletpolicy() -> None:
                 os.environ.pop("AIDOG_MC_STATE", None)
             else:
                 os.environ["AIDOG_MC_STATE"] = saved_state
+
+
+def test_computer_channels() -> None:
+    """Other bots share the SAME command path: /computer works on a channel
+    route when the adapter carries files, answers honestly when it cannot,
+    and binds approvals to the originating route:sender key."""
+    from unittest.mock import patch as _patch
+    from mycore import computer_use as CU
+    from mycore import desktop_cmd as DC
+    from mycore import desktop_input as DI
+    from mycore import service as _svc
+    from mycore.tg import POLL_BOT_ENV
+    import time
+
+    class FakeChan:
+        send_files = False
+        def __init__(self):
+            self.sent, self.files = [], []
+        def send(self, target, text):
+            self.sent.append((target, text)); return True
+        def send_file(self, target, path, name=""):
+            self.files.append((target, name)); return True
+
+    saved_tok = os.environ.get(POLL_BOT_ENV)
+    os.environ[POLL_BOT_ENV] = "second-bot-TEST-token"
+    try:
+        with tempfile.TemporaryDirectory(prefix="cchan_") as td:
+            tdp = Path(td)
+            repo = en_repo(tdp)
+            chan = FakeChan()
+            svc = _svc.ChatService(tdp / "st", frozenset({111}),
+                                   transport=FakeTgTransport(),
+                                   chat=lambda *a, **k: None,
+                                   repo=repo, channels={"discord": chan})
+            cfg = {"enabled": True, "input_enabled": True,
+                   "narrate_alerts": False, "approval": "high",
+                   "max_steps": 10, "max_wait_ms": 5000,
+                   "retry_ms": 250, "max_retries": 6}
+            shot_file = tdp / "shot.png"
+            shot_file.write_bytes(b"\x89PNG\r\n\x1a\ntest")
+            with _patch.object(CU, "read_settings", lambda: dict(cfg)), \
+                 _patch.object(DI, "screenshot",
+                               lambda: {"path": str(shot_file), "bytes": 16}):
+                nofile = svc._command("discord:u1", "/computer shot")
+                files_nofile = list(chan.files)
+                chan.send_files = True
+                sent = svc._command("discord:u1", "/computer shot")
+            check("cchan: a route without file support gets an honest note",
+                  "cannot carry images" in nofile
+                  and "Screenshot saved" in nofile and files_nofile == [],
+                  nofile)
+            check("cchan: feishu-like file support delivers the screenshot file",
+                  chan.files == [("u1", "shot.png")]
+                  and "Screenshot sent" in sent, (chan.files, sent))
+            got = {}
+
+            def fake_prop(spec, **kw):
+                got.update(kw)
+                return {"ok": False, "kind": "approval_required",
+                        "plan_id": "f-test-c1", "summary": "mouse"}
+
+            with _patch.object(CU, "read_settings", lambda: dict(cfg)), \
+                 _patch.object(DC, "propose", fake_prop):
+                prop = svc._command("discord:u1", "/computer click 5 6")
+            check("cchan: channel proposals bind to the route:sender key",
+                  got.get("chat_id") == "discord:u1" and "f-test-c1" in prop,
+                  (got, prop))
+
+            # typed approve from the SAME channel key reaches the one-use path
+            calls = []
+
+            def fake_appr(pid, **kw):
+                calls.append((pid, kw.get("chat_id")))
+                return {"ok": True}
+
+            with _patch.object(CU, "read_settings", lambda: dict(cfg)), \
+                 _patch.object(DC, "approve", fake_appr):
+                ok = svc._command("discord:u1", "/computer approve f-test-c1")
+            check("cchan: typed approve on the channel passes its chat key",
+                  calls == [("f-test-c1", "discord:u1")] and "Approved" in ok,
+                  (calls, ok))
+            # dcmd itself refuses another chat key for a bound row
+            DC._save({"f-test-c9": {"ts": 1.0, "expires_at": time.time() + 900,
+                                    "steps": [{"op": "mouse"}],
+                                    "summary": "click", "chat": "discord:u2"}})
+            wrong = DC.approve("f-test-c9", chat_id="discord:u1", cfg=cfg)
+            right = DC.reject("f-test-c9", chat_id="discord:u2")
+            check("cchan: approval rows refuse another channel key and reject cleanly",
+                  wrong.get("error") == "wrong_chat" and right.get("ok") is True,
+                  (wrong, right))
+    finally:
+        if saved_tok is None:
+            os.environ.pop(POLL_BOT_ENV, None)
+        else:
+            os.environ[POLL_BOT_ENV] = saved_tok
 
 
 def test_screensense() -> None:

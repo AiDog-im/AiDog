@@ -3653,5 +3653,7 @@
   "comp.voiceOk": "已在电脑上播放语音测试。",
   "comp.voiceText": "我是 AiDog，正在这台电脑上说话。",
   "comp.seeDone": "屏幕理解完成（{chars} 字）",
-  "comp.seeRejected": "已配置的模型没有描述屏幕（可能不支持图片）。"
+  "comp.seeRejected": "已配置的模型没有描述屏幕（可能不支持图片）。",
+  "cmd.computer.shotNoFile": "截图已保存在这台电脑上（{bytes} B），但当前聊天通道不能发图片。请到控制台查看，或用 Telegram 发截图。",
+  "cmd.computer.shotChannelSent": "截图已发送（{bytes} B）。"
 }

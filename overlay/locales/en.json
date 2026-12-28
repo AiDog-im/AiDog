@@ -3653,5 +3653,7 @@
   "comp.voiceOk": "Voice test played on this computer.",
   "comp.voiceText": "This is AiDog speaking on this computer.",
   "comp.seeDone": "Screen understanding ready ({chars} chars)",
-  "comp.seeRejected": "The configured model did not describe the screen (it may not accept images)."
+  "comp.seeRejected": "The configured model did not describe the screen (it may not accept images).",
+  "cmd.computer.shotNoFile": "Screenshot saved on this computer ({bytes} B), but this chat route cannot carry images. Open the console to view it, or use Telegram for screenshots.",
+  "cmd.computer.shotChannelSent": "Screenshot sent ({bytes} B)."
 }

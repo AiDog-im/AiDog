@@ -3816,6 +3816,39 @@ class ChatService:
                                f"chat={redact_chat(chat_id)}",
                                "name=desktop-shot")
                 return self._t("cmd.computer.shotDry", bytes=str(shot.get("bytes") or 0))
+            if isinstance(chat_id, str):
+                # A channel route (feishu/discord/...): send the file over the
+                # SAME route when its adapter carries files; otherwise say
+                # honestly that this route cannot deliver images.
+                route, sep, target = chat_id.partition(":")
+                chan = None
+                if sep and target:
+                    try:
+                        chan = self._channel_map().get(route)
+                    except Exception:  # noqa: BLE001
+                        chan = None
+                if chan is None:
+                    return self._t("cmd.computer.shotSendFail",
+                                   reason="channel route unavailable")
+                if not getattr(chan, "send_files", False):
+                    return self._t("cmd.computer.shotNoFile",
+                                   bytes=str(shot.get("bytes") or 0))
+                try:
+                    ok = bool(chan.send_file(target, path, name=path.name))
+                except Exception as e:  # noqa: BLE001
+                    ok = False
+                    self.log.write("SEND_PHOTO_FAIL",
+                                   f"chat={redact_chat(chat_id)}",
+                                   "name=desktop-shot",
+                                   f"err={type(e).__name__}")
+                if not ok:
+                    return self._t("cmd.computer.shotSendFail",
+                                   reason="route send failed")
+                self.log.write("COMPUTER_SHOT", f"chat={redact_chat(chat_id)}",
+                               f"bytes={shot.get('bytes') or 0}",
+                               f"route={route}")
+                return self._t("cmd.computer.shotChannelSent",
+                               bytes=str(shot.get("bytes") or 0))
             try:
                 self.tg.send_photo(chat_id, path,
                                    caption=self._t("cmd.computer.shotCaption",
@@ -3879,7 +3912,8 @@ class ChatService:
                                      title=str(r.get("title") or "")[:60]))
             return "\n".join(lines)
         if verb in ("approve", "reject"):
-            chat_key = chat_id if isinstance(chat_id, int) else None
+            chat_key = chat_id if isinstance(chat_id, (int, str)) \
+                and not isinstance(chat_id, bool) else None
             if verb == "approve":
                 res = dcmd.approve(spec["plan_id"], cfg=cfg,
                                    now=self._now(), chat_id=chat_key)
@@ -3898,8 +3932,10 @@ class ChatService:
             return self._t("cmd.computer.failed",
                            reason=str(res.get("error") or "failed"))
         # high-risk input steps: propose (files a plan) or report error
-        res = dcmd.propose(spec, cfg=cfg, now=self._now(),
-                           chat_id=chat_id if isinstance(chat_id, int) else None)
+        res = dcmd.propose(
+            spec, cfg=cfg, now=self._now(),
+            chat_id=chat_id if isinstance(chat_id, (int, str))
+            and not isinstance(chat_id, bool) else None)
         if res.get("kind") == "approval_required":
             pid = str(res.get("plan_id") or "")
             a_data = dcmd.press_data(pid, "a")
