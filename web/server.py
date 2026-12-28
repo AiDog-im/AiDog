@@ -1461,19 +1461,24 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def _model_panel(cfg_bits: dict) -> dict:
-    """Model channel panel — a REACHABLE endpoint is not a working model.
+_MODEL_PROBE_CACHE: dict = {}
+_MODEL_PROBE_TTL = 10.0
+_MODEL_PROBE_LOCK = threading.Lock()
 
-    The old probe asked GET /models for HTTP 200; any auth-refusing endpoint
-    answered 401 and was reported as a fault while chat worked (owner report
-    2026-12-28). The probe now resolves the FIRST model unit the same way
-    ChatClient does (env > settings > defaults, envslots/secrets.env key)
-    and makes one bounded chat-completions call. Any HTTP answer with a
-    JSON body that is not a 401/403/404/405/5xx outage counts as reachable
-    (a 400 validation reply still proves the channel answers); transport
-    failure, auth refusal or an outage is `down` with a sanitized detail.
-    The key value never enters the detail."""
-    from mycore import cli as _cli, model as _model, envslots as _slot
+
+def _model_panel(cfg_bits: dict) -> dict:
+    """Model channel panel — a fast, token-free reachability check.
+
+    History: the first version probed GET /models without the configured key
+    (401 -> false fault), then v0.5.227 switched to a tiny chat completion
+    (accurate but it blocked /api/status for seconds, spent tokens on every
+    status poll, and competed with real chat on single-slot local gateways ->
+    flapping urgent alerts). The current check is the discovery read: GET
+    `{base_url}/models` with the same configured key, bounded to 3 s, cached
+    for 10 s so browser polls never hammer the endpoint. It never generates a
+    completion and never logs the key."""
+    from mycore import cli as _cli
+    import hashlib as _hashlib
     try:
         cfg = _cli.resolve_model_config()
         units = cfg.units() if hasattr(cfg, "units") else ()
@@ -1493,7 +1498,7 @@ def _model_panel(cfg_bits: dict) -> dict:
             if os.environ.get(slot):
                 key = os.environ[slot]
                 break
-            got = _slot.slot_value(slot)
+            got = read_env_slot(slot)
             if got:
                 key = got
                 break
@@ -1504,44 +1509,44 @@ def _model_panel(cfg_bits: dict) -> dict:
             key = read_env_slot("MODEL_API_KEY") or ""
         except Exception:  # noqa: BLE001
             key = ""
-    url = base_url + "/chat/completions"
-    payload = json.dumps({"model": model or "probe", "max_tokens": 1,
-                          "messages": [{"role": "user", "content": "hi"}]}
-                         ).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    ckey = (base_url, model, _hashlib.sha256(key.encode()).hexdigest()[:16])
+    now = time.time()
+    with _MODEL_PROBE_LOCK:
+        hit = _MODEL_PROBE_CACHE.get("row")
+        if hit and hit[0] == ckey and now - hit[1] < _MODEL_PROBE_TTL:
+            return dict(hit[2])
+    url = base_url + "/models"
+    headers = {"Accept": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
-    last = ""
-    for attempt in (0, 1):
-        req = urllib.request.Request(url, data=payload, headers=headers,
-                                     method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=6.0) as r:
-                body = r.read(2048)
-                return {"id": "model", "state": "up",
-                        "detail": f"{base_url} model={model} "
-                                  f"answered HTTP {r.status}"}
-        except urllib.error.HTTPError as e:
-            code = int(getattr(e, "code", 0) or 0)
-            if code in (400, 422, 200):
-                return {"id": "model", "state": "up",
-                        "detail": f"{base_url} model={model} "
-                                  f"answered HTTP {code} (reachable)"}
-            if code in (401, 403):
-                return {"id": "model", "state": "down",
-                        "detail": f"{base_url} refused the key (HTTP {code})"}
-            if code == 404:
-                return {"id": "model", "state": "down",
-                        "detail": f"{base_url} has no chat/completions "
-                                  f"(HTTP 404) — check the endpoint path"}
-            last = f"HTTP {code}"
-        except Exception as e:  # noqa: BLE001 — transport failure
-            last = type(e).__name__
-        if attempt == 0:
-            time.sleep(0.4)
-    return {"id": "model", "state": "down",
-            "detail": f"{base_url} unreachable ({last or 'no answer'})"}
-
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    panel: dict
+    try:
+        with urllib.request.urlopen(req, timeout=3.0) as r:
+            body = r.read(2048)
+            code = int(getattr(r, "status", 200) or 200)
+        panel = {"id": "model", "state": "up",
+                 "detail": f"{base_url} models directory reachable "
+                           f"(HTTP {code}) · model={model}"}
+    except urllib.error.HTTPError as e:
+        code = int(getattr(e, "code", 0) or 0)
+        if code in (401, 403):
+            panel = {"id": "model", "state": "down",
+                     "detail": f"{base_url} refused the key (HTTP {code})"}
+        elif code == 404:
+            panel = {"id": "model", "state": "down",
+                     "detail": f"{base_url} has no /models directory "
+                               f"(HTTP 404) — check the endpoint path"}
+        else:
+            panel = {"id": "model", "state": "down",
+                     "detail": f"{base_url} answered HTTP {code}"}
+    except Exception as e:  # noqa: BLE001 — transport failure
+        panel = {"id": "model", "state": "down",
+                 "detail": f"{base_url} unreachable ({type(e).__name__})"}
+    if panel.get("state") == "up":
+        with _MODEL_PROBE_LOCK:
+            _MODEL_PROBE_CACHE["row"] = (ckey, now, dict(panel))
+    return panel
 
 def http_status(url: str, timeout: float = 2.5) -> int | None:
     for attempt in (0, 1):  # first call in a fresh process can flake (observed P2)
@@ -5559,20 +5564,36 @@ def _kernel_version_line() -> str:
 
 def _chat_connectors_configured() -> bool:
     """True only when the owner has configured at least one optional chat
-    connector (Telegram bot slots complete, or an enabled non-TG channel).
-    The console chat itself never depends on this."""
+    connector that can actually run: Telegram bot slots complete, or a
+    non-Telegram channel that is enabled AND passes its own configured gate
+    (credentials + ids present). A bare `enabled:true` row with no
+    credentials is NOT a connector — otherwise the panel would flap between
+    OFF and FAULT instead of staying honestly OFF."""
     try:
         if _service_provisioned():
             return True
     except Exception:  # noqa: BLE001
         pass
     try:
+        from mycore import channels as channels_mod  # noqa: PLC0415
         doc = load_settings()
-        channels = doc.get("channels") if isinstance(doc, dict) else None
-        if isinstance(channels, dict):
-            for value in channels.values():
-                if isinstance(value, dict) and value.get("enabled") is True:
+        if not isinstance(doc, dict):
+            return False
+        channels = doc.get("channels")
+        if not isinstance(channels, dict) or not any(
+                isinstance(v, dict) and v.get("enabled") is True
+                for v in channels.values()):
+            return False
+        cfg = dict(doc)
+        cfg["state_dir"] = str(profile_paths.state_dir(REPO))
+        route_map = channels_mod.load_channels(REPO, cfg)
+        for chan in route_map.values():
+            try:
+                ok, _why = chan.configured()
+                if ok and getattr(chan, "enabled", False):
                     return True
+            except Exception:  # noqa: BLE001
+                continue
     except Exception:  # noqa: BLE001
         pass
     return False
@@ -5655,7 +5676,8 @@ def collect_status() -> dict:
         fails = (_RAW_FAILS.get(pid, 0) + 1) if raw not in ("up", "off") else 0
         _RAW_FAILS[pid] = fails
         effective = _EFFECTIVE.get(pid)
-        if raw in ("up", "off") or fails >= 2 or effective is None:
+        if raw in ("up", "off") or effective == "off" or fails >= 2 \
+                or effective is None:
             _EFFECTIVE[pid] = raw
         if p["state"] != _EFFECTIVE[pid]:
             p["probe"] = p["state"]
