@@ -19733,7 +19733,52 @@ def _startup_fleet_reconcile() -> None:
         sys.stderr.write(f"fleet reconcile resolved={len(cut_off)}\n")
 
 
+_CONSOLE_LOCK_FH = None
+
+
+def _acquire_console_lock() -> bool:
+    """One console per folder/state dir: a second launcher exits instead of
+    stacking a duplicate server on the same (or fallback) port."""
+    global _CONSOLE_LOCK_FH
+    try:
+        state = mycore_state_dir()
+        state.mkdir(parents=True, exist_ok=True)
+        fh = open(state / "console.lock", "a+b")
+    except OSError:
+        return True
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0, 2)
+            if fh.tell() == 0:
+                fh.write(b"\0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            fh.close()
+        except OSError:
+            pass
+        return False
+    try:
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n".encode("ascii"))
+        fh.flush()
+    except OSError:
+        pass
+    _CONSOLE_LOCK_FH = fh
+    return True
+
+
 def main() -> None:
+    if not _acquire_console_lock():
+        sys.stderr.write("console already running for this folder; duplicate launcher exited\n")
+        return
     # v0.5.55: console-run chat legs meter into the same state-dir log the
     # service writes (per-day files, O_APPEND-safe across both processes).
     model_meter.activate()

@@ -51,6 +51,16 @@ def resolve_port(repo: Path, explicit: int | str | None = None) -> int:
             return n
     except (OSError, ValueError):
         pass
+    # The console records the port it really bound (primary or fallback from a
+    # Windows port reservation). Watchdog/activation must follow that same
+    # port, or they keep restarting a console that is already healthy on the
+    # fallback and spawn a new server on every cycle.
+    try:
+        n = int((_state_dir(Path(repo)) / "console.port").read_text(encoding="utf-8").split()[0])
+        if 1024 <= n <= 65535:
+            return n
+    except (OSError, ValueError, IndexError):
+        pass
     return 19167
 
 
@@ -563,10 +573,22 @@ def _activate_locked(repo: Path, port: int, python: str,
     # Console: already running when called from the server endpoint.
     if not _console_up(port) and start_console:
         log = Path(repo) / "deploy" / "web_console.log"
+        spawn_env = {**env, "AIDOG_WEB_PORT": str(port)}
         try:
-            _spawn([python, "server.py"], Path(repo) / "web", env, log)
+            _spawn([python, "server.py"], Path(repo) / "web", spawn_env, log)
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline and not _console_up(port):
+                # A Windows port reservation can push the server to its next
+                # free loopback port; adopt the port it recorded instead of
+                # failing this cycle and retrying forever.
+                try:
+                    n = int((_state_dir(repo) / "console.port").read_text(
+                        encoding="utf-8").split()[0])
+                except (OSError, ValueError, IndexError):
+                    n = 0
+                if n and n != int(port) and _console_up(n):
+                    port = n
+                    break
                 time.sleep(0.4)
             if _console_up(port):
                 actions.append("console")

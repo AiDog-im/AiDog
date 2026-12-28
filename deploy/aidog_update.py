@@ -166,13 +166,64 @@ def newer(a: str, b: str) -> bool:
     return semver(a) > semver(b)
 
 
-def origin_repo() -> tuple[str, str] | None:
-    """(owner, repo) from `git remote get-url origin`, https or ssh form."""
+def _git_config_path(repo: Path) -> Path | None:
+    """Resolve .git/config without spawning git (worktree .git files included)."""
+    dot = repo / ".git"
     try:
-        url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=REPO,
-                             capture_output=True, text=True, timeout=10).stdout.strip()
-    except Exception:  # noqa: BLE001
+        if dot.is_dir():
+            return dot / "config"
+        if dot.is_file():
+            text = dot.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"(?im)^gitdir:\s*(.+?)\s*$", text)
+            if m:
+                gd = Path(m.group(1))
+                if not gd.is_absolute():
+                    gd = (repo / gd).resolve()
+                return gd / "config"
+    except OSError:
         return None
+    return None
+
+
+def _origin_url_from_config(repo: Path) -> str:
+    cfg = _git_config_path(repo)
+    if cfg is None:
+        return ""
+    try:
+        text = cfg.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    in_origin = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("["):
+            head = line.split("]", 1)[0].lower().replace(" ", "")
+            in_origin = head in ('[remote"origin"', "[remote'origin'")
+            continue
+        if in_origin and "=" in line:
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "url":
+                return value.strip()
+    return ""
+
+
+def origin_repo() -> tuple[str, str] | None:
+    """(owner, repo) from origin's URL, https or ssh form.
+
+    Reads .git/config first so a routine version probe never spawns a process
+    (and can never raise a Windows hard-error dialog when git cannot start);
+    the git command remains only as a fallback for unusual layouts."""
+    url = _origin_url_from_config(Path(REPO))
+    if not url:
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=REPO,
+                                 capture_output=True, text=True, timeout=10,
+                                 creationflags=flags).stdout.strip()
+        except Exception:  # noqa: BLE001
+            return None
     m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?$", url)
     return (m.group(1), m.group(2)) if m else None
 
