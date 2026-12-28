@@ -3580,7 +3580,7 @@
   "wp.saveFail": "Could not save: {reason}",
   "set.fold.tip": "click to expand / collapse",
   "ops.widthHint": "This section lists the structured capability behind each feature. Plain-language switches live in Settings — the sections here mirror those same names.",
-  "comp.hint": "Desktop control (optional, off by default): read the focused window and control named controls (press a button / fill a field); when desktop input is on, also take screenshots, move/click the mouse, send keyboard text/shortcuts and list/end processes. High-risk steps always need your fresh approval.",
+  "comp.hint": "Desktop control (optional, off by default): read the focused window and control named controls (press a button / fill a field); when desktop input is on, also take screenshots, move/click the mouse, send keyboard text/shortcuts and list/end processes. High-risk steps always need your fresh approval. If you move the mouse or press a key while it works, automation pauses at once and releases held keys; AiDog's own windows stay out of screenshots.",
   "comp.title": "Desktop control",
   "comp.enabled": "Desktop control enabled in settings: {s}",
   "comp.backend": "Backend on this machine: {p} · {b} · {a}",

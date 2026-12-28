@@ -1,6 +1,6 @@
 {
-  "version": "0.5.231",
+  "version": "0.5.232",
   "date": "2026-12-28",
-  "notes": "## Stable, fast model status check (no more flapping alerts)\n\n- The model-channel status check now reads the endpoint's model directory with the configured key instead of generating a test completion on every status refresh. It no longer blocks the console, spends tokens, or competes with real chat on the model server, so false urgent alerts stop.\n- Unconfigured chat connectors stay consistently OFF; they only count as configured when credentials are actually valid.\n\nGates: core 6213/6213, smoke 1320/1320, frontend 1414/1414, desktop 185/185, source CJK 0, docs numbers agree, publish gate READY(0).",
-  "notes_zh": "## 稳定、快速的模型状态检查（不再反复弹紧急提示）\n\n- 模型通道状态检查改为用已配置的密钥读取模型目录，不再每次刷新状态都生成一次测试回复；不再阻塞控制台、不消耗 token，也不与真实聊天抢模型服务，误报的紧急弹窗随之消失。\n- 未配置的聊天连接器稳定显示「未启用」；只有凭证真正有效时才计为已配置。\n\n门禁：core 6213/6213、smoke 1320/1320、frontend 1414/1414、desktop 185/185、源码 CJK 0、数字一致、发布门 READY(0)。"
+  "notes": "## Desktop control: human takeover and clean screenshots\n\n- If you move the mouse or press a key while AiDog is driving the desktop, automation pauses immediately and held modifier keys/mouse buttons are released.\n- AiDog's own desktop windows are kept out of screenshots, so the assistant never sees or clicks itself.\n\nGates: core 6217/6217, smoke 1320/1320, frontend 1414/1414, desktop 189/189, source CJK 0, docs numbers agree, publish gate READY(0).",
+  "notes_zh": "## 桌面控制：真人接管与干净截图\n\n- 智能狗操作桌面时，只要你移动鼠标或按下键盘，自动化会立即暂停，并释放仍按住的修饰键和鼠标按键。\n- AiDog 自己的桌面窗口不会出现在截图里，智能狗不会看到自己或误点自己。\n\n门禁：core 6217/6217、smoke 1320/1320、frontend 1414/1414、desktop 189/189、源码 CJK 0、数字一致、发布门 READY(0)。"
 }

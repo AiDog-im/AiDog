@@ -624,6 +624,14 @@ function trackLoad(win, which) {
   return promise;
 }
 
+function protectFromCapture(win) {
+  // AiDog's own windows must never appear inside a desktop screenshot the
+  // dog takes of the screen (it would see itself and could click itself).
+  // Electron maps this to WDA_EXCLUDEFROMCAPTURE on Windows and
+  // NSWindowSharingNone on macOS.
+  try { win.setContentProtection(true); } catch (err) { log('content protection unavailable'); }
+}
+
 function createMainWindow(url) {
   const win = new BrowserWindow({
     width: 1280,
@@ -647,6 +655,7 @@ function createMainWindow(url) {
     webPreferences: commonWebPrefs(),
   });
   win._aidogOpacity = 1.0;
+  protectFromCapture(win);
   win.on('close', (event) => {
     // The setup screen has no app behind it: closing it must quit, not
     // disappear into a tray icon a beginner will never find.
@@ -781,6 +790,7 @@ function createHudWindow(url) {
     ...(process.platform === 'darwin' ? { vibrancy: 'ultra-dark' } : {}),
   });
   win._aidogOpacity = 1.0;
+  protectFromCapture(win);
   win.setAlwaysOnTop(true);
   // Default position: bottom-right of the primary display work area. Car
   // HUB-7 (owner ruling): the companion lives in that corner, where Windows

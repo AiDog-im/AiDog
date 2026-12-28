@@ -94,10 +94,12 @@ def capability(sys_platform: str | None = None, which=shutil.which) -> dict:
     if plat == "windows":
         ok = bool(which("powershell.exe") or which("powershell"))
         return {"platform": "windows", "backend": "win32-input", "available": ok,
+                "takeover": True,
                 "why": "" if ok else "PowerShell was not found"}
     if plat == "macos":
         ok = bool(which("osascript")) and bool(which("screencapture"))
         return {"platform": "macos", "backend": "macos-quartz", "available": ok,
+                "takeover": True,
                 "why": "" if ok else "osascript/screencapture was not found"}
     return {"platform": plat, "backend": "", "available": False,
             "why": "desktop input is implemented for Windows and macOS only"}
@@ -793,3 +795,91 @@ def speak(text: object, out: str | Path | None = None, *,
                 "played": bool(played.get("ok")), "engine": played.get("engine")}
     finally:
         lock.release()
+
+
+PS_RELEASE = r"""
+$ProgressPreference='SilentlyContinue'
+if (-not ('Rel' -as [type])) {
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class Rel {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extra);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint dx,uint dy,int data,UIntPtr extra);
+}
+"@
+}
+foreach($vk in @(0x10,0x11,0x12,0x5B,0x5C,0xA0,0xA1,0xA2,0xA3,0xA4,0xA5)){
+  try { [Rel]::keybd_event([byte]$vk,0,2,[UIntPtr]::Zero) } catch {}
+}
+foreach($fu in @(0x0004,0x0010,0x0020)){
+  try { [Rel]::mouse_event([uint32]$fu,0,0,0,[UIntPtr]::Zero) } catch {}
+}
+Write-Output 'RELEASED'
+"""
+
+
+def input_marker(sys_platform: str | None = None) -> float | None:
+    """Last physical/synthetic input time (epoch seconds), or None when this
+    platform cannot report it. A later marker means new input arrived; callers
+    compare against the marker taken right after their OWN synthetic action,
+    so a human move/press between automated steps is detected as takeover."""
+    plat = _platform(sys_platform)
+    if plat == "windows":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _LII(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.UINT),
+                            ("dwTime", wintypes.DWORD)]
+
+            li = _LII()
+            li.cbSize = ctypes.sizeof(_LII)
+            if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li)):
+                return None
+            tick = ctypes.windll.kernel32.GetTickCount()
+            age_ms = (int(tick) - int(li.dwTime)) & 0xFFFFFFFF
+            return time.time() - (age_ms / 1000.0)
+        except Exception:  # noqa: BLE001
+            return None
+    if plat == "macos":
+        try:
+            import ctypes
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            fn = cg.CGEventSourceSecondsSinceLastEventType
+            fn.restype = ctypes.c_double
+            fn.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+            age = float(fn(0, 0xFFFFFFFF))
+            if age < 0 or age > 1e12:
+                return None
+            return time.time() - age
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def release_inputs(sys_platform: str | None = None, *, runner=None,
+                   which=shutil.which) -> dict:
+    """Emergency release of held modifier keys and mouse buttons (physical
+    takeover / stop). Best-effort, never raises; returns {ok, platform}."""
+    plat = _platform(sys_platform)
+    if plat == "windows":
+        try:
+            rc, out, err = _ps(_encoded(PS_RELEASE), _env(), runner=runner)
+            return {"ok": rc == 0 and "RELEASED" in out, "platform": plat}
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "platform": plat}
+    if plat == "macos":
+        exe = which("osascript")
+        if not exe:
+            return {"ok": False, "platform": plat}
+        script = ('tell application "System Events" to key up '
+                  '{command down, shift down, option down, control down}')
+        try:
+            rc, out, err = _run([exe, "-e", script], env=_env(), runner=runner,
+                                timeout=8)
+            return {"ok": rc == 0, "platform": plat}
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "platform": plat}
+    return {"ok": False, "platform": plat}

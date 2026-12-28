@@ -42938,6 +42938,49 @@ def test_desktop_input() -> None:
             bad_cfg = CU.settings_block({"input_enabled": "yes"})
             check("din: non-boolean input_enabled is refused by settings grammar",
                   bad_cfg[1] != "" and "input_enabled" in bad_cfg[1], bad_cfg)
+            # P0 physical takeover: a human move/press between automated
+            # steps or during wait pauses the batch and releases held inputs.
+            rel_calls = []
+
+            def rel():
+                rel_calls.append(1)
+                return {"ok": True}
+
+            seq = iter([100.0, 100.0, 200.0])
+            seen_before = len(seen)
+            taken = CU.execute_batch(
+                [{"op": "wait", "ms": 100},
+                 {"op": "process", "action": "list", "limit": 5}], cfg=cfg,
+                input_fn=fake_input, sleep_fn=lambda s: None, probe_fn=probe_ok,
+                marker_fn=lambda: next(seq), release_fn=rel)
+            check("din: human input during wait pauses automation and releases keys",
+                  taken["ok"] is False and taken["error"] == "physical_takeover"
+                  and taken["failed_step"] == 1 and rel_calls == [1]
+                  and len(seen) == seen_before, (taken, rel_calls, seen[seen_before:]))
+            rel_calls.clear()
+            noevt = CU.execute_batch(
+                [{"op": "wait", "ms": 100},
+                 {"op": "process", "action": "list", "limit": 5}], cfg=cfg,
+                input_fn=fake_input, sleep_fn=lambda s: None, probe_fn=probe_ok,
+                marker_fn=lambda: 100.0, release_fn=rel)
+            check("din: a quiet room lets the batch finish with no takeover",
+                  noevt["ok"] and noevt["executed"] == 1 and rel_calls == [],
+                  (noevt, rel_calls))
+            seq2 = iter([100.0, 150.0])
+            before = CU.execute_batch(
+                [{"op": "wait", "ms": 10}], cfg=cfg, input_fn=fake_input,
+                sleep_fn=lambda s: None, probe_fn=probe_ok,
+                marker_fn=lambda: next(seq2), release_fn=rel)
+            check("din: input arriving before the first step also pauses",
+                  before["ok"] is False and before["error"] == "physical_takeover"
+                  and before["executed"] == 0 and rel_calls == [1], before)
+            check("din: release_inputs reports honestly per platform",
+                  DI.release_inputs("win32", runner=lambda a, e=None: (
+                      0, "RELEASED\n", ""))["ok"] is True
+                  and DI.release_inputs("darwin", runner=lambda a, e=None: (
+                      0, "", ""), which=lambda n: "/usr/bin/osascript")["ok"] is True
+                  and DI.release_inputs("linux")["ok"] is False
+                  and DI.input_marker("linux") is None)
         finally:
             if saved_settings is None:
                 os.environ.pop("AIDOG_SETTINGS_FILE", None)

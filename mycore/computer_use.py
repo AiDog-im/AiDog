@@ -340,11 +340,19 @@ def _default_input_fn(step: dict) -> dict:
 def execute_batch(raw_steps: object, *, approval: str = "",
                   cfg: dict | None = None, plan_fn=None, act_fn=None,
                   look_fn=None, sleep_fn=None, probe_fn=None,
-                  runner=None, input_fn=None) -> dict:
+                  runner=None, input_fn=None, marker_fn=None,
+                  release_fn=None) -> dict:
     """Run one bounded batch. Never raises; returns per-step results.
 
     Approval: when `needs_approval`, an owner-approved fleetplan id must be
     passed and its preview must match these exact steps; it is consumed once.
+
+    Physical takeover (v0.5.232): between automated steps and during `wait`
+    the last-input marker is compared against the marker taken after our own
+    synthetic input. A newer marker means a human moved the mouse/pressed a
+    key — the batch pauses immediately with error `physical_takeover`, releases
+    held modifiers/buttons, and stops. On platforms without a marker the check
+    is a no-op (honest absence, never a fake claim).
     """
     cfg = cfg or read_settings()
     sleep_fn = sleep_fn or time.sleep
@@ -382,10 +390,62 @@ def execute_batch(raw_steps: object, *, approval: str = "",
                     "executed": 0}
     results: list[dict] = []
     executed = 0
+    # Physical takeover monitor (real OS input marker). Defaults to the
+    # local desktop_input reader; tests inject marker_fn/release_fn.
+    if marker_fn is None or release_fn is None:
+        try:
+            from . import desktop_input as _di
+            if marker_fn is None:
+                marker_fn = _di.input_marker
+            if release_fn is None:
+                release_fn = _di.release_inputs
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _marker() -> float | None:
+        if marker_fn is None:
+            return None
+        try:
+            val = marker_fn()
+        except Exception:  # noqa: BLE001
+            return None
+        return float(val) if isinstance(val, (int, float)) else None
+
+    def _human_took_over(baseline: float | None) -> bool:
+        if baseline is None:
+            return False
+        current = _marker()
+        if current is None:
+            return False
+        # 150 ms tolerance absorbs clock rounding between reads
+        return current > baseline + 0.15
+
+    def _release() -> None:
+        if release_fn is None:
+            return
+        try:
+            release_fn()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _takeover(step: dict, results_now: list, executed_now: int) -> dict:
+        _release()
+        rec = {"n": step.get("n"), "op": step.get("op") or "",
+               "ok": False, "error": "physical_takeover"}
+        results_now.append(rec)
+        return {"ok": False, "error": "physical_takeover",
+                "reason": "human input detected — automation paused and held "
+                          "inputs were released",
+                "failed_step": step.get("n"), "steps": results_now,
+                "executed": executed_now}
+
+    last_marker = _marker()
     for step in steps:
         op = step["op"]
         rec = {"n": step["n"], "op": op}
         try:
+            if _human_took_over(last_marker):
+                return _takeover(step, results, executed)
             if op in ("screenshot", "mouse", "type_text", "key", "process"):
                 if not cfg.get("input_enabled"):
                     rec.update({"ok": False, "error": "input_disabled"})
@@ -411,6 +471,10 @@ def execute_batch(raw_steps: object, *, approval: str = "",
                         if isinstance(out_in, dict) else "input_failed"
                 if ok_in:
                     executed += 1
+                    if op in ("mouse", "type_text", "key"):
+                        # our own injected input moved the marker: re-baseline
+                        # so only NEW human input counts as takeover
+                        last_marker = _marker()
                 results.append(rec)
                 if not ok_in:
                     return {"ok": False, "error": rec["error"],
@@ -418,7 +482,17 @@ def execute_batch(raw_steps: object, *, approval: str = "",
                             "executed": executed}
                 continue
             if op == "wait":
-                sleep_fn(min(step["ms"], int(cfg.get("max_wait_ms") or 5000)) / 1000.0)
+                total_ms = min(step["ms"], int(cfg.get("max_wait_ms") or 5000))
+                if marker_fn is None or last_marker is None:
+                    sleep_fn(total_ms / 1000.0)
+                else:
+                    remaining = float(total_ms)
+                    while remaining > 0:
+                        chunk = min(50.0, remaining)
+                        sleep_fn(chunk / 1000.0)
+                        remaining -= chunk
+                        if _human_took_over(last_marker):
+                            return _takeover(step, results, executed)
                 rec["ok"] = True
             elif op in ("check", "verify"):
                 found = False
@@ -465,6 +539,7 @@ def execute_batch(raw_steps: object, *, approval: str = "",
                 rec.update({"ok": ok, "error": "" if ok else "act_failed"})
                 if ok:
                     executed += 1
+                    last_marker = _marker()
                 sleep_fn(max(0.0, int(cfg.get("retry_ms") or 250) / 1000.0))
                 results.append(rec)
                 if not ok:

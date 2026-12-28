@@ -286,7 +286,7 @@ ADD/dedup/chips/bar, checkbox skip, 32 cap, zh/en repaint, reload restores).
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6213/6213** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6217/6217** ·
   `python3 tests/web_console_p3.py` → **1320/1320** · `python3
   tests/frontend_touch4.py` → **250/250** (legs EC1–EC8: the per-endpoint cap
   pair renders, prefills a declared value, stays empty when inheriting, is
