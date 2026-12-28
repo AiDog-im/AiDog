@@ -25,7 +25,7 @@ const { baseUrl, portFromEnv, readPinnedPort } = require('./repo');
 const secretstore = require('./secretstore');
 
 const PROBE_TIMEOUT_MS = 1500;
-const READY_TIMEOUT_MS = 10000;
+const READY_TIMEOUT_MS = 30000;
 const READY_INTERVAL_MS = 250;
 
 // Car HUB-7 (owner ruling, 2026-12-11): the desktop is a CLIENT. It carries
@@ -117,6 +117,40 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+// Alternate loopback bases this install may have bound: the primary base plus
+// the port recorded by the server in <repo>/state/console.port (or the legacy
+// <repo>/data/mycore_service/console.port). On Windows a Hyper-V/WinNAT port
+// reservation can reject the default loopback port; the server then binds a
+// nearby port and records it here, so the client must follow that file.
+function candidateBases(repo, base) {
+  const list = [base];
+  if (!repo) return list;
+  const fs = require('fs');
+  const path = require('path');
+  for (const rel of [
+    ['state', 'console.port'],
+    ['data', 'mycore_service', 'console.port'],
+  ]) {
+    try {
+      const raw = fs.readFileSync(path.join(repo, ...rel), 'utf8').trim();
+      const port = Number(raw);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) continue;
+      const next = `http://127.0.0.1:${port}`;
+      if (!list.includes(next)) list.push(next);
+    } catch {
+      /* no fallback record yet */
+    }
+  }
+  return list;
+}
+
+async function findHealthy(base, opts) {
+  for (const candidate of candidateBases(opts.repo, base)) {
+    if (await healthy(candidate, { ...opts, base: candidate })) return candidate;
+  }
+  return null;
+}
+
 function isDir(p, fsLike) {
   try {
     return fsLike.statSync(p).isDirectory();
@@ -159,9 +193,12 @@ async function ensureConsole(opts = {}) {
   const readyTimeoutMs = opts.readyTimeoutMs ?? READY_TIMEOUT_MS;
   const readyIntervalMs = opts.readyIntervalMs ?? READY_INTERVAL_MS;
 
-  if (await healthy(base, { repo, env, fetchImpl, readToken: opts.readToken, logger })) {
-    logger(`console healthy at ${base} -- attaching`);
-    return { mode: 'attached', base };
+  const attached = await findHealthy(base, {
+    repo, env, fetchImpl, readToken: opts.readToken, logger,
+  });
+  if (attached) {
+    logger(`console healthy at ${attached} -- attaching`);
+    return { mode: 'attached', base: attached };
   }
 
   const { consoleCommand } = require('./install');
@@ -187,36 +224,98 @@ async function ensureConsole(opts = {}) {
   childEnv.PYTHONUTF8 = '1';
   childEnv.PYTHONIOENCODING = 'utf-8';
   delete childEnv.PYTHONHOME;
+  // A portable install keeps its state beside the product exactly like
+  // launch.py (state/, profiles/): the desktop and the Start launcher must
+  // see the same settings, sessions and secrets, not two parallel roots.
+  if (repo) {
+    try {
+      const fs = require('fs');
+      const path = require('path');
+      const exe = (opts.platform || process.platform) === 'win32' ? 'python.exe' : 'python3';
+      const bundled = (opts.platform || process.platform) === 'win32'
+        ? path.join(repo, 'runtime', exe)
+        : path.join(repo, 'runtime', 'bin', exe);
+      if (fs.existsSync(bundled)) {
+        childEnv.AIDOG_MC_STATE = childEnv.AIDOG_MC_STATE || path.join(repo, 'state');
+        childEnv.AIDOG_PROFILES_DIR = childEnv.AIDOG_PROFILES_DIR || path.join(repo, 'profiles');
+        delete childEnv.AIDOG_PROFILE;
+        fs.mkdirSync(path.join(repo, 'state'), { recursive: true });
+      }
+    } catch {
+      /* env seam is additive; a read-only repo falls back to defaults */
+    }
+  }
 
   const failures = [];
   for (const spec of specs) {
     logger(`console unhealthy at ${base} -- starting ${spec.name || spec.cmd}`);
     let child;
+    // Keep the child's output in state/console.log (the setup page tells the
+    // owner that is where the reason lives). A pipe nobody reads both loses
+    // the diagnosis and can block the child once it fills.
+    let logFd = null;
+    let logPath = '';
+    if (repo) {
+      try {
+        const fs = require('fs');
+        const path = require('path');
+        const dir = path.join(repo, 'state');
+        fs.mkdirSync(dir, { recursive: true });
+        logPath = path.join(dir, 'console.log');
+        logFd = fs.openSync(logPath, 'a');
+      } catch {
+        logFd = null;
+      }
+    }
     try {
       child = spawnImpl(spec.cmd, spec.args, {
         cwd: spec.cwd,
         env: childEnv,
-        stdio: ['ignore', 'ignore', 'pipe'],
+        stdio: logFd === null ? ['ignore', 'ignore', 'ignore'] : ['ignore', logFd, logFd],
         windowsHide: true,
       });
     } catch (err) {
+      if (logFd !== null) { try { require('fs').closeSync(logFd); } catch { /* ignore */ } }
       failures.push(`${spec.name || spec.cmd}: ${err.message}`);
       continue;
+    } finally {
+      if (logFd !== null) { try { require('fs').closeSync(logFd); } catch { /* ignore */ } }
     }
-    child.on?.('error', (err) => logger(`spawn error: ${err.message}`));
+    let spawnError = null;
+    let exitedEarly = false;
+    child.on?.('error', (err) => {
+      spawnError = err;
+      logger(`spawn error: ${err.message}`);
+    });
+    child.on?.('exit', () => { exitedEarly = true; });
 
     const deadline = Date.now() + readyTimeoutMs;
     for (;;) {
-      if (await healthy(base, { repo, env, fetchImpl, readToken: opts.readToken, logger })) {
-        return { mode: 'spawned', base, child, spec };
+      const up = await findHealthy(base, {
+        repo, env, fetchImpl, readToken: opts.readToken, logger,
+      });
+      if (up) {
+        return { mode: 'spawned', base: up, child, spec };
       }
-      if (Date.now() >= deadline) {
+      const dead = spawnError || exitedEarly
+        || (typeof child.exitCode === 'number' && child.exitCode !== null);
+      if (dead || Date.now() >= deadline) {
         try {
           child.kill();
         } catch {
           /* best effort */
         }
-        failures.push(`${spec.name || spec.cmd}: not healthy within ${readyTimeoutMs}ms`);
+        let tail = '';
+        if (logPath) {
+          try {
+            const raw = require('fs').readFileSync(logPath, 'utf8');
+            tail = String(raw).slice(-600).trim();
+          } catch { /* no log yet */ }
+        }
+        const why = spawnError ? `spawn failed: ${spawnError.message}`
+          : dead ? 'exited early' : `not healthy within ${readyTimeoutMs}ms`;
+        failures.push(`${spec.name || spec.cmd}: ${why}`
+          + (tail ? ` — log tail: ${tail}` : ''));
         break;
       }
       await sleep(readyIntervalMs);
@@ -248,6 +347,7 @@ function stopSpawned(state) {
 
 module.exports = {
   ensureConsole,
+  candidateBases,
   stopSpawned,
   probeHealth,
   verifyConsole,

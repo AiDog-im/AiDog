@@ -640,3 +640,48 @@ test('HUB-7: the portable pack runs the client-only guard before packing', () =>
   assert.ok(script.includes('require-client-only.mjs'), script);
   assert.ok(script.indexOf('require-client-only.mjs') < script.indexOf('electron-builder'), script);
 });
+
+test('fallback port recorded by the server is followed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidog-sp-'));
+  fs.mkdirSync(path.join(dir, 'state'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'state', 'console.port'), '19168\n', 'utf8');
+  const seen = [];
+  const fetchFake = async (url) => {
+    seen.push(url);
+    return { ok: url.startsWith('http://127.0.0.1:19168/'), status: 200 };
+  };
+  const res = await ensureConsole({
+    repo: dir,
+    base: 'http://127.0.0.1:19167',
+    fetchImpl: fetchFake,
+    spawnImpl: makeSpawn().fn,
+    logger: silent,
+  });
+  assert.equal(res.mode, 'attached');
+  assert.equal(res.base, 'http://127.0.0.1:19168');
+  assert.ok(seen.includes('http://127.0.0.1:19168/api/health'));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('spawn failure records the child log next to the install', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidog-sp-'));
+  const fetchFake = makeFetch({ healthyAfter: Number.MAX_SAFE_INTEGER });
+  const spawnFake = makeSpawn();
+  await assert.rejects(
+    () => ensureConsole({
+      repo: dir,
+      base: BASE,
+      spawnSpecs: [{ cmd: 'python', args: ['server.py'], cwd: path.join(dir, 'web'), name: 'AiDog test' }],
+      fetchImpl: fetchFake.fn,
+      spawnImpl: spawnFake.fn,
+      logger: silent,
+      readyTimeoutMs: 10,
+      readyIntervalMs: 2,
+    }),
+    (err) => err.code === 'no-console'
+  );
+  const call = spawnFake.state.calls[0];
+  assert.ok(Array.isArray(call.opts.stdio), 'stdio is explicit');
+  assert.ok(fs.existsSync(path.join(dir, 'state', 'console.log')), 'console.log created');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

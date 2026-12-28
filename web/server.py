@@ -2422,6 +2422,21 @@ def _mycore_poll_facts(lines: list[str], running: bool,
     return poll
 
 
+def _console_state_empty(repo: Path) -> bool:
+    """True for a fresh/empty state root (a portable folder before first run
+    or the needs-first-owner path): no token, no settings, no sessions."""
+    try:
+        st = Path(repo) / "state"
+        if (st / "firstrun").exists() or (st / "settings.json").exists():
+            return False
+        if any(p.name not in ("console.log", "console.port", "lang.json", "stt_install.json")
+               for p in st.iterdir()):
+            return False
+    except OSError:
+        pass
+    return not (Path(repo) / "web" / "settings.json").exists()
+
+
 def mycore_service_facts() -> dict:
     """Chat-service observability: state in running | pending(fail-closed) |
     stopped, pid liveness via /proc, service.log tail-line count + last event
@@ -12124,11 +12139,13 @@ def collect_setup() -> dict:
     can_create_token = (not token_set and store_state != "locked")
     ready = all(i["ok"] for i in items
                 if i["required"] or i["state"] == "invalid")
+    needs_first_owner = (not token_set) and bool(ready) and _console_state_empty(REPO)
     # P1-①: `/api/setup` is a loopback read with NO token — the endpoint it
     # reports must carry the same query projection every other settings
     # surface applies. The reachability probe above uses the REAL url.
     endpoint, _redacted = _redact_url_query(base)
     return {"ready": ready, "items": items, "service": svc_state,
+            "needs_first_owner": needs_first_owner,
             "model": {"endpoint": endpoint, "reachable": reachable},
             "can_create_token": can_create_token,
             "token_set": token_set,
@@ -19749,8 +19766,26 @@ def main() -> None:
             except OSError:
                 continue
         if fallback is None:
-            raise
+            # Every nearby port is reserved too (a wide Windows WinNAT/Hyper-V
+            # exclusion range): let the OS pick any free loopback port and
+            # record it for the desktop client, rather than refusing to boot.
+            try:
+                fallback = ThreadingHTTPServer((HOST, 0), Handler)
+                PORT = int(fallback.server_address[1])
+                sys.stderr.write(f"console port unavailable; bound ephemeral {PORT}\n")
+            except OSError:
+                raise bind_err
         srv = fallback
+    # Record the port THIS process actually bound (primary or fallback) in the
+    # state root. The desktop client reads it when the primary port is blocked
+    # by a Windows reservation so it can attach to the real bound port; the
+    # file is presence/handshake-only and never carries a credential.
+    try:
+        _st = mycore_state_dir()
+        _st.mkdir(parents=True, exist_ok=True)
+        (_st / "console.port").write_text(f"{int(PORT)}\n", encoding="utf-8")
+    except OSError:
+        pass
     # car E (#6): the startup security self-check — six read-only probes,
     # ONE sanitized line (states + ids only, never a value), and a daemon
     # thread so a slow backend can never delay boot (fail-soft by contract).

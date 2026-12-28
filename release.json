@@ -1,6 +1,6 @@
 {
-  "version": "0.5.232",
+  "version": "0.5.233",
   "date": "2026-12-28",
-  "notes": "## Desktop control: human takeover and clean screenshots\n\n- If you move the mouse or press a key while AiDog is driving the desktop, automation pauses immediately and held modifier keys/mouse buttons are released.\n- AiDog's own desktop windows are kept out of screenshots, so the assistant never sees or clicks itself.\n\nGates: core 6217/6217, smoke 1320/1320, frontend 1414/1414, desktop 189/189, source CJK 0, docs numbers agree, publish gate READY(0).",
-  "notes_zh": "## 桌面控制：真人接管与干净截图\n\n- 智能狗操作桌面时，只要你移动鼠标或按下键盘，自动化会立即暂停，并释放仍按住的修饰键和鼠标按键。\n- AiDog 自己的桌面窗口不会出现在截图里，智能狗不会看到自己或误点自己。\n\n门禁：core 6217/6217、smoke 1320/1320、frontend 1414/1414、desktop 189/189、源码 CJK 0、数字一致、发布门 READY(0)。"
+  "notes": "## Fresh-install startup reliability\n\n- The desktop client now keeps the console's startup log and follows a fallback port when the default local port is reserved by Windows, so a first install on a fresh machine can start reliably.\n- Console startup now waits longer on a slow first run, reports a crash sooner, and tries a system Python if the bundled runtime cannot start.\n\nGates: core 6217/6217, smoke 1320/1320, frontend 1414/1414, desktop 191/191, source CJK 0, docs numbers agree, publish gate READY(0).",
+  "notes_zh": "## 全新安装启动可靠性修复\n\n- 桌面端现在会把控制台启动日志保存下来；当 Windows 保留了默认本地端口时会跟随控制台实际绑定的备用端口，全新电脑首次安装也能可靠启动。\n- 控制台启动对慢机器等待更久、崩溃时更快报错，内置运行时无法启动时还会尝试系统 Python。\n\n门禁：core 6217/6217、smoke 1320/1320、frontend 1414/1414、desktop 191/191、源码 CJK 0、数字一致、发布门 READY(0)。"
 }

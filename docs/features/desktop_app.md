@@ -1121,4 +1121,4 @@ helper contract and the one-time 0.5.190 bootstrap note for older shells.
   picks (`shell:choose-install`) show the same warning. Nothing is deleted.
 - Pure Node tests cover the encrypted reader (v3 round-trip, wrong password,
   missing passphrase, locked verifyConsole refusal) and the data-folder
-  history/summary (desktop 189/189).
+  history/summary (desktop 191/191).

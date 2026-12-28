@@ -1435,6 +1435,18 @@ async function boot() {
     const cmd = consoleCommand(state.repo, { platform: process.platform });
     spawnSpecs.push({ ...cmd, name: 'local repo' });
   }
+  // A bundled portable install carries its own interpreter; if that runtime
+  // cannot start on this Windows machine (missing dependency/blocked binary),
+  // a system Python is a legitimate second attempt -- never a silent fake.
+  if (found) {
+    const cmd0 = consoleCommand(found.dir, { platform: process.platform });
+    if (cmd0.runtime === 'bundled') {
+      const sysCmd = process.platform === 'win32' ? 'python' : 'python3';
+      spawnSpecs.push({ cmd: sysCmd, args: ['server.py'],
+                        cwd: path.join(found.dir, 'web'), runtime: 'system',
+                        name: 'system python' });
+    }
+  }
 
   if (!state.repo && !found) {
     showSetupPage(
