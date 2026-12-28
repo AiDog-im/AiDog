@@ -3660,5 +3660,7 @@
   "adv.detailsEmpty": "当前没有需要处理的事项——各受监系统都在线。",
   "adv.detailsHint": "打开总览可查看每个面板及详细原因。",
   "adv.openOverview": "打开总览",
-  "adv.close": "关闭"
+  "adv.close": "关闭",
+  "act.stackPendingMissing": "聊天服务仍缺少：{missing}。请在「设置 → Bot 与服务」中填写，然后再次点击「一键恢复」。",
+  "act.stackAutoConfigured": "已自动填入本机已有的机器人配置（{slots}）。"
 }

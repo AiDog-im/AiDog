@@ -373,6 +373,7 @@ class Api:
         self.settings_posts: list[dict] = []   # recorded POST /api/settings
         # Desktop-control extras: capability fixture + recorded posts.
         self.comp_doc: dict | None = None
+        self.stack_post_doc: dict | None = None
         self.comp_gets: list[str] = []
         self.comp_posts: list[dict] = []
         self.comp_post_docs: dict = {}
@@ -802,6 +803,9 @@ class Api:
                 return route.fulfill(json={"ok": True, "played": True})
             return route.fulfill(json={"ok": True, "steps": [
                 {"path": "/state/desktop/shots/shot-x.png", "bytes": 9}]})
+        if method == "POST" and path == "/api/services/activate":
+            return route.fulfill(json=dict(self.stack_post_doc or
+                                           {"ok": True, "actions": []}))
         if method == "POST" and path == "/api/settings":
             # Novice car (C): the preset save leg — record the EXACT body the
             # single writer sent and answer like the real server does.
@@ -4194,6 +4198,60 @@ def test_settings_fold_and_shellbar(browser) -> list[str]:
           str(errors[:3]))
     return errors
 
+
+
+def test_stack_pending_guidance(browser) -> list[str]:
+    """One-click RESTORE when the chat service is pending: the message names
+    the missing slots, and the Fix deep-link lands on the credential row."""
+    errors: list[str] = []
+    api = Api()
+    pending = {"ok": True, "healthy": False, "pending": True, "actions": [],
+               "console": {"state": "running", "port": 19167},
+               "service": {"state": "pending", "reason": "bot_not_configured",
+                           "missing": "token",
+                           "missing_slots": ["AIDOG_TG_ALLOWED_USERS",
+                                             "MYCORE_TG_TOKEN"]},
+               "watchdog": {"state": "running", "pid": 1},
+               "autoconfigured": ["MYCORE_TG_TOKEN"]}
+    api.stack_post_doc = pending
+    page, errs = open_console(browser, api, view="settings",
+                              expand_cards=False)
+    errors += errs
+    try:
+        page.wait_for_timeout(300)
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_timeout(120)
+        page.evaluate("""() => {
+          const m = document.getElementById('stackActivateMsg');
+          m.textContent = stackResultText(%s);
+        }""" % json.dumps(pending))
+        text = page.evaluate(
+            "() => document.getElementById('stackActivateMsg').textContent")
+        check("SP-1 pending RESTORE names the filled slot and what is still missing",
+              "Telegram bot token" in text and "\\u4e00" not in text
+              and "Users allowed" in text and "RESTORE" in text, text)
+        page.evaluate("""() => {
+          const card = document.getElementById('tgCard');
+          if (card && !card.querySelector('[data-slot="AIDOG_TG_ALLOWED_USERS"]')) {
+            const inp = document.createElement('input');
+            inp.dataset.slot = 'AIDOG_TG_ALLOWED_USERS';
+            card.appendChild(inp);
+          }
+        }""")
+        page.evaluate("() => stackAfterActivate(%s)" % json.dumps(pending))
+        page.wait_for_timeout(700)
+        landed = page.evaluate("""() => ({
+          view: !document.getElementById('view-settings').hidden
+                && document.getElementById('view-settings').classList.contains('is-active'),
+          active: document.activeElement ? document.activeElement.tagName : '',
+          slot: document.activeElement ? (document.activeElement.dataset.slot || '') : '',
+          folded: document.getElementById('tgCard').classList.contains('is-folded')})""")
+        check("SP-2 the pending guidance deep-links to the missing credential row",
+              landed["view"] is True and landed["slot"] == "AIDOG_TG_ALLOWED_USERS"
+              and landed["folded"] is False, str(landed))
+    finally:
+        page.close()
+    return errors
 
 
 def test_advisory_chip_details(browser) -> list[str]:
@@ -10407,6 +10465,7 @@ def main() -> int:
             errors += test_settings_fold_and_shellbar(browser)
             errors += test_computer_ui_extras(browser)
             errors += test_advisory_chip_details(browser)
+            errors += test_stack_pending_guidance(browser)
             errors += test_aipay_card(browser)
             errors += test_welcome_banner(browser, Api())
             errors += test_help_start_here(browser, Api())

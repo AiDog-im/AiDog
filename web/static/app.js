@@ -15574,17 +15574,52 @@ function apiErrLine(body, status) {
   return String(raw);
 }
 
+function stackSlotLabel(slot) {
+  return t("cred.slot." + String(slot || ""), String(slot || ""));
+}
+function stackMissingSlots(doc) {
+  const svc = (doc && doc.service) || {};
+  if (Array.isArray(svc.missing_slots)) return svc.missing_slots;
+  if (svc.missing === "allowlist") return ["AIDOG_TG_ALLOWED_USERS"];
+  if (svc.missing === "token") return ["MYCORE_TG_TOKEN"];
+  return [];
+}
 function stackResultText(doc) {
-  if (doc && doc.pending) return t("act.stackPending",
-    "core is ready; the bot service waits for its Bot Token and allowlist");
-  if (doc && doc.ok) return t("act.stackOk",
-    "AiDog is active — console, chat service and watchdog are running");
+  const wrote = Array.isArray(doc && doc.autoconfigured) ? doc.autoconfigured : [];
+  if (doc && doc.pending) {
+    const miss = stackMissingSlots(doc).map(stackSlotLabel);
+    const base = miss.length ? t("act.stackPendingMissing",
+      "Chat service still needs: {missing}. Fill them in Settings → Bot & Service, then press RESTORE again.")
+      .replace("{missing}", miss.join(" / "))
+      : t("act.stackPending",
+        "core is ready; the bot service waits for its Bot Token and allowlist");
+    return (wrote.length ? t("act.stackAutoConfigured",
+      "Filled in the local bot configuration ({slots}). ").replace(
+        "{slots}", wrote.map(stackSlotLabel).join(", ")) : "") + base;
+  }
+  if (doc && doc.ok) {
+    return (wrote.length ? t("act.stackAutoConfigured",
+      "Filled in the local bot configuration ({slots}). ").replace(
+        "{slots}", wrote.map(stackSlotLabel).join(", ")) : "") +
+      t("act.stackOk",
+        "AiDog is active — console, chat service and watchdog are running");
+  }
   const parts = [];
   if (doc && doc.error) parts.push(String(doc.error));
   if (doc && Array.isArray(doc.errors) && doc.errors.length)
     parts.push(doc.errors.join(", "));
   return t("act.stackFail", "could not activate AiDog: {e}")
     .replace("{e}", parts.join(" · ") || "unknown error");
+}
+function stackAfterActivate(body) {
+  if (!body || !body.pending) return;
+  const slots = stackMissingSlots(body);
+  const first = String(slots[0] || "");
+  const target = first === "MYCORE_TG_TOKEN" ? "tg_token"
+    : first === "AIDOG_TG_ALLOWED_USERS" ? "tg_allowlist" : "";
+  if (target && typeof actFix === "function") {
+    setTimeout(() => actFix(target), 450);
+  }
 }
 
 async function stackActivateWith(btn, msg) {
@@ -15626,6 +15661,7 @@ async function stackActivateWith(btn, msg) {
     if (typeof refreshSetup === "function") refreshSetup();
     if (typeof refreshStatus === "function") refreshStatus();
     if (typeof refreshStackState === "function") refreshStackState();
+    stackAfterActivate(body);
   } catch (e) {
     msg.className = "save-state err";
     msg.textContent = t("act.stackFail", "could not activate AiDog: {e}")
@@ -15672,6 +15708,7 @@ async function stackRestoreTop() {
     } else {
       const ok = !!(body && body.ok);
       updToast(stackResultText(body), !ok);
+      stackAfterActivate(body);
     }
     if (typeof refreshSetup === "function") refreshSetup();
     if (typeof refreshStatus === "function") refreshStatus();

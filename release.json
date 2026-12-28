@@ -1,6 +1,6 @@
 {
-  "version": "0.5.227",
+  "version": "0.5.229",
   "date": "2026-12-28",
-  "notes": "## Clearer status warnings and an accurate model-channel check\n\n- The top status chip now answers a hover with the summary of what needs attention, and a click opens a details card listing every reason with a shortcut to the Overview panels.\n- The model-channel check now verifies the channel the way chat uses it, so a working model endpoint is no longer reported as a fault.\n- Status details now name what is still missing when the chat service has not been configured yet.\n\nGates: core 6208/6208, smoke 1318/1318, frontend 1412/1412, desktop 185/185, source CJK 0, docs numbers agree, publish gate READY(0).",
-  "notes_zh": "## 更清楚的状态警告，更准确的模型通道检查\n\n- 顶部状态标签现在鼠标移上去会显示需要注意的摘要，点击会打开详情卡片，列出每一条原因，并可一键跳到总览面板。\n- 模型通道检查改为按聊天实际使用的方式探测，正常可用的模型端点不再被误报为故障。\n- 聊天服务尚未配置时，状态详情会直接写明缺什么。\n\n门禁：core 6208/6208、smoke 1318/1318、frontend 1412/1412、desktop 185/185、源码 CJK 0、数字一致、发布门 READY(0)。"
+  "notes": "## One-click restore now explains and fixes bot setup\n\n- When the chat service still needs its bot credentials, RESTORE now names the exact missing items and takes you straight to the matching field in Settings → Bot & Service.\n- If a live bot token is already present in this folder's own environment, RESTORE fills the dedicated service slots automatically and starts the service.\n- Status details continue to show the exact missing items instead of a vague fault.\n\nGates: core 6212/6212, smoke 1318/1318, frontend 1414/1414, desktop 185/185, source CJK 0, docs numbers agree, publish gate READY(0).",
+  "notes_zh": "## 一键恢复现在会说明并修复机器人配置\n\n- 聊天服务还缺机器人凭证时，「一键恢复」会明确列出缺少的具体项，并直接跳到「设置 → Bot 与服务」里对应的填写位置。\n- 如果本文件夹自己的运行环境里已有可用的机器人令牌，「一键恢复」会自动写入服务专用槽位并启动服务。\n- 状态详情继续显示缺少的具体项，而不是笼统的故障。\n\n门禁：core 6212/6212、smoke 1318/1318、frontend 1414/1414、desktop 185/185、源码 CJK 0、数字一致、发布门 READY(0)。"
 }

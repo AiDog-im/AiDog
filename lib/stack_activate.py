@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -340,9 +341,18 @@ def status(repo: Path | None = None, port: int | None = None,
         svc = {"state": "running", "pid": spid}
     else:
         ready, code = service_check(repo)
-        svc = ({"state": "pending", "reason": "bot_not_configured",
-                "missing": "allowlist" if code == 3 else "token"}
-               if not ready else {"state": "stopped"})
+        if not ready:
+            env = service_env(repo)
+            missing = []
+            if not str(env.get("AIDOG_TG_ALLOWED_USERS") or "").strip():
+                missing.append("AIDOG_TG_ALLOWED_USERS")
+            if not str(env.get("MYCORE_TG_TOKEN") or "").strip():
+                missing.append("MYCORE_TG_TOKEN")
+            svc = {"state": "pending", "reason": "bot_not_configured",
+                   "missing": "allowlist" if code == 3 else "token",
+                   "missing_slots": missing}
+        else:
+            svc = {"state": "stopped"}
     return {
         "ok": c_up and svc["state"] in ("running", "pending"),
         "healthy": bool(c_up and spid and wpid),
@@ -352,7 +362,136 @@ def status(repo: Path | None = None, port: int | None = None,
         "service": svc,
         "watchdog": {"state": "running", "pid": wpid} if wpid else {"state": "stopped"},
         "python": Path(python).name,
+        "can_autoconfigure": bool(_console_up(port) and _can_autoconfigure(
+            repo, port)),
+        "next_step": ("configure_bot" if svc.get("state") == "pending"
+                      else "restore"),
     }
+
+
+def _console_request(repo: Path, port: int, method: str, path: str,
+                     body: dict | None = None) -> tuple[int, dict]:
+    """Loopback call to THIS folder's console with its own WEB_TOKEN
+    (resolved from secrets.env in-process; never logged, never argv)."""
+    try:
+        from mycore import secrets_store  # noqa: PLC0415
+        text = secrets_store.secrets_text(Path(repo) / "secrets.env")
+    except Exception:  # noqa: BLE001
+        try:
+            raw = (Path(repo) / "secrets.env").read_bytes()
+            text = "" if raw.startswith(b"SAFE") else raw.decode("utf-8", "replace")
+        except OSError:
+            text = ""
+    m = re.search(r"(?m)^WEB_TOKEN=(\S[^\r\n]*)$", text)
+    token = m.group(1).strip() if m else ""
+    if not token:
+        return 0, {"error": "no_console_token"}
+    url = f"http://127.0.0.1:{int(port)}{path}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", "Bearer " + token)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as res:
+            raw = res.read()
+            try:
+                return res.status, json.loads(raw.decode("utf-8"))
+            except ValueError:
+                return res.status, {}
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return e.code, {}
+    except Exception as e:  # noqa: BLE001
+        return 0, {"error": type(e).__name__}
+
+
+def _can_autoconfigure(repo: Path, port: int) -> bool:
+    """True when the subset of bot credentials needed to start the service
+    is missing AND a second Telegram bot token is readable from THIS
+    machine's OWN live config (owner ruling 2026-12-28: one-click restore
+    may reuse the locally present bot token rather than ask the owner to
+    paste it again; the dedicated poll bot slot is then written once).
+
+    Fail-closed: only the live env / own secrets.env slots are considered.
+    Nothing is read from another project's files, no token is ever printed."""
+    env = service_env(repo)
+    allow_ok = bool(str(env.get("AIDOG_TG_ALLOWED_USERS") or "").strip())
+    token_ok = bool(str(env.get("MYCORE_TG_TOKEN") or "").strip())
+    if allow_ok and token_ok:
+        return False
+    need_allow = not allow_ok
+    need_token = not token_ok
+    if need_token:
+        live = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+        if not live:
+            try:
+                from mycore import secrets_store  # noqa: PLC0415
+                text = secrets_store.secrets_text(Path(repo) / "secrets.env")
+                mm = re.search(r"(?m)^TELEGRAM_BOT_TOKEN=(\S[^\r\n]*)$", text)
+                live = mm.group(1).strip() if mm else ""
+            except Exception:  # noqa: BLE001
+                live = ""
+        if not re.fullmatch(r"\d{4,}:[A-Za-z0-9_-]{20,}", live or ""):
+            return False
+    if need_allow:
+        live_allow = (os.environ.get("TELEGRAM_ALLOWED_USERS") or "").strip()
+        if not live_allow:
+            try:
+                from mycore import secrets_store  # noqa: PLC0415
+                text = secrets_store.secrets_text(Path(repo) / "secrets.env")
+                mm = re.search(r"(?m)^TELEGRAM_ALLOWED_USERS=(\S[^\r\n]*)$", text)
+                live_allow = mm.group(1).strip() if mm else ""
+            except Exception:  # noqa: BLE001
+                live_allow = ""
+        if not re.fullmatch(r"\d+(,\d+)*", live_allow or ""):
+            return False
+    return True
+
+
+def _autoconfigure_bot(repo: Path, port: int) -> tuple[bool, list[str]]:
+    """Write the missing dedicated poll bot slots from the live config.
+
+    Only called when `_can_autoconfigure` is True. Values are resolved in
+    process and sent to the console's own Bearer-gated /api/secrets route
+    (one writer for secrets.env); the response carries presence only."""
+    env = service_env(repo)
+    written: list[str] = []
+    if not str(env.get("MYCORE_TG_TOKEN") or "").strip():
+        live = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+        if not live:
+            try:
+                from mycore import secrets_store  # noqa: PLC0415
+                text = secrets_store.secrets_text(Path(repo) / "secrets.env")
+                mm = re.search(r"(?m)^TELEGRAM_BOT_TOKEN=(\S[^\r\n]*)$", text)
+                live = mm.group(1).strip() if mm else ""
+            except Exception:  # noqa: BLE001
+                live = ""
+        status, doc = _console_request(repo, port, "POST", "/api/secrets",
+                                       {"name": "MYCORE_TG_TOKEN",
+                                        "value": live})
+        if status != 200 or not (isinstance(doc, dict) and doc.get("ok")):
+            return False, written
+        written.append("MYCORE_TG_TOKEN")
+    if not str(env.get("AIDOG_TG_ALLOWED_USERS") or "").strip():
+        live_allow = (os.environ.get("TELEGRAM_ALLOWED_USERS") or "").strip()
+        if not live_allow:
+            try:
+                from mycore import secrets_store  # noqa: PLC0415
+                text = secrets_store.secrets_text(Path(repo) / "secrets.env")
+                mm = re.search(r"(?m)^TELEGRAM_ALLOWED_USERS=(\S[^\r\n]*)$", text)
+                live_allow = mm.group(1).strip() if mm else ""
+            except Exception:  # noqa: BLE001
+                live_allow = ""
+        status, doc = _console_request(repo, port, "POST", "/api/secrets",
+                                       {"name": "AIDOG_TG_ALLOWED_USERS",
+                                        "value": live_allow})
+        if status != 200 or not (isinstance(doc, dict) and doc.get("ok")):
+            return False, written
+        written.append("AIDOG_TG_ALLOWED_USERS")
+    return True, written
 
 
 def _acquire_file_lock(repo: Path, wait: float = 28.0) -> Path | None:
@@ -434,14 +573,31 @@ def _activate_locked(repo: Path, port: int, python: str,
     console = {"state": "running" if _console_up(port) else "stopped", "port": port}
 
     # Chat service: fail-closed pending is a state, never a fake start.
+    configured: list[str] = []
+    autoconf = False
     spid = _service_pid(repo)
     if spid:
         service = {"state": "running", "pid": spid}
     else:
         ready, code = service_check(repo)
+        if not ready and _console_up(port) and _can_autoconfigure(repo, port):
+            autoconf = True
+        if not ready and autoconf:
+            ok_auto, configured = _autoconfigure_bot(repo, port)
+            if ok_auto:
+                actions.append("autoconfigure")
+                env = service_env(repo)
+                ready, code = service_check(repo)
         if not ready:
+            env_now = service_env(repo)
+            missing = []
+            if not str(env_now.get("AIDOG_TG_ALLOWED_USERS") or "").strip():
+                missing.append("AIDOG_TG_ALLOWED_USERS")
+            if not str(env_now.get("MYCORE_TG_TOKEN") or "").strip():
+                missing.append("MYCORE_TG_TOKEN")
             service = {"state": "pending", "reason": "bot_not_configured",
-                       "missing": "allowlist" if code == 3 else "token"}
+                       "missing": "allowlist" if code == 3 else "token",
+                       "missing_slots": missing}
         else:
             state_dir = _state_dir(repo)
             state_dir.mkdir(parents=True, exist_ok=True)
@@ -512,6 +668,9 @@ def _activate_locked(repo: Path, port: int, python: str,
         "service": service,
         "watchdog": watchdog,
         "config_generated": bool(made),
+        "autoconfigured": configured,
+        "next_step": ("configure_bot" if service.get("state") == "pending"
+                      else "none"),
     }
 
 

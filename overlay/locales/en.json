@@ -3660,5 +3660,7 @@
   "adv.detailsEmpty": "Nothing needs attention right now — all monitored systems are online.",
   "adv.detailsHint": "Open Overview to see every panel and its detail.",
   "adv.openOverview": "Open Overview",
-  "adv.close": "Close"
+  "adv.close": "Close",
+  "act.stackPendingMissing": "Chat service still needs: {missing}. Fill them in Settings → Bot & Service, then press RESTORE again.",
+  "act.stackAutoConfigured": "Filled in the local bot configuration ({slots}). "
 }

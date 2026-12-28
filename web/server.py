@@ -5609,6 +5609,16 @@ def collect_status() -> dict:
         _model_panel(cfg_bits),
         tg_panel,
     ]
+    # When the chat service is not provisioned (no bot token / allowlist),
+    # the "unknown" Telegram row is a consequence, not a separate unknown:
+    # label it honestly so the advisory reasons name the real cause.
+    if svc.get("state") == "pending(fail-closed)":
+        for p in panels:
+            if p.get("id") == "telegram":
+                p["state"] = "down"
+                p["detail"] = ("chat service not configured ("
+                               + str(svc.get("pending_reason") or "fail-closed")
+                               + ")")[:240]
     # Probe hysteresis: the channel endpoint stalls 5-15s in maintenance windows
     # (observed 2026-10-17: direct probes 30/30 OK while the console saw blips).
     # A panel must fail TWO consecutive polls before it flips down/unknown, so

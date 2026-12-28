@@ -38137,6 +38137,7 @@ def main() -> int:
         test_screensense,
         test_computer_channels,
         test_model_panel_probe,
+        test_stack_autoconfig,
         test_walletpolicy,
         test_studio_preview,
         test_aipay,
@@ -41980,6 +41981,78 @@ def test_computer_channels() -> None:
             os.environ.pop(POLL_BOT_ENV, None)
         else:
             os.environ[POLL_BOT_ENV] = saved_tok
+
+
+def test_stack_autoconfig() -> None:
+    """One-click RESTORE: pending service names every missing slot, and a
+    Mac/local console with a LIVE bot token in its environment fills the
+    dedicated poll slots through the console's own secrets writer."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from unittest.mock import patch as _patch
+    import lib.stack_activate as SA
+
+    saved = {k: os.environ.get(k) for k in (
+        "MYCORE_TG_TOKEN", "AIDOG_TG_ALLOWED_USERS",
+        "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USERS")}
+    got = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            got.append((self.path, self.headers.get("Authorization"), body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+        def do_GET(self):
+            self.send_response(200); self.end_headers()
+            self.wfile.write(b'{"status":"ok Pak"}')
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="stack_") as td:
+            repo = Path(td)
+            (repo / "secrets.env").write_text(
+                "WEB_TOKEN=console-token-123\n", encoding="utf-8")
+            for k in saved:
+                os.environ.pop(k, None)
+            os.environ["TELEGRAM_BOT_TOKEN"] = "123456:abcdefghijklmnopqrstuvwxyz"
+            os.environ["TELEGRAM_ALLOWED_USERS"] = "4242"
+            with _patch.object(SA, "_console_up", lambda p: True):
+                check("stack: both missing TELEGRAM slots are detected",
+                      SA._can_autoconfigure(repo, port) is True)
+                os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+                check("stack: no live bot token -> cannot auto-configure",
+                      SA._can_autoconfigure(repo, port) is False)
+                os.environ["TELEGRAM_BOT_TOKEN"] = "123456:abcdefghijklmnopqrstuvwxyz"
+                ok, wrote = SA._autoconfigure_bot(repo, port)
+                check("stack: auto-configure writes both dedicated slots through the console",
+                      ok is True and wrote == ["MYCORE_TG_TOKEN",
+                                               "AIDOG_TG_ALLOWED_USERS"]
+                      and [g[2]["name"] for g in got] ==
+                          ["MYCORE_TG_TOKEN", "AIDOG_TG_ALLOWED_USERS"]
+                      and got[0][2]["value"].startswith("123456:")
+                      and got[1][2]["value"] == "4242"
+                      and all(g[1] == "Bearer console-token-123" for g in got),
+                      (ok, wrote, [(g[0], g[1], g[2].get("name")) for g in got]))
+                st = SA.status(repo, port=port, python="python3")
+                check("stack: status reports pending slots and next step as data",
+                      isinstance(st.get("service"), dict)
+                      and st.get("next_step") in ("configure_bot", "restore")
+                      and isinstance(st.get("can_autoconfigure"), bool), st)
+    finally:
+        srv.shutdown(); srv.server_close()
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def test_model_panel_probe() -> None:
