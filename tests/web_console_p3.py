@@ -489,8 +489,10 @@ def mutating_suite(*, report=True) -> int:
           f"mycore={myc}")
     kpan = next((p for p in status.get("panels", []) if p.get("id") == "kernel"), {})
     gpan = next((p for p in status.get("panels", []) if p.get("id") == "gateway"), {})
-    check("GET /api/status panels carry mycore detail",
-          bool(kpan.get("detail")) and "mycore service" in str(gpan.get("detail", "")),
+    check("GET /api/status panels carry kernel/gateway detail independent of bots",
+          "self-developed mycore kernel" in str(kpan.get("detail", ""))
+          and "local API gateway" in str(gpan.get("detail", ""))
+          and kpan.get("state") == "up" and gpan.get("state") == "up",
           f"kernel={kpan.get('detail')!r} gateway={gpan.get('detail')!r}")
 
     # --- P5-3 post-swap branch: shim-absent resolver faked in-process ---
@@ -504,6 +506,14 @@ def mutating_suite(*, report=True) -> int:
     _saved = _srv.SHIM_PRESENT
     try:
         _srv.SHIM_PRESENT = False
+        from unittest.mock import patch as _patch_off
+        with _patch_off.object(_srv, "_chat_connectors_configured",
+                               return_value=False):
+            _off_tp = _srv._telegram_panel({"state": "pending(fail-closed)"})
+        check("post-swap unconfigured bot connectors are OFF, not a fault",
+              _off_tp.get("state") == "off"
+              and "optional" in str(_off_tp.get("detail", "")),
+              _off_tp)
         _bits = _srv.read_config_bits()
         _mc = _srv.load_settings().get("mycore") or {}
         check("post-swap config bits -> mycore settings",
@@ -513,11 +523,11 @@ def mutating_suite(*, report=True) -> int:
               f"bits={_bits}")
         _svc = _srv.mycore_service_facts()
         _kp, _gp = _srv._kernel_panel(_svc), _srv._gateway_panel(_svc)
-        check("post-swap panels degrade honestly",
+        check("post-swap kernel/gateway are independent of optional chat bots",
               _svc.get("state") in ("running", "pending(fail-closed)", "stopped") and
-              _kp.get("state") in ("up", "down") and
-              "mycore service" in str(_kp.get("detail", "")) and
-              str(_gp.get("detail", "")).startswith("n/a (post-swap)"),
+              _kp.get("state") == "up" and _gp.get("state") == "up"
+              and "self-developed mycore kernel" in str(_kp.get("detail", ""))
+              and "local API gateway" in str(_gp.get("detail", "")),
               f"kernel={_kp} gateway={_gp}")
 
         # Poll health is measured, not inferred from process liveness: a
@@ -548,12 +558,12 @@ def mutating_suite(*, report=True) -> int:
                     encoding="utf-8")
                 _f = _srv.mycore_service_facts()
                 _tp = _srv._telegram_panel(_f)
-                check("post-swap poll: running service with failing poll is DOWN",
+                check("post-swap poll: running service with failing poll is DOWN (kernel stays up)",
                       _f["state"] == "running"
                       and _f["poll"]["state"] == "failing"
                       and _f["poll"]["errors"] == 2
                       and _srv.tg_polling(_f) is False
-                      and _srv._kernel_panel(_f)["state"] == "down"
+                      and _srv._kernel_panel(_f)["state"] == "up"
                       and _tp["state"] == "down"
                       and "poll failing" in str(_tp.get("detail", "")),
                       f"facts={_f} tg={_tp}")
@@ -1447,8 +1457,9 @@ def mutating_suite(*, report=True) -> int:
     check("POST region non-object -> 400",
           s == 400 and "region must be an object" in str(body),
           f"got {s} {body}")
-    # Q5: region=cn drops the two TG slots out of the required set; back to
-    # global every row reports exactly the pre-car-I requiredness.
+    # Owner ruling 2026-12-28: chat connectors (Telegram bot slots) are
+    # OPTIONAL in every region — console chat with a model is ready without
+    # a bot. Region no longer changes their requiredness.
     s, su = get("/api/setup")
     tg_rows = ([i for i in su.get("items", [])
                 if i.get("id") in ("tg_token", "tg_allowlist")]
@@ -1463,9 +1474,9 @@ def mutating_suite(*, report=True) -> int:
     tg_rows = ([i for i in su.get("items", [])
                 if i.get("id") in ("tg_token", "tg_allowlist")]
                if isinstance(su, dict) else [])
-    check("global: both TG rows required=True again (byte-identical)",
+    check("global: both TG rows stay optional (bot connectors never gate ready)",
           s == 200 and len(tg_rows) == 2
-          and all(r.get("required") is True for r in tg_rows),
+          and all(r.get("required") is False for r in tg_rows),
           str(tg_rows))
     # --- discoverability car: the botmenu partition (the TG command menu).
     #     Accept + refuse pairs, then restore EXACTLY the block found — the
@@ -7937,6 +7948,18 @@ def mutating_suite(*, report=True) -> int:
               and _by["web_token"]["fmt"] is True
               and _by["model_endpoint"]["state"] == "reachable",
               str({k: v["state"] for k, v in _by.items()}))
+        _a_secrets.write_text("WEB_TOKEN=" + "w" * 20 + "\n",
+                              encoding="utf-8")
+        _nobot = _srv.collect_setup()
+        _nb = {i["id"]: i for i in _nobot["items"]}
+        check("setup: console chat with a model is ready without a bot",
+              _nobot["ready"] is True
+              and _nb["web_token"]["required"] is True
+              and _nb["tg_token"]["required"] is False
+              and _nb["tg_token"]["state"] == "empty"
+              and _nb["tg_allowlist"]["required"] is False,
+              str({k: (v["state"], v["required"], v["ok"])
+                   for k, v in _nb.items()}))
         _a_secrets.write_text("WEB_TOKEN=" + "w" * 20 + "\n"
                               "MYCORE_TG_TOKEN=123456789:" + "a" * 25 + "\n"
                               "AIDOG_TG_ALLOWED_USERS=12345\n",

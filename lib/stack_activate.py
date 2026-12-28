@@ -353,9 +353,11 @@ def status(repo: Path | None = None, port: int | None = None,
                    "missing_slots": missing}
         else:
             svc = {"state": "stopped"}
+    optional_pending = svc["state"] == "pending"
     return {
         "ok": c_up and svc["state"] in ("running", "pending"),
-        "healthy": bool(c_up and spid and wpid),
+        "healthy": bool(c_up and wpid and (spid or optional_pending)),
+        "optional_pending": optional_pending,
         "pending": svc["state"] == "pending",
         "actions": [],
         "console": {"state": "running" if c_up else "stopped", "port": port},

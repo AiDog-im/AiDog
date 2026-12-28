@@ -2488,8 +2488,16 @@ def _telegram_panel(svc: dict) -> dict:
     if SHIM_PRESENT:
         return {"id": "telegram", "state": "up" if tg_polling(svc) else "unknown"}
     if svc.get("state") != "running":
-        return {"id": "telegram", "state": "unknown",
-                "detail": f"mycore service: {svc.get('state')}"}
+        configured = _chat_connectors_configured()
+        if not configured and svc.get("state") in (
+                "pending(fail-closed)", "stopped"):
+            return {"id": "telegram", "state": "off",
+                    "detail": "optional chat connectors not configured — "
+                              "console chat works without them"}
+        return {"id": "telegram", "state": "down",
+                "detail": f"chat connector service: {svc.get('state')}"
+                          + (f" ({svc.get('pending_reason')})"
+                             if svc.get("pending_reason") else "")}
     poll = svc.get("poll") or {}
     ps = poll.get("state")
     age = poll.get("last_ok_age_sec")
@@ -5549,31 +5557,59 @@ def _kernel_version_line() -> str:
     return _BRAND_RE.sub("kernel", first) if _BRAND_RE else first
 
 
+def _chat_connectors_configured() -> bool:
+    """True only when the owner has configured at least one optional chat
+    connector (Telegram bot slots complete, or an enabled non-TG channel).
+    The console chat itself never depends on this."""
+    try:
+        if _service_provisioned():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        doc = load_settings()
+        channels = doc.get("channels") if isinstance(doc, dict) else None
+        if isinstance(channels, dict):
+            for value in channels.values():
+                if isinstance(value, dict) and value.get("enabled") is True:
+                    return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def _kernel_panel(svc: dict) -> dict:
-    """kernel panel — phase-aware: transition kernel version while the shim
-    exists; derived from the mycore service (the runtime that replaces it)
-    once the wiring is deleted."""
+    """kernel panel — the self-developed mycore runtime loaded in this
+    console. Independent of any optional chat connector: a browser chat with
+    a configured model is a healthy kernel with no Telegram/Feishu bot."""
     if SHIM_PRESENT:
         ver = _kernel_version_line()
         return {"id": "kernel", "state": "up" if "stable" in ver else "down",
                 "detail": ver[:80]}
-    poll_state = (svc.get("poll") or {}).get("state")
+    try:
+        import importlib.util as _ilu
+        loaded = _ilu.find_spec("mycore") is not None
+    except Exception:  # noqa: BLE001
+        loaded = False
     return {"id": "kernel",
-            "state": ("up" if svc["state"] == "running"
-                      and poll_state != "failing" else "down"),
-            "detail": mycore_service_detail(svc)}
+            "state": "up" if loaded else "down",
+            "detail": (f"self-developed mycore kernel loaded ({VERSION}) — "
+                       "console chat works without a bot")
+            if loaded else "mycore runtime not importable"}
 
 
 def _gateway_panel(svc: dict) -> dict:
-    """gateway panel — phase-aware: transition gateway process while the shim
-    exists (with the mycore service state alongside as the incoming brain);
-    an honest n/a post-swap, never an exception."""
+    """gateway panel — the local API gateway served by this console (web UI,
+    /api/* and the OpenAI-compatible endpoint). Optional chat connectors are
+    reported separately and never turn this panel into a fault."""
     if SHIM_PRESENT:
         return {"id": "gateway", "state": "up" if proc_alive(KERNEL_CMD) else "down",
                 "detail": f"mycore service: {svc['state']}"}
-    return {"id": "gateway",
-            "state": "up" if svc["state"] == "running" else "down",
-            "detail": f"n/a (post-swap): channel served by mycore service ({svc['state']})"}
+    configured = _chat_connectors_configured()
+    return {"id": "gateway", "state": "up",
+            "detail": ("local API gateway ready · optional chat connectors "
+                       + ("configured" if configured
+                          else "not configured (console chat works without them)"))}
 
 
 def _watchdog_panel(wdf: dict) -> dict:
@@ -5609,16 +5645,6 @@ def collect_status() -> dict:
         _model_panel(cfg_bits),
         tg_panel,
     ]
-    # When the chat service is not provisioned (no bot token / allowlist),
-    # the "unknown" Telegram row is a consequence, not a separate unknown:
-    # label it honestly so the advisory reasons name the real cause.
-    if svc.get("state") == "pending(fail-closed)":
-        for p in panels:
-            if p.get("id") == "telegram":
-                p["state"] = "down"
-                p["detail"] = ("chat service not configured ("
-                               + str(svc.get("pending_reason") or "fail-closed")
-                               + ")")[:240]
     # Probe hysteresis: the channel endpoint stalls 5-15s in maintenance windows
     # (observed 2026-10-17: direct probes 30/30 OK while the console saw blips).
     # A panel must fail TWO consecutive polls before it flips down/unknown, so
@@ -5626,10 +5652,10 @@ def collect_status() -> dict:
     # The raw probe value stays visible in `probe` when it differs.
     for p in panels:
         pid, raw = p["id"], p["state"]
-        fails = (_RAW_FAILS.get(pid, 0) + 1) if raw != "up" else 0
+        fails = (_RAW_FAILS.get(pid, 0) + 1) if raw not in ("up", "off") else 0
         _RAW_FAILS[pid] = fails
         effective = _EFFECTIVE.get(pid)
-        if raw == "up" or fails >= 2 or effective is None:
+        if raw in ("up", "off") or fails >= 2 or effective is None:
             _EFFECTIVE[pid] = raw
         if p["state"] != _EFFECTIVE[pid]:
             p["probe"] = p["state"]
@@ -12028,13 +12054,13 @@ def collect_setup() -> dict:
     may be deliberately off (fail-closed pending).
     """
     settings = load_settings()
-    region_code = str((settings.get("region") or {}).get("code") or "global")
-    tg_optional = region_code == "cn"
     items: list[dict] = []
     for item_id, slot, hint_key, hint_en in SETUP_ITEMS:
         value = read_env_slot(slot)
-        required = slot in REQUIRED_SLOTS and not (
-            tg_optional and slot in TG_SLOTS_OPTIONAL_UNDER_CN)
+        # Bot connectors are optional everywhere (owner ruling 2026-12-28):
+        # a console chat with a configured model is ready without Telegram.
+        # Invalid non-empty values still fail honestly.
+        required = slot in REQUIRED_SLOTS and slot not in TG_SLOTS_OPTIONAL_UNDER_CN
         present = bool(value)
         # An EMPTY value is pending (not a format violation); a non-empty value
         # that breaks the mirrored wizard pattern is invalid (fmt False).
@@ -12074,7 +12100,8 @@ def collect_setup() -> dict:
     token_set = bool(read_env_slot("WEB_TOKEN"))
     store_state = secrets_store.state(SECRETS)   # absent|plain|locked|unlocked
     can_create_token = (not token_set and store_state != "locked")
-    ready = all(i["ok"] for i in items if i["required"])
+    ready = all(i["ok"] for i in items
+                if i["required"] or i["state"] == "invalid")
     # P1-①: `/api/setup` is a loopback read with NO token — the endpoint it
     # reports must carry the same query projection every other settings
     # surface applies. The reachability probe above uses the REAL url.
@@ -16736,6 +16763,7 @@ class Handler(BaseHTTPRequestHandler):
                         messages, ChatClient(cfg, chat_key=f"voice:{session_id}").chat,
                         registry, budget_chars=chat_budget(),
                         should_stop=should_stop, steer=steer,
+                        on_delta=lambda piece: emit("delta", {"text": piece}),
                         on_event=lambda k, d: (emit("progress", {"stage": k,
                                                                   "name": d.get("name", "")})
                                                if k in ("model_call", "tool_call",

@@ -2166,7 +2166,8 @@ function renderStatus() {
   // data, same #panels id, same four-state chip vocabulary as everywhere else
   // (.st-ok / .st-err / .st-warn / .st-off carry dot + ink, never colour
   // alone). The detail column prints exactly what the cards used to print.
-  const stateChip = { up: "st-ok", down: "st-err", unknown: "st-warn" };
+  const stateChip = { up: "st-ok", down: "st-err", unknown: "st-warn",
+                      off: "st-off" };
   document.getElementById("panels").innerHTML = panels.map(p => `
     <tr>
       <td class="svc-name">${escapeHtml(t("panel." + p.id, p.id))}</td>

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createVad, createBarge, matchVoiceCommand } = require('../app/voice.js');
+const { createVad, createBarge, matchVoiceCommand, splitSpeech } = require('../app/voice.js');
 
 const QUIET = 0.001;
 const VOICE = 0.05;
@@ -140,4 +140,31 @@ test('the one-edit allowance never reaches a short word', () => {
   assert.equal(matchVoiceCommand('quite'), null);
   assert.equal(matchVoiceCommand('\u505c\u4e0b'), 'text');                 // exact still works
   assert.equal(matchVoiceCommand('\u505c\u4e0b\u4e00\u4e0b'), null);     // longer is a sentence
+});
+
+/* ------------------------------------------------------------ streaming */
+
+test('streaming speech splits complete sentences and keeps the tail', () => {
+  const a = splitSpeech('Hello there. How are', false);
+  assert.deepEqual(a.segments, ['Hello there.']);
+  assert.equal(a.rest, ' How are');
+  const b = splitSpeech(a.rest + ' you? Fine', false);
+  assert.deepEqual(b.segments, ['How are you?']);
+  assert.equal(b.rest, ' Fine');
+  const c = splitSpeech(b.rest, true);
+  assert.deepEqual(c.segments, ['Fine']);
+  assert.equal(c.rest, '');
+});
+
+test('streaming speech keeps decimals and Chinese sentences intact', () => {
+  const dec = splitSpeech('The value is 3.14 now. Next', false);
+  assert.deepEqual(dec.segments, ['The value is 3.14 now.']);
+  const zh = splitSpeech('\u4f60\u597d\u3002\u4e16\u754c\uff01\u5269\u4e0b', false);
+  assert.deepEqual(zh.segments, ['\u4f60\u597d\u3002', '\u4e16\u754c\uff01']);
+  assert.equal(zh.rest, '\u5269\u4e0b');
+});
+
+test('streaming speech flushes an unterminated tail only when final', () => {
+  assert.deepEqual(splitSpeech('still talking', false), { segments: [], rest: 'still talking' });
+  assert.deepEqual(splitSpeech('still talking', true), { segments: ['still talking'], rest: '' });
 });

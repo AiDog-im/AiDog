@@ -230,7 +230,18 @@ class VoiceSession:
                 return out
 
         def _emit_progress(kind: str, data: dict) -> None:
-            # shapes only: never raw tool arguments/prompt text
+            # shapes only for progress; delta passes the streamed model text
+            # (voice chat must speak early); sentence events are bounded too.
+            if kind == "delta":
+                piece = str((data or {}).get("text") or "")
+                if piece:
+                    self._emit("delta", {"text": piece[:400]})
+                return
+            if kind == "sentence":
+                text = str((data or {}).get("text") or "").strip()
+                if text:
+                    self._emit("sentence", {"text": text[:4000]})
+                return
             self._emit("progress", {"stage": str(data.get("stage") or kind)[:40],
                                     "tool": str(data.get("name") or "")[:60]})
 

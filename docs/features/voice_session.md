@@ -160,3 +160,16 @@ No credential slot exists for this feature — local STT needs none
   MediaRecorder blob (missing tooling degrades to SKIP, never FAIL).
   Settings and `secrets.env` are snapshotted and restored byte-for-byte,
   smoke re-run green at the end.
+
+## Full-duplex polish (v0.5.230)
+
+- The desktop voice loop now streams model deltas (`delta` voice-session
+  events) and speaks complete sentences as they arrive (TTS prefetched per
+  sentence), so first audio starts before the full answer is finished.
+- Barge-in while an answer plays keeps the interrupting microphone stream:
+  the same recorder rolls ~500 ms of pre-roll and becomes the next listening
+  session, so the first words spoken over the answer are not lost. A spoken
+  sentence finished while the previous turn is winding down is queued and
+  sent automatically.
+- Still the same free local chain: `/api/stt` + `/api/say` + configured
+  model; no WebRTC/LiveKit dependency required.

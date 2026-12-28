@@ -251,5 +251,37 @@
     return null;
   }
 
-  return { createVad, createBarge, matchVoiceCommand, squash, TEXT_WORDS };
+  /* Split an in-flight answer into speakable sentences so the window can
+     start talking while the model is still writing. `final` flushes the
+     tail. A period between digits never splits; sentence punctuation or a
+     newline ends a segment. */
+  function splitSpeech(buffer, final) {
+    const src = String(buffer === null || buffer === undefined ? "" : buffer);
+    const segs = [];
+    let start = 0;
+    for (let i = 0; i < src.length; i += 1) {
+      const ch = src[i];
+      let boundary = "\u3002\uff01\uff1f!?;\uff1b\n".includes(ch);
+      if (!boundary && ch === ".") {
+        const prev = i > 0 ? src[i - 1] : "";
+        const next = i + 1 < src.length ? src[i + 1] : "";
+        boundary = !(/\d/.test(prev) && /\d/.test(next))
+          && (i + 1 === src.length || /\s/.test(next));
+      }
+      if (!boundary) continue;
+      const seg = src.slice(start, i + 1).trim();
+      if (seg) segs.push(seg);
+      start = i + 1;
+    }
+    let rest = src.slice(start);
+    if (final) {
+      const tail = rest.trim();
+      if (tail) segs.push(tail);
+      rest = "";
+    }
+    return { segments: segs, rest };
+  }
+
+  return { createVad, createBarge, matchVoiceCommand, squash, TEXT_WORDS,
+           splitSpeech };
 });

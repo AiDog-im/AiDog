@@ -387,7 +387,8 @@ def test_wizard_eof_graceful(t: Path) -> None:
     check("mid-wizard EOF: no traceback", "Traceback" not in out, out[-500:])
     check("mid-wizard EOF: partial writes kept",
           own_line(t3 / "secrets.env", "WEB_TOKEN") == TOK_WEB)
-    check("mid-wizard EOF: exit pending 2", rc == 2, f"rc={rc}")
+    check("mid-wizard EOF: ready without optional bot slots", rc == 0,
+          f"rc={rc} {out[-200:]}")
     check("mid-wizard EOF: zero echo", no_leak(out, TOK_WEB, TOK_TG))
 
 
@@ -712,10 +713,11 @@ def test_region_prompt_and_check(t: Path) -> None:
     (t4 / "web" / "settings.json").write_text(json.dumps(st4), encoding="utf-8")
     rc, out = run(setup_py(t4), ["--check"])
     pend = out.split("pending:")[-1] if "pending:" in out else ""
-    check("global: --check requires the TG slots again",
-          rc == 2 and "settings region: global" in out
-          and "MYCORE_TG_TOKEN" in pend
-          and "AIDOG_TG_ALLOWED_USERS" in pend,
+    check("global: --check is also ready without TG (connectors optional)",
+          rc == 0 and "settings region: global" in out
+          and "all required slots filled" in out
+          and "pending:" not in out
+          and "MYCORE_TG_TOKEN" in out and "empty (optional)" in out,
           f"rc={rc} {out[-300:]}")
 
 

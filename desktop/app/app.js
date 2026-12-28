@@ -129,6 +129,10 @@ const state = {
   voiceApproval: null,
   voiceApprovalTimer: null,
   voiceApprovalFocus: null,
+  // Full-duplex voice polish: continuous barge handoff, queued speech, and a
+  // spoken sentence queued while the previous turn is still winding down.
+  bargeHandoff: false,
+  queuedVoice: null,
   // The Desktop shell's own version (runner exe/app), distinct from the
   // local console's product version in state.status.version.
   shellVersion: "",
@@ -1979,6 +1983,7 @@ function sendFromActive() {
 /* ----------------------------------------------------------------- turn */
 async function sendTurn(text, kind) {
   if (state.busy) return;
+  if (kind === "voice") state.bargeHandoff = false;
   state.busy = true;
   state.tools = [];
   state.fileSel = "";
@@ -2031,7 +2036,10 @@ async function sendTurn(text, kind) {
       await legacyChat();
     }
   } catch (err) {
-    if (err.name === "AbortError") {
+    if (err.name === "AbortError" && state.bargeHandoff) {
+      /* the person cut in over the answer: the handoff already opened a
+         listening recorder, so no "stopped" line is pushed */
+    } else if (err.name === "AbortError") {
       state.history.push({ role: "assistant", content: t("hub.turn.stopped", "Stopped by you.") });
       announce(t("hub.ann.stopped", "Stopped."));
     } else if (err.code === 401) {
@@ -2053,6 +2061,14 @@ async function sendTurn(text, kind) {
     paintStudioInspector();
     refreshCore();
     refreshLists();
+    if (state.queuedVoice) {
+      const queued = state.queuedVoice;
+      state.queuedVoice = null;
+      setTimeout(() => { if (!state.busy) sendTurn(queued, "voice"); }, 0);
+    } else if (state.voiceMode && !state.bargeHandoff
+               && !streamSpeechBusy() && !state.speaking) {
+      autoListen();
+    }
   }
 }
 
@@ -2162,7 +2178,7 @@ function stream(res) {
          case where nobody is watching: the shell drops it when focused. */
       const spoken = done && done.speak ? speak(out, done.speak_lang) : Promise.resolve();
       notifyReply(out);
-      spoken.then(() => { autoListen(); });
+      spoken.then(() => { if (!state.bargeHandoff) autoListen(); });
       resolve();
     }
 
@@ -2210,7 +2226,10 @@ async function voiceSessionTurn(text, signal) {
   }
   let reply = "";
   let spoke = false;
+  let usedDelta = false;
+  let speechBuf = "";
   let lastSeq = state.voiceSessionSeq || 0;
+  speechStreamReset();
   const onAbort = () => { void voiceSessionPost({ id, action: "cancel" }).catch(() => {}); };
   if (signal) signal.addEventListener("abort", onAbort, { once: true });
   try {
@@ -2219,7 +2238,7 @@ async function voiceSessionTurn(text, signal) {
       if (signal && signal.aborted) {
         const err = new Error("aborted"); err.name = "AbortError"; throw err;
       }
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 120));
       let res;
       try {
         res = await api("/api/voice/session?id=" + encodeURIComponent(id) +
@@ -2240,7 +2259,20 @@ async function voiceSessionTurn(text, signal) {
         if (!ev || typeof ev !== "object") continue;
         const seq = Number(ev.seq) || 0;
         if (seq > lastSeq) lastSeq = seq;
-        if (ev.type === "reply" || ev.type === "speak") {
+        if (ev.type === "delta") {
+          const piece = String((ev.data && ev.data.text) || "");
+          if (!piece) continue;
+          usedDelta = true;
+          speechBuf += piece;
+          if (EARS && EARS.splitSpeech) {
+            const split = EARS.splitSpeech(speechBuf, false);
+            speechBuf = split.rest;
+            for (const seg of split.segments) {
+              queueSpeechText(seg, "auto");
+              spoke = true;
+            }
+          }
+        } else if (ev.type === "reply" || ev.type === "speak") {
           const body = String((ev.data && ev.data.text) || "");
           if (ev.type === "reply" && body && !reply) {
             reply = body;
@@ -2252,6 +2284,20 @@ async function voiceSessionTurn(text, signal) {
               ? t("hub.ann.answer", "Answer ready.") + " " + fmtInt(chars) + " " + t("hub.chars", "chars")
               : t("hub.ann.empty", "No output."));
             notifyReply(body);
+            if (usedDelta) {
+              if (EARS && EARS.splitSpeech) {
+                const split = EARS.splitSpeech(speechBuf, true);
+                speechBuf = "";
+                for (const seg of split.segments) {
+                  queueSpeechText(seg, "auto");
+                  spoke = true;
+                }
+              }
+              if (!spoke) { queueSpeechText(body, "auto"); spoke = true; }
+            } else {
+              queueSpeechText(body, "auto");
+              spoke = true;
+            }
           } else if (ev.type === "speak" && body && !spoke) {
             spoke = true;
             if (!reply) {
@@ -2259,8 +2305,7 @@ async function voiceSessionTurn(text, signal) {
               state.history.push({ role: "assistant", content: body, ts: Date.now() / 1000 });
               paintThreads();
             }
-            const spoken = speak(body, "auto");
-            spoken.then(() => { autoListen(); });
+            queueSpeechText(body, "auto");
           }
         } else if (ev.type === "approval_request") {
           showVoiceApproval(ev.data || {}, id);
@@ -2268,9 +2313,8 @@ async function voiceSessionTurn(text, signal) {
           clearVoiceApproval();
         } else if (ev.type === "error") {
           throw new Error(String((ev.data && ev.data.error) || "voice failed"));
-        } else if (ev.type === "stopped") {
-          const err = new Error("aborted"); err.name = "AbortError"; throw err;
-        } else if (ev.type === "interrupted") {
+        } else if (ev.type === "stopped" || ev.type === "interrupted") {
+          if (state.bargeHandoff) return;
           const err = new Error("aborted"); err.name = "AbortError"; throw err;
         }
       }
@@ -2468,6 +2512,21 @@ async function toggleMic() {
   await startListening();
 }
 
+function attachRecorderStop(mr) {
+  mr.onstop = () => {
+    releaseMic();
+    const verdict = state.vad ? state.vad.result() : "done";
+    const blob = new Blob(state.chunks, { type: mr.mimeType || "audio/webm" });
+    state.chunks = [];
+    state.vad = null;
+    // "done" is the only verdict worth a transcription: "short" is a cough
+    // and "none" is an empty room, and uploading either spends the engine on
+    // nothing (and teaches the person that the button lies).
+    if (verdict !== "done") { discarded(verdict); return; }
+    transcribe(blob);
+  };
+}
+
 async function startListening() {
   if (isListening()) return true;
   const blocked = micBlocked();
@@ -2493,18 +2552,7 @@ async function startListening() {
   const mr = new MediaRecorder(stream);
   state.chunks = [];
   mr.ondataavailable = (e) => { if (e.data && e.data.size) state.chunks.push(e.data); };
-  mr.onstop = () => {
-    releaseMic();
-    const verdict = state.vad ? state.vad.result() : "done";
-    const blob = new Blob(state.chunks, { type: mr.mimeType || "audio/webm" });
-    state.chunks = [];
-    state.vad = null;
-    // "done" is the only verdict worth a transcription: "short" is a cough
-    // and "none" is an empty room, and uploading either spends the engine on
-    // nothing (and teaches the person that the button lies).
-    if (verdict !== "done") { discarded(verdict); return; }
-    transcribe(blob);
-  };
+  attachRecorderStop(mr);
   try {
     mr.start();
   } catch (e) {
@@ -2671,6 +2719,7 @@ async function transcribe(blob) {
       speakSide(sideMatch[1].trim());
       return;
     }
+    if (state.busy) { state.queuedVoice = text; return; }
     sendTurn(text, "voice");
   } catch (e) {
     toast(t("hub.mic.failed", "Transcription failed."));
@@ -2717,6 +2766,109 @@ async function speakSide(question) {
   } catch (e) { /* the side answer is optional; the main turn is untouched */ }
 }
 
+/* Streaming speech queue (full-duplex polish): each sentence is synthesized
+   while the previous one is still playing, so the first words arrive without
+   waiting for the whole answer. A barge-in clears the queue and hands the
+   active microphone stream over as the next listening session (with a short
+   pre-roll) instead of reopening the device from scratch. */
+const streamSpeech = { gen: 0, items: [], playing: false, waiters: [] };
+
+function streamSpeechBusy() {
+  return streamSpeech.playing || streamSpeech.items.length > 0 || !!state.speaking;
+}
+function speechStreamReset() {
+  streamSpeech.gen += 1;
+  streamSpeech.items = [];
+  streamSpeech.waiters = [];
+}
+function speechStreamInterrupt() {
+  streamSpeech.gen += 1;
+  streamSpeech.items = [];
+  const ws = streamSpeech.waiters.splice(0);
+  ws.forEach((fn) => { try { fn(); } catch (e) { /* gone */ } });
+  if (state.audio) {
+    try { state.audio.pause(); } catch (e) { /* gone */ }
+    state.audio = null;
+  }
+  state.speaking = false;
+}
+async function fetchSpeechUrl(text, lang) {
+  const sayLang = !lang || lang === "auto" ? (state.lang || "en") : lang;
+  try {
+    const res = await api("/api/say", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      json: { text: String(text).slice(0, 2000), lang: sayLang },
+    });
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    const mime = res.headers.get("Content-Type") || "audio/mpeg";
+    return URL.createObjectURL(new Blob([buf], { type: mime }));
+  } catch (e) { return null; }
+}
+function queueSpeechText(text, lang) {
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  const gen = streamSpeech.gen;
+  streamSpeech.items.push({ gen, promise: fetchSpeechUrl(clean, lang) });
+  pumpStreamSpeech();
+}
+async function pumpStreamSpeech() {
+  if (streamSpeech.playing) return;
+  streamSpeech.playing = true;
+  try {
+    while (streamSpeech.items.length) {
+      const item = streamSpeech.items.shift();
+      if (item.gen !== streamSpeech.gen) continue;
+      const url = await item.promise;
+      if (!url) continue;
+      if (item.gen !== streamSpeech.gen) { URL.revokeObjectURL(url); continue; }
+      await playSpeechUrl(url, item.gen);
+    }
+  } finally {
+    streamSpeech.playing = false;
+    if (streamSpeech.items.length) { pumpStreamSpeech(); return; }
+    const ws = streamSpeech.waiters.splice(0);
+    ws.forEach((fn) => { try { fn(); } catch (e) { /* gone */ } });
+    if (state.voiceMode && !state.bargeHandoff && !state.busy
+        && !state.speaking) autoListen();
+  }
+}
+function playSpeechUrl(url, gen) {
+  return new Promise((done) => {
+    let finished = false;
+    let stopBarge = null;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (stopBarge) { try { stopBarge(); } catch (e) { /* gone */ } }
+      URL.revokeObjectURL(url);
+      if (state.audio && state.audio._streamUrl === url) {
+        state.audio = null;
+        state.speaking = false;
+        paintPresence();
+      }
+      done();
+    };
+    const audio = new Audio(url);
+    audio._streamUrl = url;
+    state.audio = audio;
+    state.speaking = true;
+    paintPresence();
+    audio.volume = Math.min(1, Math.max(0, Number((state.settings || {}).voice_volume ?? 80) / 100));
+    (async () => {
+      if (state.voiceMode) {
+        try { stopBarge = await startBarge(audio); } catch (e) { stopBarge = null; }
+      }
+      if (finished || gen !== streamSpeech.gen) { finish(); return; }
+      audio.onended = finish;
+      audio.onerror = finish;
+      audio.onpause = finish;
+      try { await audio.play(); } catch (e) { finish(); }
+    })();
+  });
+}
+
 async function speak(text, lang) {
   const clean = String(text || "").slice(0, 2000);
   if (!clean) return;
@@ -2740,11 +2892,18 @@ async function speak(text, lang) {
     // who wants to cut in. The monitor notices a voice over the answer and
     // stops playback; it records NOTHING (that is the recorder's job, and it
     // starts only after the answer is silent).
-    const stopBarge = state.voiceMode ? await startBarge(audio) : null;
+    let stopBarge = state.voiceMode ? await startBarge(audio) : null;
+    if (stopBarge) streamSpeech.lastStopBarge = stopBarge;
     /* The voice loop needs to know WHEN the answer stopped sounding, not
        when playback started: the microphone may only reopen after that. */
     await new Promise((done) => {
-      const finish = () => { URL.revokeObjectURL(url); done(); };
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        URL.revokeObjectURL(url);
+        done();
+      };
       audio.onended = finish;
       audio.onerror = finish;
       // A pause is how an interruption arrives; without this listener the
@@ -2755,9 +2914,12 @@ async function speak(text, lang) {
     if (stopBarge) stopBarge();
   } catch (e) { /* silence is the honest fallback */ }
   finally {
-    state.speaking = false;
-    state.audio = null;
-    paintPresence();
+    if (!state.bargeHandoff) {
+      state.speaking = false;
+      state.audio = null;
+      paintPresence();
+    }
+    if (!state.bargeHandoff && state.voiceMode && !state.busy) autoListen();
   }
 }
 
@@ -2778,8 +2940,13 @@ async function startBarge(audio) {
   let stream = null;
   let ctx = null;
   let timer = null;
+  let mr = null;
+  let handedOff = false;
+  let roll = [];
   const close = () => {
+    if (handedOff) return;
     if (timer) { clearInterval(timer); timer = null; }
+    if (mr) { try { if (mr.state !== "inactive") mr.stop(); } catch (e) { /* gone */ } mr = null; }
     if (stream) { try { stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* gone */ } stream = null; }
     if (ctx) { try { ctx.close(); } catch (e) { /* gone */ } ctx = null; }
   };
@@ -2788,7 +2955,9 @@ async function startBarge(audio) {
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
     // The answer may already have finished while the device was opening.
-    if (audio.paused || audio.ended || state.audio !== audio) { close(); return null; }
+    if (audio.paused || audio.ended || state.audio !== audio || !state.voiceMode) {
+      close(); return null;
+    }
     ctx = new Ctx();
     const src = ctx.createMediaStreamSource(stream);
     const an = ctx.createAnalyser();
@@ -2797,13 +2966,62 @@ async function startBarge(audio) {
     const buf = new Float32Array(an.fftSize);
     const barge = EARS && EARS.createBarge ? EARS.createBarge() : null;
     if (!barge) { close(); return null; }
+    // Keep a rolling recording while the answer plays: when the person cuts
+    // in, this same stream and recorder become the next listening turn, so
+    // the first interrupting words are not lost (true full-duplex handoff).
+    if (typeof MediaRecorder !== "undefined") {
+      try {
+        mr = new MediaRecorder(stream);
+        mr.ondataavailable = (e) => {
+          if (e.data && e.data.size) {
+            roll.push(e.data);
+            if (roll.length > 5) roll.shift();    // ~500 ms pre-roll at 100 ms slices
+          }
+        };
+        mr.start(100);
+      } catch (e) { mr = null; roll = []; }
+    }
     timer = setInterval(() => {
       an.getFloatTimeDomainData(buf);
       let sum = 0;
       for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
       if (!barge.push(Math.sqrt(sum / buf.length))) return;
-      close();
-      try { audio.pause(); } catch (e) { /* gone */ }
+      // Barge! Hand the live stream over as the next listening turn.
+      clearInterval(timer); timer = null;
+      handedOff = true;
+      state.bargeHandoff = true;
+      speechStreamInterrupt();
+      if (state.voiceSessionId) {
+        void voiceSessionPost({ id: state.voiceSessionId, action: "barge_in" }).catch(() => {});
+      }
+      if (ctx) { try { ctx.close(); } catch (e) { /* gone */ } ctx = null; }
+      if (mr && mr.state !== "inactive") {
+        if (state.stream && state.stream !== stream) {
+          try { state.stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* gone */ }
+        }
+        if (state.actx && ctx !== state.actx) { try { state.actx.close(); } catch (e) { /* gone */ } }
+        const ears = EARS && EARS.createVad ? EARS.createVad() : null;
+        state.stream = stream;
+        state.recorder = mr;
+        state.chunks = roll.slice();
+        state.vad = ears;
+        if (ears) ears.push(0.05, 0);    // the interruption is already speech
+        mr.ondataavailable = (e) => {
+          if (e.data && e.data.size) state.chunks.push(e.data);
+        };
+        attachRecorderStop(mr);
+        state.tick = null;
+        if (ears) state.actx = startMeter(stream, ears);
+        paintMicButtons(true);
+        paintPresence();
+        announce(t("hub.mic.start", "Listening."));
+      } else {
+        // No recorder available: stop playback and reopen normally.
+        state.bargeHandoff = false;
+        try { audio.pause(); } catch (e) { /* gone */ }
+        close();
+        setTimeout(() => { if (state.voiceMode) autoListen(); }, 150);
+      }
     }, 50);
   } catch (e) {
     close();
@@ -2858,6 +3076,11 @@ function setVoiceMode(on, opts) {
     }).catch(() => {});
   }
   state.micWanted = next;
+  if (!next) {
+    state.bargeHandoff = false;
+    state.queuedVoice = null;
+    speechStreamReset();
+  }
   paintVoiceMode();
   paintPresence();
   if (next) {

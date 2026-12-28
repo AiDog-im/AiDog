@@ -45506,6 +45506,20 @@ def test_competitor_p1p2_voice_desktop() -> None:
               v2.state == "speaking" and any(e["type"] == "speak"
                                              and e["data"]["text"] == "reply: ping"
                                              for e in evs), v2.state)
+        v3 = voice_session.create(
+            lambda txt, s, st, em: (
+                em("delta", {"text": "Hel"}),
+                em("delta", {"text": "lo there."}),
+                em("progress", {"stage": "model_call"}),
+                {"text": "Hello there.", "stop": "final"})[-1],
+            session_id="vtest3")
+        v3.start_listening()
+        v3.transcript("hi")
+        check("voice: streaming deltas pass through as bounded delta events",
+              v3.wait(1.0)
+              and [e["data"]["text"] for e in v3.events_since(0)["events"]
+                   if e["type"] == "delta"] == ["Hel", "lo there."]
+              and v3.state == "speaking", v3.state)
         v2.reply_done()
         check("voice: reply_done returns to listening", v2.state == "listening")
         v2.request_approval("pl_1", "approve tool?")

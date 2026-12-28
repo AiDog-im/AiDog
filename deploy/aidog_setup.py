@@ -325,9 +325,9 @@ def required_slots() -> tuple[str, ...]:
     web/server.py REQUIRED_SLOTS with the Car I region tier (Q5): under
     region cn the two Telegram slots drop out, so a Feishu/DingTalk-only
     install reaches rc 0. The base tuple never changes."""
-    if settings_region_code() == "cn":
-        return ("WEB_TOKEN",)
-    return REQUIRED_BASE
+    # Owner ruling 2026-12-28: chat connectors (Telegram bot slots) are
+    # optional everywhere — a console chat with a model works without a bot.
+    return ("WEB_TOKEN",)
 
 
 def write_settings(data: dict) -> tuple[bool, str]:
@@ -416,10 +416,9 @@ def slot_report() -> tuple[int, list[str]]:
                 pending.append(key)
         elif not pat.match(v):
             mark = f"set (len {len(v)}) — INVALID format, fix by hand"
-            if required:
-                # a required slot that violates its format is NOT ready —
-                # same pending semantics as empty (fail-closed), never 0.
-                pending.append(key)
+            # any non-empty malformed slot blocks ready (even an optional
+            # connector slot must not be left broken)
+            pending.append(key)
         else:
             mark = f"set (len {len(v)})"
         say(f"{key:<26} {mark}  [{label}]")

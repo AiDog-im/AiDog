@@ -164,7 +164,7 @@
   "panel.gateway": "网关",
   "panel.watchdog": "看门狗",
   "panel.model": "模型通道",
-  "panel.telegram": "Telegram",
+  "panel.telegram": "聊天连接器",
   "panel.system": "系统",
   "panel.console": "控制台",
   "panel.service": "服务",
@@ -3662,5 +3662,6 @@
   "adv.openOverview": "打开总览",
   "adv.close": "关闭",
   "act.stackPendingMissing": "聊天服务仍缺少：{missing}。请在「设置 → Bot 与服务」中填写，然后再次点击「一键恢复」。",
-  "act.stackAutoConfigured": "已自动填入本机已有的机器人配置（{slots}）。"
+  "act.stackAutoConfigured": "已自动填入本机已有的机器人配置（{slots}）。",
+  "state.off": "未启用"
 }
