@@ -1,6 +1,6 @@
 {
-  "version": "0.5.226",
+  "version": "0.5.227",
   "date": "2026-12-28",
-  "notes": "## Desktop control works from every connected chat route\n\n- Screenshot requests work on chat routes that can send files (for example Feishu), and other routes answer plainly that they cannot carry images instead of failing silently.\n- Desktop action approvals are now bound to the exact chat or route that proposed them.\n- Small reliability updates.\n\nGates: core 6203/6203, smoke 1318/1318, frontend 1408/1408, desktop 185/185, source CJK 0, docs numbers agree, publish gate READY(0).",
-  "notes_zh": "## 任意已接入的聊天通道都能用桌面控制\n\n- 在支持发文件的聊天通道（如飞书）里，截图请求会直接把截图发回来；不支持图片的通道会如实提示无法发送，而不是静默失败。\n- 桌面操作审批现在绑定到发起提议的具体聊天或通道。\n- 若干可靠性改进。\n\n门禁：core 6203/6203、smoke 1318/1318、frontend 1408/1408、desktop 185/185、源码 CJK 0、数字一致、发布门 READY(0)。"
+  "notes": "## Clearer status warnings and an accurate model-channel check\n\n- The top status chip now answers a hover with the summary of what needs attention, and a click opens a details card listing every reason with a shortcut to the Overview panels.\n- The model-channel check now verifies the channel the way chat uses it, so a working model endpoint is no longer reported as a fault.\n- Status details now name what is still missing when the chat service has not been configured yet.\n\nGates: core 6208/6208, smoke 1318/1318, frontend 1412/1412, desktop 185/185, source CJK 0, docs numbers agree, publish gate READY(0).",
+  "notes_zh": "## 更清楚的状态警告，更准确的模型通道检查\n\n- 顶部状态标签现在鼠标移上去会显示需要注意的摘要，点击会打开详情卡片，列出每一条原因，并可一键跳到总览面板。\n- 模型通道检查改为按聊天实际使用的方式探测，正常可用的模型端点不再被误报为故障。\n- 聊天服务尚未配置时，状态详情会直接写明缺什么。\n\n门禁：core 6208/6208、smoke 1318/1318、frontend 1412/1412、desktop 185/185、源码 CJK 0、数字一致、发布门 READY(0)。"
 }

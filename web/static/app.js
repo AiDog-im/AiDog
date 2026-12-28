@@ -2122,8 +2122,17 @@ function renderStatus() {
 
   // advisory chip + ticker
   const chip = document.getElementById("advChip");
-  chip.className = "chip adv-" + adv.level;
+  chip.className = "chip adv-" + adv.level + " adv-chip-btn";
   chip.textContent = t("adv." + adv.level, adv.level.toUpperCase());
+  const advReasons = Array.isArray(adv.reasons) ? adv.reasons : [];
+  const advPlain = advReasons.map(advReasonText);
+  const advTitle = adv.level === "info"
+    ? t("ticker.ok", "All monitored systems nominal — advisory protocol idle.")
+    : t("adv.detailsTitle", "Status details") + " — " + advPlain.join("; ");
+  chip.title = advTitle;
+  chip.setAttribute("aria-label", advTitle);
+  chip.setAttribute("aria-expanded", advPopoverOpen ? "true" : "false");
+  if (advPopoverOpen) paintAdvPopover();
   const ticker = document.getElementById("ticker");
   ticker.className = "ticker " + adv.level;
   const tickText = document.getElementById("tickerText");
@@ -17995,10 +18004,80 @@ function gateDetail(body) {
 }
 
 /* localized "<panel>: <state>" advisory reason line (server sends raw ids) */
-function reasonHtml(r) {
+function advReasonText(r) {
   const m = String(r).match(/^([a-z0-9_]+):\s*(.+)$/i);
-  if (!m) return escapeHtml(r);
-  return escapeHtml(t("panel." + m[1], m[1]) + ": " + t("state." + m[2], m[2]));
+  if (!m) return String(r);
+  return t("panel." + m[1], m[1]) + ": " + t("state." + m[2], m[2]);
+}
+function reasonHtml(r) {
+  return escapeHtml(advReasonText(r));
+}
+let advPopoverOpen = false;
+function advPopoverPlace() {
+  const chip = document.getElementById("advChip");
+  const pop = document.getElementById("advPopover");
+  if (!chip || !pop || pop.hidden) return;
+  const r = chip.getBoundingClientRect();
+  const w = pop.offsetWidth || 320;
+  const h = pop.offsetHeight || 120;
+  const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w));
+  const top = Math.min(window.innerHeight - h - 8, r.bottom + 8);
+  pop.style.left = Math.round(left) + "px";
+  pop.style.top = Math.round(Math.max(8, top)) + "px";
+}
+function paintAdvPopover() {
+  const pop = document.getElementById("advPopover");
+  if (!pop) return;
+  const adv = (statusData && statusData.advisory) || { level: "info", reasons: [] };
+  const reasons = Array.isArray(adv.reasons) ? adv.reasons : [];
+  const title = t("adv.detailsTitle", "Status details") + " · " +
+    t("adv." + adv.level, adv.level.toUpperCase());
+  let html = '<div class="adv-pop-head"><span>' + escapeHtml(title) + '</span>' +
+    '<button class="btn adv-pop-close" type="button" id="advPopClose" aria-label="' +
+    escapeHtml(t("adv.close", "Close")) + '">&times;</button></div>';
+  if (!reasons.length) {
+    html += '<div class="adv-pop-empty">' +
+      escapeHtml(t("adv.detailsEmpty",
+        "Nothing needs attention right now — all monitored systems are online.")) +
+      '</div>';
+  } else {
+    html += '<ul class="adv-pop-list">' +
+      reasons.map(r => '<li>' + reasonHtml(r) + '</li>').join("") + '</ul>';
+    html += '<div class="adv-pop-foot">' +
+      escapeHtml(t("adv.detailsHint",
+        "Open Overview to see every panel and its detail.")) + '</div>';
+  }
+  html += '<div class="adv-pop-actions"><button class="btn" type="button" id="advPopOverview">' +
+    escapeHtml(t("adv.openOverview", "Open Overview")) +
+    '</button></div>';
+  pop.innerHTML = html;
+  const close = document.getElementById("advPopClose");
+  if (close) close.addEventListener("click", closeAdvPopover);
+  const ov = document.getElementById("advPopOverview");
+  if (ov) ov.addEventListener("click", () => {
+    closeAdvPopover();
+    if (typeof setView === "function") setView("overview");
+    const pane = document.getElementById("panels");
+    if (pane && pane.scrollIntoView) pane.scrollIntoView({ block: "center" });
+  });
+  advPopoverPlace();
+}
+function closeAdvPopover() {
+  const pop = document.getElementById("advPopover");
+  const chip = document.getElementById("advChip");
+  advPopoverOpen = false;
+  if (pop) pop.hidden = true;
+  if (chip) chip.setAttribute("aria-expanded", "false");
+}
+function toggleAdvPopover() {
+  const pop = document.getElementById("advPopover");
+  if (!pop) return;
+  if (advPopoverOpen) { closeAdvPopover(); return; }
+  advPopoverOpen = true;
+  pop.hidden = false;
+  paintAdvPopover();
+  const chip = document.getElementById("advChip");
+  if (chip) chip.setAttribute("aria-expanded", "true");
 }
 function reasonLi(r) { return `<li>&gt; ${reasonHtml(r)}</li>`; }
 
@@ -25400,4 +25479,26 @@ async function chatSuggestLoad(prefix) {
     const v = (input.value || "").trim();
     chatSuggestTimer = setTimeout(function () { chatSuggestLoad(v); }, 220);
   });
+})();
+
+/* Advisory chip: hover tooltip carries the summary; click/tap opens the
+   detailed status popover (list of reasons + link to Overview). */
+(function wireAdvChip() {
+  const chip = document.getElementById("advChip");
+  if (!chip) return;
+  chip.addEventListener("click", ev => {
+    ev.stopPropagation();
+    toggleAdvPopover();
+  });
+  document.addEventListener("click", ev => {
+    if (!advPopoverOpen) return;
+    const pop = document.getElementById("advPopover");
+    if (pop && (pop.contains(ev.target) || ev.target === chip)) return;
+    closeAdvPopover();
+  });
+  document.addEventListener("keydown", ev => {
+    if (ev.key === "Escape" && advPopoverOpen) closeAdvPopover();
+  });
+  window.addEventListener("resize", advPopoverPlace);
+  window.addEventListener("scroll", advPopoverPlace, true);
 })();

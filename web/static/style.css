@@ -3931,3 +3931,22 @@ dialog[open] { z-index: 260; }
 }
 html.shell-host #updToast { top: max(50px, calc(var(--topbar-h, 56px) + 52px)) !important; }
 #authToast, .auth-toast { z-index: 300 !important; }
+
+/* Advisory chip is a real button: hover shows the summary, click opens the
+   details popover above the title bar (never under the shellbar). */
+.adv-chip-btn { cursor: pointer; font: inherit; font-family: var(--font);
+  font-size: var(--fs-meta); letter-spacing: .1em; }
+.adv-chip-btn:hover, .adv-chip-btn:focus-visible { filter: brightness(.96);
+  outline: 2px solid rgba(40, 146, 255, .45); outline-offset: 2px; }
+.adv-popover { position: fixed; z-index: 240; width: min(420px, calc(100vw - 16px));
+  background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 10px 32px rgba(0, 22, 51, .2);
+  padding: 10px 12px; font-family: var(--font); font-size: var(--fs-sub); }
+.adv-pop-head { display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; font-weight: 600; margin-bottom: 6px; }
+.adv-pop-close { padding: 0 8px; line-height: 1.4; }
+.adv-pop-list { margin: 0 0 8px; padding-left: 18px; }
+.adv-pop-list li { margin: 4px 0; }
+.adv-pop-empty { margin: 4px 0 8px; color: var(--muted); }
+.adv-pop-foot { color: var(--muted); font-size: var(--fs-meta); margin-bottom: 8px; }
+.adv-pop-actions { display: flex; justify-content: flex-end; }

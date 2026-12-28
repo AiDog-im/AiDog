@@ -1461,6 +1461,88 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
+def _model_panel(cfg_bits: dict) -> dict:
+    """Model channel panel — a REACHABLE endpoint is not a working model.
+
+    The old probe asked GET /models for HTTP 200; any auth-refusing endpoint
+    answered 401 and was reported as a fault while chat worked (owner report
+    2026-12-28). The probe now resolves the FIRST model unit the same way
+    ChatClient does (env > settings > defaults, envslots/secrets.env key)
+    and makes one bounded chat-completions call. Any HTTP answer with a
+    JSON body that is not a 401/403/404/405/5xx outage counts as reachable
+    (a 400 validation reply still proves the channel answers); transport
+    failure, auth refusal or an outage is `down` with a sanitized detail.
+    The key value never enters the detail."""
+    from mycore import cli as _cli, model as _model, envslots as _slot
+    try:
+        cfg = _cli.resolve_model_config()
+        units = cfg.units() if hasattr(cfg, "units") else ()
+        unit = units[0] if units else (cfg.base_url, cfg.api_key_env, cfg.model)
+        base_url, key_slot, model = (str(unit[0] or "").rstrip("/"),
+                                     str(unit[1] or ""),
+                                     str(unit[2] or ""))
+    except Exception as e:  # noqa: BLE001 — a bad config is an honest down
+        return {"id": "model", "state": "down",
+                "detail": f"config unavailable ({type(e).__name__})"}
+    if not base_url.lower().startswith(("http://", "https://")):
+        return {"id": "model", "state": "down",
+                "detail": "endpoint is not an http(s) URL"}
+    key = ""
+    for slot in [x for x in key_slot.split(",") if x]:
+        try:
+            if os.environ.get(slot):
+                key = os.environ[slot]
+                break
+            got = _slot.slot_value(slot)
+            if got:
+                key = got
+                break
+        except Exception:  # noqa: BLE001 — absence is the normal case
+            continue
+    if not key:
+        try:
+            key = read_env_slot("MODEL_API_KEY") or ""
+        except Exception:  # noqa: BLE001
+            key = ""
+    url = base_url + "/chat/completions"
+    payload = json.dumps({"model": model or "probe", "max_tokens": 1,
+                          "messages": [{"role": "user", "content": "hi"}]}
+                         ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    last = ""
+    for attempt in (0, 1):
+        req = urllib.request.Request(url, data=payload, headers=headers,
+                                     method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=6.0) as r:
+                body = r.read(2048)
+                return {"id": "model", "state": "up",
+                        "detail": f"{base_url} model={model} "
+                                  f"answered HTTP {r.status}"}
+        except urllib.error.HTTPError as e:
+            code = int(getattr(e, "code", 0) or 0)
+            if code in (400, 422, 200):
+                return {"id": "model", "state": "up",
+                        "detail": f"{base_url} model={model} "
+                                  f"answered HTTP {code} (reachable)"}
+            if code in (401, 403):
+                return {"id": "model", "state": "down",
+                        "detail": f"{base_url} refused the key (HTTP {code})"}
+            if code == 404:
+                return {"id": "model", "state": "down",
+                        "detail": f"{base_url} has no chat/completions "
+                                  f"(HTTP 404) — check the endpoint path"}
+            last = f"HTTP {code}"
+        except Exception as e:  # noqa: BLE001 — transport failure
+            last = type(e).__name__
+        if attempt == 0:
+            time.sleep(0.4)
+    return {"id": "model", "state": "down",
+            "detail": f"{base_url} unreachable ({last or 'no answer'})"}
+
+
 def http_status(url: str, timeout: float = 2.5) -> int | None:
     for attempt in (0, 1):  # first call in a fresh process can flake (observed P2)
         try:
@@ -2350,6 +2432,17 @@ def mycore_service_facts() -> dict:
                    "poll": {"state": "unknown", "errors": 0, "last_ok_at": None,
                             "last_ok_age_sec": None, "last_err_at": None,
                             "last_event_at": None}}
+    if state == "pending(fail-closed)":
+        missing = []
+        if not read_env_slot("MYCORE_TG_TOKEN"):
+            missing.append("Telegram bot token (MYCORE_TG_TOKEN)")
+        if not (os.environ.get("AIDOG_TG_ALLOWED_USERS")
+                or read_env_slot("AIDOG_TG_ALLOWED_USERS")):
+            missing.append("owner allowlist (AIDOG_TG_ALLOWED_USERS)")
+        facts["pending_reason"] = (
+            "not configured: " + ", ".join(missing)
+            if missing else "not started (open Setup / RESTORE)")
+        facts["pending_missing"] = missing
     tail = _tail_text(MYCORE_SERVICE_LOG, 65536)   # tail window = tail-count
     lines = [ln for ln in tail.splitlines() if ln.strip()]
     facts["log_lines"] = len(lines)
@@ -2363,6 +2456,8 @@ def mycore_service_facts() -> dict:
 
 def mycore_service_detail(facts: dict) -> str:
     bits = [f"mycore service: {facts['state']}"]
+    if facts.get("pending_reason"):
+        bits.append(str(facts["pending_reason"]))
     if facts.get("pid"):
         bits.append(f"pid {facts['pid']}")
     poll = facts.get("poll") or {}
@@ -5504,8 +5599,6 @@ def collect_status() -> dict:
         # profile is active, same budgets, honest 0 when absent.
         mem, usr = profile_paths.memory_slots(REPO)
     cfg_bits = read_config_bits()
-    mbase = (cfg_bits.get("model_base_url") or "http://localhost:3456/v1").rstrip("/")
-    mprobe = f"{mbase}/models" if mbase.endswith("/v1") else f"{mbase}/v1/models"
     svc = mycore_service_facts()
     wdf = mycore_watchdog_facts()
     tg_panel: dict = _telegram_panel(svc)
@@ -5513,7 +5606,7 @@ def collect_status() -> dict:
         _kernel_panel(svc),
         _gateway_panel(svc),
         _watchdog_panel(wdf),
-        {"id": "model", "state": "up" if http_status(mprobe, timeout=5.0) == 200 else "down"},
+        _model_panel(cfg_bits),
         tg_panel,
     ]
     # Probe hysteresis: the channel endpoint stalls 5-15s in maintenance windows

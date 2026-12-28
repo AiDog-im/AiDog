@@ -38136,6 +38136,7 @@ def main() -> int:
         test_desktop_cmd,
         test_screensense,
         test_computer_channels,
+        test_model_panel_probe,
         test_walletpolicy,
         test_studio_preview,
         test_aipay,
@@ -41979,6 +41980,85 @@ def test_computer_channels() -> None:
             os.environ.pop(POLL_BOT_ENV, None)
         else:
             os.environ[POLL_BOT_ENV] = saved_tok
+
+
+def test_model_panel_probe() -> None:
+    """Model panel probe: authenticated chat/completions (not bare /models),
+    so an auth-requiring local endpoint is online when chat works."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from unittest.mock import patch as _patch
+    import web.server as ws
+    from mycore import cli as cli_mod
+    from mycore.model import ModelConfig
+
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            seen.append((self.path, self.headers.get("Authorization") or "",
+                         (body.get("model") or "")))
+            if self.headers.get("Authorization") != "Bearer test-key":
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b'{"error":"unauthorized"}')
+                return
+            if body.get("model") == "bad":
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b'{"error":"bad request"}')
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"choices":[{"message":{"content":"ok"}}]}')
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    saved_key = os.environ.get("MODEL_API_KEY")
+    try:
+        os.environ["MODEL_API_KEY"] = "test-key"
+        cfg = ModelConfig(base_url=f"http://127.0.0.1:{port}/v1", model="good")
+        with _patch.object(cli_mod, "resolve_model_config", lambda: cfg):
+            up = ws._model_panel({})
+        check("mp: authenticated chat probe marks the model channel online",
+              up.get("state") == "up" and "answered HTTP 200" in up.get("detail", "")
+              and seen and seen[-1][0] == "/v1/chat/completions"
+              and seen[-1][1] == "Bearer test-key", (up, seen[-1:]))
+        check("mp: the probe detail never echoes the key",
+              "test-key" not in json.dumps(up))
+        os.environ["MODEL_API_KEY"] = "wrong-key"
+        with _patch.object(cli_mod, "resolve_model_config", lambda: cfg):
+            bad = ws._model_panel({})
+        check("mp: a refused key is an honest down with HTTP 401 detail",
+              bad.get("state") == "down" and "refused the key (HTTP 401)"
+              in bad.get("detail", ""), bad)
+        os.environ["MODEL_API_KEY"] = "test-key"
+        cfg_bad = ModelConfig(base_url=f"http://127.0.0.1:{port}/v1", model="bad")
+        with _patch.object(cli_mod, "resolve_model_config", lambda: cfg_bad):
+            reach = ws._model_panel({})
+        check("mp: a 400 validation reply still proves the channel is reachable",
+              reach.get("state") == "up" and "HTTP 400" in reach.get("detail", "")
+              and "reachable" in reach.get("detail", ""), reach)
+        dead = ModelConfig(base_url="http://127.0.0.1:1/v1", model="x")
+        with _patch.object(cli_mod, "resolve_model_config", lambda: dead):
+            gone = ws._model_panel({})
+        check("mp: an unreachable endpoint is reported down honestly",
+              gone.get("state") == "down" and "unreachable" in gone.get("detail", ""),
+              gone)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        if saved_key is None:
+            os.environ.pop("MODEL_API_KEY", None)
+        else:
+            os.environ["MODEL_API_KEY"] = saved_key
 
 
 def test_screensense() -> None:

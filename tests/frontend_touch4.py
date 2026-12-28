@@ -4196,6 +4196,69 @@ def test_settings_fold_and_shellbar(browser) -> list[str]:
 
 
 
+def test_advisory_chip_details(browser) -> list[str]:
+    """Top advisory chip: hover title carries the reasons and click/tap opens
+    a details popover (reasons, close, jump to Overview)."""
+    errors: list[str] = []
+    api = Api()
+    api.status = dict(
+        STATUS_STUDIO,
+        advisory={"level": "urgent",
+                  "reasons": ["kernel: down", "model: down"]},
+        panels=[{"id": "kernel", "state": "down", "detail": "pending"},
+                {"id": "model", "state": "down", "detail": "HTTP 401"}])
+    page, errs = open_console(browser, api, view="settings")
+    errors += errs
+    try:
+        page.wait_for_timeout(400)
+        chip = page.evaluate("""() => {
+          const c = document.getElementById('advChip');
+          return {tag: c.tagName, text: c.textContent.trim(),
+                  title: c.title, open: c.getAttribute('aria-expanded'),
+                  hidden: document.getElementById('advPopover').hidden};
+        }""")
+        check("ADV-1 the advisory chip is a button whose hover title lists the reasons",
+              chip["tag"] == "BUTTON" and chip["text"] == "URGENT"
+              and "kernel: FAULT" in chip["title"]
+              and "model: FAULT" in chip["title"]
+              and chip["open"] == "false" and chip["hidden"] is True, str(chip))
+        page.keyboard.press("Escape")   # dismiss the urgent takeover first
+        page.wait_for_timeout(120)
+        page.click("#advChip")
+        page.wait_for_timeout(150)
+        pop = page.evaluate("""() => {
+          const p = document.getElementById('advPopover');
+          const r = p.getBoundingClientRect();
+          return {hidden: p.hidden, text: p.textContent,
+                  open: document.getElementById('advChip')
+                    .getAttribute('aria-expanded'),
+                  onTop: r.top >= 0 && r.bottom <= window.innerHeight + 1,
+                  z: getComputedStyle(p).zIndex};
+        }""")
+        check("ADV-2 clicking the chip opens a popover listing every reason",
+              pop["hidden"] is False and "kernel: FAULT" in pop["text"]
+              and "model: FAULT" in pop["text"] and pop["open"] == "true"
+              and pop["onTop"] and int(pop["z"]) >= 240, str(pop))
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+        closed = page.evaluate(
+            "() => document.getElementById('advPopover').hidden")
+        check("ADV-3 Escape closes the advisory popover", closed is True)
+        page.click("#advChip")
+        page.wait_for_timeout(120)
+        page.click("#advPopOverview")
+        page.wait_for_timeout(250)
+        went = page.evaluate("""() => ({
+          pop: document.getElementById('advPopover').hidden,
+          view: document.getElementById('view-overview')?.classList.contains('active')
+            || (document.getElementById('view-overview') || {}).hidden === false})""")
+        check("ADV-4 the popover's Open Overview lands on the panels",
+              went["pop"] is True and went["view"] is True, str(went))
+    finally:
+        page.close()
+    return errors
+
+
 def test_computer_ui_extras(browser) -> list[str]:
     """Eyes card extras: voice alerts switch + TEST VOICE, OCR language info,
     ASK WHAT IS ON SCREEN, Bearer-gated posts, and SAVE carrying narrate."""
@@ -10343,6 +10406,7 @@ def main() -> int:
             errors += test_settings_tier(browser, Api())
             errors += test_settings_fold_and_shellbar(browser)
             errors += test_computer_ui_extras(browser)
+            errors += test_advisory_chip_details(browser)
             errors += test_aipay_card(browser)
             errors += test_welcome_banner(browser, Api())
             errors += test_help_start_here(browser, Api())

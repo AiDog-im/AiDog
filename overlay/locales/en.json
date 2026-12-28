@@ -3655,5 +3655,10 @@
   "comp.seeDone": "Screen understanding ready ({chars} chars)",
   "comp.seeRejected": "The configured model did not describe the screen (it may not accept images).",
   "cmd.computer.shotNoFile": "Screenshot saved on this computer ({bytes} B), but this chat route cannot carry images. Open the console to view it, or use Telegram for screenshots.",
-  "cmd.computer.shotChannelSent": "Screenshot sent ({bytes} B)."
+  "cmd.computer.shotChannelSent": "Screenshot sent ({bytes} B).",
+  "adv.detailsTitle": "Status details",
+  "adv.detailsEmpty": "Nothing needs attention right now — all monitored systems are online.",
+  "adv.detailsHint": "Open Overview to see every panel and its detail.",
+  "adv.openOverview": "Open Overview",
+  "adv.close": "Close"
 }

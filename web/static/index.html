@@ -109,7 +109,10 @@
            it lands where that state's next step is (talk, or connect a
            brain). Presence only; counters and booleans, no secrets. -->
       <button class="chip pet-chip" id="petChip" type="button" hidden></button>
-      <span class="chip adv-info" id="advChip">INFO</span>
+      <button class="chip adv-info adv-chip-btn" id="advChip" type="button"
+              aria-haspopup="dialog" aria-expanded="false"
+              aria-controls="advPopover"
+              title="Status details">INFO</button>
     </div>
     <div class="head-right">
       <!-- car HUB-9: the console can be the SAME window's other page (the
@@ -136,6 +139,8 @@
               title="Operations: machines, approvals, voice, computer use">OPS</button>
     </div>
   </header>
+  <div class="adv-popover" id="advPopover" role="dialog" aria-live="polite"
+       aria-label="Status details" hidden></div>
 
   <div class="update-banner" id="updateBanner" hidden>
     <span class="upd-dot"></span>

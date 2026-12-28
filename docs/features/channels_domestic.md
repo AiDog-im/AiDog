@@ -82,7 +82,7 @@ implementations before coding — response shapes are never guessed)
   acceptance is `raw > t` or (`raw == t` and id not yet seen), so same-t
   arrivals deliver once and boundary duplicates never repeat.
   Token-invalid codes `99991663/99991664/99991665/99991668` invalidate the
-  cache and retry **once**; quota/rate codes `99991400/99991408` fail
+  cache and retry **once**; quota/rate codes `99991400/99991412` fail
   honestly without retry. Only the `code` is ever surfaced, never `msg`.
 - **WeChat token**: `GET /cgi-bin/token?grant_type=client_credential&appid=…&secret=…`
   → `{"access_token","expires_in":7200}` (same module-level cache).
