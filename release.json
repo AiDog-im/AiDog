@@ -1,6 +1,6 @@
 {
-  "version": "0.5.236",
+  "version": "0.5.237",
   "date": "2026-12-28",
-  "notes": "## More reliable startup and updates\n\n- The local console now follows the port it actually bound, so a busy default port no longer causes repeated restart attempts in the background.\n- One console runs per installation folder; extra launcher attempts exit quietly instead of stacking duplicate processes.\n- Version checks read the folder's git metadata directly instead of launching git, so a failed git launch can no longer raise a Windows error popup.\n\nGates: core 6217/6217, smoke 1320/1320, frontend 1414/1414, desktop 192/192, source CJK 0, docs numbers agree, publish gate READY(0).",
-  "notes_zh": "## 启动与更新更可靠\n\n- 本地控制台会跟随自己实际绑定的端口，默认端口被占用时不再在后台反复尝试重启。\n- 每个安装目录只运行一个控制台；多余的启动尝试会安静退出，不再堆积重复进程。\n- 版本检查直接读取目录里的 git 元数据，不再启动 git，git 启动失败时也不会再弹出 Windows 错误提示框。\n\n闸：core 6217/6217、smoke 1320/1320、frontend 1414/1414、desktop 192/192、source CJK 0、docs numbers 一致、publish gate READY(0)。"
+  "notes": "## Background supervision stays single and in sync\n\n- The background supervisor follows the console's actual bound port, including a fallback port, instead of restarting in a loop.\n- Only one supervisor loop can run per installation folder; duplicate starts exit quietly and the shared PID file always points at the live owner.\n- This prevents duplicate service/watchdog processes when the default port is occupied or forwarded.\n\nGates: core 6217/6217, smoke 1320/1320, frontend 1414/1414, desktop 192/192, source CJK 0, docs numbers agree, publish gate READY(0).",
+  "notes_zh": "## 后台守护保持单实例并与控制台端口一致\n\n- 后台守护跟随控制台实际绑定的端口（包括回退端口），不再在后台循环重启。\n- 每个安装目录只能运行一个守护循环；重复启动会安静退出，共享 PID 文件始终指向存活的守护进程。\n- 默认端口被占用或被转发时，不再堆积重复的服务/守护进程。\n\n闸：core 6217/6217、smoke 1320/1320、frontend 1414/1414、desktop 192/192、source CJK 0、docs numbers 一致、publish gate READY(0)。"
 }

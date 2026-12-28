@@ -339,11 +339,25 @@ def _watchdog_config(repo: Path, port: int, python: str) -> tuple[Path, bool]:
         return cfg, False
 
 
+def _actual_port(repo: Path, port: int) -> int:
+    """When a port forward/desktop proxy answers on the requested port while
+    the console records another port it actually bound, use the recorded port
+    so watchdog config and restart commands agree on one value."""
+    try:
+        n = int((_state_dir(repo) / "console.port").read_text(
+            encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        return port
+    if 1024 <= n <= 65535 and n != int(port) and _console_up(n):
+        return n
+    return port
+
+
 def status(repo: Path | None = None, port: int | None = None,
            python: str | None = None) -> dict:
     repo = Path(repo or ROOT)
     python = python or sys.executable
-    port = resolve_port(repo, port)
+    port = _actual_port(repo, resolve_port(repo, port))
     spid = _service_pid(repo)
     wpid = _watchdog_pid(repo)
     c_up = _console_up(port)
@@ -552,7 +566,7 @@ def activate(repo: Path | None = None, port: int | None = None,
              python: str | None = None, start_console: bool = True) -> dict:
     repo = Path(repo or ROOT)
     python = python or sys.executable
-    port = resolve_port(repo, port)
+    port = _actual_port(repo, resolve_port(repo, port))
     with _ACTIVATE_LOCK:
         lock = _acquire_file_lock(repo)
         if lock is None:

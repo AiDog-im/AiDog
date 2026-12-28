@@ -597,6 +597,54 @@ def run_restart_result(t: dict, restart: Callable[[dict], tuple[bool, str]]) -> 
 
 # ------------------------------------------------------------------ CLI ----
 
+def _acquire_daemon_lock(config_path: str):
+    """One live watchdog loop per folder: a duplicate exits instead of
+    accumulating alongside the first (Windows has no pgrep fallback)."""
+    try:
+        cfg = Path(config_path).resolve()
+        data = cfg.parent.parent / "data"
+        data.mkdir(parents=True, exist_ok=True)
+        fh = open(data / "mycore_watchdog.lock", "a+b")
+    except OSError:
+        return True
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0, 2)
+            if fh.tell() == 0:
+                fh.write(b"\0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        # Another watchdog holds the lock: keep the shared pidfile pointing
+        # at that live owner so launchers see one watchdog, not this duplicate.
+        try:
+            fh.seek(0)
+            raw = fh.read().decode("ascii", "ignore").strip().split()
+            if raw and raw[0].isdigit():
+                (data / "mycore_watchdog.pid").write_text(raw[0] + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            fh.close()
+        except OSError:
+            pass
+        return None
+    try:
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n".encode("ascii"))
+        fh.flush()
+        (data / "mycore_watchdog.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    except OSError:
+        pass
+    return fh
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI: python3 -m mycore.watchdog --config path [--once|--loop N] [--execute]
 
@@ -627,6 +675,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.execute:
         cfg.dry_run = False
+
+    daemon_lock = True
+    if not args.once and args.loop is None:
+        daemon_lock = _acquire_daemon_lock(args.config)
+        if daemon_lock is None:
+            print("[wd] another watchdog is already running for this folder; exiting",
+                  file=sys.stderr)
+            return 0
 
     state_path = args.state or (args.config + ".state.json")
     # Delivery token: send-only, so no getUpdates conflict with the chat
