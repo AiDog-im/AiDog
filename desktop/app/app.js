@@ -133,6 +133,7 @@ const state = {
   // spoken sentence queued while the previous turn is still winding down.
   bargeHandoff: false,
   queuedVoice: null,
+  thinkMonitor: null,
   // The Desktop shell's own version (runner exe/app), distinct from the
   // local console's product version in state.status.version.
   shellVersion: "",
@@ -2230,6 +2231,13 @@ async function voiceSessionTurn(text, signal) {
   let speechBuf = "";
   let lastSeq = state.voiceSessionSeq || 0;
   speechStreamReset();
+  let stopThink = null;
+  startThinkMonitor().then((fn) => { stopThink = fn; }).catch(() => {});
+  const stopThinkNow = () => {
+    const fn = stopThink;
+    stopThink = null;
+    if (fn) { try { fn(); } catch (e) { /* gone */ } }
+  };
   const onAbort = () => { void voiceSessionPost({ id, action: "cancel" }).catch(() => {}); };
   if (signal) signal.addEventListener("abort", onAbort, { once: true });
   try {
@@ -2262,6 +2270,7 @@ async function voiceSessionTurn(text, signal) {
         if (ev.type === "delta") {
           const piece = String((ev.data && ev.data.text) || "");
           if (!piece) continue;
+          stopThinkNow();
           usedDelta = true;
           speechBuf += piece;
           if (EARS && EARS.splitSpeech) {
@@ -2273,6 +2282,7 @@ async function voiceSessionTurn(text, signal) {
             }
           }
         } else if (ev.type === "reply" || ev.type === "speak") {
+          stopThinkNow();
           const body = String((ev.data && ev.data.text) || "");
           if (ev.type === "reply" && body && !reply) {
             reply = body;
@@ -2312,6 +2322,7 @@ async function voiceSessionTurn(text, signal) {
         } else if (ev.type === "approval_decision") {
           clearVoiceApproval();
         } else if (ev.type === "error") {
+          stopThinkNow();
           throw new Error(String((ev.data && ev.data.error) || "voice failed"));
         } else if (ev.type === "stopped" || ev.type === "interrupted") {
           if (state.bargeHandoff) return;
@@ -2329,6 +2340,7 @@ async function voiceSessionTurn(text, signal) {
     }
     throw new Error("voice turn timed out");
   } finally {
+    stopThinkNow();
     if (signal) signal.removeEventListener("abort", onAbort);
   }
 }
@@ -2934,6 +2946,121 @@ function stopSpeaking() {
 /* The interruption monitor: a SECOND, analyser-only microphone while the
    answer plays (echo-cancelled by the platform, so the speaker's own voice is
    not heard as a person). Its stream is closed the moment it fires. */
+/* Shared barge handoff: the live microphone stream + rolling recorder become
+   the next listening turn (pre-roll kept), the answer/queue stops, and the
+   server is told to interrupt. Returns true when the stream was adopted. */
+function adoptLiveCapture(stream, mr, roll, oldTimer, oldCtx) {
+  if (oldTimer) clearInterval(oldTimer);
+  if (oldCtx) { try { oldCtx.close(); } catch (e) { /* gone */ } }
+  state.bargeHandoff = true;
+  speechStreamInterrupt();
+  if (state.voiceSessionId) {
+    void voiceSessionPost({ id: state.voiceSessionId, action: "barge_in" }).catch(() => {});
+  }
+  if (!mr || mr.state === "inactive") return false;
+  if (state.stream && state.stream !== stream) {
+    try { state.stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* gone */ }
+  }
+  if (state.actx && state.actx !== oldCtx) { try { state.actx.close(); } catch (e) { /* gone */ } }
+  const ears = EARS && EARS.createVad ? EARS.createVad() : null;
+  state.stream = stream;
+  state.recorder = mr;
+  state.chunks = roll.slice();
+  state.vad = ears;
+  if (ears) ears.push(0.05, 0);
+  mr.ondataavailable = (e) => {
+    if (e.data && e.data.size) state.chunks.push(e.data);
+  };
+  attachRecorderStop(mr);
+  state.tick = null;
+  if (ears) state.actx = startMeter(stream, ears);
+  paintMicButtons(true);
+  paintPresence();
+  announce(t("hub.mic.start", "Listening."));
+  return true;
+}
+
+/* Thinking-phase barge: while the model works (before any answer audio),
+   keep a light echo-cancelled microphone monitor. If the person starts
+   talking, adopt that same stream as the next listening turn and interrupt
+   the running model turn — true full-duplex across thinking and speaking. */
+async function startThinkMonitor() {
+  if (!state.voiceMode || micBlocked() || state.recorder || state.stream) return null;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx || !navigator.mediaDevices || typeof MediaRecorder === "undefined") return null;
+  let stream = null;
+  let ctx = null;
+  let timer = null;
+  let mr = null;
+  let stopped = false;
+  let handedOff = false;
+  let roll = [];
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (handedOff) return;
+    if (timer) { clearInterval(timer); timer = null; }
+    if (mr) { try { if (mr.state !== "inactive") mr.stop(); } catch (e) { /* gone */ } mr = null; }
+    if (stream) { try { stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* gone */ } stream = null; }
+    if (ctx) { try { ctx.close(); } catch (e) { /* gone */ } ctx = null; }
+    if (state.thinkMonitor === stop) state.thinkMonitor = null;
+  };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    if (stopped || !state.voiceMode || state.recorder || state.audio) {
+      try { stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* gone */ }
+      return null;
+    }
+    ctx = new Ctx();
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const barge = EARS && EARS.createBarge
+      ? EARS.createBarge({ minLevel: 0.02, frames: 2, startRatio: 4.0 }) : null;
+    if (!barge) { stop(); return null; }
+    try {
+      mr = new MediaRecorder(stream);
+      mr.ondataavailable = (e) => {
+        if (e.data && e.data.size) {
+          roll.push(e.data);
+          if (roll.length > 5) roll.shift();
+        }
+      };
+      mr.start(100);
+    } catch (e) { mr = null; roll = []; }
+    timer = setInterval(() => {
+      an.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
+      if (!barge.push(Math.sqrt(sum / buf.length))) return;
+      clearInterval(timer); timer = null;
+      stopped = true;
+      if (state.thinkMonitor === stop) state.thinkMonitor = null;
+      handedOff = adoptLiveCapture(stream, mr, roll, null, ctx);
+      if (!handedOff) {
+        state.bargeHandoff = false;
+        stop();
+        setTimeout(() => { if (state.voiceMode) autoListen(); }, 150);
+      }
+    }, 50);
+    state.thinkMonitor = stop;
+    return stop;
+  } catch (e) {
+    stop();
+    return null;
+  }
+}
+
+function stopThinkMonitor() {
+  const stop = state.thinkMonitor;
+  state.thinkMonitor = null;
+  if (stop) { try { stop(); } catch (e) { /* gone */ } }
+}
+
 async function startBarge(audio) {
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx || !navigator.mediaDevices) return null;
@@ -2988,33 +3115,11 @@ async function startBarge(audio) {
       if (!barge.push(Math.sqrt(sum / buf.length))) return;
       // Barge! Hand the live stream over as the next listening turn.
       clearInterval(timer); timer = null;
-      handedOff = true;
-      state.bargeHandoff = true;
-      speechStreamInterrupt();
-      if (state.voiceSessionId) {
-        void voiceSessionPost({ id: state.voiceSessionId, action: "barge_in" }).catch(() => {});
-      }
-      if (ctx) { try { ctx.close(); } catch (e) { /* gone */ } ctx = null; }
-      if (mr && mr.state !== "inactive") {
-        if (state.stream && state.stream !== stream) {
-          try { state.stream.getTracks().forEach((tr) => tr.stop()); } catch (e) { /* gone */ }
-        }
-        if (state.actx && ctx !== state.actx) { try { state.actx.close(); } catch (e) { /* gone */ } }
-        const ears = EARS && EARS.createVad ? EARS.createVad() : null;
-        state.stream = stream;
-        state.recorder = mr;
-        state.chunks = roll.slice();
-        state.vad = ears;
-        if (ears) ears.push(0.05, 0);    // the interruption is already speech
-        mr.ondataavailable = (e) => {
-          if (e.data && e.data.size) state.chunks.push(e.data);
-        };
-        attachRecorderStop(mr);
-        state.tick = null;
-        if (ears) state.actx = startMeter(stream, ears);
-        paintMicButtons(true);
-        paintPresence();
-        announce(t("hub.mic.start", "Listening."));
+      const adopted = adoptLiveCapture(stream, mr, roll, null, ctx);
+      ctx = null;
+      handedOff = adopted;
+      if (adopted) {
+        handedOff = true;
       } else {
         // No recorder available: stop playback and reopen normally.
         state.bargeHandoff = false;

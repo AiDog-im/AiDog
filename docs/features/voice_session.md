@@ -173,3 +173,9 @@ No credential slot exists for this feature — local STT needs none
   sent automatically.
 - Still the same free local chain: `/api/stt` + `/api/say` + configured
   model; no WebRTC/LiveKit dependency required.
+
+- Thinking-phase barge (v0.5.234): while the model is still working and no
+  answer audio is playing, a light echo-cancelled microphone monitor runs;
+  speaking over it adopts the SAME live stream/recorder as the next listening
+  turn and interrupts the running model turn (`barge_in`), closing the gap
+  between speaking-stage barge and a true continuous conversation.
