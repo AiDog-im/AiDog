@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -250,26 +251,58 @@ def release_url(platform_key: str) -> str:
             f"v{entry['version']}/{entry['archive']}")
 
 
-def _http_get(url: str, *, timeout: float = 45.0,
+_NET_LOCK = threading.Lock()
+
+
+def _open_prefer_ipv4(req, timeout: float):
+    """Open a URL preferring IPv4 addresses.
+
+    On dual-stack Macs a dead IPv6 route can hold the whole socket timeout
+    before Python tries the working IPv4 address (measured 2026-12-29: system
+    curl -4 downloaded in 2.8 s while urllib timed out at 45 s). Only the
+    connect/open phase is wrapped; the patch is restored immediately.
+    """
+    orig = socket.getaddrinfo
+
+    def prefer_v4(*args, **kwargs):
+        rows = orig(*args, **kwargs)
+        v4 = [r for r in rows if r[0] == socket.AF_INET]
+        return v4 or rows
+
+    with _NET_LOCK:
+        socket.getaddrinfo = prefer_v4
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        finally:
+            socket.getaddrinfo = orig
+
+
+def _http_get(url: str, *, timeout: float = 30.0,
               max_bytes: int = MAX_HTTP_BYTES) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "aidog-desktop"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            chunks = []
-            size = 0
-            while True:
-                chunk = r.read(65536)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > max_bytes:
-                    raise DeskDiveError("DeskDive download is larger than expected")
-                chunks.append(chunk)
-            return b"".join(chunks)
-    except DeskDiveError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise DeskDiveError(f"could not download DeskDive ({type(e).__name__})") from None
+    last = None
+    for attempt in range(2):
+        req = urllib.request.Request(url, headers={"User-Agent": "aidog-desktop"})
+        try:
+            with _open_prefer_ipv4(req, timeout) as r:
+                chunks = []
+                size = 0
+                while True:
+                    chunk = r.read(65536)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise DeskDiveError("DeskDive download is larger than expected")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        except DeskDiveError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if attempt == 0:
+                time.sleep(0.4)
+                continue
+    raise DeskDiveError(f"could not download DeskDive ({type(last).__name__})") from None
 
 
 def default_install_path(platform_key: str) -> Path:
