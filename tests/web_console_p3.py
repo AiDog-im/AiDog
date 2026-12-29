@@ -825,6 +825,31 @@ def mutating_suite(*, report=True) -> int:
     check("POST /api/eyes is not a route (a page cannot ask for a look)",
           s in (404, 405, 501), f"got {s}")
 
+    # --- Guide highlight mode: tokenless read, Bearer-gated writes -------
+    s, guide_active = get("/api/guide/active")
+    check("GET /api/guide/active answers tokenless with the active shape",
+          s == 200 and isinstance(guide_active, dict)
+          and guide_active.get("ok") is True
+          and "active" in guide_active
+          and (guide_active.get("active") is None
+               or isinstance(guide_active.get("active"), dict)),
+          f"{s} {str(guide_active)[:120]}")
+    s_raw, _ct, _gb = post_raw("/api/computer/guide", {"text": "Save"})
+    check("POST /api/computer/guide without a token is refused",
+          s_raw == 401, f"got {s_raw}")
+    s_raw2, _ct2, _gb2 = post_raw("/api/computer/guide/clear", {})
+    check("POST /api/computer/guide/clear without a token is refused",
+          s_raw2 == 401, f"got {s_raw2}")
+    if token:
+        s, body = post("/api/computer/guide", {"text": "  "}, token)
+        check("POST /api/computer/guide refuses empty text honestly",
+              s == 400 and "empty" in json.dumps(body or {}),
+              f"{s} {str(body)[:120]}")
+        s, body = post("/api/computer/guide/clear", {}, token)
+        check("POST /api/computer/guide/clear answers ok when token matches",
+              s == 200 and isinstance(body, dict) and body.get("ok") is True,
+              f"{s} {str(body)[:120]}")
+
     # --- car HOME-1: the house is read, never touched ----------------------
     s, home = get("/api/home")
     check("GET /api/home answers tokenless with the read model",

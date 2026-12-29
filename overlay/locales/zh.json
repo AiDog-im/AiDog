@@ -3613,7 +3613,7 @@
   "cmd.computer.input.off": "关",
   "cmd.computer.status": "桌面控制：{enabled} · 桌面输入：{input} · 主机语音：{narrate}\n后端：{backend}\n输入后端：{input_backend}",
   "cmd.computer.saved": "桌面控制已更新：控制 {enabled} · 输入 {input}。",
-  "cmd.computer.usage": "命令：/computer on | off · /computer input on | off · /computer shot · /computer ocr · /computer procs [过滤词] · /computer click X Y [left|right|double|middle] · /computer move X Y · /computer scroll 增量 [X Y] · /computer type 文字 · /computer key CTRL+S · /computer kill PID · /computer approve <plan_id> · /computer reject <plan_id>。高风险动作需要 /computer approve。 /computer see [问题] /computer narrate on|off",
+  "cmd.computer.usage": "命令：/computer on | off · /computer input on | off · /computer shot · /computer ocr · /computer procs [过滤词] · /computer guide <文字> | at X Y [标签] | box X Y W H [标签] · /computer clear · /computer click X Y [left|right|double|middle] · /computer move X Y · /computer scroll 增量 [X Y] · /computer type 文字 · /computer key CTRL+S · /computer kill PID · /computer approve <plan_id> · /computer reject <plan_id>。高风险动作需要 /computer approve。 /computer see [问题] /computer narrate on|off",
   "cmd.computer.pendingHead": "等待你批准：{n}",
   "cmd.computer.pendingRow": "· {plan_id} {summary}（{n} 步）",
   "cmd.computer.pendingNone": "没有等待批准的操作。",
@@ -3632,7 +3632,7 @@
   "cmd.computer.rejected": "已拒绝：{plan_id}",
   "cmd.computer.failed": "未执行：{reason}",
   "cmd.computer.done": "已完成。",
-  "comp.remoteHint": "在 Telegram 里也可以用白话命令操控这台电脑：/computer shot、/computer click X Y、/computer type 文字、/computer key CTRL+S、/computer procs、/computer kill PID。高风险步骤会等待 /computer approve <plan_id>。",
+  "comp.remoteHint": "在 Telegram 里也可以用白话命令操控这台电脑：/computer shot、/computer guide 文字、/computer clear、/computer click X Y、/computer type 文字、/computer key CTRL+S、/computer procs、/computer kill PID。高风险步骤会等待 /computer approve <plan_id>。",
   "cmd.computer.approveBtn": "批准",
   "cmd.computer.rejectBtn": "拒绝",
   "cmd.computer.callbackStale": "这个按钮已经失效。",
@@ -3663,5 +3663,14 @@
   "adv.close": "关闭",
   "act.stackPendingMissing": "聊天服务仍缺少：{missing}。请在「设置 → Bot 与服务」中填写，然后再次点击「一键恢复」。",
   "act.stackAutoConfigured": "已自动填入本机已有的机器人配置（{slots}）。",
-  "state.off": "未启用"
+  "state.off": "未启用",
+  "comp.guideHint": "引导高亮：输入屏幕上能看到的文字并点「在屏幕上高亮」，就会在真实屏幕上画出它的轮廓。只做标记——绝不点击、不输入、不抢焦点。本机装了 tesseract 时在本地定位文字；否则会如实说明原因。",
+  "comp.guidePh": "屏幕上要高亮的文字",
+  "comp.guide": "在屏幕上高亮",
+  "comp.clearGuide": "清除高亮",
+  "comp.guideDone": "已在屏幕上显示高亮（{ttl} 秒）。",
+  "comp.guideCleared": "高亮已清除。",
+  "cmd.computer.guideShown": "已高亮显示：{label}（{ttl} 秒）。",
+  "cmd.computer.guideCleared": "高亮已清除。",
+  "cmd.computer.guideFailed": "未高亮：{reason}"
 }

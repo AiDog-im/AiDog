@@ -3888,6 +3888,35 @@ class ChatService:
                 return self._t("cmd.computer.seeEmpty")
             return self._t("cmd.computer.seeTitle",
                            text=str(got.get("text") or "")[:1600])
+        if verb in ("guide_text", "guide_point", "guide_box", "guide_clear"):
+            from . import guide as guide_mod
+            try:
+                if verb == "guide_clear":
+                    guide_mod.clear()
+                    self.log.write("COMPUTER_GUIDE",
+                                   f"chat={redact_chat(chat_id)}", "k=clear")
+                    return self._t("cmd.computer.guideCleared")
+                if verb == "guide_text":
+                    ev = guide_mod.highlight_text(
+                        str(spec.get("text") or ""),
+                        label=str(spec.get("label") or "") or None,
+                        source="telegram")
+                elif verb == "guide_point":
+                    ev = guide_mod.show_point_px(
+                        spec.get("x"), spec.get("y"),
+                        label=str(spec.get("label") or ""), source="telegram")
+                else:
+                    ev = guide_mod.show_box_px(
+                        spec.get("x"), spec.get("y"), spec.get("w"),
+                        spec.get("h"), label=str(spec.get("label") or ""),
+                        source="telegram")
+            except guide_mod.GuideError as e:
+                return self._t("cmd.computer.guideFailed", reason=str(e))
+            self.log.write("COMPUTER_GUIDE", f"chat={redact_chat(chat_id)}",
+                           f"kind={ev.get('kind')}")
+            return self._t("cmd.computer.guideShown",
+                           label=str(ev.get("label") or "")[:80],
+                           ttl=str(int(ev.get("ttl") or 0)))
         if verb == "procs":
             if not (cfg.get("enabled") and cfg.get("input_enabled")):
                 return self._t("cmd.computer.needInput")

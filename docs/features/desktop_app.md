@@ -1121,7 +1121,7 @@ helper contract and the one-time 0.5.190 bootstrap note for older shells.
   picks (`shell:choose-install`) show the same warning. Nothing is deleted.
 - Pure Node tests cover the encrypted reader (v3 round-trip, wrong password,
   missing passphrase, locked verifyConsole refusal) and the data-folder
-  history/summary (desktop 192/192).
+  history/summary (desktop 196/196).
   White-window guard (v0.5.235, report 2026-12-28): on Windows the shell
   starts with `app.disableHardwareAcceleration()` unless `AIDOG_HW_ACCEL=1`
   (some GPU drivers and remote sessions painted the window solid white),

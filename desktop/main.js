@@ -81,6 +81,12 @@ const state = {
   console: null, // ensureConsole result: { mode, base, child? }
   mainWin: null,
   hudWin: null,
+  guideWin: null,
+  guideReady: false,
+  guideId: '',
+  guidePending: null,
+  guideHideTimer: null,
+  guideTimer: null,
   tray: null,
   trayCopy: null,          // the page's own labels (car HUB-28)
   clickThrough: false,
@@ -884,6 +890,147 @@ function createHudWindow(url) {
   return win;
 }
 
+// ---------------------------------------------------------------------------
+// Guide highlight overlay (mark without clicking)
+// ---------------------------------------------------------------------------
+
+const GUIDE_POLL_MS = 350;
+
+function guideBounds() {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  try {
+    for (const d of screen.getAllDisplays()) {
+      const b = d && (d.bounds || d.workArea);
+      if (!b) continue;
+      left = Math.min(left, b.x);
+      top = Math.min(top, b.y);
+      right = Math.max(right, b.x + b.width);
+      bottom = Math.max(bottom, b.y + b.height);
+    }
+  } catch { /* display query unavailable: fall through */ }
+  if (!Number.isFinite(left) || !Number.isFinite(top)) {
+    return { x: 0, y: 0, width: 800, height: 600 };
+  }
+  return { x: left, y: top,
+           width: Math.max(1, right - left),
+           height: Math.max(1, bottom - top) };
+}
+
+function ensureGuideWindow() {
+  if (isAlive(state.guideWin)) return state.guideWin;
+  if (!state.base) return null;
+  const bounds = guideBounds();
+  const win = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    alwaysOnTop: true,
+    focusable: false,
+    hasShadow: false,
+    acceptFirstMouse: false,
+    webPreferences: commonWebPrefs(),
+  });
+  win._aidogOpacity = 1.0;
+  attachRendererDiagnostics(win, 'guide');
+  protectFromCapture(win);
+  win.setIgnoreMouseEvents(true);
+  win.setAlwaysOnTop(true, 'screen-saver');
+  try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* older Electron */ }
+  state.guideReady = false;
+  win.webContents.on('did-finish-load', () => {
+    state.guideReady = true;
+    if (state.guidePending) renderGuideNow(state.guidePending);
+  });
+  win.on('closed', () => {
+    state.guideWin = null;
+    state.guideReady = false;
+  });
+  state.guideWin = win;
+  win.loadURL(`${state.base}/app/guide.html`).catch((err) => log(err.message));
+  return win;
+}
+
+function renderGuideNow(ev) {
+  const win = state.guideWin;
+  if (!isAlive(win) || !state.guideReady) return;
+  const payload = JSON.stringify(ev);
+  win.webContents.executeJavaScript(
+    `window.renderGuide(${payload});`
+  ).catch((err) => log('guide render failed: ' + err.message));
+  try { win.showInactive(); } catch (err) { log('guide show failed: ' + err.message); }
+  state.guidePending = null;
+}
+
+function hideGuide() {
+  if (state.guideHideTimer) {
+    clearTimeout(state.guideHideTimer);
+    state.guideHideTimer = null;
+  }
+  state.guideId = '';
+  state.guidePending = null;
+  const win = state.guideWin;
+  if (!isAlive(win)) return;
+  try {
+    win.webContents.executeJavaScript('window.renderGuide(null);').catch(() => {});
+  } catch { /* renderer gone */ }
+  try { win.hide(); } catch { /* already hidden */ }
+}
+
+function applyGuideEvent(ev) {
+  if (!ev || typeof ev !== 'object' || !ev.id) {
+    hideGuide();
+    return;
+  }
+  const expMs = Number(ev.expires || 0) * 1000;
+  if (Number.isFinite(expMs) && expMs > 0 && expMs <= Date.now()) {
+    hideGuide();
+    return;
+  }
+  if (state.guideId === ev.id) {
+    const win = state.guideWin;
+    if (isAlive(win) && !win.isVisible()) {
+      try { win.showInactive(); } catch { /* hidden */ }
+    }
+    return;
+  }
+  state.guideId = String(ev.id);
+  const win = ensureGuideWindow();
+  if (!win) return;
+  if (state.guideReady) renderGuideNow(ev);
+  else state.guidePending = ev;
+  const ttlMs = Math.max(200, expMs - Date.now());
+  if (state.guideHideTimer) clearTimeout(state.guideHideTimer);
+  state.guideHideTimer = setTimeout(() => hideGuide(), ttlMs + 150);
+}
+
+async function pollGuideOnce() {
+  if (!state.base) return;
+  try {
+    const res = await fetch(`${state.base}/api/guide/active`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const doc = await res.json();
+    const active = (doc && doc.ok && doc.active) ? doc.active : null;
+    applyGuideEvent(active);
+  } catch { /* console unreachable: nothing to draw */ }
+}
+
+function startGuideWatch() {
+  if (state.guideTimer || !state.base) return;
+  state.guideTimer = setInterval(() => { void pollGuideOnce(); }, GUIDE_POLL_MS);
+  void pollGuideOnce();
+}
+
 // Ask the operator where the product is. Accepts the folder itself or the
 // folder that holds it (a person who unzipped "aidog-portable-windows-x64"
 // into Downloads will pick Downloads). Nothing is written except the
@@ -1555,6 +1702,7 @@ async function boot() {
   }
   state.console = consoleState;
   state.base = consoleState.base;
+  startGuideWatch();
   diagLog(`boot version=${app.getVersion()} platform=${process.platform} electron=${process.versions.electron} softwareGL=${SOFTWARE_GL} base=${state.base}`);
   try {
     datadir.rememberDir(app.getPath('userData'),
@@ -1674,6 +1822,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  if (state.guideTimer) clearInterval(state.guideTimer);
+  state.guideTimer = null;
+  if (state.guideHideTimer) clearTimeout(state.guideHideTimer);
+  state.guideHideTimer = null;
   // Kill a spawned child (and only that) on quit too.
   stopSpawned(state.console);
 });

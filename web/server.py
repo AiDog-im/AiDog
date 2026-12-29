@@ -12998,6 +12998,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001 — capability face never 500s
                 pass
             return self._json(probe)
+        if path == "/api/guide/active":
+            # Guide highlight read face: the loopback Desktop overlay polls
+            # this (no auth, like /api/health). It returns only the active
+            # shape to draw — never screen content, never a credential.
+            try:
+                from mycore import guide as guide_mod
+                event = guide_mod.active()
+            except Exception:  # noqa: BLE001 — a read face never 500s
+                event = None
+            return self._json({"ok": True, "active": event})
         if path == "/api/voice/session":
             if not self._require_token():
                 return
@@ -13372,6 +13382,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_computer_see()
         if path == "/api/computer/narrate":
             return self._handle_computer_narrate()
+        if path == "/api/computer/guide":
+            return self._handle_computer_guide()
+        if path == "/api/computer/guide/clear":
+            return self._handle_computer_guide_clear()
         if path == "/api/computer/plan":
             if not self._require_token():
                 return
@@ -15917,6 +15931,60 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"computer narrate failed err={type(e).__name__}\n")
             return self._json({"error": "speech failed"}, 500)
         return self._json({"ok": True, **res})
+
+    def _handle_computer_guide(self) -> None:
+        """POST /api/computer/guide (Bearer) — mark a target, never click.
+
+        Accepts {text[, name, ttl, label]} (local OCR locate),
+        {x, y, w, h[, ttl, label]} or {box:{x,y,w,h}} in screenshot pixels,
+        or {point:{x,y}} in screenshot pixels. Returns the active event.
+        """
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        try:
+            from mycore import guide as guide_mod
+            ttl = doc.get("ttl")
+            label = doc.get("label") or ""
+            if doc.get("text") is not None:
+                event = guide_mod.highlight_text(
+                    doc.get("text"), name=doc.get("name"), ttl=ttl, label=label)
+            elif all(k in doc for k in ("x", "y", "w", "h")):
+                event = guide_mod.show_box_px(
+                    doc.get("x"), doc.get("y"), doc.get("w"), doc.get("h"),
+                    name=doc.get("name"), ttl=ttl, label=label)
+            elif isinstance(doc.get("box"), dict):
+                box = doc["box"]
+                event = guide_mod.show_box_px(
+                    box.get("x"), box.get("y"), box.get("w"), box.get("h"),
+                    name=doc.get("name"), ttl=ttl, label=label)
+            elif isinstance(doc.get("point"), dict):
+                pt = doc["point"]
+                event = guide_mod.show_point_px(
+                    pt.get("x"), pt.get("y"), name=doc.get("name"),
+                    ttl=ttl, label=label)
+            else:
+                return self._json(
+                    {"error": "provide text, x/y/w/h, box or point"}, 400)
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "GuideError":
+                return self._json({"error": str(e)}, 400)
+            sys.stderr.write(f"computer guide failed err={type(e).__name__}\n")
+            return self._json({"error": "guide failed"}, 500)
+        return self._json({"ok": True, "active": event})
+
+    def _handle_computer_guide_clear(self) -> None:
+        """POST /api/computer/guide/clear (Bearer) — remove the highlight."""
+        if not self._require_token():
+            return
+        try:
+            from mycore import guide as guide_mod
+            res = guide_mod.clear()
+        except Exception:  # noqa: BLE001
+            return self._json({"error": "guide clear failed"}, 500)
+        return self._json(res)
 
     def _handle_wallet_policy_state(self) -> None:
         """GET /api/wallet — P4 owner policy matrix + pending approvals."""

@@ -787,6 +787,28 @@ class Api:
         if path.startswith("/api/computer/screenshots/") and method == "GET":
             return route.fulfill(status=200, body=self.comp_shot_bytes,
                                  content_type="image/png")
+        if path in ("/api/computer/guide",
+                    "/api/computer/guide/clear") and method == "POST":
+            raw = route.request.post_data or "{}"
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                body = {}
+            self.comp_posts.append({
+                "path": path,
+                "auth": route.request.headers.get("authorization") or "",
+                "body": body})
+            if path == "/api/computer/guide":
+                text = str(body.get("text") or "").strip()
+                if not text:
+                    return route.fulfill(
+                        status=400, json={"error": "text must not be empty"})
+                return route.fulfill(json={"ok": True, "active": {
+                    "id": "g-test-1", "kind": "box",
+                    "box": {"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.1},
+                    "label": text, "ttl": 6.0, "created": 1000.0,
+                    "expires": 1006.0, "source": "api"}})
+            return route.fulfill(json={"ok": True, "cleared": True})
         if path in ("/api/computer/ocr", "/api/computer/see",
                     "/api/computer/narrate", "/api/computer/run"):
             self.comp_posts.append(
@@ -4404,6 +4426,107 @@ def test_computer_ui_extras(browser) -> list[str]:
             page.close()
         except Exception:
             pass
+    return errors
+
+
+def test_guide_highlight(browser) -> list[str]:
+    """GL-1..GL-6 — the Guide highlight mode: the Eyes card can ask to mark
+    words visible on the screen, posts Bearer-gated {text}, shows the honest
+    result and can clear the highlight; both packs carry the keys."""
+    errors: list[str] = []
+    packs = {lang: json.loads((ROOT / "overlay" / "locales" / f"{lang}.json")
+                              .read_text(encoding="utf-8"))
+             for lang in ("en", "zh")}
+    keys = ("comp.guideHint", "comp.guidePh", "comp.guide", "comp.clearGuide",
+            "comp.guideDone", "comp.guideCleared")
+    en, zh = packs["en"], packs["zh"]
+    check("GL-1 both packs carry every Guide highlight key",
+          all(en.get(k) and zh.get(k) and en[k] != zh[k] for k in keys),
+          str([k for k in keys if not (en.get(k) and zh.get(k))]))
+
+    api = Api()
+    page, errs = open_console(browser, api, view="settings",
+                              expand_cards=False)
+    errors += errs
+    try:
+        page.wait_for_timeout(300)
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_timeout(120)
+        page.click("#eyesCard > h2")
+        page.wait_for_timeout(150)
+        ui = page.evaluate(
+            """() => ({
+              input: !!document.getElementById('compGuideText'),
+              button: (document.getElementById('compGuide')?.textContent || '').trim(),
+              clear: (document.getElementById('compClearGuide')?.textContent || '').trim(),
+              ph: document.getElementById('compGuideText')?.placeholder || '',
+              hint: (document.querySelector('[data-i18n="comp.guideHint"]')?.textContent || '').trim(),
+            })""")
+        check("GL-2 the Eyes card shows the Guide input, buttons and hint",
+              ui["input"] and ui["button"] == en["comp.guide"]
+              and ui["clear"] == en["comp.clearGuide"]
+              and ui["ph"] == en["comp.guidePh"]
+              and ui["hint"] == en["comp.guideHint"], str(ui)[:220])
+
+        page.click("#compGuide")
+        page.wait_for_timeout(200)
+        empty = page.evaluate(
+            "() => document.getElementById('compMsg').textContent")
+        check("GL-3 an empty Guide request is refused in the box, no POST",
+              empty == en["comp.guidePh"]
+              and not any(p["path"] == "/api/computer/guide"
+                          for p in api.comp_posts), (empty, api.comp_posts))
+
+        page.fill("#compGuideText", "Save")
+        page.click("#compGuide")
+        page.wait_for_timeout(300)
+        done = page.evaluate("""() => ({
+          msg: document.getElementById('compMsg').textContent,
+          posts: 0})""")
+        gp = [p for p in api.comp_posts
+              if p["path"] == "/api/computer/guide"]
+        check("GL-4 HIGHLIGHT ON SCREEN posts Bearer-gated text and reports it",
+              gp and gp[-1]["auth"].startswith("Bearer ")
+              and gp[-1]["body"] == {"text": "Save"}
+              and done["msg"] == en["comp.guideDone"].replace("{ttl}", "6"),
+              str((gp[-1:], done)))
+
+        page.click("#compClearGuide")
+        page.wait_for_timeout(250)
+        cleared = page.evaluate(
+            "() => document.getElementById('compMsg').textContent")
+        gc = [p for p in api.comp_posts
+              if p["path"] == "/api/computer/guide/clear"]
+        check("GL-5 CLEAR posts Bearer-gated clear and confirms it",
+              gc and gc[-1]["auth"].startswith("Bearer ")
+              and cleared == en["comp.guideCleared"], str((gc[-1:], cleared)))
+        check("GL-6 the Guide leg raises zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+
+    api2 = Api()
+    page2, errs2 = open_console(browser, api2, view="settings",
+                                expand_cards=False, lang="zh")
+    errors += errs2
+    try:
+        page2.wait_for_timeout(300)
+        page2.click('.set-tier-btn[data-tier="advanced"]')
+        page2.wait_for_timeout(120)
+        page2.click("#eyesCard > h2")
+        page2.wait_for_timeout(150)
+        zi = page2.evaluate(
+            """() => ({
+              button: (document.getElementById('compGuide')?.textContent || '').trim(),
+              clear: (document.getElementById('compClearGuide')?.textContent || '').trim(),
+              ph: document.getElementById('compGuideText')?.placeholder || '',
+            })""")
+        check("GL-7 the Chinese console says the Guide controls in Chinese",
+              zi["button"] == zh["comp.guide"]
+              and zi["clear"] == zh["comp.clearGuide"]
+              and zi["ph"] == zh["comp.guidePh"], str(zi))
+    finally:
+        page2.close()
     return errors
 
 
@@ -10516,6 +10639,7 @@ def main() -> int:
             errors += test_stt_doubt(browser)
             errors += test_stt_install(browser)
             errors += test_eyes(browser)
+            errors += test_guide_highlight(browser)
             errors += test_home_card(browser)
             errors += test_trust_receipt(browser)
             errors += test_action_ladder_card(browser)

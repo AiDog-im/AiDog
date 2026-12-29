@@ -11745,6 +11745,16 @@ function wireComp() {
     spk.dataset.wired = "1";
     spk.addEventListener("click", () => compTestVoice());
   }
+  const guide = document.getElementById("compGuide");
+  if (guide && !guide.dataset.wired) {
+    guide.dataset.wired = "1";
+    guide.addEventListener("click", () => compGuideText());
+  }
+  const clearGuide = document.getElementById("compClearGuide");
+  if (clearGuide && !clearGuide.dataset.wired) {
+    clearGuide.dataset.wired = "1";
+    clearGuide.addEventListener("click", () => compClearGuide());
+  }
   const list = document.getElementById("compShots");
   if (list && !list.dataset.wired) {
     list.dataset.wired = "1";
@@ -11883,6 +11893,48 @@ async function compSeeLatest() {
     }
     compSetMsg(t("comp.seeDone", "Screen understanding ready ({chars} chars)")
       .replace("{chars}", String(text.length)), false);
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
+}
+async function compGuideText() {
+  const input = document.getElementById("compGuideText");
+  const text = String((input && input.value) || "").trim();
+  if (!text) {
+    compSetMsg(t("comp.guidePh", "words on the screen to outline"), true);
+    return;
+  }
+  compSetMsg(t("workdesk.generating", "Working…"), false);
+  try {
+    const res = await compAuthFetch("/api/computer/guide", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text })
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.ok !== true) {
+      compSetMsg(exErrText(res, body), true);
+      return;
+    }
+    const ev = body.active || {};
+    compSetMsg(t("comp.guideDone", "Highlight shown on screen ({ttl} s).")
+      .replace("{ttl}", String(Math.round(Number(ev.ttl || 0)))), false);
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
+}
+async function compClearGuide() {
+  compSetMsg(t("workdesk.generating", "Working…"), false);
+  try {
+    const res = await compAuthFetch("/api/computer/guide/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.ok !== true) {
+      compSetMsg(exErrText(res, body), true);
+      return;
+    }
+    compSetMsg(t("comp.guideCleared", "Highlight cleared."), false);
   } catch (e) {
     compSetMsg(String(e).slice(0, 120), true);
   }

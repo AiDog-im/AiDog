@@ -89,6 +89,35 @@ def parse(arg: object) -> dict:
         if len(question) > 500:
             raise CmdError("question must be <= 500 characters")
         return {"verb": "see", "question": question}
+    if low == "clear":
+        return {"verb": "guide_clear"}
+    if low == "guide" or low.startswith("guide "):
+        rest = raw[5:].strip()
+        if not rest:
+            raise CmdError("use: /computer guide <text> | at X Y [label] | "
+                           "box X Y W H [label]")
+        gparts = rest.split()
+        head = gparts[0].lower()
+        if head == "at":
+            if len(gparts) < 3:
+                raise CmdError("use: /computer guide at <x> <y> [label]")
+            x = _int(gparts[1], "x", 0, 10000)
+            y = _int(gparts[2], "y", 0, 10000)
+            label = " ".join(gparts[3:]).strip()[:80]
+            return {"verb": "guide_point", "x": x, "y": y, "label": label}
+        if head == "box":
+            if len(gparts) < 5:
+                raise CmdError("use: /computer guide box <x> <y> <w> <h> [label]")
+            x = _int(gparts[1], "x", 0, 10000)
+            y = _int(gparts[2], "y", 0, 10000)
+            w = _int(gparts[3], "w", 1, 10000)
+            h = _int(gparts[4], "h", 1, 10000)
+            label = " ".join(gparts[5:]).strip()[:80]
+            return {"verb": "guide_box", "x": x, "y": y, "w": w, "h": h,
+                    "label": label}
+        if len(rest) > 200:
+            raise CmdError("guide text must be <= 200 characters")
+        return {"verb": "guide_text", "text": rest, "label": ""}
     parts = raw.split()
     verb = parts[0].lower()
     if verb in ("approve", "reject"):

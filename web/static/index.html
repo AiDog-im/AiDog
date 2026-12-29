@@ -3811,6 +3811,14 @@
               <button class="btn" id="compSpeak" type="button" data-i18n="comp.testVoice">TEST VOICE</button>
               <span class="save-state" id="compMsg" role="status"></span>
             </div>
+            <div class="stat-note" data-i18n="comp.guideHint">Guide highlight: type words visible on the screen and press HIGHLIGHT ON SCREEN to draw an outline around them on the actual screen. It only marks — it never clicks, types or takes focus. If tesseract is installed the words are located locally; otherwise say why.</div>
+            <div class="ctl-row">
+              <input id="compGuideText" type="text" maxlength="200" spellcheck="false" data-i18n-ph="comp.guidePh" placeholder="words on the screen to outline">
+            </div>
+            <div class="ctl-actions">
+              <button class="btn" id="compGuide" type="button" data-i18n="comp.guide">HIGHLIGHT ON SCREEN</button>
+              <button class="btn" id="compClearGuide" type="button" data-i18n="comp.clearGuide">CLEAR HIGHLIGHT</button>
+            </div>
             <div class="stat-note" data-i18n="comp.gallery">Recent screenshots</div>
             <div class="ladder-rows" id="compShots"></div>
             <img id="compShotPreview" alt="" hidden

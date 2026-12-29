@@ -3613,7 +3613,7 @@
   "cmd.computer.input.off": "OFF",
   "cmd.computer.status": "Desktop control: {enabled} · desktop input: {input} · host voice: {narrate}\nBackend: {backend}\nInput backend: {input_backend}",
   "cmd.computer.saved": "Desktop control updated: control {enabled} · input {input}.",
-  "cmd.computer.usage": "Commands: /computer on | off · /computer input on | off · /computer shot · /computer ocr · /computer procs [filter] · /computer click X Y [left|right|double|middle] · /computer move X Y · /computer scroll DELTA [X Y] · /computer type TEXT · /computer key CTRL+S · /computer kill PID · /computer approve <plan_id> · /computer reject <plan_id>. High-risk actions wait for /computer approve. /computer see [question] · /computer narrate on|off",
+  "cmd.computer.usage": "Commands: /computer on | off · /computer input on | off · /computer shot · /computer ocr · /computer procs [filter] · /computer guide <text> | at X Y [label] | box X Y W H [label] · /computer clear · /computer click X Y [left|right|double|middle] · /computer move X Y · /computer scroll DELTA [X Y] · /computer type TEXT · /computer key CTRL+S · /computer kill PID · /computer approve <plan_id> · /computer reject <plan_id>. High-risk actions wait for /computer approve. /computer see [question] · /computer narrate on|off",
   "cmd.computer.pendingHead": "Waiting for your approval: {n}",
   "cmd.computer.pendingRow": "· {plan_id} {summary} ({n} step)",
   "cmd.computer.pendingNone": "Nothing is waiting for approval.",
@@ -3632,7 +3632,7 @@
   "cmd.computer.rejected": "Refused: {plan_id}",
   "cmd.computer.failed": "Not done: {reason}",
   "cmd.computer.done": "Done.",
-  "comp.remoteHint": "From Telegram you can operate this computer with plain commands too: /computer shot, /computer click X Y, /computer type TEXT, /computer key CTRL+S, /computer procs, /computer kill PID. High-risk steps wait for /computer approve <plan_id>.",
+  "comp.remoteHint": "From Telegram you can operate this computer with plain commands too: /computer shot, /computer guide TEXT, /computer clear, /computer click X Y, /computer type TEXT, /computer key CTRL+S, /computer procs, /computer kill PID. High-risk steps wait for /computer approve <plan_id>.",
   "cmd.computer.approveBtn": "Approve",
   "cmd.computer.rejectBtn": "Reject",
   "cmd.computer.callbackStale": "This button is no longer valid.",
@@ -3663,5 +3663,14 @@
   "adv.close": "Close",
   "act.stackPendingMissing": "Chat service still needs: {missing}. Fill them in Settings → Bot & Service, then press RESTORE again.",
   "act.stackAutoConfigured": "Filled in the local bot configuration ({slots}). ",
-  "state.off": "OFF"
+  "state.off": "OFF",
+  "comp.guideHint": "Guide highlight: type words visible on the screen and press HIGHLIGHT ON SCREEN to draw an outline around them on the actual screen. It only marks — it never clicks, types or takes focus. If tesseract is installed the words are located locally; otherwise say why.",
+  "comp.guidePh": "words on the screen to outline",
+  "comp.guide": "HIGHLIGHT ON SCREEN",
+  "comp.clearGuide": "CLEAR HIGHLIGHT",
+  "comp.guideDone": "Highlight shown on screen ({ttl} s).",
+  "comp.guideCleared": "Highlight cleared.",
+  "cmd.computer.guideShown": "Highlight shown: {label} ({ttl} s).",
+  "cmd.computer.guideCleared": "Highlight cleared.",
+  "cmd.computer.guideFailed": "Not highlighted: {reason}"
 }

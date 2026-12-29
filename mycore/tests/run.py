@@ -38135,6 +38135,7 @@ def main() -> int:
         test_desktop_input,
         test_desktop_cmd,
         test_screensense,
+        test_guide,
         test_computer_channels,
         test_model_panel_probe,
         test_stack_autoconfig,
@@ -42443,6 +42444,273 @@ def test_screensense() -> None:
                 os.environ.pop("MYCORE_TG_TOKEN", None)
             else:
                 os.environ["MYCORE_TG_TOKEN"] = saved_tok
+        finally:
+            if saved_state is None:
+                os.environ.pop("AIDOG_MC_STATE", None)
+            else:
+                os.environ["AIDOG_MC_STATE"] = saved_state
+
+
+def test_guide() -> None:
+    """Guide highlight mode: normalized state, pixel helpers, TSV phrase
+    locate, OCR text highlight, honest refusals, /computer guide parsing."""
+    from unittest.mock import patch as _patch
+    from mycore import guide as G
+    from mycore import desktop_input as DI
+    from mycore import desktop_cmd as DC
+
+    def png_bytes(w: int, h: int) -> bytes:
+        return (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR"
+                + int(w).to_bytes(4, "big") + int(h).to_bytes(4, "big")
+                + b"\x08\x06\x00\x00\x00")
+
+    def tsv_row(text: str, left: int, top: int, w: int, h: int,
+                line: int = 1, word: int = 1, conf: float = 95) -> str:
+        return (f"5\t1\t1\t1\t{line}\t{word}\t{left}\t{top}\t"
+                f"{w}\t{h}\t{conf}\t{text}")
+
+    saved_state = os.environ.get("AIDOG_MC_STATE")
+    with tempfile.TemporaryDirectory(prefix="guide_") as td:
+        root = Path(td)
+        os.environ["AIDOG_MC_STATE"] = str(root / "state")
+        try:
+            img = root / "sample.png"
+            img.write_bytes(png_bytes(1000, 500))
+            check("guide: png_size reads 1000x500 from a PNG header",
+                  G.png_size(img) == (1000, 500))
+            bad = root / "bad.png"
+            bad.write_bytes(b"not a png at all, definitely not")
+            try:
+                G.png_size(bad)
+                bad_png = False
+            except G.GuideError as e:
+                bad_png = "PNG" in str(e)
+            check("guide: a non-PNG image is refused honestly", bad_png)
+
+            # ---------------------------------------------------- locate_text --
+            tsv = "\n".join([
+                "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+                tsv_row("Click", 10, 20, 30, 12, 1, 1),
+                tsv_row("Save", 44, 20, 30, 12, 1, 2),
+                tsv_row("File", 10, 60, 40, 12, 2, 1),
+                tsv_row("menu", 54, 60, 40, 12, 2, 2),
+            ])
+            one = G.locate_text(tsv, "save")
+            check("guide: locate_text finds one word and returns its pixel box",
+                  one is not None and one["box"] == {"x": 44, "y": 20,
+                                                     "w": 30, "h": 12},
+                  str(one))
+            two = G.locate_text(tsv, "click save")
+            check("guide: locate_text unions the matched words' boxes",
+                  two is not None and two["box"] == {"x": 10, "y": 20,
+                                                     "w": 64, "h": 12},
+                  str(two))
+            compact = G.locate_text(tsv, "filemenu")
+            check("guide: locate_text also matches the compact text",
+                  compact is not None and compact["box"] == {
+                      "x": 10, "y": 60, "w": 84, "h": 12}, str(compact))
+            cjk = "\n".join([tsv_row("\u4fdd", 100, 40, 20, 20, 1, 1),
+                             tsv_row("\u5b58", 120, 40, 20, 20, 1, 2)])
+            cj = G.locate_text(cjk, "\u4fdd\u5b58")
+            check("guide: compact search finds CJK characters split by OCR",
+                  cj is not None and cj["box"] == {"x": 100, "y": 40,
+                                                   "w": 40, "h": 20}, str(cj))
+            check("guide: locate_text returns None for an absent phrase",
+                  G.locate_text(tsv, "nothing here") is None)
+
+            # ----------------------------------------- normalized state model --
+            sd = root / "gstate"
+            ev = G.show_normalized("box", {"x": 0.1, "y": 0.2, "w": 0.3,
+                                           "h": 0.4},
+                                   label="  Save\n  button  " * 12, ttl=99,
+                                   source="console", now=1000.0,
+                                   state_dir=sd)
+            check("guide: normalized box clamps ttl to 30 and expires at created+ttl",
+                  ev["kind"] == "box" and ev["ttl"] == 30.0
+                  and ev["expires"] == 1030.0 and ev["created"] == 1000.0
+                  and ev["box"] == {"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4},
+                  str(ev))
+            check("guide: label is collapsed, printable and bounded to 80",
+                  len(ev["label"]) == 80 and "\n" not in ev["label"]
+                  and ev["label"].startswith("Save button"),
+                  ev["label"][:100])
+            check("guide: active returns the unexpired event",
+                  G.active(now=1001.0, state_dir=sd)["id"] == ev["id"])
+            check("guide: active returns None after expiry",
+                  G.active(now=1030.01, state_dir=sd) is None)
+            dv = G.show_normalized("point", {"x": 0.5, "y": 0.25}, ttl=0.1,
+                                   now=2000.0, state_dir=sd)
+            check("guide: point event clamps ttl to 2 seconds minimum",
+                  dv["kind"] == "point" and dv["ttl"] == 2.0
+                  and dv["point"] == {"x": 0.5, "y": 0.25}, str(dv))
+            G.clear(state_dir=sd)
+            check("guide: clear removes the active highlight",
+                  G.active(now=2001.0, state_dir=sd) is None
+                  and G.clear(state_dir=sd)["cleared"] is False)
+            bads = 0
+            for kind, val in (("box", {"x": 0.9, "y": 0.1, "w": 0.2, "h": 0.1}),
+                              ("box", {"x": 0.1, "y": 0.1, "w": 0, "h": 0.1}),
+                              ("point", {"x": 1.2, "y": 0.1}),
+                              ("bogus", {"x": 0.1, "y": 0.1})):
+                try:
+                    G.show_normalized(kind, val, state_dir=sd)
+                except G.GuideError:
+                    bads += 1
+            check("guide: out-of-range normalized shapes are refused", bads == 4)
+
+            # ------------------------------------------------ pixel helpers --
+            shots = DI.shots_dir()
+            shot = shots / "shot-20260101-000000-1.png"
+            shot.write_bytes(png_bytes(1000, 500))
+            pb = G.show_box_px(100, 50, 200, 100, label="region", ttl=5,
+                               now=3000.0)
+            check("guide: pixel box converts to normalized fractions",
+                  pb["box"] == {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2},
+                  str(pb))
+            pp_ev = G.show_point_px(500, 250, label="here", ttl=5,
+                                    now=3000.0)
+            check("guide: pixel point converts to normalized fractions",
+                  pp_ev["point"] == {"x": 0.5, "y": 0.5}, str(pp_ev))
+            try:
+                G.show_box_px(1200, 10, 10, 10, now=3000.0)
+                off = False
+            except G.GuideError as e:
+                off = "inside" in str(e)
+            check("guide: pixel box outside the screenshot is refused", off)
+            try:
+                G.show_point_px(10, 10, now=3000.0, name="shot-20990101-000000-9.png")
+                no_shot = False
+            except G.GuideError as e:
+                no_shot = "not found" in str(e)
+            check("guide: unknown screenshot name is refused honestly", no_shot)
+
+            # -------------------------------------------------- text highlight --
+            calls = []
+
+            def fake_tess(argv, env=None):
+                calls.append(list(argv))
+                if "--list-langs" in argv:
+                    return (0, "List of available languages (2):\neng\nchi_sim\n", "")
+                return (0, "\n".join([
+                    tsv_row("Click", 10, 20, 30, 12, 1, 1),
+                    tsv_row("Save", 100, 50, 200, 100, 1, 2),
+                ]), "")
+
+            ev2 = G.highlight_text("save", ttl=7, label="the save button",
+                                   now=4000.0, which=lambda n: "fake-tess",
+                                   runner=fake_tess)
+            check("guide: text highlight locates the phrase with tesseract TSV",
+                  ev2["kind"] == "box" and ev2["box"] == {
+                      "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}
+                  and ev2["text"] == "save" and ev2["label"] == "the save button",
+                  str(ev2))
+            check("guide: OCR command uses the picked language and TSV mode",
+                  any("chi_sim+eng" in a for a in calls)
+                  and calls[-1][-1] == "tsv" and "stdout" in calls[-1],
+                  str(calls[-1]))
+            try:
+                G.highlight_text("Missing words", now=4000.0,
+                                 which=lambda n: "fake-tess", runner=fake_tess)
+                miss = False
+            except G.GuideError as e:
+                miss = "could not find" in str(e)
+            check("guide: a phrase not on screen is an honest failure", miss)
+            saved_tess = os.environ.pop("AIDOG_TESSERACT", None)
+            try:
+                try:
+                    G.highlight_text("save", which=lambda n: None)
+                    no_tess = False
+                except G.GuideError as e:
+                    no_tess = "tesseract" in str(e)
+            finally:
+                if saved_tess is not None:
+                    os.environ["AIDOG_TESSERACT"] = saved_tess
+            check("guide: missing tesseract answers honestly, no download",
+                  no_tess)
+            try:
+                G.highlight_text("   ")
+                empty_text = False
+            except G.GuideError as e:
+                empty_text = "empty" in str(e)
+            check("guide: empty highlight text is refused", empty_text)
+            shot.unlink()
+            fresh = root / "fresh.png"
+            fresh.write_bytes(png_bytes(800, 400))
+            with _patch.object(DI, "screenshot",
+                               lambda *a, **k: {"path": str(fresh)}):
+                ev3 = G.highlight_text("save", now=4001.0,
+                                       which=lambda n: "fake-tess",
+                                       runner=fake_tess)
+            check("guide: text highlight takes a fresh screenshot when none exists",
+                  ev3["kind"] == "box" and ev3["box"]["x"] > 0, str(ev3))
+
+            # ------------------------------------- /computer guide parsing ----
+            p_text = DC.parse("guide Save changes")
+            p_at = DC.parse("guide at 120 240 the button")
+            p_box = DC.parse("guide box 10 20 300 100 todo list")
+            check("guide: /computer guide text, at and box parse",
+                  p_text == {"verb": "guide_text", "text": "Save changes",
+                             "label": ""}
+                  and p_at == {"verb": "guide_point", "x": 120, "y": 240,
+                               "label": "the button"}
+                  and p_box == {"verb": "guide_box", "x": 10, "y": 20,
+                                "w": 300, "h": 100, "label": "todo list"},
+                  str((p_text, p_at, p_box)))
+            check("guide: /computer clear parses to guide_clear",
+                  DC.parse("clear") == {"verb": "guide_clear"})
+            bad_guide = 0
+            for line in ("guide", "guide at 1", "guide box 1 2 3",
+                         "guide " + "x" * 201):
+                try:
+                    DC.parse(line)
+                except DC.CmdError:
+                    bad_guide += 1
+            check("guide: malformed guide commands are refused", bad_guide == 4)
+
+            # ------------------------------------- service /computer wiring ---
+            from mycore import service as _svc
+            from mycore import computer_use as CU
+            from lib import i18n as _i18n
+            logs = []
+
+            class GStub:
+                log = __import__("types").SimpleNamespace(
+                    write=lambda *a, **k: logs.append(a))
+                dry_run = True
+
+                def _t(self, key, fallback=None, **kw):
+                    return _i18n.fmt("en", key, fallback, **kw)
+
+            stub = GStub()
+            sub = _svc.ChatService._computer_command
+            on_cfg = {"enabled": True, "input_enabled": True,
+                      "narrate_alerts": False, "approval": "high",
+                      "max_steps": 10, "max_wait_ms": 5000,
+                      "retry_ms": 250, "max_retries": 6}
+            fake_ev = {"id": "g-x", "kind": "box", "label": "Save",
+                       "ttl": 6.0, "expires": 4006.0}
+            with _patch.object(CU, "read_settings", lambda: dict(on_cfg)), \
+                 _patch.object(G, "highlight_text",
+                               lambda text, **kw: fake_ev):
+                shown = sub(stub, 111, "guide Save")
+            check("guide: /computer guide reports the highlight and label",
+                  "Highlight shown" in shown and "Save" in shown
+                  and any("COMPUTER_GUIDE" in str(x) for x in logs),
+                  shown[:160])
+            with _patch.object(CU, "read_settings", lambda: dict(on_cfg)), \
+                 _patch.object(G, "clear", lambda **kw: {"ok": True,
+                                                         "cleared": True}):
+                cleared = sub(stub, 111, "clear")
+            check("guide: /computer clear confirms the highlight is gone",
+                  "cleared" in cleared.lower(), cleared[:120])
+            with _patch.object(CU, "read_settings", lambda: dict(on_cfg)), \
+                 _patch.object(G, "show_point_px",
+                               lambda *a, **kw: (_ for _ in ()).throw(
+                                   G.GuideError("no screenshot yet"))):
+                failed = sub(stub, 111, "guide at 5 5")
+            check("guide: /computer guide failure is an honest sentence",
+                  "Not highlighted" in failed and "no screenshot" in failed,
+                  failed[:160])
         finally:
             if saved_state is None:
                 os.environ.pop("AIDOG_MC_STATE", None)
