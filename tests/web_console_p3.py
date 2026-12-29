@@ -850,6 +850,44 @@ def mutating_suite(*, report=True) -> int:
               s == 200 and isinstance(body, dict) and body.get("ok") is True,
               f"{s} {str(body)[:120]}")
 
+    # --- Optional DeskDive performance backend: read face + gated actions --
+    s, be = get("/api/computer/backend")
+    be = be if isinstance(be, dict) else {}
+    check("GET /api/computer/backend answers tokenless with backend status",
+          s == 200 and be.get("ok") is True
+          and be.get("configured") in ("builtin", "deskdive")
+          and be.get("effective") in ("builtin", "deskdive")
+          and be.get("state") in ("missing", "unverified", "ready",
+                                  "enabled", "error")
+          and isinstance(be.get("installed"), bool)
+          and be.get("known_version") == "0.5.2"
+          and be.get("license") == "MIT OR Apache-2.0",
+          f"{s} {str(be)[:180]}")
+    s_raw, _ctb, _bb = post_raw("/api/computer/backend", {"action": "verify"})
+    check("POST /api/computer/backend without a token is refused",
+          s_raw == 401, f"got {s_raw}")
+    if token:
+        s, body = post("/api/computer/backend", {"action": "bogus"}, token)
+        check("POST /api/computer/backend refuses an unknown action",
+              s == 400 and "action must be" in json.dumps(body or {}),
+              f"{s} {str(body)[:120]}")
+        s, body = post("/api/computer/backend", {"action": "verify"}, token)
+        check("POST /api/computer/backend verify answers a status model",
+              s == 200 and isinstance(body, dict) and body.get("ok") is True
+              and isinstance(body.get("status"), dict)
+              and "verified" in body["status"], f"{s} {str(body)[:160]}")
+        s, body = post("/api/computer/backend", {"action": "disable"}, token)
+        st2 = (body or {}).get("status") if isinstance(body, dict) else None
+        check("POST /api/computer/backend disable restores the built-in backend",
+              s == 200 and isinstance(body, dict) and body.get("ok") is True
+              and isinstance(st2, dict)
+              and st2.get("configured") == "builtin"
+              and st2.get("effective") == "builtin", f"{s} {str(body)[:160]}")
+        s, body = post("/api/settings", {"computer_use": {"backend": "nope"}}, token)
+        check("POST settings refuses an unknown computer_use.backend",
+              s == 400 and "backend" in json.dumps(body or {}),
+              f"{s} {str(body)[:120]}")
+
     # --- car HOME-1: the house is read, never touched ----------------------
     s, home = get("/api/home")
     check("GET /api/home answers tokenless with the read model",

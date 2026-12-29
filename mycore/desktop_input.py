@@ -403,10 +403,19 @@ def _shots_dir() -> Path:
     return d
 
 
+def _shot_files() -> list[Path]:
+    files: list[Path] = []
+    for pat in ("shot-*.png", "shot-*.jpg"):
+        try:
+            files.extend(_shots_dir().glob(pat))
+        except OSError:
+            pass
+    return files
+
+
 def _prune_shots(keep: int = SHOT_KEEP) -> None:
     try:
-        files = sorted(_shots_dir().glob("shot-*.png"),
-                       key=lambda p: p.stat().st_mtime)
+        files = sorted(_shot_files(), key=lambda p: p.stat().st_mtime)
         for old in files[:-max(1, keep)]:
             try:
                 old.unlink()
@@ -418,6 +427,15 @@ def _prune_shots(keep: int = SHOT_KEEP) -> None:
 
 def screenshot(path: str | Path | None = None, *, sys_platform: str | None = None,
                runner=None, which=shutil.which) -> dict:
+    """Capture through the configured backend (built-in by default)."""
+    from . import desk_backend
+    return desk_backend.capture(path=path, sys_platform=sys_platform,
+                                runner=runner, which=which)
+
+
+def _screenshot_builtin(path: str | Path | None = None, *,
+                        sys_platform: str | None = None,
+                        runner=None, which=shutil.which) -> dict:
     plat = _platform(sys_platform)
     cap = capability(sys_platform, which)
     if not cap["available"]:
@@ -627,7 +645,7 @@ def shots_dir() -> Path:
 def list_shots(limit: int = 12) -> list[dict]:
     """Recent screenshots (newest first): name, bytes, ts only (no path)."""
     try:
-        files = sorted(_shots_dir().glob("shot-*.png"),
+        files = sorted(_shot_files(),
                        key=lambda p: p.stat().st_mtime, reverse=True)
     except OSError:
         return []
@@ -653,7 +671,7 @@ def latest_shot() -> Path | None:
 def resolve_shot(name: object) -> Path:
     """Validate a screenshot name (no paths) and return its file under shots/."""
     text = str(name or "").strip()
-    if not re.fullmatch(r"shot-[A-Za-z0-9._-]{1,80}\.png", text):
+    if not re.fullmatch(r"shot-[A-Za-z0-9._-]{1,80}\.(?:png|jpg)", text):
         raise InputError("invalid screenshot name")
     p = (_shots_dir() / text).resolve()
     if _shots_dir().resolve() not in p.parents or not p.is_file():

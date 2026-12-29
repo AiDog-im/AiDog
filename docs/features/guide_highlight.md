@@ -63,9 +63,9 @@ desktop underneath stays fully usable while the mark is visible.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6247/6247** ·
-  `python3 tests/web_console_p3.py` → **1325/1325** ·
-  `python3 tests/frontend_touch4.py` → **1421/1421** · locale packs **3674**
+- **Standing gates**: `python3 -m mycore.tests.run` → **6274/6274** ·
+  `python3 tests/web_console_p3.py` → **1331/1331** ·
+  `python3 tests/frontend_touch4.py` → **1429/1429** · locale packs **3705**
   keys per pack.
 
 The lanes: core `guide:` (30 legs — PNG size, TSV locate incl. compact CJK,

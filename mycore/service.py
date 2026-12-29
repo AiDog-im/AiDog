@@ -3730,6 +3730,27 @@ class ChatService:
                 command=f"/approve {rid}"))
         return "\n".join(lines)
 
+    def _backend_line(self, st: dict) -> str:
+        """One localized sentence for a desk_backend status dict."""
+        state = str(st.get("state") or "missing")
+        sha = str(st.get("sha256_short") or st.get("sha256") or "")
+        if state == "missing":
+            line = self._t("cmd.computer.backendMissing")
+        elif state == "unverified":
+            line = self._t("cmd.computer.backendUnverified", sha=sha or "?")
+        elif state == "error":
+            line = self._t("cmd.computer.backendError",
+                           reason=str(st.get("why") or "error"))
+        elif state == "enabled":
+            line = self._t("cmd.computer.backendEnabledState",
+                           version=str(st.get("version") or "?"), sha=sha)
+        else:
+            line = self._t("cmd.computer.backendReady",
+                           version=str(st.get("version") or "?"), sha=sha)
+        if st.get("fallback"):
+            line += " " + self._t("cmd.computer.backendFallback")
+        return line
+
     def _computer_command(self, chat_id: int | str, arg: str,
                           thread_id: int | None = None) -> str:
         """`/computer` — owner remote desktop control from Telegram.
@@ -3917,6 +3938,56 @@ class ChatService:
             return self._t("cmd.computer.guideShown",
                            label=str(ev.get("label") or "")[:80],
                            ttl=str(int(ev.get("ttl") or 0)))
+        if verb in ("backend_status", "backend_verify", "backend_trust",
+                    "backend_enable", "backend_disable"):
+            from . import desk_backend as bk
+            action = verb[len("backend_"):]
+            if action == "trust":
+                res = bk.trust_detected()
+                if not res.get("ok"):
+                    return self._t("cmd.computer.failed",
+                                   reason=str(res.get("error") or "trust failed"))
+                st = res.get("status") or bk.status()
+                self.log.write("COMPUTER_BACKEND",
+                               f"chat={redact_chat(chat_id)}", "action=trust")
+                line = self._backend_line(st)
+                return self._t("cmd.computer.backendTrusted",
+                               sha=str(st.get("sha256_short") or "")[:24]) + "\n" + line
+            if action in ("enable", "disable"):
+                if action == "enable":
+                    st = bk.verify()
+                    if not st.get("installed"):
+                        return self._t("cmd.computer.backendNotInstalled")
+                    if not st.get("verified"):
+                        return self._t("cmd.computer.backendNeedTrust",
+                                       sha=str(st.get("sha256_short") or "?"))
+                    want = "deskdive"
+                else:
+                    want = "builtin"
+                raw_doc = self._settings_doc()
+                block, _err = cu.settings_block(raw_doc.get("computer_use"))
+                block["backend"] = want
+                try:
+                    self._write_settings_top("computer_use", block)
+                except OSError:
+                    return self._t("cmd.computer.failed",
+                                   reason="settings_write_failed")
+                if want == "builtin":
+                    bk.close_session()
+                st = bk.status(settings=block)
+                self.log.write("COMPUTER_BACKEND",
+                               f"chat={redact_chat(chat_id)}",
+                               f"action={action}")
+                if want == "deskdive":
+                    return self._t("cmd.computer.backendEnabled",
+                                   version=str(st.get("version") or "?"),
+                                   sha=str(st.get("sha256_short") or "")[:24])
+                return self._t("cmd.computer.backendDisabled")
+            st = bk.verify() if action == "verify" else bk.status()
+            return self._t("cmd.computer.backendStatus",
+                           configured=str(st.get("configured") or "builtin"),
+                           effective=str(st.get("effective") or "builtin"),
+                           line=self._backend_line(st))
         if verb == "procs":
             if not (cfg.get("enabled") and cfg.get("input_enabled")):
                 return self._t("cmd.computer.needInput")

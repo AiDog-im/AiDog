@@ -38136,6 +38136,7 @@ def main() -> int:
         test_desktop_cmd,
         test_screensense,
         test_guide,
+        test_desk_backend,
         test_computer_channels,
         test_model_panel_probe,
         test_stack_autoconfig,
@@ -42716,6 +42717,384 @@ def test_guide() -> None:
                 os.environ.pop("AIDOG_MC_STATE", None)
             else:
                 os.environ["AIDOG_MC_STATE"] = saved_state
+
+
+def test_desk_backend() -> None:
+    """Optional DeskDive backend: pins, SHA256 trust, probe, MCP parse,
+    capture/fallback with JPEG shots, and /computer backend commands."""
+    import base64 as _b64
+    import hashlib as _hashlib
+    import json as _json
+    import os as _os
+    import sys as _sys
+    from unittest.mock import patch as _patch
+    from mycore import deskdive as D
+    from mycore import desk_backend as B
+    from mycore import desktop_input as DI
+    from mycore import desktop_cmd as DC
+    from mycore import guide as G
+    from mycore import screensense as SS
+
+    saved_state = _os.environ.get("AIDOG_MC_STATE")
+    saved_settings = _os.environ.get("AIDOG_SETTINGS_FILE")
+    with tempfile.TemporaryDirectory(prefix="deskb_") as td:
+        root = Path(td)
+        _os.environ["AIDOG_MC_STATE"] = str(root / "state")
+        _os.environ["AIDOG_SETTINGS_FILE"] = str(root / "settings.json")
+        try:
+            binary = root / "deskdive"
+            binary.write_bytes(b"fake-deskdive-binary-0.5.2")
+            binary.chmod(0o755)
+            sha = _hashlib.sha256(binary.read_bytes()).hexdigest()
+
+            # ------------------------------------------------ probe/trust ---
+            calls = []
+
+            def ver_runner(argv):
+                calls.append(list(argv))
+                return (0, "deskdive 0.5.2\n", "")
+
+            pr = D.probe(binary=binary, sys_platform="linux", machine="x86_64",
+                         runner=ver_runner, fresh=True, use_cache=False)
+            check("deskdive: an unpinned binary is hashed but not executed",
+                  pr["installed"] and not pr["verified"]
+                  and pr["state"] == "unverified"
+                  and pr["sha256"] == sha and calls == [], (pr, calls))
+            with _patch.object(D, "pinned_binary_sha", lambda pk: sha):
+                pr2 = D.probe(binary=binary, sys_platform="linux",
+                              machine="x86_64", runner=ver_runner,
+                              fresh=True, use_cache=False)
+            check("deskdive: a pinned hash verifies and reports its version",
+                  pr2["verified"] and pr2["pinned"] and not pr2["trusted"]
+                  and pr2["version"] == "0.5.2" and len(calls) == 1
+                  and calls[0][-1] == "--version", (pr2, calls))
+            with _patch.object(D, "pinned_binary_sha", lambda pk: sha):
+                bad_ver = D.probe(binary=binary, sys_platform="linux",
+                                  machine="x86_64",
+                                  runner=lambda a: (1, "", "boom"),
+                                  fresh=True, use_cache=False)
+            check("deskdive: a binary that fails --version is not verified",
+                  not bad_ver["verified"] and bad_ver["state"] == "error"
+                  and "--version" in bad_ver["reason"], str(bad_ver))
+            td_state = root / "tstate"
+            row = D.save_trust(sha, version="0.5.2", path_name="deskdive",
+                               state_dir=td_state, now=1000.0)
+            tpath = D.trust_path(td_state)
+            mode = (tpath.stat().st_mode & 0o777) if _os.name != "nt" else 0o600
+            check("deskdive: explicit trust writes a 0600 hash record",
+                  row["sha256"] == sha and tpath.is_file()
+                  and mode == 0o600
+                  and _json.loads(tpath.read_text(encoding="utf-8"))[
+                      "entries"][sha]["version"] == "0.5.2", (row, oct(mode)))
+            tr = D.probe(binary=binary, sys_platform="linux", machine="x86_64",
+                         runner=ver_runner, state_dir=td_state,
+                         fresh=True, use_cache=False)
+            check("deskdive: a trusted exact hash verifies without a pin",
+                  tr["verified"] and tr["trusted"] and not tr["pinned"],
+                  str(tr))
+            binary.write_bytes(b"different bytes now")
+            after = D.probe(binary=binary, sys_platform="linux",
+                            machine="x86_64", runner=ver_runner,
+                            state_dir=td_state, fresh=True, use_cache=False)
+            check("deskdive: changing the binary changes the hash and trust fails",
+                  after["installed"] and not after["verified"]
+                  and after["state"] == "unverified", str(after))
+            binary.write_bytes(b"fake-deskdive-binary-0.5.2")
+
+            # ------------------------------------------ backend status -------
+            st_none = B.status(settings={"backend": "builtin"},
+                               which=lambda n: None, sys_platform="linux",
+                               machine="x86_64", fresh=True, use_cache=False)
+            check("backend: builtin with no DeskDive installed is state missing",
+                  st_none["configured"] == "builtin"
+                  and st_none["effective"] == "builtin"
+                  and st_none["state"] == "missing"
+                  and st_none["fallback"] is False, str(st_none))
+            with _patch.object(D, "pinned_binary_sha", lambda pk: sha):
+                st_ver = B.status(settings={"backend": "builtin"}, binary=binary,
+                                  sys_platform="linux", machine="x86_64",
+                                  runner=ver_runner, fresh=True, use_cache=False)
+                st_on = B.status(settings={"backend": "deskdive"}, binary=binary,
+                                 sys_platform="linux", machine="x86_64",
+                                 runner=ver_runner, fresh=True, use_cache=False)
+                st_un = B.status(settings={"backend": "deskdive"},
+                                 binary=binary, sys_platform="linux",
+                                 machine="x86_64",
+                                 runner=lambda a: (0, "deskdive 0.5.2\n", ""),
+                                 fresh=True, use_cache=False)
+            check("backend: a pinned verified binary is ready when builtin is configured",
+                  st_ver["verified"] and st_ver["state"] == "ready"
+                  and st_ver["effective"] == "builtin"
+                  and st_ver["capabilities"] == ["capture"], str(st_ver))
+            check("backend: configured deskdive + verified is enabled",
+                  st_on["state"] == "enabled"
+                  and st_on["effective"] == "deskdive"
+                  and st_on["capabilities"] == ["capture"], str(st_on))
+            st_miss = B.status(settings={"backend": "deskdive"},
+                               which=lambda n: None, sys_platform="linux",
+                               machine="x86_64", fresh=True, use_cache=False)
+            check("backend: missing DeskDive falls back to builtin honestly",
+                  st_miss["state"] == "missing"
+                  and st_miss["effective"] == "builtin"
+                  and st_miss["fallback"] is True, str(st_miss))
+            with _patch.object(D, "pinned_binary_sha", lambda pk: ""):
+                tr_res = B.trust_detected(settings={"backend": "builtin"},
+                                          binary=binary, state_dir=td_state,
+                                          sys_platform="linux", machine="x86_64",
+                                          runner=ver_runner)
+            check("backend: trust_detected records the exact hash and verifies",
+                  tr_res["ok"] and tr_res["status"]["verified"]
+                  and tr_res["status"]["trusted"]
+                  and tr_res["trusted"]["sha256"] == sha, str(tr_res))
+            miss_trust = B.trust_detected(which=lambda n: None,
+                                          state_dir=td_state)
+            check("backend: trust on a missing binary is refused",
+                  miss_trust["ok"] is False
+                  and "not installed" in miss_trust["error"], str(miss_trust))
+
+            # ------------------------------------------ MCP result parsing ----
+            jpeg = (b"\xff\xd8\xff\xc0\x00\x11\x08\x00\x02\x00\x03"
+                    + b"\x00" * 20)
+            check("deskdive: JPEG size parser reads SOF0 dimensions",
+                  D.image_mime_and_size(jpeg) == ("image/jpeg", 3, 2))
+            png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR"
+                   + (4).to_bytes(4, "big") + (5).to_bytes(4, "big")
+                   + b"\x08\x06\x00\x00\x00")
+            check("deskdive: PNG size parser reads IHDR dimensions",
+                  D.image_mime_and_size(png) == ("image/png", 4, 5))
+            result = {"content": [
+                {"type": "text", "text": _json.dumps({"observation_id": 7,
+                                                     "width": 3, "height": 2})},
+                {"type": "image", "mimeType": "image/jpeg",
+                 "data": _b64.b64encode(jpeg).decode("ascii")}],
+                "isError": False}
+            obs = D.parse_observe_result(result)
+            check("deskdive: desktop_observe result yields raw JPEG bytes",
+                  obs["bytes"] == jpeg and obs["mime"] == "image/jpeg"
+                  and obs["width"] == 3 and obs["height"] == 2
+                  and obs["meta"]["observation_id"] == 7, str(obs))
+            err_result = {"content": [{"type": "text",
+                                       "text": _json.dumps({"error": "display unavailable"})}],
+                          "isError": True}
+            try:
+                D.parse_observe_result(err_result)
+                mcp_err = False
+            except D.DeskDiveError as e:
+                mcp_err = "display unavailable" in str(e)
+            check("deskdive: an MCP error result is an honest DeskDiveError", mcp_err)
+            try:
+                D.parse_observe_result({"content": [{"type": "text", "text": "{}"}]})
+                no_img = False
+            except D.DeskDiveError as e:
+                no_img = "no image" in str(e)
+            check("deskdive: a result without an image is refused", no_img)
+            try:
+                D.parse_observe_result({"content": [{"type": "image",
+                    "mimeType": "image/jpeg", "data": "not-base64!!"}]})
+                bad_img = False
+            except D.DeskDiveError as e:
+                bad_img = "malformed" in str(e)
+            check("deskdive: malformed image base64 is refused", bad_img)
+
+            # ------------------------------------------ fake MCP session ------
+            responses = []
+
+            class _FakeStdin:
+                def __init__(self, owner):
+                    self.owner = owner
+
+                def write(self, line):
+                    doc = _json.loads(line)
+                    if doc.get("method") == "initialize":
+                        self.owner.q.put(_json.dumps({
+                            "jsonrpc": "2.0", "id": doc["id"],
+                            "result": {"protocolVersion": "2025-06-18",
+                                       "capabilities": {"tools": {}},
+                                       "serverInfo": {"name": "deskdive",
+                                                      "version": "0.5.2"}}}) + "\n")
+                    elif doc.get("method") == "tools/call":
+                        self.owner.q.put(_json.dumps({
+                            "jsonrpc": "2.0", "id": doc["id"],
+                            "result": result}) + "\n")
+
+                def flush(self):
+                    pass
+
+                def close(self):
+                    pass
+
+            class _FakeStdout:
+                def __init__(self, owner):
+                    self.owner = owner
+
+                def __iter__(self):
+                    while True:
+                        item = self.owner.q.get()
+                        if item is None:
+                            return
+                        yield item
+
+            import queue as _queue
+
+            class _FakeProc:
+                def __init__(self, argv, env):
+                    self.argv = list(argv)
+                    self.env = dict(env)
+                    self.q = _queue.Queue()
+                    self.stdin = _FakeStdin(self)
+                    self.stdout = _FakeStdout(self)
+                    responses.append(self)
+
+                def poll(self):
+                    return None
+
+                def terminate(self):
+                    self.q.put(None)
+
+                def kill(self):
+                    self.q.put(None)
+
+                def wait(self, timeout=None):
+                    return 0
+
+            sess = D._McpSession(str(binary), timeout=1.0, spawn=_FakeProc)
+            got = sess.call_tool("desktop_observe", {})
+            obs2 = D.parse_observe_result(got)
+            check("deskdive: the MCP stdio client initializes and observes",
+                  obs2["bytes"] == jpeg
+                  and responses and responses[0].argv ==
+                  [str(binary), "mcp", "--headless"]
+                  and "AIDOG_GH_PAT" not in responses[0].env,
+                  str((obs2.get("width"), responses[0].argv
+                       if responses else None)))
+            sess.close()
+
+            # ------------------------------------------ capture / fallback ----
+            (root / "settings.json").write_text(_json.dumps({
+                "computer_use": {"backend": "deskdive", "enabled": True,
+                                 "input_enabled": True}}), encoding="utf-8")
+            fake_obs = {"bytes": jpeg, "mime": "image/jpeg", "width": 3,
+                        "height": 2, "meta": {"observation_id": 9}}
+            with _patch.object(B, "status", lambda **kw: {
+                    "ok": True, "installed": True, "verified": True,
+                    "effective": "deskdive", "configured": "deskdive",
+                    "version": "0.5.2", "path": str(binary)}), \
+                 _patch.object(D, "capture", lambda **kw: fake_obs):
+                shot = DI.screenshot()
+            sp = Path(shot["path"])
+            check("backend: DeskDive capture stores a JPEG screenshot in the ring",
+                  shot["backend"] == "deskdive" and shot["format"] == "jpeg"
+                  and shot["mime"] == "image/jpeg" and sp.suffix == ".jpg"
+                  and sp.is_file() and sp.read_bytes() == jpeg
+                  and DI.resolve_shot(sp.name) == sp
+                  and any(x["name"] == sp.name for x in DI.list_shots(5)),
+                  str(shot))
+            check("guide/screensense read JPEG shots without conversion",
+                  G.image_size(sp) == (3, 2)
+                  and SS._data_url(jpeg).startswith("data:image/jpeg;base64,"),
+                  str(G.image_size(sp)))
+            with _patch.object(B, "status", lambda **kw: {
+                    "ok": True, "installed": True, "verified": True,
+                    "effective": "deskdive", "configured": "deskdive",
+                    "version": "0.5.2", "path": str(binary)}), \
+                 _patch.object(D, "capture",
+                               lambda **kw: (_ for _ in ()).throw(
+                                   D.DeskDiveError("boom"))), \
+                 _patch.object(DI, "_screenshot_builtin",
+                               lambda **kw: {"ok": True, "path": "x.png",
+                                             "width": 10, "height": 20,
+                                             "bytes": 1}):
+                fb = DI.screenshot(path=root / "fb.png")
+            check("backend: a DeskDive failure falls back to builtin honestly",
+                  fb["backend"] == "builtin" and fb.get("fallback") is True
+                  and fb["ok"], str(fb))
+
+            # ------------------------------------------ /computer commands ----
+            check("backend: /computer backend parses all actions",
+                  DC.parse("backend")["verb"] == "backend_status"
+                  and DC.parse("backend verify")["verb"] == "backend_verify"
+                  and DC.parse("backend trust")["verb"] == "backend_trust"
+                  and DC.parse("backend on")["verb"] == "backend_enable"
+                  and DC.parse("backend off")["verb"] == "backend_disable")
+            bad_b = 0
+            for line in ("backend wat", "backend on off"):
+                try:
+                    DC.parse(line)
+                except DC.CmdError:
+                    bad_b += 1
+            check("backend: malformed backend commands are refused", bad_b == 2)
+
+            from mycore import service as _svc
+            from mycore import computer_use as CU
+            from lib import i18n as _i18n
+            import types as _types
+
+            class BStub:
+                log = _types.SimpleNamespace(write=lambda *a, **k: None)
+                _backend_line = _svc.ChatService._backend_line
+
+                def _t(self, key, fallback=None, **kw):
+                    return _i18n.fmt("en", key, fallback, **kw)
+
+                def _settings_doc(self):
+                    return {"computer_use": {"enabled": True,
+                                             "input_enabled": True,
+                                             "backend": "builtin"}}
+
+                def _write_settings_top(self, key, block):
+                    writes.append((key, dict(block)))
+
+            writes = []
+            sub = _svc.ChatService._computer_command
+            on_cfg = {"enabled": True, "input_enabled": True,
+                      "narrate_alerts": False, "approval": "high",
+                      "max_steps": 10, "max_wait_ms": 5000,
+                      "retry_ms": 250, "max_retries": 6,
+                      "backend": "builtin"}
+            st_missing = {"state": "missing", "configured": "builtin",
+                          "effective": "builtin", "installed": False,
+                          "verified": False, "why": "DeskDive is not installed"}
+            with _patch.object(CU, "read_settings", lambda: dict(on_cfg)), \
+                 _patch.object(B, "status", lambda **kw: dict(st_missing)), \
+                 _patch.object(B, "verify", lambda **kw: dict(st_missing)):
+                msg = sub(BStub(), 111, "backend")
+                msg2 = sub(BStub(), 111, "backend on")
+            check("backend: /computer backend reports missing and refuses enable",
+                  "Performance backend" in msg and "not installed" in msg
+                  and "not installed" in msg2, (msg[:120], msg2[:120]))
+            st_ready = {"state": "ready", "configured": "builtin",
+                        "effective": "builtin", "installed": True,
+                        "verified": True, "pinned": True, "version": "0.5.2",
+                        "sha256_short": "sha256:abc123", "why": ""}
+            with _patch.object(CU, "read_settings", lambda: dict(on_cfg)), \
+                 _patch.object(B, "verify", lambda **kw: dict(st_ready)), \
+                 _patch.object(B, "status", lambda **kw: dict(st_ready)):
+                en = sub(BStub(), 111, "backend on")
+            check("backend: /computer backend on writes computer_use.backend=deskdive",
+                  "enabled" in en.lower() and writes
+                  and writes[-1][0] == "computer_use"
+                  and writes[-1][1]["backend"] == "deskdive", (en, writes[-1:]))
+            with _patch.object(CU, "read_settings",
+                               lambda: dict(on_cfg, backend="deskdive")), \
+                 _patch.object(B, "status", lambda **kw: {
+                     "state": "enabled", "configured": "deskdive",
+                     "effective": "deskdive", "installed": True,
+                     "verified": True, "version": "0.5.2",
+                     "sha256_short": "sha256:abc123", "why": ""}), \
+                 _patch.object(B, "close_session", lambda: None):
+                dis = sub(BStub(), 111, "backend off")
+            check("backend: /computer backend off restores the built-in backend",
+                  "restored" in dis.lower()
+                  and writes[-1][1]["backend"] == "builtin", (dis, writes[-1:]))
+        finally:
+            if saved_state is None:
+                _os.environ.pop("AIDOG_MC_STATE", None)
+            else:
+                _os.environ["AIDOG_MC_STATE"] = saved_state
+            if saved_settings is None:
+                _os.environ.pop("AIDOG_SETTINGS_FILE", None)
+            else:
+                _os.environ["AIDOG_SETTINGS_FILE"] = saved_settings
 
 
 def test_desktop_cmd() -> None:

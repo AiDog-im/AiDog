@@ -11589,6 +11589,8 @@ let compDirty = false;
 let compStored = {};
 let compShotName = "";
 let compShotUrl = "";
+let backendData = null;
+let backendTrustPendingAt = 0;
 async function loadCompStatus() {
   try {
     const d = await fetch("/api/computer/capability", { cache: "no-store" })
@@ -11596,6 +11598,122 @@ async function loadCompStatus() {
     if (d && typeof d === "object") compData = d;
   } catch (e) { /* keep last */ }
   paintCompState();
+  loadBackendStatus();
+}
+
+function backendLine(st) {
+  if (!st || typeof st !== "object") {
+    return t("eyes.state.unknown", "Desktop control status could not be read yet.");
+  }
+  const state = String(st.state || "missing");
+  const version = String(st.version || "?");
+  const sha = String(st.sha256_short || st.sha256 || "");
+  let line = "";
+  if (state === "missing") {
+    line = t("comp.backendMissing",
+      "DeskDive is not installed on this computer (install it yourself; AiDog never downloads it).");
+  } else if (state === "unverified") {
+    line = t("comp.backendUnverified",
+      "DeskDive found, but this binary's hash is not known yet — verify the SHA256 before trusting it.");
+  } else if (state === "error") {
+    line = t("comp.backendError", "DeskDive could not be verified: {reason}")
+      .replace("{reason}", String(st.why || "error"));
+  } else if (state === "enabled") {
+    line = t("comp.backendEnabled", "DeskDive verified and enabled: {version}.")
+      .replace("{version}", version);
+  } else {
+    line = t("comp.backendReady", "DeskDive verified and ready: {version}.")
+      .replace("{version}", version);
+  }
+  if (st.installed) {
+    line += " · " + t("comp.backendMeta",
+      "DeskDive {version} · {sha} · {name} · license {license}")
+      .replace("{version}", version).replace("{sha}", sha)
+      .replace("{name}", String(st.name || "deskdive"))
+      .replace("{license}", String(st.license || "MIT OR Apache-2.0"));
+  }
+  if (st.fallback) {
+    line += " · " + t("comp.backendFallback",
+      "Configured DeskDive is not active — using the built-in backend ({why}).")
+      .replace("{why}", String(st.why || "not verified"));
+  }
+  return line;
+}
+
+function paintBackendStatus() {
+  const el = document.getElementById("compBackendState");
+  if (!el) return;
+  const st = backendData;
+  el.textContent = backendLine(st);
+  const enableBtn = document.getElementById("compBackendEnable");
+  const trustBtn = document.getElementById("compBackendTrust");
+  const disableBtn = document.getElementById("compBackendDisable");
+  if (enableBtn) {
+    enableBtn.hidden = !(st && st.verified === true
+      && st.effective !== "deskdive");
+  }
+  if (trustBtn) {
+    trustBtn.hidden = !(st && st.installed === true
+      && st.verified !== true && st.state === "unverified");
+  }
+  if (disableBtn) {
+    disableBtn.hidden = !(st && st.configured === "deskdive");
+  }
+}
+
+async function loadBackendStatus() {
+  try {
+    const res = await fetch("/api/computer/backend", { cache: "no-store" });
+    if (res.ok) {
+      const body = await res.json().catch(() => null);
+      if (body && typeof body === "object") backendData = body;
+    }
+  } catch (e) { /* keep last read */ }
+  paintBackendStatus();
+}
+
+async function backendAction(action) {
+  compSetMsg(t("workdesk.generating", "Working…"), false);
+  try {
+    const res = await compAuthFetch("/api/computer/backend", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: action })
+    });
+    const body = await res.json().catch(() => null);
+    if (body && body.status && typeof body.status === "object") {
+      backendData = body.status;
+      paintBackendStatus();
+    }
+    if (!res.ok || !body || body.ok !== true) {
+      if (body && body.error === "backend_not_installed") {
+        compSetMsg(t("comp.backendNotInstalled",
+          "DeskDive is not installed on this computer. Install it yourself first; AiDog never downloads it."), true);
+      } else if (body && body.error === "backend_unverified") {
+        compSetMsg(t("comp.backendUnverifiedRefused",
+          "DeskDive was found but its hash is not trusted yet. Check the hash, then trust it first."), true);
+      } else {
+        compSetMsg(exErrText(res, body), true);
+      }
+      return;
+    }
+    const st = body.status || backendData || {};
+    if (action === "verify") {
+      compSetMsg(backendLine(st), false);
+    } else if (action === "trust") {
+      compSetMsg(t("comp.backendTrusted",
+        "Trusted this exact binary hash: {sha}.")
+        .replace("{sha}", String(st.sha256_short || st.sha256 || "")), false);
+    } else if (action === "enable") {
+      compSetMsg(t("comp.backendEnableDone",
+        "High-speed backend enabled: DeskDive {version}.")
+        .replace("{version}", String(st.version || "?")), false);
+    } else if (action === "disable") {
+      compSetMsg(t("comp.backendDisableDone",
+        "Built-in desktop backend restored."), false);
+    }
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
 }
 function paintCompState() {
   const el = document.getElementById("compState");
@@ -11754,6 +11872,38 @@ function wireComp() {
   if (clearGuide && !clearGuide.dataset.wired) {
     clearGuide.dataset.wired = "1";
     clearGuide.addEventListener("click", () => compClearGuide());
+  }
+  const bCheck = document.getElementById("compBackendCheck");
+  if (bCheck && !bCheck.dataset.wired) {
+    bCheck.dataset.wired = "1";
+    bCheck.addEventListener("click", () => backendAction("verify"));
+  }
+  const bEnable = document.getElementById("compBackendEnable");
+  if (bEnable && !bEnable.dataset.wired) {
+    bEnable.dataset.wired = "1";
+    bEnable.addEventListener("click", () => backendAction("enable"));
+  }
+  const bDisable = document.getElementById("compBackendDisable");
+  if (bDisable && !bDisable.dataset.wired) {
+    bDisable.dataset.wired = "1";
+    bDisable.addEventListener("click", () => backendAction("disable"));
+  }
+  const bTrust = document.getElementById("compBackendTrust");
+  if (bTrust && !bTrust.dataset.wired) {
+    bTrust.dataset.wired = "1";
+    bTrust.addEventListener("click", () => {
+      const now = Date.now();
+      if (!backendTrustPendingAt || now - backendTrustPendingAt > 15000) {
+        backendTrustPendingAt = now;
+        const st = backendData || {};
+        compSetMsg(t("comp.backendTrustAsk",
+          "Press TRUST THIS HASH again within 15 seconds to trust {sha} and allow this exact binary.")
+          .replace("{sha}", String(st.sha256_short || st.sha256 || "")), false);
+        return;
+      }
+      backendTrustPendingAt = 0;
+      backendAction("trust");
+    });
   }
   const list = document.getElementById("compShots");
   if (list && !list.dataset.wired) {

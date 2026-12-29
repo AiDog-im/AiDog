@@ -3819,6 +3819,14 @@
               <button class="btn" id="compGuide" type="button" data-i18n="comp.guide">HIGHLIGHT ON SCREEN</button>
               <button class="btn" id="compClearGuide" type="button" data-i18n="comp.clearGuide">CLEAR HIGHLIGHT</button>
             </div>
+            <div class="stat-note" data-i18n="comp.perfHint">Optional performance backend: if you installed DeskDive yourself, desktop capture can use it for faster screenshots. AiDog never downloads or updates it; it only uses a binary whose SHA256 you verified. Without it the built-in backend keeps working.</div>
+            <div class="stat-note" id="compBackendState" role="status">–</div>
+            <div class="ctl-actions">
+              <button class="btn" id="compBackendCheck" type="button" data-i18n="comp.backendCheck">CHECK AGAIN</button>
+              <button class="btn" id="compBackendEnable" type="button" data-i18n="comp.backendEnable">ENABLE HIGH-SPEED BACKEND</button>
+              <button class="btn" id="compBackendTrust" type="button" data-i18n="comp.backendTrust" hidden>TRUST THIS HASH</button>
+              <button class="btn" id="compBackendDisable" type="button" data-i18n="comp.backendDisable" hidden>USE BUILT-IN BACKEND</button>
+            </div>
             <div class="stat-note" data-i18n="comp.gallery">Recent screenshots</div>
             <div class="ladder-rows" id="compShots"></div>
             <img id="compShotPreview" alt="" hidden

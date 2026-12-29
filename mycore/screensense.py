@@ -77,7 +77,8 @@ def ocr_auto(path=None, *, max_chars: int = 4000, which=None,
 
 
 def _data_url(png: bytes) -> str:
-    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    mime = "image/jpeg" if png.startswith(b"\xff\xd8") else "image/png"
+    return f"data:{mime};base64," + base64.b64encode(png).decode("ascii")
 
 
 def _plain(text: object) -> str:

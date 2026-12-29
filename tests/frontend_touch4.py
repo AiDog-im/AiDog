@@ -379,6 +379,20 @@ class Api:
         self.comp_post_docs: dict = {}
         self.comp_shots: list[dict] = []
         self.comp_shot_bytes: bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+        # Optional DeskDive backend read/write fixture (default: not installed).
+        self.backend_doc: dict = {
+            "ok": True, "configured": "builtin", "effective": "builtin",
+            "state": "missing", "fallback": False,
+            "why": "DeskDive is not installed", "installed": False,
+            "verified": False, "pinned": False, "trusted": False,
+            "version": "", "sha256": "", "sha256_short": "", "path": "",
+            "name": "", "platform": "windows-x64",
+            "license": "MIT OR Apache-2.0",
+            "source": "https://github.com/lymvista/DeskDive",
+            "known_version": "0.5.2", "capabilities": [],
+        }
+        self.backend_gets: list[str] = []
+        self.backend_posts: list[dict] = []
         self.discover_auth: list[str] = []     # recorded POST /api/models/discover headers
         # Car I: every /api/chat/history query string the page asked for —
         # the checklist's bounded read is asserted by COUNTING these.
@@ -768,6 +782,46 @@ class Api:
             return route.fulfill(json={
                 "ok": True, "models": [{"id": "local-alpha"}],
                 "total": 1})
+        if path == "/api/computer/backend" and method == "GET":
+            self.backend_gets.append(path)
+            return route.fulfill(json=dict(self.backend_doc))
+        if path == "/api/computer/backend" and method == "POST":
+            try:
+                body = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                body = {}
+            self.backend_posts.append({
+                "path": path,
+                "auth": route.request.headers.get("authorization") or "",
+                "body": body})
+            action = str(body.get("action") or "")
+            st = dict(self.backend_doc)
+            if action == "verify":
+                return route.fulfill(json={"ok": True, "action": "verify",
+                                           "status": st})
+            if action == "trust":
+                st.update(verified=True, trusted=True, state="ready", why="")
+                st["capabilities"] = ["capture"]
+                self.backend_doc = st
+                return route.fulfill(json={"ok": True, "action": "trust",
+                                           "status": st})
+            if action == "enable":
+                if not st.get("verified"):
+                    return route.fulfill(status=409, json={
+                        "ok": False, "error": "backend_unverified",
+                        "status": st})
+                st.update(configured="deskdive", effective="deskdive",
+                          state="enabled", capabilities=["capture"])
+                self.backend_doc = st
+                return route.fulfill(json={"ok": True, "action": "enable",
+                                           "status": st})
+            if action == "disable":
+                st.update(configured="builtin", effective="builtin",
+                          state=("ready" if st.get("verified") else "missing"))
+                self.backend_doc = st
+                return route.fulfill(json={"ok": True, "action": "disable",
+                                           "status": st})
+            return route.fulfill(status=400, json={"error": "bad action"})
         if path == "/api/computer/capability" and method == "GET":
             self.comp_gets.append(path)
             default = {
@@ -4525,6 +4579,152 @@ def test_guide_highlight(browser) -> list[str]:
               zi["button"] == zh["comp.guide"]
               and zi["clear"] == zh["comp.clearGuide"]
               and zi["ph"] == zh["comp.guidePh"], str(zi))
+    finally:
+        page2.close()
+    return errors
+
+
+def test_backend_card(browser) -> list[str]:
+    """BK-1..BK-7 — the optional DeskDive performance backend on the Eyes
+    card: honest missing state, verify, double-confirm exact-hash trust,
+    enable/disable through Bearer POSTs, and Chinese copy."""
+    errors: list[str] = []
+    en = json.loads((ROOT / "overlay" / "locales" / "en.json")
+                    .read_text(encoding="utf-8"))
+    zh = json.loads((ROOT / "overlay" / "locales" / "zh.json")
+                    .read_text(encoding="utf-8"))
+    api = Api()
+    page, errs = open_console(browser, api, view="settings",
+                              expand_cards=False)
+    errors += errs
+    try:
+        page.wait_for_timeout(300)
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_timeout(120)
+        page.click("#eyesCard > h2")
+        page.wait_for_timeout(250)
+        ui = page.evaluate("""() => ({
+          state: document.getElementById('compBackendState')?.textContent || '',
+          check: (document.getElementById('compBackendCheck')?.textContent || '').trim(),
+          enableHidden: document.getElementById('compBackendEnable')?.hidden,
+          trustHidden: document.getElementById('compBackendTrust')?.hidden,
+          disableHidden: document.getElementById('compBackendDisable')?.hidden,
+          hint: (document.querySelector('[data-i18n="comp.perfHint"]')?.textContent || '').trim(),
+        })""")
+        check("BK-1 missing DeskDive is stated honestly and only CHECK is offered",
+              ui["state"] == en["comp.backendMissing"]
+              and ui["enableHidden"] is True and ui["trustHidden"] is True
+              and ui["disableHidden"] is True
+              and ui["check"] == en["comp.backendCheck"]
+              and ui["hint"] == en["comp.perfHint"], str(ui)[:240])
+
+        api.backend_doc = {
+            "ok": True, "configured": "builtin", "effective": "builtin",
+            "state": "unverified", "fallback": False,
+            "why": "hash is not in the known list; confirm it before use",
+            "installed": True, "verified": False, "pinned": False,
+            "trusted": False, "version": "0.5.2", "sha256": "a" * 64,
+            "sha256_short": "sha256:" + "a" * 12,
+            "path": "/home/test/.local/bin/deskdive", "name": "deskdive",
+            "platform": "linux-x64", "license": "MIT OR Apache-2.0",
+            "source": "https://github.com/lymvista/DeskDive",
+            "known_version": "0.5.2", "capabilities": [],
+        }
+        page.click("#compBackendCheck")
+        page.wait_for_timeout(250)
+        unv = page.evaluate("""() => ({
+          state: document.getElementById('compBackendState')?.textContent || '',
+          enableHidden: document.getElementById('compBackendEnable')?.hidden,
+          trustHidden: document.getElementById('compBackendTrust')?.hidden,
+          meta: document.getElementById('compBackendState')?.textContent || '',
+        })""")
+        last_post = api.backend_posts[-1] if api.backend_posts else {}
+        check("BK-2 CHECK AGAIN posts Bearer verify and offers TRUST for an unknown hash",
+              last_post.get("auth", "").startswith("Bearer ")
+              and last_post.get("body") == {"action": "verify"}
+              and en["comp.backendUnverified"] in unv["state"]
+              and "sha256:aaaaaaaaaaaa" in unv["state"]
+              and unv["trustHidden"] is False
+              and unv["enableHidden"] is True, str((last_post, unv))[:260])
+
+        page.click("#compBackendTrust")
+        page.wait_for_timeout(150)
+        first = page.evaluate("() => document.getElementById('compMsg').textContent")
+        trusts_before = [p for p in api.backend_posts
+                         if p["body"].get("action") == "trust"]
+        check("BK-3 the first TRUST click only asks for a second confirmation",
+              first == en["comp.backendTrustAsk"].replace(
+                  "{sha}", "sha256:aaaaaaaaaaaa")
+              and trusts_before == [], (first, trusts_before))
+        page.click("#compBackendTrust")
+        page.wait_for_timeout(300)
+        trusted = page.evaluate("""() => ({
+          msg: document.getElementById('compMsg')?.textContent || '',
+          state: document.getElementById('compBackendState')?.textContent || '',
+          enableHidden: document.getElementById('compBackendEnable')?.hidden,
+          trustHidden: document.getElementById('compBackendTrust')?.hidden,
+        })""")
+        tp = [p for p in api.backend_posts if p["body"].get("action") == "trust"]
+        check("BK-4 the second click posts Bearer trust and reveals ENABLE",
+              tp and tp[-1]["auth"].startswith("Bearer ")
+              and trusted["msg"] == en["comp.backendTrusted"].replace(
+                  "{sha}", "sha256:aaaaaaaaaaaa")
+              and en["comp.backendReady"].replace(
+                  "{version}", "0.5.2") in trusted["state"]
+              and trusted["enableHidden"] is False
+              and trusted["trustHidden"] is True, str((tp[-1:], trusted))[:260])
+
+        page.click("#compBackendEnable")
+        page.wait_for_timeout(300)
+        ena = page.evaluate("""() => ({
+          msg: document.getElementById('compMsg')?.textContent || '',
+          state: document.getElementById('compBackendState')?.textContent || '',
+          disableHidden: document.getElementById('compBackendDisable')?.hidden,
+        })""")
+        ep = [p for p in api.backend_posts if p["body"].get("action") == "enable"]
+        check("BK-5 ENABLE posts Bearer enable and shows the active backend",
+              ep and ena["msg"] == en["comp.backendEnableDone"].replace(
+                  "{version}", "0.5.2")
+              and en["comp.backendEnabled"].replace(
+                  "{version}", "0.5.2") in ena["state"]
+              and ena["disableHidden"] is False, str((ep[-1:], ena))[:260])
+
+        page.click("#compBackendDisable")
+        page.wait_for_timeout(300)
+        dis = page.evaluate("""() => ({
+          msg: document.getElementById('compMsg')?.textContent || '',
+          state: document.getElementById('compBackendState')?.textContent || '',
+        })""")
+        dp = [p for p in api.backend_posts
+              if p["body"].get("action") == "disable"]
+        check("BK-6 DISABLE posts Bearer disable and returns to the built-in path",
+              dp and dis["msg"] == en["comp.backendDisableDone"]
+              and en["comp.backendReady"].replace(
+                  "{version}", "0.5.2") in dis["state"], str((dp[-1:], dis))[:260])
+        check("BK-6b the backend card raises zero page errors", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+
+    api2 = Api()
+    page2, errs2 = open_console(browser, api2, view="settings",
+                                expand_cards=False, lang="zh")
+    errors += errs2
+    try:
+        page2.wait_for_timeout(300)
+        page2.click('.set-tier-btn[data-tier="advanced"]')
+        page2.wait_for_timeout(120)
+        page2.click("#eyesCard > h2")
+        page2.wait_for_timeout(250)
+        zi = page2.evaluate("""() => ({
+          state: document.getElementById('compBackendState')?.textContent || '',
+          check: (document.getElementById('compBackendCheck')?.textContent || '').trim(),
+          hint: (document.querySelector('[data-i18n="comp.perfHint"]')?.textContent || '').trim(),
+        })""")
+        check("BK-7 the Chinese console says the backend controls in Chinese",
+              zi["state"] == zh["comp.backendMissing"]
+              and zi["check"] == zh["comp.backendCheck"]
+              and zi["hint"] == zh["comp.perfHint"], str(zi)[:240])
     finally:
         page2.close()
     return errors
@@ -10640,6 +10840,7 @@ def main() -> int:
             errors += test_stt_install(browser)
             errors += test_eyes(browser)
             errors += test_guide_highlight(browser)
+            errors += test_backend_card(browser)
             errors += test_home_card(browser)
             errors += test_trust_receipt(browser)
             errors += test_action_ladder_card(browser)

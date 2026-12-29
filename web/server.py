@@ -12998,6 +12998,15 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001 — capability face never 500s
                 pass
             return self._json(probe)
+        if path == "/api/computer/backend":
+            # Optional high-performance backend read face: status only.
+            try:
+                from mycore import desk_backend as _bk
+                payload = _bk.status()
+            except Exception as e:  # noqa: BLE001 — a read face never 500s
+                sys.stderr.write(f"backend status failed err={type(e).__name__}\n")
+                payload = {"ok": False, "error": "backend status unavailable"}
+            return self._json(payload)
         if path == "/api/guide/active":
             # Guide highlight read face: the loopback Desktop overlay polls
             # this (no auth, like /api/health). It returns only the active
@@ -13382,6 +13391,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_computer_see()
         if path == "/api/computer/narrate":
             return self._handle_computer_narrate()
+        if path == "/api/computer/backend":
+            return self._handle_computer_backend()
         if path == "/api/computer/guide":
             return self._handle_computer_guide()
         if path == "/api/computer/guide/clear":
@@ -15857,7 +15868,69 @@ class Handler(BaseHTTPRequestHandler):
             if type(e).__name__ == "InputError":
                 return self._json({"error": str(e)}, 404)
             return self._json({"error": "screenshot unavailable"}, 404)
-        self._send(200, data, "image/png")
+        ctype = "image/jpeg" if p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+        self._send(200, data, ctype)
+
+    def _handle_computer_backend(self) -> None:
+        """POST /api/computer/backend (Bearer) — optional DeskDive backend.
+
+        Actions: verify (fresh status), trust (record the exact detected hash),
+        enable (only when verified; persists computer_use.backend=deskdive),
+        disable (back to builtin and close the helper process).
+        """
+        if not self._require_token():
+            return
+        doc = self._read_json_body(16 * 1024)
+        if doc is None:
+            return
+        action = str(doc.get("action") or "").strip().lower()
+        try:
+            from mycore import desk_backend as _bk
+            if action == "verify":
+                st = _bk.verify()
+                return self._json({"ok": True, "action": action, "status": st})
+            if action in ("trust", "trust_hash"):
+                res = _bk.trust_detected()
+                if not res.get("ok"):
+                    return self._json({"ok": False,
+                                       "error": str(res.get("error") or "trust failed"),
+                                       "status": res.get("status")}, 400)
+                return self._json({"ok": True, "action": "trust",
+                                   "status": res.get("status")})
+            if action in ("enable", "disable"):
+                want = "deskdive" if action == "enable" else "builtin"
+                if want == "deskdive":
+                    st = _bk.status(fresh=True)
+                    if not st.get("installed"):
+                        return self._json({"ok": False,
+                                           "error": "backend_not_installed",
+                                           "status": st}, 409)
+                    if not st.get("verified"):
+                        return self._json({"ok": False,
+                                           "error": "backend_unverified",
+                                           "status": st}, 409)
+                cfg = computer_use.read_settings()
+                block, err = computer_use.settings_block(
+                    {**cfg, "backend": want})
+                if err:
+                    return self._json({"error": "validation failed",
+                                       "details": [err]}, 400)
+                code, body = self._apply_clean_settings(
+                    {"computer_use": block})
+                if code != 200:
+                    return self._json(body, code)
+                if want == "builtin":
+                    _bk.close_session()
+                st = _bk.status(settings=block)
+                sys.stderr.write(f"computer backend action={action} "
+                                 f"effective={st.get('effective')}\n")
+                return self._json({"ok": True, "action": action,
+                                   "status": st})
+            return self._json({"error": "action must be verify|trust|"
+                                        "enable|disable"}, 400)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"computer backend failed err={type(e).__name__}\n")
+            return self._json({"error": "backend action failed"}, 500)
 
     def _handle_computer_ocr(self) -> None:
         """POST /api/computer/ocr (Bearer) — optional local tesseract read."""

@@ -91,6 +91,19 @@ def parse(arg: object) -> dict:
         return {"verb": "see", "question": question}
     if low == "clear":
         return {"verb": "guide_clear"}
+    if low == "backend" or low.startswith("backend "):
+        sub = low[8:].strip()
+        if sub in ("", "status", "check"):
+            return {"verb": "backend_status"}
+        if sub == "verify":
+            return {"verb": "backend_verify"}
+        if sub in ("on", "enable", "enabled"):
+            return {"verb": "backend_enable"}
+        if sub in ("off", "disable", "disabled"):
+            return {"verb": "backend_disable"}
+        if sub == "trust":
+            return {"verb": "backend_trust"}
+        raise CmdError("use: /computer backend [status|verify|trust|on|off]")
     if low == "guide" or low.startswith("guide "):
         rest = raw[5:].strip()
         if not rest:

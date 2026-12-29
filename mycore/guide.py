@@ -188,6 +188,43 @@ def png_size(path: str | Path) -> tuple[int, int]:
     return w, h
 
 
+def image_size(path: str | Path) -> tuple[int, int]:
+    """PNG or JPEG width/height. JPEG lets the optional fast backend feed
+    screenshots without a conversion pass."""
+    p = Path(path)
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        raise GuideError("screenshot image could not be read") from None
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return png_size(p)
+    if raw.startswith(b"\xff\xd8"):
+        i, n = 2, len(raw)
+        while i + 4 <= n:
+            if raw[i] != 0xFF:
+                i += 1
+                continue
+            marker = raw[i + 1]
+            if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            seg_len = int.from_bytes(raw[i + 2:i + 4], "big")
+            if seg_len < 2:
+                break
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                          0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if i + 9 > n:
+                    break
+                h = int.from_bytes(raw[i + 5:i + 7], "big")
+                w = int.from_bytes(raw[i + 7:i + 9], "big")
+                if w > 0 and h > 0:
+                    return w, h
+                break
+            i += 2 + seg_len
+        raise GuideError("screenshot is not a valid JPEG image")
+    raise GuideError("screenshot is not a PNG or JPEG image")
+
+
 def _shot_file(name: object = None) -> Path:
     from . import desktop_input as di
     if name is not None and str(name).strip():
@@ -234,7 +271,7 @@ def show_box_px(x: object, y: object, w: object, h: object, *,
                 state_dir: str | Path | None = None) -> dict:
     """Highlight a pixel box relative to the newest (or named) screenshot."""
     img = _shot_file(name)
-    iw, ih = png_size(img)
+    iw, ih = image_size(img)
     box = _px_box(x, y, w, h, iw, ih)
     return show_normalized("box", box, label=str(label or ""), ttl=ttl,
                            source=source, now=now, state_dir=state_dir)
@@ -246,7 +283,7 @@ def show_point_px(x: object, y: object, *, label: object = "",
                   state_dir: str | Path | None = None) -> dict:
     """Highlight a pixel point relative to the newest (or named) screenshot."""
     img = _shot_file(name)
-    iw, ih = png_size(img)
+    iw, ih = image_size(img)
     point = _px_point(x, y, iw, ih)
     return show_normalized("point", point, label=str(label or ""), ttl=ttl,
                            source=source, now=now, state_dir=state_dir)
@@ -412,7 +449,7 @@ def highlight_text(text: object, *, name: object = None,
                 img = Path(shot["path"])
             except di.InputError as e:
                 raise GuideError(str(e)) from None
-    iw, ih = png_size(img)
+    iw, ih = image_size(img)
     exe = _tesseract_exe(which)
     lang = ss.pick_lang(ss._ocr_langs(exe, runner)) or "eng"
     rc, out, err = di._run([exe, str(img), "stdout", "-l", lang, "tsv"],
