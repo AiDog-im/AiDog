@@ -3939,9 +3939,32 @@ class ChatService:
                            label=str(ev.get("label") or "")[:80],
                            ttl=str(int(ev.get("ttl") or 0)))
         if verb in ("backend_status", "backend_verify", "backend_trust",
-                    "backend_enable", "backend_disable"):
+                    "backend_enable", "backend_disable", "backend_install"):
             from . import desk_backend as bk
             action = verb[len("backend_"):]
+            if action == "install":
+                try:
+                    res = bk.install()
+                except Exception as e:  # noqa: BLE001
+                    if type(e).__name__ == "DeskDiveError":
+                        return self._t("cmd.computer.backendInstallFail",
+                                       reason=str(e))
+                    return self._t("cmd.computer.failed",
+                                   reason=type(e).__name__)
+                raw_doc = self._settings_doc()
+                block, _err = cu.settings_block(raw_doc.get("computer_use"))
+                block["backend"] = "deskdive"
+                try:
+                    self._write_settings_top("computer_use", block)
+                except OSError:
+                    return self._t("cmd.computer.failed",
+                                   reason="settings_write_failed")
+                st = bk.status(settings=block)
+                self.log.write("COMPUTER_BACKEND",
+                               f"chat={redact_chat(chat_id)}", "action=install")
+                return self._t("cmd.computer.backendInstalled",
+                               version=str(st.get("version") or "?"),
+                               sha=str(st.get("sha256_short") or "")[:24])
             if action == "trust":
                 res = bk.trust_detected()
                 if not res.get("ok"):

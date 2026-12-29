@@ -390,6 +390,7 @@ class Api:
             "license": "MIT OR Apache-2.0",
             "source": "https://github.com/lymvista/DeskDive",
             "known_version": "0.5.2", "capabilities": [],
+            "installable": True,
         }
         self.backend_gets: list[str] = []
         self.backend_posts: list[dict] = []
@@ -799,6 +800,18 @@ class Api:
             if action == "verify":
                 return route.fulfill(json={"ok": True, "action": "verify",
                                            "status": st})
+            if action == "install":
+                st.update(installed=True, verified=True, pinned=True,
+                          configured="deskdive", effective="deskdive",
+                          state="enabled", why="", version="0.5.2",
+                          sha256="b" * 64, sha256_short="sha256:" + "b" * 12,
+                          name="deskdive", capabilities=["capture"])
+                self.backend_doc = st
+                return route.fulfill(json={
+                    "ok": True, "action": "install",
+                    "install": {"path": "/home/test/.local/bin/deskdive",
+                                "version": "0.5.2"},
+                    "status": st})
             if action == "trust":
                 st.update(verified=True, trusted=True, state="ready", why="")
                 st["capabilities"] = ["capture"]
@@ -4609,12 +4622,14 @@ def test_backend_card(browser) -> list[str]:
           enableHidden: document.getElementById('compBackendEnable')?.hidden,
           trustHidden: document.getElementById('compBackendTrust')?.hidden,
           disableHidden: document.getElementById('compBackendDisable')?.hidden,
+          installHidden: document.getElementById('compBackendInstall')?.hidden,
           hint: (document.querySelector('[data-i18n="comp.perfHint"]')?.textContent || '').trim(),
         })""")
-        check("BK-1 missing DeskDive is stated honestly and only CHECK is offered",
+        check("BK-1 missing DeskDive is stated honestly and offers one-click install",
               ui["state"] == en["comp.backendMissing"]
               and ui["enableHidden"] is True and ui["trustHidden"] is True
               and ui["disableHidden"] is True
+              and ui["installHidden"] is False
               and ui["check"] == en["comp.backendCheck"]
               and ui["hint"] == en["comp.perfHint"], str(ui)[:240])
 
@@ -4703,8 +4718,72 @@ def test_backend_card(browser) -> list[str]:
                   "{version}", "0.5.2") in dis["state"], str((dp[-1:], dis))[:260])
         check("BK-6b the backend card raises zero page errors", not errors,
               str(errors[:3]))
+        mapped = page.evaluate(
+            "() => compErrText('screen recording permission is not granted to this process')")
+        check("BK-6c macOS permission failures are explained in plain words",
+              mapped == en["comp.macScreenPerm"], mapped[:160])
     finally:
         page.close()
+
+    api3 = Api()
+    page3, errs3 = open_console(browser, api3, view="settings",
+                                expand_cards=False)
+    errors += errs3
+    try:
+        page3.wait_for_timeout(300)
+        page3.click('.set-tier-btn[data-tier="advanced"]')
+        page3.wait_for_timeout(120)
+        page3.click("#eyesCard > h2")
+        page3.wait_for_timeout(250)
+        page3.click("#compBackendInstall")
+        page3.wait_for_timeout(300)
+        inst = page3.evaluate("""() => ({
+          msg: document.getElementById('compMsg')?.textContent || '',
+          state: document.getElementById('compBackendState')?.textContent || '',
+          disableHidden: document.getElementById('compBackendDisable')?.hidden,
+        })""")
+        ip = [p for p in api3.backend_posts if p["body"].get("action") == "install"]
+        check("BK-8 one-click install posts Bearer install and enables DeskDive",
+              ip and ip[-1]["auth"].startswith("Bearer ")
+              and inst["msg"] == en["comp.backendInstallDone"].replace(
+                  "{version}", "0.5.2")
+              and en["comp.backendEnabled"].replace(
+                  "{version}", "0.5.2") in inst["state"]
+              and inst["disableHidden"] is False, str((ip[-1:], inst))[:240])
+    finally:
+        page3.close()
+
+    api4 = Api()
+    api4.comp_doc = {
+        "platform": "macos", "backend": "macos-ax", "available": True,
+        "why": "", "enabled": True, "input_enabled": True,
+        "approval": "high", "narrate_alerts": False,
+        "input": {"platform": "macos", "backend": "macos-quartz",
+                  "available": True, "takeover": True, "why": "",
+                  "permissions": {"screen_recording": False,
+                                  "accessibility": True}},
+        "narrate": {"available": True, "backend": "say"},
+        "ocr": {"available": False, "engine": "", "langs": [], "pick": "",
+                "why": "tesseract is not installed"},
+    }
+    page4, errs4 = open_console(browser, api4, view="settings",
+                                expand_cards=False)
+    errors += errs4
+    try:
+        page4.wait_for_timeout(300)
+        page4.click('.set-tier-btn[data-tier="advanced"]')
+        page4.wait_for_timeout(120)
+        page4.click("#eyesCard > h2")
+        page4.wait_for_timeout(250)
+        ph = page4.evaluate("""() => ({
+          hidden: document.getElementById('compPermHint')?.hidden,
+          text: document.getElementById('compPermHint')?.textContent || '',
+        })""")
+        check("BK-9 macOS missing Screen Recording permission is shown on the card",
+              ph["hidden"] is False
+              and ph["text"] == en["comp.macScreenPermShort"], str(ph)[:240])
+    finally:
+        page4.close()
 
     api2 = Api()
     page2, errs2 = open_console(browser, api2, view="settings",
@@ -8283,26 +8362,43 @@ def test_conversation_card(browser) -> list[str]:
     check("CV13 PREVIEW failure prints the server class verbatim",
           "engine_absent" in msg, msg)
 
+    # CV13b a 401 preview gets a plain-language token hint, not raw JSON
+    api.say_doc = {"status": 401, "error": "unauthorized"}
+    page.click("#convPreview")
+    page.wait_for_timeout(300)
+    msg401 = page.inner_text("#convMsg")
+    check("CV13b a 401 preview tells the person how to fix the token",
+          msg401 == "401 unauthorized — paste your access token in the Access card, then try PREVIEW again.",
+          msg401)
+
     # CV14 PREVIEW answers with a real audio blob -> the <audio> gets a src
     api.say_doc = None
     page.evaluate("""() => {
-      window.fetch = ((real) => (url, opt) =>
-        String(url) === '/api/say'
-          ? Promise.resolve(new Response(new Blob([new Uint8Array([73, 68, 51])]),
-                                         {status: 200,
-                                          headers: {'Content-Type': 'audio/mpeg'}}))
-          : real(url, opt))(window.fetch.bind(window));
+      window.__sayAuth = '';
+      window.fetch = ((real) => (url, opt) => {
+        if (String(url) === '/api/say') {
+          const h = (opt && opt.headers) || {};
+          window.__sayAuth = String(h.Authorization || h.authorization || '');
+          return Promise.resolve(new Response(new Blob([new Uint8Array([73, 68, 51])]),
+                                              {status: 200,
+                                               headers: {'Content-Type': 'audio/mpeg'}}));
+        }
+        return real(url, opt);
+      })(window.fetch.bind(window));
     }""")
     page.click("#convPreview")
     page.wait_for_timeout(400)
     audio = page.evaluate("""() => {
       const a = document.getElementById('convAudio');
       return { src: a.getAttribute('src') || '', hidden: a.hidden,
+               auth: window.__sayAuth || '',
                msg: document.getElementById('convMsg').textContent };
     }""")
     check("CV14 a 200 answer is handed to the <audio> element",
           audio["src"].startswith("blob:") and audio["hidden"] is False
           and "✓" in audio["msg"], str(audio))
+    check("CV14b PREVIEW carries the Bearer token like every other owner write",
+          audio["auth"].startswith("Bearer "), audio["auth"][:20])
 
     # CV15 REFRESH re-probes the engine with the Bearer
     before = len(api.probe_posts)

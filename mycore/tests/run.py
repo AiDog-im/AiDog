@@ -42061,6 +42061,7 @@ def test_model_panel_probe() -> None:
     """Model panel probe: authenticated GET /models (discovery-shaped, zero
     tokens, no completion contention), cached, fast, honest on refusal."""
     import threading
+    import urllib.error
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from unittest.mock import patch as _patch
     import web.server as ws
@@ -42117,11 +42118,40 @@ def test_model_panel_probe() -> None:
               bad.get("state") == "down" and "refused the key (HTTP 401)"
               in bad.get("detail", ""), bad)
         dead = ModelConfig(base_url="http://127.0.0.1:1/v1", model="x")
-        with _patch.object(cli_mod, "resolve_model_config", lambda: dead):
+        with _patch.object(cli_mod, "resolve_model_config", lambda: dead), \
+             _patch.object(ws.urllib.request, "urlopen",
+                           side_effect=urllib.error.URLError(
+                               ConnectionRefusedError("connection refused"))):
             gone = ws._model_panel({})
         check("mp: an unreachable endpoint is reported down honestly",
               gone.get("state") == "down" and "unreachable" in gone.get("detail", ""),
               gone)
+        import time as _t
+
+        class SlowH(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                _t.sleep(0.25)
+                self.send_response(200)
+                self.end_headers()
+
+        slow_srv = HTTPServer(("127.0.0.1", 0), SlowH)
+        threading.Thread(target=slow_srv.serve_forever, daemon=True).start()
+        sp = slow_srv.server_address[1]
+        try:
+            slow_cfg = ModelConfig(base_url=f"http://127.0.0.1:{sp}/v1", model="good")
+            ws._MODEL_PROBE_CACHE.clear()
+            with _patch.object(cli_mod, "resolve_model_config", lambda: slow_cfg), \
+                 _patch.object(ws, "_MODEL_PROBE_TIMEOUT", 0.05):
+                slow = ws._model_panel({})
+            check("mp: a slow probe timeout is unknown, not a confirmed fault",
+                  slow.get("state") == "unknown"
+                  and "did not answer within" in slow.get("detail", ""), slow)
+        finally:
+            slow_srv.shutdown()
+            slow_srv.server_close()
     finally:
         srv.shutdown()
         srv.server_close()
@@ -43008,6 +43038,91 @@ def test_desk_backend() -> None:
             check("backend: a DeskDive failure falls back to builtin honestly",
                   fb["backend"] == "builtin" and fb.get("fallback") is True
                   and fb["ok"], str(fb))
+
+            # ------------------------------------------ one-click install ----
+            import io as _io
+            import tarfile as _tarfile
+            import zipfile as _zipfile
+
+            def _sha(data: bytes) -> str:
+                return _hashlib.sha256(data).hexdigest()
+
+            fake_bin = b"fake-deskdive-v999-binary"
+            tar_buf = _io.BytesIO()
+            with _tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
+                info = _tarfile.TarInfo("deskdive")
+                info.size = len(fake_bin)
+                info.mode = 0o755
+                tf.addfile(info, _io.BytesIO(fake_bin))
+            tar_raw = tar_buf.getvalue()
+            test_pins = {"9.9.9": {
+                "linux-x64": {
+                    "archive": "deskdive-x86_64-unknown-linux-gnu.tar.gz",
+                    "archive_sha256": _sha(tar_raw),
+                    "binary_sha256": _sha(fake_bin)},
+                "windows-x64": {
+                    "archive": "deskdive-x86_64-pc-windows-msvc.zip",
+                    "archive_sha256": "",
+                    "binary_sha256": _sha(fake_bin)},
+            }}
+            zip_buf = _io.BytesIO()
+            with _zipfile.ZipFile(zip_buf, "w") as zf:
+                zf.writestr("deskdive.exe", fake_bin)
+            zip_raw = zip_buf.getvalue()
+            test_pins["9.9.9"]["windows-x64"]["archive_sha256"] = _sha(zip_raw)
+            with _patch.dict(D.PINS, test_pins, clear=True):
+                dest = root / "bin" / "deskdive"
+                inst = D.install(platform_key="linux-x64", install_root=dest,
+                                 download_fn=lambda url: tar_raw)
+                mode = (dest.stat().st_mode & 0o777) if _os.name != "nt" else 0o755
+                check("install: verified tar archive extracts the pinned binary",
+                      inst["ok"] and dest.is_file()
+                      and dest.read_bytes() == fake_bin
+                      and inst["version"] == "9.9.9"
+                      and inst["sha256"] == _sha(fake_bin)
+                      and mode == 0o755, (inst, oct(mode)))
+                try:
+                    D.install(platform_key="linux-x64",
+                              install_root=root / "bad" / "deskdive",
+                              download_fn=lambda url: b"not-an-archive")
+                    bad_arch = False
+                except D.DeskDiveError as e:
+                    bad_arch = "checksum" in str(e)
+                check("install: an archive failing the pinned SHA256 is refused",
+                      bad_arch)
+                bad_buf = _io.BytesIO()
+                with _tarfile.open(fileobj=bad_buf, mode="w:gz") as tf:
+                    info = _tarfile.TarInfo("deskdive")
+                    info.size = len(b"tampered-binary")
+                    tf.addfile(info, _io.BytesIO(b"tampered-binary"))
+                bad_raw = bad_buf.getvalue()
+                bad_pins = {"9.9.9": {"linux-x64": {
+                    "archive": "deskdive-x86_64-unknown-linux-gnu.tar.gz",
+                    "archive_sha256": _sha(bad_raw),
+                    "binary_sha256": _sha(fake_bin)}}}
+                with _patch.dict(D.PINS, bad_pins, clear=True):
+                    try:
+                        D.install(platform_key="linux-x64",
+                                  install_root=root / "bad2" / "deskdive",
+                                  download_fn=lambda url: bad_raw)
+                        bad_bin = False
+                    except D.DeskDiveError as e:
+                        bad_bin = "binary checksum" in str(e)
+                    check("install: extracted binary failing its pinned SHA256 is refused",
+                          bad_bin)
+                wdest = root / "win" / "deskdive.exe"
+                winst = D.install(platform_key="windows-x64", install_root=wdest,
+                                  download_fn=lambda url: zip_raw)
+                check("install: Windows zip installs deskdive.exe with the pinned hash",
+                      winst["ok"] and wdest.read_bytes() == fake_bin
+                      and winst["platform"] == "windows-x64", str(winst))
+                try:
+                    D.install(platform_key="macos-arm64", install_root=root / "x",
+                              download_fn=lambda url: b"")
+                    no_pin = False
+                except D.DeskDiveError as e:
+                    no_pin = "no pinned" in str(e)
+                check("install: an unknown platform is refused honestly", no_pin)
 
             # ------------------------------------------ /computer commands ----
             check("backend: /computer backend parses all actions",

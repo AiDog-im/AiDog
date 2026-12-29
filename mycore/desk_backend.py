@@ -77,6 +77,7 @@ def status(*, settings: dict | None = None, binary=None, which=None,
         "license": deskdive.LICENSE,
         "source": deskdive.SOURCE_URL,
         "known_version": deskdive.PINNED_VERSION,
+        "installable": bool(deskdive.pinned_entry(str(pr.get("platform") or ""))),
         "capabilities": ["capture"] if verified else [],
     }
 
@@ -112,6 +113,18 @@ def trust_detected(*, settings: dict | None = None,
                 runner=runner, state_dir=state_dir, sys_platform=sys_platform,
                 machine=machine, fresh=True, use_cache=False)
     return {"ok": True, "trusted": row, "status": st}
+
+
+def install(*, platform_key: str | None = None, install_root=None,
+            download_fn=None, settings: dict | None = None,
+            state_dir=None) -> dict:
+    """Explicit user-initiated one-click install of the pinned DeskDive."""
+    res = deskdive.install(platform_key=platform_key,
+                           install_root=install_root,
+                           download_fn=download_fn)
+    st = status(settings=settings, binary=res["path"], state_dir=state_dir,
+                fresh=True, use_cache=False)
+    return {"ok": True, "install": res, "status": st}
 
 
 def close_session() -> None:

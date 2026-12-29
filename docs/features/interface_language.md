@@ -92,9 +92,9 @@ is painted.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6274/6274** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6280/6280** ·
   `python3 tests/web_console_p3.py` → **1331/1331** ·
-  `python3 tests/frontend_touch4.py` → **1429/1429** · locale packs **3705**
+  `python3 tests/frontend_touch4.py` → **1434/1434** · locale packs **3716**
   keys per pack.
 
 The lane: frontend WL-1…WL-16 (twenty-two checks) — the default layout's door is

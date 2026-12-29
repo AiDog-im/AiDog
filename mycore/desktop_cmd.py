@@ -103,7 +103,9 @@ def parse(arg: object) -> dict:
             return {"verb": "backend_disable"}
         if sub == "trust":
             return {"verb": "backend_trust"}
-        raise CmdError("use: /computer backend [status|verify|trust|on|off]")
+        if sub in ("install", "download", "upgrade"):
+            return {"verb": "backend_install"}
+        raise CmdError("use: /computer backend [status|verify|trust|on|off|install]")
     if low == "guide" or low.startswith("guide "):
         rest = raw[5:].strip()
         if not rest:

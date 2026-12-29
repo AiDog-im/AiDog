@@ -8,10 +8,7 @@ AiDog's own layer.
 
 ## What it does
 
-- **Discovery only, never download.** `mycore/deskdive.py` looks for a
-  user-installed `deskdive` binary (`AIDOG_DESKDIVE_BIN`, the documented
-  install folders, then `PATH`). AiDog never fetches, bundles, starts on
-  install, or updates it. Release archives contain no DeskDive files.
+- **Discovery first, plus explicit one-click install.** `mycore/deskdive.py` looks for a user-installed `deskdive` binary (`AIDOG_DESKDIVE_BIN`, the documented install folders, then `PATH`). AiDog never bundles, auto-starts on install, or auto-updates it, and release archives contain no DeskDive files. When missing, the console offers an explicit ONE-CLICK INSTALL DESKDIVE button (`POST /api/computer/backend {action:"install"}` or `/computer backend install`): it downloads only the pinned official release archive, verifies the archive SHA256 against the pin BEFORE unpacking, extracts only the matching binary, verifies the binary SHA256, installs it in the user-local folder, and enables it. No background download or automatic update runs anywhere.
 - **Hash before execution.** The binary's SHA256 is computed before the file
   is ever run. A hash matching the pinned official v0.5.2 build for this
   platform verifies immediately. Any other hash stays `unverified` and is
@@ -44,12 +41,13 @@ AiDog's own layer.
 - `mycore/computer_use.py` — `computer_use.backend` is `builtin` (default)
   or `deskdive`; unknown values are refused by name.
 - `web/server.py` — `GET /api/computer/backend` (tokenless status read),
-  `POST /api/computer/backend` (Bearer: `verify | trust | enable | disable`).
+  `POST /api/computer/backend` (Bearer: `verify | trust | enable | disable | install`).
 - Console Eyes card — shows missing / unverified / verified / enabled /
   error / fallback with version, shortened SHA256 and license, and offers
-  CHECK AGAIN, TRUST THIS HASH (double confirmation), ENABLE HIGH-SPEED
-  BACKEND, USE BUILT-IN BACKEND.
-- Telegram — `/computer backend [status|verify|trust|on|off]`.
+  CHECK AGAIN, ONE-CLICK INSTALL DESKDIVE (when missing), TRUST THIS
+  HASH (double confirmation), ENABLE HIGH-SPEED BACKEND, USE BUILT-IN
+  BACKEND.
+- Telegram — `/computer backend [status|verify|trust|on|off|install]`.
 - `docs/third_party/DeskDive.md` + `DeskDive-NOTICE.txt` — attribution,
   license and the pinned official release/binary hashes.
 
@@ -64,7 +62,7 @@ added to the bundled runtime.
 
 ## Safety rules
 
-- **No automatic acquisition** — no download, no updater, no bundled binary.
+- **No automatic acquisition** — no bundler, no background download, no updater; only an explicit user-clicked one-click install of the pinned official release (archive + binary SHA256 checked before use).
 - **Exact-hash trust** — pinned official hashes, or explicit local trust of
   the exact detected hash; a changed file is rejected.
 - **Fail-closed** — unverified/missing/crashed/malformed output falls back to
@@ -76,9 +74,9 @@ added to the bundled runtime.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6274/6274** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6280/6280** ·
   `python3 tests/web_console_p3.py` → **1331/1331** ·
-  `python3 tests/frontend_touch4.py` → **1429/1429** · locale packs **3705**
+  `python3 tests/frontend_touch4.py` → **1434/1434** · locale packs **3716**
   keys per pack.
 
 The lanes: core `deskdive:`/`backend:` (27 legs — hash-before-run, pin/trust

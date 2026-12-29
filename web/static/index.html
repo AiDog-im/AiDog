@@ -3801,6 +3801,7 @@
             <label class="bk-box"><input type="checkbox" id="compNarrate"><span data-i18n="comp.narrateOn">Speak alerts through this computer's speakers (away and mission reports)</span></label>
             <div class="stat-note" data-i18n="comp.narrateHint">Off by default. When on, the computer reads the alert aloud with its built-in speech voice while you are away.</div>
             <div class="stat-note" id="compOcrInfo"></div>
+            <div class="stat-note err" id="compPermHint" hidden></div>
             <div class="stat-note" data-i18n="comp.approvalHint">Every coordinate click, keyboard input/shortcut, sensitive typing and process end needs a fresh approval from you here (Clone fleet approvals card) or from Telegram with the Approve button / /computer approve.</div>
             <div class="stat-note" data-i18n="comp.saveHint">These switches save with the Access card's SAVE button below (same settings file).</div>
             <div class="stat-note" data-i18n="comp.galleryHint">Screenshots stay in this computer's local state folder (the newest 20 are kept).</div>
@@ -3823,6 +3824,7 @@
             <div class="stat-note" id="compBackendState" role="status">–</div>
             <div class="ctl-actions">
               <button class="btn" id="compBackendCheck" type="button" data-i18n="comp.backendCheck">CHECK AGAIN</button>
+              <button class="btn" id="compBackendInstall" type="button" data-i18n="comp.backendInstall" hidden>ONE-CLICK INSTALL DESKDIVE</button>
               <button class="btn" id="compBackendEnable" type="button" data-i18n="comp.backendEnable">ENABLE HIGH-SPEED BACKEND</button>
               <button class="btn" id="compBackendTrust" type="button" data-i18n="comp.backendTrust" hidden>TRUST THIS HASH</button>
               <button class="btn" id="compBackendDisable" type="button" data-i18n="comp.backendDisable" hidden>USE BUILT-IN BACKEND</button>

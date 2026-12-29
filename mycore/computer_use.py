@@ -554,9 +554,14 @@ def execute_batch(raw_steps: object, *, approval: str = "",
                             "executed": executed}
                 continue
         except Exception as e:  # noqa: BLE001
-            rec.update({"ok": False, "error": type(e).__name__})
+            # InputError carries user-actionable refusals (permission,
+            # missing OCR engine, bad coordinates); keep its sentence instead
+            # of a bare class name so the console can explain the fix.
+            msg = str(e).strip()[:240] if type(e).__name__ == "InputError" else ""
+            msg = msg or type(e).__name__
+            rec.update({"ok": False, "error": msg})
             results.append(rec)
-            return {"ok": False, "error": type(e).__name__,
+            return {"ok": False, "error": msg,
                     "failed_step": step["n"], "steps": results,
                     "executed": executed}
         results.append(rec)

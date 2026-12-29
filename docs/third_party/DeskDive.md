@@ -1,8 +1,10 @@
 # DeskDive — optional third-party performance backend
 
-DeskDive (upstream: https://github.com/lymvista/DeskDive) is an optional,
-user-installed, native Rust desktop capture engine. AiDog does not bundle,
-download, start automatically or update it. When the owner installs it
+DeskDive (upstream: https://github.com/lymvista/DeskDive) is an optional native
+Rust desktop capture engine. AiDog does not bundle, start automatically or
+update it; the owner may install it themselves, or press the explicit
+one-click install action which downloads only the pinned official archive
+and verifies archive + binary SHA256 before use. When the owner installs it
 themselves and verifies its exact binary SHA256, AiDog can route screen
 capture through DeskDive's documented stdio MCP `desktop_observe` tool for
 lower latency; every safety and approval rule stays in AiDog's own layer.

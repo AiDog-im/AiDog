@@ -1463,6 +1463,7 @@ def port_open(port: int, host: str = "127.0.0.1") -> bool:
 
 _MODEL_PROBE_CACHE: dict = {}
 _MODEL_PROBE_TTL = 10.0
+_MODEL_PROBE_TIMEOUT = 6.0
 _MODEL_PROBE_LOCK = threading.Lock()
 
 
@@ -1521,8 +1522,9 @@ def _model_panel(cfg_bits: dict) -> dict:
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, headers=headers, method="GET")
     panel: dict
+    timeout = float(_MODEL_PROBE_TIMEOUT)
     try:
-        with urllib.request.urlopen(req, timeout=3.0) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             body = r.read(2048)
             code = int(getattr(r, "status", 200) or 200)
         panel = {"id": "model", "state": "up",
@@ -1541,11 +1543,22 @@ def _model_panel(cfg_bits: dict) -> dict:
             panel = {"id": "model", "state": "down",
                      "detail": f"{base_url} answered HTTP {code}"}
     except Exception as e:  # noqa: BLE001 — transport failure
-        panel = {"id": "model", "state": "down",
-                 "detail": f"{base_url} unreachable ({type(e).__name__})"}
-    if panel.get("state") == "up":
-        with _MODEL_PROBE_LOCK:
-            _MODEL_PROBE_CACHE["row"] = (ckey, now, dict(panel))
+        reason = getattr(e, "reason", None)
+        timed_out = isinstance(e, (TimeoutError, socket.timeout)) or \
+            isinstance(reason, (TimeoutError, socket.timeout)) or \
+            "timed out" in str(e).lower()
+        if timed_out:
+            # A slow local relay answering in 1-3 s used to flip the urgent
+            # "model channel down" alert on a 3 s probe timeout. Slow is not a
+            # confirmed fault: report unknown (warn) and retry next poll.
+            panel = {"id": "model", "state": "unknown",
+                     "detail": f"{base_url} did not answer within "
+                               f"{timeout:g}s (slow; will retry)"}
+        else:
+            panel = {"id": "model", "state": "down",
+                     "detail": f"{base_url} unreachable ({type(e).__name__})"}
+    with _MODEL_PROBE_LOCK:
+        _MODEL_PROBE_CACHE["row"] = (ckey, now, dict(panel))
     return panel
 
 def http_status(url: str, timeout: float = 2.5) -> int | None:
@@ -15889,6 +15902,28 @@ class Handler(BaseHTTPRequestHandler):
             if action == "verify":
                 st = _bk.verify()
                 return self._json({"ok": True, "action": action, "status": st})
+            if action in ("install", "install_deskdive"):
+                try:
+                    res = _bk.install()
+                except Exception as e:  # noqa: BLE001
+                    if type(e).__name__ == "DeskDiveError":
+                        return self._json({"ok": False, "error": str(e)}, 400)
+                    raise
+                cfg = computer_use.read_settings()
+                block, err = computer_use.settings_block(
+                    {**cfg, "backend": "deskdive"})
+                if err:
+                    return self._json({"error": "validation failed",
+                                       "details": [err]}, 400)
+                code, body = self._apply_clean_settings(
+                    {"computer_use": block})
+                if code != 200:
+                    return self._json(body, code)
+                st = _bk.status(settings=block)
+                sys.stderr.write("computer backend action=install "
+                                 f"effective={st.get('effective')}\n")
+                return self._json({"ok": True, "action": "install",
+                                   "install": res.get("install"), "status": st})
             if action in ("trust", "trust_hash"):
                 res = _bk.trust_detected()
                 if not res.get("ok"):
@@ -15927,7 +15962,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "action": action,
                                    "status": st})
             return self._json({"error": "action must be verify|trust|"
-                                        "enable|disable"}, 400)
+                                        "enable|disable|install"}, 400)
         except Exception as e:  # noqa: BLE001
             sys.stderr.write(f"computer backend failed err={type(e).__name__}\n")
             return self._json({"error": "backend action failed"}, 500)

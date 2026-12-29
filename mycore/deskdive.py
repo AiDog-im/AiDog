@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import queue
+import urllib.request
 from pathlib import Path
 from typing import Callable
 
@@ -234,6 +235,149 @@ def save_trust(sha256: object, *, version: str = "", path_name: str = "",
 
 _PROBE_CACHE: dict[tuple, tuple[float, dict]] = {}
 _PROBE_TTL = 30.0
+
+
+MAX_ARCHIVE_BYTES = 24 * 1024 * 1024
+MAX_BINARY_BYTES = 32 * 1024 * 1024
+MAX_HTTP_BYTES = 24 * 1024 * 1024
+
+
+def release_url(platform_key: str) -> str:
+    entry = pinned_entry(platform_key)
+    if not entry:
+        raise DeskDiveError(f"no pinned DeskDive build for {platform_key}")
+    return (f"https://github.com/lymvista/DeskDive/releases/download/"
+            f"v{entry['version']}/{entry['archive']}")
+
+
+def _http_get(url: str, *, timeout: float = 45.0,
+              max_bytes: int = MAX_HTTP_BYTES) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "aidog-desktop"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            chunks = []
+            size = 0
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise DeskDiveError("DeskDive download is larger than expected")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except DeskDiveError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise DeskDiveError(f"could not download DeskDive ({type(e).__name__})") from None
+
+
+def default_install_path(platform_key: str) -> Path:
+    if platform_key.startswith("windows"):
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+        return Path(base) / "DeskDive" / "bin" / "deskdive.exe"
+    return Path.home() / ".local" / "bin" / "deskdive"
+
+
+def _archive_binary(archive: bytes, platform_key: str) -> bytes:
+    name = "deskdive.exe" if platform_key.startswith("windows") else "deskdive"
+    if archive[:2] == b"PK":
+        import io
+        import zipfile
+        try:
+            with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+                matches = [i for i in zf.infolist()
+                           if not i.is_dir() and os.path.basename(i.filename) == name]
+                if len(matches) != 1:
+                    raise DeskDiveError("archive does not contain exactly one DeskDive binary")
+                info = matches[0]
+                if info.file_size <= 0 or info.file_size > MAX_BINARY_BYTES:
+                    raise DeskDiveError("DeskDive binary size is out of range")
+                with zf.open(info) as fh:
+                    data = fh.read(MAX_BINARY_BYTES + 1)
+        except DeskDiveError:
+            raise
+        except Exception:
+            raise DeskDiveError("DeskDive archive could not be unpacked") from None
+    else:
+        import io
+        import tarfile
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tf:
+                matches = [m for m in tf.getmembers()
+                           if m.isfile() and os.path.basename(m.name) == name]
+                if len(matches) != 1:
+                    raise DeskDiveError("archive does not contain exactly one DeskDive binary")
+                m = matches[0]
+                if m.size <= 0 or m.size > MAX_BINARY_BYTES:
+                    raise DeskDiveError("DeskDive binary size is out of range")
+                fh = tf.extractfile(m)
+                if fh is None:
+                    raise DeskDiveError("DeskDive binary could not be read")
+                data = fh.read(MAX_BINARY_BYTES + 1)
+        except DeskDiveError:
+            raise
+        except Exception:
+            raise DeskDiveError("DeskDive archive could not be unpacked") from None
+    if len(data) <= 0 or len(data) > MAX_BINARY_BYTES:
+        raise DeskDiveError("DeskDive binary size is out of range")
+    return data
+
+
+def install(*, platform_key: str | None = None, install_root: str | Path | None = None,
+            download_fn: Callable | None = None,
+            timeout: float = 45.0) -> dict:
+    """One-click, user-initiated install of the pinned official DeskDive build.
+
+    Downloads the official release archive for this platform, verifies its
+    SHA256 against the pin BEFORE unpacking, extracts only the matching
+    binary into a temp sibling, verifies the binary SHA256, and atomically
+    places it in the user-local folder. No automatic update is performed by
+    any other code path.
+    """
+    import hashlib as _hashlib
+    pk = platform_key or _platform_key()
+    entry = pinned_entry(pk)
+    if not entry:
+        raise DeskDiveError(f"no pinned DeskDive build for {pk}")
+    url = release_url(pk)
+    raw = download_fn(url) if download_fn is not None else _http_get(url, timeout=timeout)
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        raise DeskDiveError("DeskDive download was empty")
+    raw = bytes(raw)
+    if len(raw) > MAX_ARCHIVE_BYTES:
+        raise DeskDiveError("DeskDive download is larger than expected")
+    if _hashlib.sha256(raw).hexdigest() != entry["archive_sha256"]:
+        raise DeskDiveError("DeskDive download checksum mismatch")
+    bin_data = _archive_binary(raw, pk)
+    bin_sha = _hashlib.sha256(bin_data).hexdigest()
+    if bin_sha != entry["binary_sha256"]:
+        raise DeskDiveError("DeskDive binary checksum mismatch")
+    target = Path(install_root) if install_root is not None else default_install_path(pk)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + f".{os.getpid()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                     getattr(os, "O_NOFOLLOW", 0))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(bin_data)
+            try:
+                os.chmod(tmp, 0o755)
+            except OSError:
+                pass
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        raise DeskDiveError("could not write the DeskDive binary") from None
+    _PROBE_CACHE.clear()
+    return {"ok": True, "path": str(target), "version": str(entry["version"]),
+            "sha256": bin_sha, "bytes": len(bin_data), "platform": pk}
 
 
 def _run_version(exe: Path, runner: Callable | None, timeout: float) -> tuple[int, str, str]:

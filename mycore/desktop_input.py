@@ -89,6 +89,28 @@ def _platform(sys_platform: str | None = None) -> str:
     return plat or "unknown"
 
 
+def mac_permissions() -> dict:
+    """Preflight macOS TCC permissions (None = could not be measured)."""
+    out = {"screen_recording": None, "accessibility": None}
+    if not sys.platform.lower().startswith("darwin"):
+        return out
+    try:
+        import ctypes
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        out["screen_recording"] = bool(cg.CGPreflightScreenCaptureAccess())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import ctypes
+        ax = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        ax.AXIsProcessTrusted.restype = ctypes.c_bool
+        out["accessibility"] = bool(ax.AXIsProcessTrusted())
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def capability(sys_platform: str | None = None, which=shutil.which) -> dict:
     plat = _platform(sys_platform)
     if plat == "windows":
@@ -98,9 +120,11 @@ def capability(sys_platform: str | None = None, which=shutil.which) -> dict:
                 "why": "" if ok else "PowerShell was not found"}
     if plat == "macos":
         ok = bool(which("osascript")) and bool(which("screencapture"))
-        return {"platform": "macos", "backend": "macos-quartz", "available": ok,
-                "takeover": True,
-                "why": "" if ok else "osascript/screencapture was not found"}
+        out = {"platform": "macos", "backend": "macos-quartz", "available": ok,
+               "takeover": True,
+               "why": "" if ok else "osascript/screencapture was not found",
+               "permissions": mac_permissions()}
+        return out
     return {"platform": plat, "backend": "", "available": False,
             "why": "desktop input is implemented for Windows and macOS only"}
 
@@ -468,8 +492,14 @@ def _screenshot_builtin(path: str | Path | None = None, *,
         rc, out, err = _run(["screencapture", "-x", str(p)],
                             env=_env(), runner=runner)
         if rc != 0:
-            raise InputError("screencapture failed: "
-                             + (err or out or f"exit {rc}")[:120])
+            detail = (err or out or f"exit {rc}").strip()
+            if "could not create image from display" in detail.lower():
+                raise InputError(
+                    "screen recording permission is not granted to this "
+                    "process (System Settings > Privacy & Security > "
+                    "Screen Recording; enable AiDog or its terminal/Python "
+                    "and restart AiDog)")
+            raise InputError("screencapture failed: " + detail[:160])
         result = {"ok": True, "path": str(p), "width": None, "height": None}
     if not p.is_file() or p.stat().st_size <= 0:
         # A runner in tests may have answered DONE without writing a file; the

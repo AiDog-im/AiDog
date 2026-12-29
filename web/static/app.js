@@ -11648,6 +11648,11 @@ function paintBackendStatus() {
   const enableBtn = document.getElementById("compBackendEnable");
   const trustBtn = document.getElementById("compBackendTrust");
   const disableBtn = document.getElementById("compBackendDisable");
+  const installBtn = document.getElementById("compBackendInstall");
+  if (installBtn) {
+    installBtn.hidden = !(st && st.state === "missing"
+      && st.installable !== false);
+  }
   if (enableBtn) {
     enableBtn.hidden = !(st && st.verified === true
       && st.effective !== "deskdive");
@@ -11683,6 +11688,19 @@ async function backendAction(action) {
     if (body && body.status && typeof body.status === "object") {
       backendData = body.status;
       paintBackendStatus();
+    }
+    if (action === "install") {
+      if (!res.ok || !body || body.ok !== true) {
+        const reason = body && typeof body.error === "string" ? body.error : exErrText(res, body);
+        compSetMsg(t("comp.backendInstallFail", "Could not install DeskDive: {reason}")
+          .replace("{reason}", reason), true);
+        return;
+      }
+      const ist = body.status || backendData || {};
+      compSetMsg(t("comp.backendInstallDone",
+        "DeskDive installed, verified and enabled: {version}.")
+        .replace("{version}", String(ist.version || "?")), false);
+      return;
     }
     if (!res.ok || !body || body.ok !== true) {
       if (body && body.error === "backend_not_installed") {
@@ -11741,6 +11759,22 @@ function paintCompState() {
   const narKnownBad = !!(d.narrate && d.narrate.available === false);
   if (narBox && narKnownBad) narBox.disabled = true;
   if (spkBtn) spkBtn.disabled = narKnownBad;
+  const permHint = document.getElementById("compPermHint");
+  if (permHint) {
+    const perms = (d.input && typeof d.input === "object" && d.input.permissions)
+      ? d.input.permissions : null;
+    const msgs = [];
+    if (perms && perms.screen_recording === false) {
+      msgs.push(t("comp.macScreenPermShort",
+        "Screen Recording permission is not granted — screenshots will fail until you enable it in System Settings > Privacy & Security > Screen Recording and restart AiDog."));
+    }
+    if (perms && perms.accessibility === false) {
+      msgs.push(t("comp.macAxPermShort",
+        "Accessibility permission is not granted — desktop control actions will fail until you enable it in System Settings > Privacy & Security > Accessibility and restart AiDog."));
+    }
+    permHint.hidden = msgs.length === 0;
+    permHint.textContent = msgs.join(" ");
+  }
   const info = document.getElementById("compOcrInfo");
   if (info) {
     const ocr = d.ocr || {};
@@ -11812,6 +11846,28 @@ function paintEyesState() {
                      "Not saved yet \u2014 press Save to let it read.");
 }
 
+function compErrText(raw) {
+  const msg = String(raw || "");
+  const low = msg.toLowerCase();
+  if (low.includes("could not create image from display")
+      || low.includes("screen recording permission")) {
+    return t("comp.macScreenPerm",
+      "macOS blocked screen capture: open System Settings > Privacy & Security > Screen Recording, enable AiDog (or the terminal/Python that started it), then restart AiDog.");
+  }
+  if (low.includes("ocr engine missing") || low.includes("tesseract is not installed")) {
+    return t("comp.ocrNoEngine",
+      "Local OCR: tesseract is not installed on this computer (nothing is downloaded automatically). Install it locally, then press CHECK AGAIN.");
+  }
+  if (low.includes("no screenshot yet")) {
+    return t("comp.needShot",
+      "No screenshot yet. Press TAKE SCREENSHOT first (on macOS also allow Screen Recording).");
+  }
+  if (low.includes("accessibility permission")) {
+    return t("comp.macAxPerm",
+      "macOS blocked desktop control: open System Settings > Privacy & Security > Accessibility, enable AiDog (or the terminal/Python that started it), then restart AiDog.");
+  }
+  return msg;
+}
 function compSetMsg(text, err) {
   const el = document.getElementById("compMsg");
   if (!el) return;
@@ -11877,6 +11933,11 @@ function wireComp() {
   if (bCheck && !bCheck.dataset.wired) {
     bCheck.dataset.wired = "1";
     bCheck.addEventListener("click", () => backendAction("verify"));
+  }
+  const bInstall = document.getElementById("compBackendInstall");
+  if (bInstall && !bInstall.dataset.wired) {
+    bInstall.dataset.wired = "1";
+    bInstall.addEventListener("click", () => backendAction("install"));
   }
   const bEnable = document.getElementById("compBackendEnable");
   if (bEnable && !bEnable.dataset.wired) {
@@ -11956,7 +12017,7 @@ async function compPreviewShot(name) {
                                     { cache: "no-store" });
     if (!res.ok) {
       const body = await res.json().catch(() => null);
-      compSetMsg(exErrText(res, body), true);
+      compSetMsg(compErrText(exErrText(res, body)), true);
       return;
     }
     const blob = await res.blob();
@@ -11977,7 +12038,8 @@ async function compTakeShot() {
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || body.ok !== true) {
-      compSetMsg(exErrText(res, body), true);
+      const stepErr = body && body.error ? body.error : exErrText(res, body);
+      compSetMsg(compErrText(stepErr), true);
       return;
     }
     const step = (body.steps || [])[0] || {};
@@ -12002,7 +12064,7 @@ async function compOcrLatest() {
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || body.ok !== true) {
-      compSetMsg(exErrText(res, body), true);
+      compSetMsg(compErrText(exErrText(res, body)), true);
       return;
     }
     const text = String(body.text || "");
@@ -12027,7 +12089,7 @@ async function compSeeLatest() {
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || body.ok !== true) {
-      compSetMsg(exErrText(res, body), true);
+      compSetMsg(compErrText(exErrText(res, body)), true);
       return;
     }
     const text = String(body.text || "");
@@ -12037,8 +12099,8 @@ async function compSeeLatest() {
         "The configured model did not describe the screen (it may not accept images).");
     }
     if (body.vision_rejected || !text) {
-      compSetMsg(String(body.note || t("comp.seeRejected",
-        "The configured model could not describe this screen.")), true);
+      compSetMsg(t("comp.seeRejected",
+        "The configured model could not describe this screen."), true);
       return;
     }
     compSetMsg(t("comp.seeDone", "Screen understanding ready ({chars} chars)")
@@ -17280,15 +17342,22 @@ async function convPreview() {
     : want;
   convNote("ok", "…");
   try {
+    const token = localStorage.getItem(TOKEN_KEY) || "";
     const res = await fetch("/api/say", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: Object.assign({ "Content-Type": "application/json" },
+        token ? { "Authorization": "Bearer " + token } : {}),
       body: JSON.stringify({ text: t("conv.sample",
         "This is how I sound. I can answer out loud when you ask me to."),
         lang }),
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        convNote("err", t("conv.needToken",
+          "401 unauthorized — paste your access token in the Access card, then try PREVIEW again."));
+        return;
+      }
       convNote("err", String(body.class || body.error
         || ("synthesis failed (" + res.status + ")")).slice(0, 160));
       return;
