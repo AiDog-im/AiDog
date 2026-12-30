@@ -76,7 +76,7 @@ added to the bundled runtime.
 
 - **Standing gates**: `python3 -m mycore.tests.run` → **6685/6685** ·
   `python3 tests/web_console_p3.py` → **1449/1449** ·
-  `python3 tests/frontend_touch4.py` → **1536/1536** · locale packs **4103**
+  `python3 tests/frontend_touch4.py` → **1536/1536** · locale packs **4141**
   keys per pack.
 
 The lanes: core `deskdive:`/`backend:` (27 legs — hash-before-run, pin/trust

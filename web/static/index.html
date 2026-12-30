@@ -578,8 +578,79 @@
         </div>
         <div class="ss-footer">
           <span class="ss-hint" data-i18n="ss.advHint">The complete console is still here for power users.</span>
+          <button class="btn" type="button" data-ss-action="team" data-i18n="st.title">Team workroom</button>
           <button class="btn" type="button" data-ss-action="home" data-i18n="ss.home">Back to Home</button>
           <button class="btn primary" type="button" data-ss-action="advanced" data-i18n="ss.advBtn">Advanced settings</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- G3 voice conversation (final design): centered orb, full-duplex
+         status and transcript wired to the same recorder/session engine. -->
+    <section class="view" id="view-simple-voice" data-view="simple-voice">
+      <div class="sv-wrap">
+        <div class="sv-top">
+          <span class="ss-drop" aria-hidden="true"></span>
+          <div>
+            <h2 data-i18n="sv.title">Voice conversation</h2>
+            <p class="sv-sub" data-i18n="sv.sub">Full duplex · interrupt anytime</p>
+          </div>
+          <span class="sv-topnote" data-i18n="sv.topnote">Microphone on only here</span>
+        </div>
+        <div class="sv-stage">
+          <div class="sv-orb" id="svOrb" aria-hidden="true"><span class="sv-ring"></span><span class="sv-core"></span></div>
+          <p class="sv-state" id="svState" role="status">tap start and just speak</p>
+          <p class="sv-live" id="svLive" hidden></p>
+          <p class="sv-hint" data-i18n="sv.hint">Speak naturally. Pause and I pick up; interrupt me at any time.</p>
+        </div>
+        <div class="sv-actions">
+          <button class="btn" type="button" id="svHome" data-i18n="sv.home">Back to Home</button>
+          <button class="btn primary" type="button" id="svToggle" data-i18n="sv.start">Start listening</button>
+          <button class="btn" type="button" id="svSettings" data-i18n="sv.settings">Voice settings</button>
+        </div>
+        <div class="sv-foot">
+          <button class="home-link" type="button" id="svStop" data-i18n="sv.stop">Stop</button>
+          <button class="home-link" type="button" id="svCheck" data-i18n="sv.check">Voice check</button>
+          <span class="sv-priv" data-i18n="sv.privacy">Nothing is recorded; only the text you see stays local.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- G11 team workroom (final design): room summary, member status chips
+         and folded process, backed by /api/teamrooms. -->
+    <section class="view" id="view-simple-team" data-view="simple-team">
+      <div class="st-wrap">
+        <div class="st-top">
+          <span class="ss-drop" aria-hidden="true"></span>
+          <div>
+            <h2 data-i18n="st.title">Team workroom</h2>
+            <p class="st-sub" data-i18n="st.sub">Helpers work together and report one clear result.</p>
+          </div>
+          <button class="btn" type="button" id="stManage" data-i18n="st.manage">Manage team</button>
+        </div>
+        <div class="st-grid">
+          <aside class="st-side">
+            <h3 data-i18n="st.rooms">Rooms</h3>
+            <div id="stRooms" class="st-rooms"></div>
+          </aside>
+          <main class="st-main">
+            <div class="st-roomcard" id="stRoomCard">
+              <div class="st-roomhead">
+                <div>
+                  <h3 id="stRoomTitle" data-i18n="st.noRoom">No room open yet</h3>
+                  <p id="stRoomGoal" class="st-goal"></p>
+                </div>
+                <span class="st-count" id="stRoomCount"></span>
+              </div>
+              <div id="stMembers" class="st-members"></div>
+              <button class="btn small" type="button" id="stProcessBtn" aria-expanded="false" data-i18n="st.process">Show process</button>
+              <div id="stProcess" class="st-process" hidden></div>
+            </div>
+          </main>
+        </div>
+        <div class="st-foot">
+          <button class="home-link" type="button" id="stHome" data-i18n="st.home">Back to Home</button>
+          <span class="st-priv" data-i18n="st.hint">Helpers never bypass approvals or step budgets.</span>
         </div>
       </div>
     </section>

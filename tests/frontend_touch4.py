@@ -89,6 +89,7 @@ STATIC = {
     # window's own page (both are served from this one origin).
     "/static/notes.js": ("web/static/notes.js", "text/javascript"),
     "/static/style.css": ("web/static/style.css", "text/css"),
+    "/static/omni.css": ("web/static/omni.css", "text/css"),
     "/static/i18n/en.json": ("overlay/locales/en.json", "application/json"),
     "/static/i18n/zh.json": ("overlay/locales/zh.json", "application/json"),
 }

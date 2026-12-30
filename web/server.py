@@ -7991,6 +7991,8 @@ def media_capability(settings: dict) -> dict:
         # car VOICE-5: one-click model download state (presence/size only).
         try:
             st = _stt.read_install_status()
+            if st and st.get("state") == "failed" and facts.get("installed", {}).get("sensevoice"):
+                st = {}
             if st:
                 stt_blk["install"] = {
                     "state": str(st.get("state") or ""),

@@ -868,16 +868,55 @@ function mediaLangRefresh() {
 
 function vsState(text, err) {
   const el = document.getElementById("vsState");
-  if (!el) return;
-  el.textContent = text;
-  el.classList.toggle("err", !!err);
+  if (el) {
+    el.textContent = text;
+    el.classList.toggle("err", !!err);
+  }
+  const sv = document.getElementById("svState");
+  if (sv) {
+    sv.textContent = text;
+    sv.classList.toggle("err", !!err);
+  }
 }
 
 function vsLive(text) {
   const el = document.getElementById("vsLive");
-  if (!el) return;
-  el.textContent = text || "";
-  el.hidden = !text;
+  if (el) {
+    el.textContent = text || "";
+    el.hidden = !text;
+  }
+  const sv = document.getElementById("svLive");
+  if (sv) {
+    sv.textContent = text || "";
+    sv.hidden = !text;
+  }
+}
+
+function paintSimpleVoiceUi() {
+  const orb = document.getElementById("svOrb");
+  if (orb) {
+    orb.classList.toggle("is-on", !!vsOn);
+    orb.classList.toggle("is-thinking", !!vfThinking);
+    orb.classList.toggle("is-speaking", !!vfSpeaking);
+  }
+  const btn = document.getElementById("svToggle");
+  if (btn) btn.textContent = vsOn ? t("sv.stop", "Stop") : t("sv.start", "Start listening");
+  const home = document.getElementById("homeMic");
+  if (home && currentView === "home") {
+    paintMicStateForVoice();
+  }
+}
+
+function paintMicStateForVoice() {
+  const mic = document.getElementById("homeMic");
+  const bar = document.getElementById("homeVoiceBar");
+  if (!mic) return;
+  mic.classList.toggle("is-listening", !!vsOn);
+  mic.setAttribute("aria-pressed", vsOn ? "true" : "false");
+  const lbl = vsOn ? t("home.micStop", "Stop listening") : t("home.micTip", "Talk instead");
+  mic.title = lbl;
+  mic.setAttribute("aria-label", lbl);
+  if (bar) bar.hidden = !vsOn;
 }
 
 function vsUi() {
@@ -895,6 +934,7 @@ function vsUi() {
       : t("voice.vs.badgeListen", "listening");
     badge.classList.toggle("live", vsOn);
   }
+  try { paintSimpleVoiceUi(); } catch (e) { /* simple voice optional */ }
 }
 
 function vsNormalize(s) {          // lower + punctuation/symbols -> spaces
@@ -6515,7 +6555,11 @@ function verNewer(a, b) {
 async function refreshShellVersion() {
   const shell = window.aidogShell;
   if (shell && typeof shell.getVersion === "function") {
-    try { shellVersion = String(await shell.getVersion() || ""); } catch (e) { /* keep old */ }
+    try {
+      const got = await shell.getVersion();
+      const ver = (got && typeof got === "object") ? got.version : got;
+      shellVersion = String(ver || "");
+    } catch (e) { /* keep old */ }
   }
   return shellVersion;
 }
@@ -6870,6 +6914,10 @@ async function finishWebProductUpdate(want, auto) {
           .replace("{e}", String(res.error).slice(0, 120)), true);
         setTimeout(() => { try { location.reload(); } catch (e) {} }, 4000);
         return;
+      }
+      if (res && res.skipped && res.reason === "current") {
+        shellVersion = String(want || shellVersion || "");
+        renderVersion();
       }
       setTimeout(() => { try { location.reload(); } catch (e) {} }, 1200);
       return;
@@ -19830,7 +19878,7 @@ async function commSendReply(num) {
 /* All ten views live in the same document; the inactive ones are hidden with
    CSS, so every poller keeps writing into real DOM and ids stay stable.
    ?view=<name> deep-links the active view (default: overview). */
-const VIEWS = ["home", "simple-settings", "overview", "chat", "skills", "pipeline", "exchange", "evolution",
+const VIEWS = ["home", "simple-settings", "simple-voice", "simple-team", "overview", "chat", "skills", "pipeline", "exchange", "evolution",
                "stream", "community", "sniff", "help", "settings"];
 const QS_VIEW = (params.get("view") || "").toLowerCase();
 const SIMPLE_KEY = "aidog_simple_mode";
@@ -22748,6 +22796,10 @@ function setView(name, fromUser) {
   if (name === "community" && (fromUser || !hallData)) refreshHall(false);
   // car C: the agent-proposal queue loads when Settings opens — the same
   // lazy rule as the approval queue above
+  if (name === "simple-team") {
+    try { if (typeof window.refreshSimpleTeam === "function") void window.refreshSimpleTeam(); } catch (e) {}
+  }
+  if (name === "simple-voice") { try { paintSimpleVoiceUi(); } catch (e) {} }
   if (name === "settings") {
     if (fromUser || !agentPlanData) refreshAgentPlans();
     if (fromUser || !fleetPlanData) refreshFleetPlans();  // P1b fleet sign-off
@@ -27184,8 +27236,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (input) { input.value = btn.textContent.trim(); input.focus(); }
   });
   const mic = document.getElementById("homeMic");
-  if (mic) mic.addEventListener("click", () => {
-    homeListening = !homeListening;
+  const paintMic = () => {
+    if (!mic) return;
     const bar = document.getElementById("homeVoiceBar");
     mic.classList.toggle("is-listening", homeListening);
     mic.setAttribute("aria-pressed", homeListening ? "true" : "false");
@@ -27194,11 +27246,19 @@ document.addEventListener("DOMContentLoaded", () => {
     mic.title = lbl;
     mic.setAttribute("aria-label", lbl);
     if (bar) bar.hidden = !homeListening;
-    if (homeListening) {
-      try { if (typeof armVoice === "function") armVoice(); } catch (e) { /* no-op */ }
-    } else {
-      try { if (typeof vfStop === "function") vfStop(); } catch (e) { /* no-op */ }
-    }
+  };
+  if (mic) mic.addEventListener("click", async () => {
+    homeListening = true;
+    paintMic();
+    setView("simple-voice", true);
+    if (vsOn) { paintSimpleVoiceUi(); return; }
+    try { if (typeof armVoice === "function") await armVoice(); } catch (e) { /* no-op */ }
+    try {
+      if (typeof vfStart === "function") await vfStart();
+    } catch (e) { /* reported by vfStart */ }
+    homeListening = !!(typeof vsOn !== "undefined" && vsOn);
+    paintMic();
+    paintSimpleVoiceUi();
   });
   const devToggle = document.getElementById("homeDevToggle");
   if (devToggle) devToggle.addEventListener("click", () => {
@@ -27292,6 +27352,144 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 
 
+/* --- G3 voice + G11 team simple views ----------------------------------- */
+(function wireSimpleVoiceAndTeam() {
+  const goHome = () => setView("home", true);
+  const openVoiceSettings = () => {
+    openSimpleSettingsCard("modelCard");
+    setTimeout(() => {
+      const card = document.getElementById("voiceCheck");
+      if (card && typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
+    }, 120);
+  };
+  const toggleVoice = async () => {
+    if (vsOn) { try { vfStop(); } catch (e) {} paintSimpleVoiceUi(); return; }
+    try { await armVoice(); } catch (e) {}
+    try { await vfStart(); } catch (e) {}
+    paintSimpleVoiceUi();
+  };
+  const svToggle = document.getElementById("svToggle");
+  if (svToggle) svToggle.addEventListener("click", toggleVoice);
+  const svStop = document.getElementById("svStop");
+  if (svStop) svStop.addEventListener("click", () => { try { vfStop(); } catch (e) {} paintSimpleVoiceUi(); });
+  const svHome = document.getElementById("svHome");
+  if (svHome) svHome.addEventListener("click", goHome);
+  const svSettings = document.getElementById("svSettings");
+  if (svSettings) svSettings.addEventListener("click", openVoiceSettings);
+  const svCheck = document.getElementById("svCheck");
+  if (svCheck) svCheck.addEventListener("click", openVoiceSettings);
+
+  // G11: team workroom summary from /api/teamrooms, open room + folded process.
+  let stRoomsData = null;
+  let stRoomOpen = null;
+  const stEls = {
+    rooms: () => document.getElementById("stRooms"),
+    title: () => document.getElementById("stRoomTitle"),
+    goal: () => document.getElementById("stRoomGoal"),
+    count: () => document.getElementById("stRoomCount"),
+    members: () => document.getElementById("stMembers"),
+    process: () => document.getElementById("stProcess"),
+    processBtn: () => document.getElementById("stProcessBtn"),
+  };
+  function stPaintMembers(room) {
+    const box = stEls.members(); if (!box) return;
+    const emps = (stRoomsData && stRoomsData.employees) || [];
+    const members = (room && Array.isArray(room.members)) ? room.members : [];
+    box.innerHTML = members.map(m => {
+      const emp = emps.find(e => String(e.id || "") === String(m.id || "")) || {};
+      const name = emp.name || m.name || m.id || "";
+      const role = emp.role || m.role || "";
+      const st = emp.status || "idle";
+      return '<span class="st-member" data-status="' + escapeHtml(st) + '"><i class="dot"></i>' +
+        escapeHtml(String(name) + (role ? " · " + role : "")) + '</span>';
+    }).join("");
+  }
+  function stPaintRoom(room) {
+    if (!room) return;
+    stRoomOpen = room;
+    const title = stEls.title(); if (title) title.textContent = String(room.title || room.id || "");
+    const goal = stEls.goal(); if (goal) goal.textContent = String(room.purpose || room.goal || "");
+    const msgs = Array.isArray(room.messages) ? room.messages : [];
+    const count = stEls.count();
+    if (count) count.textContent = ((room.members || []).length) + " " + t("st.members", "members") +
+      " · " + msgs.length + " " + t("st.messages", "messages");
+    stPaintMembers(room);
+    const proc = stEls.process();
+    if (proc) {
+      proc.innerHTML = msgs.length ? msgs.map(m =>
+        '<div class="st-proc-row"><b>' + escapeHtml(String(m.sender || m.kind || "")) + '</b> · ' +
+        escapeHtml(String(m.text || "")) + '</div>').join("")
+        : '<div class="st-proc-row">' + escapeHtml(t("st.processEmpty", "No process items yet.")) + '</div>';
+    }
+    const btn = stEls.processBtn();
+    if (btn) btn.setAttribute("aria-expanded", proc && !proc.hidden ? "true" : "false");
+  }
+  async function stLoadRoom(roomId) {
+    const token = localStorage.getItem(TOKEN_KEY) || "";
+    if (!token || !roomId) return;
+    try {
+      const res = await fetch("/api/teamrooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+        body: JSON.stringify({ action: "get_room", room_id: roomId }),
+      });
+      const doc = await res.json().catch(() => ({}));
+      if (doc && doc.room) stPaintRoom(doc.room);
+    } catch (e) { /* keep summary */ }
+  }
+  async function stRefresh() {
+    const rooms = stEls.rooms(); if (!rooms) return;
+    try {
+      const res = await fetch("/api/teamrooms", { cache: "no-store" });
+      stRoomsData = await res.json();
+    } catch (e) { stRoomsData = stRoomsData || { employees: [], rooms: [] }; }
+    const list = (stRoomsData && Array.isArray(stRoomsData.rooms)) ? stRoomsData.rooms : [];
+    if (!list.length) {
+      rooms.innerHTML = '<p class="st-goal">' + escapeHtml(t("st.empty", "No team rooms yet. Use Manage team to add helpers and open a room.")) + '</p>';
+      return;
+    }
+    rooms.innerHTML = list.map(r =>
+      '<button class="st-roombtn" type="button" data-st-room="' + escapeHtml(String(r.id || "")) + '">' +
+      escapeHtml(String(r.title || r.id || "")) +
+      '<small>' + escapeHtml(String(r.status || "")) + ' · ' + escapeHtml(String((r.members || []).length)) +
+      ' ' + escapeHtml(t("st.members", "members")) + '</small></button>').join("");
+    rooms.querySelectorAll("[data-st-room]").forEach(btn => btn.addEventListener("click", () => {
+      rooms.querySelectorAll(".st-roombtn").forEach(b => b.classList.toggle("is-active", b === btn));
+      stLoadRoom(btn.dataset.stRoom);
+    }));
+    const first = list[0];
+    if (first) {
+      const b = rooms.querySelector("[data-st-room]");
+      if (b) b.classList.add("is-active");
+      await stLoadRoom(first.id);
+      stPaintRoom(stRoomOpen && stRoomOpen.id === first.id ? stRoomOpen : first);
+    }
+  }
+  // opening the team view (from settings or direct deep link)
+  const stManage = document.getElementById("stManage");
+  if (stManage) stManage.addEventListener("click", () => openSimpleSettingsCard("teamCard"));
+  const stHome = document.getElementById("stHome");
+  if (stHome) stHome.addEventListener("click", goHome);
+  const stProcessBtn = document.getElementById("stProcessBtn");
+  if (stProcessBtn) stProcessBtn.addEventListener("click", () => {
+    const proc = stEls.process(); if (!proc) return;
+    proc.hidden = !proc.hidden;
+    stProcessBtn.setAttribute("aria-expanded", proc.hidden ? "false" : "true");
+    stProcessBtn.textContent = proc.hidden ? t("st.process", "Show process") : t("st.hideProcess", "Hide process");
+  });
+  window.refreshSimpleTeam = stRefresh;
+  // extend simple-settings click handler for team action
+  const ssRoot = document.getElementById("view-simple-settings");
+  if (ssRoot) ssRoot.addEventListener("click", (ev) => {
+    const act = ev.target.closest("[data-ss-action]");
+    if (act && act.dataset.ssAction === "team") { setView("simple-team", true); }
+  });
+  // when entering simple-team, load fresh data
+  const _origSetView = window.setView;
+  // setView is a function declaration in this script; wrap via mutation observer not needed:
+  document.querySelectorAll('.nav-item').forEach(() => {});
+})();
+
 /* --- SSOT Phase A (E-UX-2): tiny first-run guide -------------------------
    Three short steps: one AI service, optional voice, start. It opens itself
    only when /api/setup says the model is really not connected; the Guide
@@ -27325,6 +27523,34 @@ function renderOnboard() {
   const second = document.getElementById("onbSecond");
   const dots = document.querySelectorAll("#onbDots i");
   dots.forEach((el, i) => el.classList.toggle("on", i === onbStep - 1));
+  // Final design G2: six-step rail inside the plain card (visual progress;
+  // the three actionable checks stay as written above so nothing regresses).
+  let rail = document.getElementById("onbRail");
+  if (!rail) {
+    rail = document.createElement("div");
+    rail.id = "onbRail";
+    rail.className = "onb-rail";
+    const card = document.querySelector("#onboardLayer .onboard-card");
+    const anchor = document.getElementById("onbDots");
+    if (card) card.insertBefore(rail, anchor || card.firstChild);
+  }
+  const stepMap = onbStep === 1 ? 2 : (onbStep === 2 ? 3 : 6);
+  const lbls = [t("onb.rail1", "Meet"), t("onb.rail2", "Model"), t("onb.rail3", "Voice"),
+                t("onb.rail4", "Access"), t("onb.rail5", "Phone"), t("onb.rail6", "Done")];
+  rail.innerHTML = lbls.map((lb, i) => {
+    const n = i + 1;
+    const cls = n < stepMap ? "is-done" : (n === stepMap ? "is-active" : "");
+    const opt = (n === 3 || n === 4 || n === 5) ? ' is-opt' : '';
+    return '<span class="onb-rail-item ' + cls + opt + '"><b>' + n + '</b>' + escapeHtml(lb) + '</span>';
+  }).join("");
+  let note = document.getElementById("onbStepNote");
+  if (!note) {
+    note = document.createElement("p");
+    note.id = "onbStepNote";
+    note.className = "onb-stepnote";
+    if (rail.parentNode) rail.parentNode.insertBefore(note, rail.nextSibling);
+  }
+  note.textContent = t("onb.stepOf", "Step {n} of 6").replace("{n}", String(stepMap));
   status.className = "onb-status";
   second.hidden = true;
   second.onclick = null;
