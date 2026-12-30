@@ -203,3 +203,72 @@ shape has a reason; ordinary commands are not refused; the refusal text
 says "not a sandbox"; a secret shape is masked and the value never appears
 in the output; a normal reply and a plain word ("token count is 12") are
 untouched; a non-string input never raises.
+
+
+## Owner auth, guest mode, session lock and local-only boundary (Phase D E-AIVY-10)
+
+`mycore/access.py` keeps access state in `<state>/access/access.json`
+(0600, atomic), archives locked/offline conversations under `archive/`
+(0600, last 50 kept) and stores an internal channel token in
+`internal.token` (0600). Owner passwords and remote passphrases are stored
+only as salted PBKDF2-HMAC-SHA256 hashes; plaintext never lands on disk.
+
+- **Optional owner auth**: `set_owner_password` enforces 8..200 chars;
+  `set_auth_mode` (`off`/`optional`/`required`, optional `require_startup`)
+  requires a password first. `authenticate` sets the live authenticated
+  flag, `logout` clears it and `begin_startup` clears it when the mode is
+  `required` or `require_startup` is set. `check_access` reads state on every
+  call: with auth on, guests get only `chat` and `safe_read`, while `files`,
+  `commands`, `desktop` and `memory` require authentication; `access_matrix`
+  returns the whole matrix. A logout/lock takes effect immediately for
+  background capability checks.
+- **Session self-lock / offline**: `lock_session` archives the current
+  conversation, sets `locked`, hides the conversation view
+  (`conversation_view` returns no messages) and blocks every input and
+  capability; `unlock_session` requires the owner password when one is set.
+  `engage_offline` archives the conversation immediately and arms
+  `offline_pending`; `next_turn_gate` applies offline+locked at the next turn
+  boundary exactly once.
+- **Credential masking**: `mask_secret` returns a fixed `********` for any
+  non-empty value (no length/character echo) and `secret_field_descriptor`
+  describes a password input with an empty value and `never_persist: true`.
+- **Local-only boundary**: `check_connection` refuses non-loopback
+  connections unless remote access was explicitly enabled with a passphrase
+  (`enable_remote` requires 8+ chars, `verify_remote_passphrase`,
+  `disable_remote`), rejects foreign `Host` headers (`host_allowed`) and
+  requires a matching loopback `Origin` for state-changing methods
+  (`origin_allowed`; missing/null/foreign/mismatched-port origins are
+  refused). `ensure_internal_token`/`verify_internal_token` manage a separate
+  rotatable channel token; `local_service_bypass` marks loopback/private-LAN
+  services as proxy-bypassing. `access_readout` exposes flags only — never
+  hashes, salts or tokens.
+- **HTTP**: `GET /api/access` (secret-free readout) and Bearer
+  `POST /api/access` (`set_password`, `set_auth_mode`, `authenticate`,
+  `logout`, `begin_startup`, `check_access`, `access_matrix`, `lock`,
+  `unlock`, `offline`, `next_turn`, `input_allowed`, `connection`,
+  `enable_remote`, `disable_remote`, `internal_token`).
+
+
+## Optional execution boundary, secret injection and file transfer gate (Phase C E-NOCA-8)
+
+`mycore/sandbox.py` provides the controlled local boundary without new
+dependencies:
+
+- `policy_config` validates `mode` (`off|workspace|strict`), workspace roots
+  (bounded), network toggle, max transfer bytes and overwrite-approval flag;
+  the default is `mode: off` (shipped behavior unchanged).
+- `command_boundary` refuses literal secret shapes in commands always and,
+  when a policy is active, blocks network tools (strict/disabled network) and
+  strict-mode absolute paths outside allowed roots (`outside_workspace`).
+- `inject_secrets` resolves only the named `$SLOT` variables through a
+  resolver, raises `secret_missing` instead of falling back to plaintext or
+  empty values, and keeps resolved values out of metadata/diagnostics.
+- `params_digest` / `make_approval` / `verify_approval` bind approvals to the
+  canonical sha256 of tool parameters; tampered parameters or a used approval
+  fail closed (`digest_mismatch`, `approval_used`).
+- `file_transfer_plan` / `apply_file_transfer` enforce root containment,
+  size limits, sha256 digest and explicit overwrite approval
+  (`overwrite_requires_approval`), and re-verify the digest after copying.
+- `sandbox_wrapper` produces an optional OS sandbox command using `bwrap`
+  (Linux) or `sandbox-exec` (macOS); requesting a sandbox whose tool is
+  missing raises `sandbox_unavailable` instead of silently running unconfined.

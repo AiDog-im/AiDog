@@ -260,3 +260,46 @@ sweep is a later, approval-gated phase. Typical hookups:
 Trust model applies unchanged: borrowed tools are not sandboxed, the
 bridge's own rights bound it — which is exactly why this lane only reads
 configuration and connection status.
+
+
+## On-demand MCP lifecycle and multi-source skill lifecycle (Phase D E-AIVY-8)
+
+`mycore/extensions.py` keeps two local stores under `<state>/extensions/`
+(0600 files, 0700 folders, atomic writes):
+
+- **MCP on-demand**: `register_mcp` stores a server (`stdio` command or `http`
+  url) with env/header values accepted only as `$SLOT` references
+  (`raw_secret_refused` otherwise), in state `off` (grey indicator). Nothing
+  connects at startup. `first_use_preview(name)` states what would run or
+  connect plus env/header slot names, allow/deny filters and proxy bypass;
+  `confirm_first_use(name, approved)` records the first-use decision and
+  `connect_on_demand(name, connector)` refuses until confirmed
+  (`needs_confirmation`). The connector seam returns tool names or
+  `{"ok": false, "reason": ...}`; failures become state `failed` with a yellow
+  indicator and a bounded `last_error`. `use_mcp` marks `in_use` and
+  `mcp_status()` exposes indicators (green connected, grey off, yellow
+  failed), counts and the active badge (servers, tool count, connect time).
+  Loopback and private-LAN hosts set `proxy_bypass: true`
+  (`proxy_bypass(url)` covers localhost, `.local`/`.lan`/`.internal`/`.home.arpa`
+  and private/link-local IPs); public hosts do not.
+- **Skills**: `parse_source` accepts `local`, `subdir`, `staged`, `github`,
+  `pip`, `marketplace`, `remote` and `repo` descriptors (string or object);
+  non-local sources require an injected `fetcher` seam and report
+  `source_unavailable` without one. Every package goes through
+  `skillguard.review_package`; blocking findings stop the install
+  (`review_failed`) and revoked skills are refused. Replacing an installed
+  skill copies the old tree to `backups/<slug>/<ts>` first. The result reports
+  only actually installed slugs/files, source, digest, backup counts,
+  constraints, program flag and dependency plan (`requirements.txt` required,
+  `requirements-optional.txt` listed for a user decision).
+  `uninstall_skill` removes exactly the installed tree, that slug's backups and
+  the registry row. Program skills (script files or frontmatter `program:
+  true`) need `confirm_program_skill` before `launch_skill`. Frontmatter
+  `must`/`must_not` lists become hard constraints in `check_skill_action`,
+  which only denies (`must_not`, `not_in_must`, `tool_not_permitted`) and
+  never grants tool permissions or bypasses approvals.
+- **HTTP**: `GET /api/extensions/lifecycle` (MCP status + installed skills) and
+  Bearer `POST /api/extensions/lifecycle` (`mcp_register`, `mcp_unregister`,
+  `mcp_preview`, `mcp_confirm`, `mcp_connect`, `mcp_disconnect`, `mcp_use`,
+  `skill_install`, `skill_uninstall`, `skill_program_confirm`, `skill_launch`,
+  `skill_check`).

@@ -18,6 +18,28 @@ function renderGuide(ev) {
   const root = document.getElementById('guideRoot');
   if (!root) return false;
   clearGuideDom();
+  if (ev && ev.kind === 'annotations' && Array.isArray(ev.items)) {
+    let n = 0;
+    for (const item of ev.items.slice(0, 12)) {
+      if (!item || !item.box) continue;
+      const box = document.createElement('div');
+      box.className = 'g-box g-ann';
+      box.style.left = pct(item.box.x);
+      box.style.top = pct(item.box.y);
+      box.style.width = pct(item.box.w);
+      box.style.height = pct(item.box.h);
+      const label = String(item.label || '').trim();
+      if (label || item.number) {
+        const tag = document.createElement('span');
+        tag.className = 'g-label';
+        tag.textContent = ((item.number || n + 1) + '. ' + label).slice(0, 90);
+        box.appendChild(tag);
+      }
+      root.appendChild(box);
+      n += 1;
+    }
+    return n > 0;
+  }
   if (!ev || (ev.kind !== 'box' && ev.kind !== 'point')) return false;
   const el = document.createElement('div');
   if (ev.kind === 'box' && ev.box) {

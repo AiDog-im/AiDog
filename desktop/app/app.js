@@ -4445,3 +4445,28 @@ boot().catch((err) => {
   restate();
   setInterval(() => { if (!document.hidden) tell("present"); }, RESTATE_MS);
 })();
+
+
+/* --- SSOT Phase A (E-UX-5): watch the dog's desktop assist state ---------
+   When a real desktop batch runs, the window shrinks out of the way and the
+   compact bar appears at top center; when it finishes, the window returns.
+   Hidden main window keeps this poll alive so a quick batch still restores. */
+(function watchAssistMode() {
+  const shell = window.aidogShell;
+  if (!shell || typeof shell.assistEnter !== "function") return;
+  let seen = false;
+  async function tick() {
+    try {
+      const res = await fetch("/api/computer/assist", { cache: "no-store" });
+      if (!res.ok) return;
+      const d = await res.json();
+      const on = !!(d && d.active === true);
+      if (on === seen) return;
+      seen = on;
+      if (on) { if (typeof shell.assistEnter === "function") shell.assistEnter(); }
+      else if (typeof shell.assistExit === "function") shell.assistExit();
+    } catch (e) { /* offline console: stay quiet */ }
+  }
+  setTimeout(tick, 800);
+  setInterval(tick, 1500);
+})();

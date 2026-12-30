@@ -213,6 +213,16 @@ def _prune(doc: dict, now: float) -> dict:
     return dict(rows[:MAX_PENDING])
 
 
+def _tracked_run(run, steps, **kw):
+    """Mark the desktop assist state around one real batch (clear in finally)."""
+    from . import computer_use as _cu
+    _cu.assist_mark(True)
+    try:
+        return run(steps, **kw)
+    finally:
+        _cu.assist_mark(False)
+
+
 def propose(spec: dict, *, cfg=None, executor=None,
             now: float | None = None, chat_id: int | None = None) -> dict:
     """Run a low-risk action, or file a high-risk step list for approval."""
@@ -223,7 +233,7 @@ def propose(spec: dict, *, cfg=None, executor=None,
         return {"ok": False, "kind": "error", "error": "nothing to do"}
     run = executor or (lambda st, **kw: cu.execute_batch(st, **kw))
     cfg = cfg if cfg is not None else cu.read_settings()
-    res = run(steps, cfg=cfg)
+    res = _tracked_run(run, steps, cfg=cfg)
     if not isinstance(res, dict):
         res = {"ok": False, "error": "bad_result"}
     if res.get("error") == "approval_required" and res.get("plan_id"):
@@ -272,7 +282,7 @@ def approve(plan_id: object, *, cfg=None, executor=None,
         return {"ok": False, "kind": "error", "error": err or "decide_failed"}
     doc.pop(pid, None)
     _save(doc)
-    res = run(row.get("steps") or [], approval=pid, cfg=cfg)
+    res = _tracked_run(run, row.get("steps") or [], approval=pid, cfg=cfg)
     if isinstance(res, dict) and res.get("ok"):
         return {"ok": True, "kind": "done", "result": res}
     return {"ok": False, "kind": "error",

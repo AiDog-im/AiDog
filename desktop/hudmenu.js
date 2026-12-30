@@ -19,6 +19,7 @@ const DEFAULTS = {
   modeRest: 'Compact bar',
   modeDot: 'Square corner dot',
   autoHideLabel: 'Hide to a square after 30 seconds',
+  dockTop: 'Dock at top center',
   openConsole: 'Open the console',
   hideHud: 'Hide the HUD',
 };
@@ -44,7 +45,7 @@ function hudMenuCopy(payload) {
 function hudMenuState(payload) {
   const src = payload && typeof payload === 'object' ? payload : {};
   const mode = ['open', 'rest', 'dot'].includes(src.mode) ? src.mode : 'rest';
-  return { mode, autoHide: src.autoHide === true };
+  return { mode, autoHide: src.autoHide === true, dockTop: src.anchor === 'top' };
 }
 
 module.exports = { DEFAULTS, KEYS, MAX_LABEL, label, hudMenuCopy, hudMenuState };

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AiDog Camera</title>
+<style>
+:root{--bg:#fcfcfa;--panel:#fff;--navy:#001633;--text:#133659;--muted:#4c6684;
+  --blue:#2892ff;--blue-deep:#1668d8;--blue-ink:#1c519a;--line:#a5b7ca80;
+  --line-solid:#e2eaf3;--ok:#0a7a52;--amber:#a05a04;--red:#d02a44;
+  --font:"Segoe UI",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}
+body{background:radial-gradient(900px 520px at 50% -10%,#fff,transparent 70%),var(--bg);
+  color:var(--text);font-family:var(--font);font-size:14px;line-height:1.5}
+.cam-wrap{max-width:860px;margin:0 auto;padding:18px 16px 24px;display:flex;flex-direction:column;gap:12px}
+.cam-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.cam-head h1{margin:0;font-size:20px;line-height:1.25;color:var(--navy)}
+.cam-state{margin:2px 0 0;font-size:12.5px;color:var(--muted)}
+.cam-privacy{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;
+  background:#e9f8f1;color:var(--ok);font-size:12px}
+.cam-privacy i{width:7px;height:7px;border-radius:50%;background:var(--ok);display:block}
+.cam-privacy[hidden]{display:none}
+.cam-head .btn{margin-left:auto}
+.cam-stage{position:relative;background:#0c1b2a;border-radius:14px;min-height:340px;
+  display:grid;place-items:center;overflow:hidden;border:1px solid var(--line-solid)}
+#camVideo,#camShot{width:100%;max-height:58vh;object-fit:contain;display:block;background:#0c1b2a}
+#camVideo[hidden],#camShot[hidden]{display:none}
+.cam-off{padding:28px 16px;text-align:center;color:#dbe9f5}
+.cam-off p{margin:0 0 12px}
+.cam-off[hidden]{display:none}
+.cam-hint{min-height:1.5em;margin:0;font-size:12.5px;color:var(--muted)}
+.cam-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 14px;
+  border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);
+  font:inherit;font-size:13px;text-decoration:none;cursor:pointer}
+.btn:hover{border-color:var(--blue-deep);color:var(--blue-ink)}
+.btn.primary{background:var(--blue-deep);border-color:var(--blue-deep);color:#fff}
+.btn:focus-visible{outline:2px solid var(--blue-deep);outline-offset:2px}
+.btn[hidden]{display:none}
+
+.cam-scan{position:absolute;inset:0;pointer-events:none;display:none}
+.cam-scan.on{display:block}
+.cam-frame{position:absolute;left:50%;top:50%;width:min(54vw,300px);height:min(54vw,300px);
+  transform:translate(-50%,-50%);border:2px solid #70e4fd;border-radius:14px;
+  box-shadow:0 0 0 9999px rgba(4,14,26,.38);} 
+.cam-frame:after{content:"";position:absolute;left:6%;right:6%;top:50%;height:2px;
+  background:linear-gradient(90deg,transparent,#70e4fd,transparent);animation:camscan 1.8s ease-in-out infinite}
+@keyframes camscan{0%,100%{top:8%}50%{top:92%}}
+@media (prefers-reduced-motion:reduce){.cam-frame:after{animation:none;top:50%}}
+.cam-qr{margin:0;padding:8px 10px;border:1px solid var(--line-solid);border-radius:9px;
+  background:#f7fcff;color:var(--navy);font-size:12.5px;overflow-wrap:anywhere;display:none}
+.cam-qr.on{display:block}
+
+.cam-tasks{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.cam-tasks-title{margin:0 0 4px;font-size:15px;color:var(--navy)}
+.cam-tasks-sub{margin:0 0 10px;font-size:12.5px;color:var(--muted)}
+.cam-task-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cam-task{text-align:left;border:1px solid var(--line);border-radius:10px;background:var(--panel);
+  padding:10px 12px;font:inherit;color:var(--text);cursor:pointer;display:flex;flex-direction:column;gap:4px}
+.cam-task:hover,.cam-task.is-sel{border-color:var(--blue-deep);box-shadow:0 0 0 2px var(--blue-wash)}
+.cam-task b{font-size:13px;color:var(--navy)}
+.cam-task span{font-size:11.5px;color:var(--muted)}
+.cam-tasks-more{margin:8px 0 0;font-size:11.5px;color:var(--muted)}
+@media (max-width:700px){.cam-task-grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main class="cam-wrap">
+  <header class="cam-head">
+    <div>
+      <h1 data-i18n="cam.title">Camera</h1>
+      <p class="cam-state" id="camState" role="status" data-i18n="cam.off">Camera is off</p>
+    </div>
+    <span class="cam-privacy" id="camPrivacy" hidden><i></i><span data-i18n="cam.on">Camera is on — closes when you're done</span></span>
+    <button class="btn" id="camClose" type="button" data-i18n="cam.close">Close</button>
+  </header>
+  <section class="cam-tasks" id="camTasks">
+    <h2 class="cam-tasks-title" data-i18n="cam.tasksTitle">Choose what the camera should look at</h2>
+    <p class="cam-tasks-sub" data-i18n="cam.tasksSub">The camera opens only for the task you pick and closes when it is done. Frames stay on this computer.</p>
+    <div class="cam-task-grid">
+      <button class="cam-task" type="button" data-cam-task="qr">
+        <b data-i18n="cam.task.qrT">Scan a signing code</b>
+        <span data-i18n="cam.task.qrD">Point at your phone's response code. Verification happens here.</span>
+      </button>
+      <button class="cam-task" type="button" data-cam-task="ask">
+        <b data-i18n="cam.task.askT">Ask AiDog about a photo</b>
+        <span data-i18n="cam.task.askD">Take one photo of what is in front of you and ask about it.</span>
+      </button>
+      <button class="cam-task" type="button" data-cam-task="doc">
+        <b data-i18n="cam.task.docT">Read a document</b>
+        <span data-i18n="cam.task.docD">Turn a paper or invoice into copyable text on this computer.</span>
+      </button>
+    </div>
+    <p class="cam-tasks-more" data-i18n="cam.tasksMore">More: whiteboard, desktop look, product barcode.</p>
+  </section>
+  <section class="cam-stage">
+    <video id="camVideo" autoplay playsinline muted hidden></video>
+    <div class="cam-scan" id="camScan" aria-hidden="true"><div class="cam-frame"></div></div>
+    <div class="cam-off" id="camOff">
+      <p data-i18n="cam.hint">Open it only when you need it.</p>
+      <button class="btn primary" id="camStart" type="button" data-i18n="cam.start">Start camera</button>
+    </div>
+    <canvas id="camCanvas" hidden></canvas>
+    <img id="camShot" alt="" hidden>
+  </section>
+  <p class="cam-qr" id="camQr" role="status" aria-live="polite"></p>
+  <p class="cam-hint" id="camHint"></p>
+  <div id="camAskBox" hidden>
+    <p class="cam-hint" data-i18n="cam.askHint">Only this one photo is sent to your configured model. It is not saved.</p>
+    <input type="text" id="camQuestion" maxlength="300" autocomplete="off" spellcheck="false"
+           data-i18n-ph="cam.askPh" placeholder="Ask about this photo (optional)">
+    <button class="btn primary" id="camAsk" type="button" data-i18n="cam.ask">Ask AiDog</button>
+    <p class="cam-qr on" id="camOut" role="status" aria-live="polite" hidden></p>
+  </div>
+  <footer class="cam-actions">
+    <button class="btn" id="camStop" type="button" data-i18n="cam.stop" hidden>Stop</button>
+    <button class="btn primary" id="camShoot" type="button" data-i18n="cam.shoot" hidden>Take photo</button>
+    <button class="btn" id="camAgain" type="button" data-i18n="cam.again" hidden>Scan again</button>
+    <a class="btn" id="camSave" download="aidog-photo.jpg" data-i18n="cam.save" hidden>Save photo</a>
+  </footer>
+</main>
+<script src="/app/vendor/jsQR.js"></script>
+<script src="/app/camera.js"></script>
+</body>
+</html>

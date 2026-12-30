@@ -22,7 +22,7 @@ credential, public endpoints.
 ## Reading a receipt
 
 - `tx_hash` grammar: `0x` + exactly 64 hex chars.
-- The head line carries exact values: `block=26344802 status=success
+- The head line carries exact values: `block=26374802 status=success
   from=0x… to=0x… value_wei=0 gas_used=1678313 logs=6`, followed by up to
   39 `log[i] address=… topic0=…` lines (output is capped at 40 rows).
 - `status=success` / `status=failed` comes from the chain's own status
@@ -33,7 +33,7 @@ credential, public endpoints.
 
 ## Reading Solana signature history
 
-- Lines look like `sig=… slot=465489519 err=none time=1793835619`.
+- Lines look like `sig=… slot=465489519 err=none time=1793988619`.
 - `err=none` = the transaction succeeded on-chain; any other JSON in `err`
   is the chain's own error detail (e.g. an `InstructionError`) — quote it,
   don't paraphrase it into "failed" alone.

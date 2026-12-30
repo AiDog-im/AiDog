@@ -56,6 +56,14 @@ contextBridge.exposeInMainWorld('aidogShell', {
   setClickThrough: (flag) => ipcRenderer.invoke('shell:set-click-through', !!flag),
 
   openConsole: () => ipcRenderer.invoke('shell:open-console'),
+  openCamera: () => ipcRenderer.invoke('shell:open-camera'),
+  cameraQr: (value) => ipcRenderer.send('camera:qr', String(value || '')),
+  onCameraQr: subscribe('shell:camera-qr'),
+  takeoverState: (payload) => ipcRenderer.invoke('shell:takeover-state', payload || {}),
+  takeoverControl: (action) => ipcRenderer.send('takeover:control', String(action || '')),
+  onTakeoverState: subscribe('takeover:state'),
+  onTakeoverControl: subscribe('shell:takeover-control'),
+  startupContinue: () => ipcRenderer.send('startup:continue'),
 
   hideWindow: () => ipcRenderer.invoke('shell:hide-window'),
   quitApp: () => ipcRenderer.invoke('shell:quit'),
@@ -63,6 +71,8 @@ contextBridge.exposeInMainWorld('aidogShell', {
   toggleMaximize: () => ipcRenderer.invoke('shell:toggle-maximize'),
   collapseToHud: () => ipcRenderer.invoke('shell:collapse-to-hud'),
   expandFromHud: () => ipcRenderer.invoke('shell:expand-from-hud'),
+  assistEnter: () => ipcRenderer.invoke('shell:assist-enter'),
+  assistExit: () => ipcRenderer.invoke('shell:assist-exit'),
   hudNote: (payload) => ipcRenderer.invoke('shell:hud-note', payload),
   // Car HUB-29: the HUD's right-click menu. The page resolves the words; the
   // shell renders the native menu and answers with one command string.

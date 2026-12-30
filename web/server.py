@@ -439,6 +439,55 @@ Routes:
                                    state-file guard — NO --force on this
                                    route, the default profile is refused
                                    before any subprocess runs)
+  GET  /api/wake               -> self-wake read model (wakes, next, pending
+                                   missed rows); blocked/401 when owner auth
+                                   is on and no valid Bearer rides.
+  POST /api/wake               -> Bearer WEB_TOKEN; {action:"create"|
+                                   "action"|"scan"|"fire"|"decide", ...}
+                                   schedules HH:MM lists/weekly/every/hourly/
+                                   in-Nm wakes with urgent/temporary/recent/
+                                   long_term categories; missed rows wait
+                                   for do/skip inside the 7-day window.
+  GET  /api/journal            -> local read model of the persistent task
+                                   journal, background queue (stuck states),
+                                   webhook monitors and mission tasks;
+                                   ?task_id= returns one task's todo progress.
+                                   Loopback read; never sends content out.
+  POST /api/journal            -> Bearer WEB_TOKEN; {action:"create_task" |
+                                   "update_task" | "set_step" | "enqueue" |
+                                   "promote" | "start_job" | "wait_job" |
+                                   "touch_job" | "finish_job" | "stop_job" |
+                                   "reconcile" | "create_monitor" |
+                                   "create_mission" | "mission_action" |
+                                   "stop_process" | "pending" | "take", ...}.
+                                   Caps: 5 running per owner, 10 per team;
+                                   finished results stay pending until taken
+                                   once; restart marks running jobs
+                                   interrupted instead of re-running.
+  POST /api/hooks/<key>        -> external webhook receiver for a registered
+                                   monitor; optional X-AIDOG-Hook-Token header
+                                   against the monitor's hashed secret (403 on
+                                   mismatch, 404 unknown key, 400 bad JSON).
+  GET  /api/knowledge          -> local read model of the wiki + owner
+                                   profile (pages, profile groups, conflicts,
+                                   duplicates, audit rows); ?q= runs the local
+                                   hybrid search, ?title= returns one page with
+                                   backlinks and versions. Loopback read; 401
+                                   when AIDOG_KNOWLEDGE_AUTH is on and no
+                                   valid Bearer rides. Never sends content
+                                   anywhere.
+  POST /api/knowledge          -> Bearer WEB_TOKEN; {action:"save_page" |
+                                   "delete_page" | "restore_version" |
+                                   "merge_pages" | "resolve_page_conflict" |
+                                   "profile_set" | "profile_delete" |
+                                   "resolve_profile_conflict" |
+                                   "capture_raw" | "promote_raw", ...}.
+                                   409 carries the old/new conflict side by
+                                   side; every write is atomic, audited and
+                                   versioned.
+  GET  /knowledge              -> small dependency-free read-only HTML page
+                                   over the same store (search box, profile,
+                                   pages, conflicts old/new, index).
   GET  /api/memory             -> the read-only browsable view of the memory
                                    slots (local-only, no auth): every
                                    entry carries its provenance — the
@@ -587,6 +636,7 @@ from mycore import failurecopy  # noqa: E402  (car U-1: what a model failure MEA
 from mycore import away as away_mod  # noqa: E402  (car V-4: nobody is watching)
 from mycore import ladder as ladder_mod  # noqa: E402  (car V-1: the action ladder)
 from mycore import broker as broker_mod  # noqa: E402  (car V-2: the approval broker)
+from mycore.broker import decide_keyqr as broker_decide_keyqr, decide_totp as broker_decide_totp  # noqa: E402
 from mycore import route as route_mod  # noqa: E402  (car V-3: the router)
 from mycore import eyes as eyes_mod  # noqa: E402  (car V-7a: eyes, no hands)
 from mycore import routine as routine_mod  # noqa: E402  (car V-5: learned presses)
@@ -1318,6 +1368,100 @@ SECRET_SLOTS: dict = {name: group for group, names in SECRET_GROUPS.items()
                       for name in names}          # 39 editable slots
 SECRET_PRESENCE_ONLY = ("WEB_TOKEN",)             # listed, never writable
 SECRET_VALUE_MAX = 4096                           # chars, one line
+
+# ------------------------------------------------ TOTP light approval (B) ---
+TOTP_SECRET_SLOT = "AIDOG_TOTP_SECRET"
+_TOTP_FAILS: deque = deque()
+_TOTP_FAIL_LOCK = threading.Lock()
+TOTP_FAIL_LIMIT = 8
+TOTP_FAIL_WINDOW = 60.0
+
+
+def _totp_fail_times() -> list[float]:
+    cutoff = time.time() - TOTP_FAIL_WINDOW
+    while _TOTP_FAILS and _TOTP_FAILS[0] < cutoff:
+        _TOTP_FAILS.popleft()
+    return list(_TOTP_FAILS)
+
+
+def _totp_rate_ok() -> bool:
+    with _TOTP_FAIL_LOCK:
+        return len(_totp_fail_times()) < TOTP_FAIL_LIMIT
+
+
+def _totp_record_fail() -> None:
+    with _TOTP_FAIL_LOCK:
+        _totp_fail_times()
+        _TOTP_FAILS.append(time.time())
+
+
+def _totp_clear_fails() -> None:
+    with _TOTP_FAIL_LOCK:
+        _TOTP_FAILS.clear()
+
+
+def _totp_secret_read() -> str:
+    return read_env_slot(TOTP_SECRET_SLOT) or ""
+
+
+def _totp_secret_write(value: str) -> None:
+    write_env_slot(TOTP_SECRET_SLOT, value)
+
+
+def totp_state() -> dict:
+    from mycore import totp as _totp
+    try:
+        st = _totp.enrollment_status(_totp_secret_read)
+    except Exception:  # noqa: BLE001 — a status read never 500s
+        st = {"configured": False, "pending": False, "enabled": False,
+              "digits": 6, "period": 30, "issuer": "AiDog", "account": "owner"}
+    return st
+
+
+def totp_enroll(replace: bool = False) -> dict:
+    from mycore import totp as _totp
+    return _totp.enroll(_totp_secret_write, replace=replace)
+
+
+def totp_confirm(code: object) -> dict:
+    from mycore import totp as _totp
+    return _totp.confirm(_totp_secret_read, code)
+
+
+def totp_disable() -> dict:
+    from mycore import totp as _totp
+    return _totp.disable(_totp_secret_write)
+
+
+# ------------------------------------------ im-CryptoKey (CKX-K) authority --
+CKXK_RP_KEY_SLOT = "AIDOG_CKXK_RP_KEY"
+
+
+def ckxk_authority():
+    from mycore import ckxk_authority as _ca
+    return _ca.Authority(
+        seed_read=lambda: read_env_slot(CKXK_RP_KEY_SLOT) or "",
+        seed_write=lambda v: write_env_slot(CKXK_RP_KEY_SLOT, v))
+
+
+def _ckxk_public() -> dict:
+    try:
+        return ckxk_authority().discovery()
+    except Exception:  # noqa: BLE001 — public discovery fail-closed
+        return {"rpId": "aidog.im", "origin": "https://aidog.im", "pub": "",
+                "kid": "", "alg": "ed25519", "algs": ["ed25519"],
+                "label": "AiDog", "fingerprint": ""}
+
+
+def _ckxk_status_doc() -> dict:
+    auth = ckxk_authority()
+    st = auth.status()
+    dv = auth.devices()
+    try:
+        audit = auth.audit_tail(30).get("rows", [])
+    except Exception:  # noqa: BLE001
+        audit = []
+    return {**st, **dv, "discovery": auth.discovery(), "audit": audit}
 
 # ------------------------------------- backup / restore plane (CKX-P1 / D4) ---
 # The console's OWN encrypted backup surface (car 3). An export is the ONE
@@ -10390,6 +10534,764 @@ def collect_fleet_plans() -> tuple[dict, int]:
     return {"plans": rows, "read_only": True}, 200
 
 
+def collect_simplemode(params: dict) -> tuple[dict, int]:
+    """GET /api/simplemode — five-entry simple home + plain UI labels."""
+    from mycore import simplemode as sm
+    try:
+        payload = {"ok": True, "read_only": True,
+                   "home": sm.simple_home(),
+                   "ui_mapping": sm.ui_mapping(),
+                   "banned_terms": list(sm.banned_terms())}
+        text = (params.get("text") or [""])[0]
+        if text:
+            payload["plain"] = sm.plain_language(text[:400])
+            payload["had_jargon"] = sm.has_jargon(text[:400])
+        return payload, 200
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"simplemode unavailable ({type(exc).__name__})"}, 503
+
+
+def collect_errorguide(params: dict) -> tuple[dict, int]:
+    """GET /api/errorguide — classify an error into the three-part guide."""
+    from mycore import errorguide as eg
+    try:
+        raw_status = (params.get("status") or [""])[0].strip()
+        status = int(raw_status) if raw_status.isdigit() else None
+        kind = (params.get("kind") or [""])[0][:40]
+        message = (params.get("message") or [""])[0][:300]
+        classified = eg.classify_error(status=status, kind=kind,
+                                       message=message)
+        public = {k: v for k, v in classified.items() if k != "message"}
+        return {"ok": True, "guide": public,
+                "ui": eg.render_ui(classified),
+                "voice_text": classified["voice_text"]}, 200
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"errorguide unavailable ({type(exc).__name__})"}, 503
+
+
+def apply_errorguide_action(doc: dict) -> tuple[dict, int]:
+    """POST /api/errorguide — Bearer classification/partial/gap/conversation."""
+    from mycore import errorguide as eg
+    action = str(doc.get("action") or "").strip()
+    try:
+        if action == "classify":
+            raw = doc.get("status")
+            status = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+            classified = eg.classify_error(
+                doc.get("error"), status=status,
+                message=str(doc.get("message") or "")[:300],
+                kind=str(doc.get("kind") or ""))
+            return {**{k: v for k, v in classified.items() if k != "message"},
+                    "ui": eg.render_ui(classified)}, 200
+        if action == "partial_result":
+            return eg.partial_result(doc.get("done") or [],
+                                     doc.get("pending") or [],
+                                     timeout=bool(doc.get("timeout")),
+                                     error=doc.get("error")), 200
+        if action == "search_gap":
+            return eg.search_gap(doc.get("query", ""), doc.get("hits") or [],
+                                 partial=bool(doc.get("partial")),
+                                 missing_sources=doc.get("missing_sources") or [],
+                                 truncated=bool(doc.get("truncated"))), 200
+        if action == "preserve_conversation":
+            return eg.preserve_conversation(
+                doc.get("messages") or [], error=doc.get("error"),
+                partial=doc.get("partial")), 200
+        return {"error": "unknown action"}, 400
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"errorguide write failed ({type(exc).__name__})"}, 503
+
+
+def collect_upgradeguard(params: dict) -> tuple[dict, int]:
+    """GET /api/upgradeguard — read-only update notice/proxy/progress helpers."""
+    from mycore import upgradeguard as ug
+    view = str((params.get("view") or ["notice"])[0] or "notice").strip()
+    try:
+        if view == "notice":
+            current = (params.get("current") or [""])[0]
+            latest = (params.get("latest") or [""])[0]
+            url = (params.get("url") or [""])[0]
+            return ug.update_notice(current, latest, url,
+                                    (params.get("notes") or [""])[0]), 200
+        if view == "proxy":
+            url = (params.get("url") or [""])[0][:400]
+            parsed = ug.parse_proxy(url)
+            public = {k: v for k, v in parsed.items()}
+            # never echo credentials embedded in the URL
+            return public, 200
+        if view == "progress":
+            steps_raw = (params.get("steps") or [""])[0]
+            states_raw = (params.get("states") or [""])[0]
+            names = [x.strip() for x in steps_raw.split(",") if x.strip()]
+            states = [x.strip() for x in states_raw.split(",") if x.strip()]
+            rows = []
+            for i, name in enumerate(names[:20]):
+                rows.append({"name": name,
+                             "state": states[i] if i < len(states)
+                             else "pending"})
+            return ug.step_progress(rows), 200
+        return {"error": "unknown view"}, 400
+    except ug.UpgradeError as exc:
+        return {"error": str(exc), "code": exc.code}, 400
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"upgradeguard unavailable ({type(exc).__name__})"}, 503
+
+
+def collect_mediachannels(repo: Path | None = None) -> tuple[dict, int]:
+    """GET /api/mediachannels — bindings, limits and FFmpeg probe."""
+    from mycore import mediachannels as mc
+    try:
+        target = repo if repo is not None else REPO
+        probe = mc.ffmpeg_probe()
+        return {"read_only": True,
+                "bindings": mc.bindings(repo=target)["bindings"],
+                "limits": dict(mc.LIMITS),
+                "ffmpeg": {"available": probe["available"],
+                           "source": probe["source"]},
+                "guest_reply": mc.guest_reply()}, 200
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"mediachannels unavailable ({type(exc).__name__})"}, 503
+
+
+def _media_list(value):
+    if isinstance(value, (list, tuple)):
+        return list(value[:12])
+    return []
+
+
+def apply_mediachannels_action(doc: dict, repo: Path | None = None
+                               ) -> tuple[dict, int]:
+    """POST /api/mediachannels — Bearer media/binding/device actions."""
+    from mycore import mediachannels as mc
+    target = repo if repo is not None else REPO
+    action = str(doc.get("action") or "").strip()
+    try:
+        if action == "bind_owner":
+            return mc.bind_owner(doc.get("channel"), doc.get("owner_id"),
+                                 repo=target), 200
+        if action == "unbind_owner":
+            return mc.unbind_owner(doc.get("channel"), repo=target), 200
+        if action == "check_sender":
+            return mc.check_sender(doc.get("channel"), doc.get("sender_id"),
+                                   repo=target), 200
+        if action == "validate_attachment":
+            return mc.validate_attachment(doc.get("name"), doc.get("size", 0),
+                                          doc.get("mime", "")), 200
+        if action == "normalize_inbound":
+            return mc.normalize_inbound(doc.get("payload") or {},
+                                        drag=bool(doc.get("drag"))), 200
+        if action == "image_nav":
+            return mc.image_nav(_media_list(doc.get("images")),
+                                doc.get("index", 0), doc.get("nav", "next")), 200
+        if action == "segment_text":
+            return mc.segment_text(doc.get("text", ""),
+                                   offset=doc.get("offset", 0),
+                                   chunk=doc.get("chunk", 4000)), 200
+        if action == "chunk_reply":
+            chunks = mc.chunk_reply(doc.get("text", ""),
+                                    limit=doc.get("limit", 4000))
+            return {"ok": True, "chunks": chunks, "count": len(chunks)}, 200
+        if action == "deliver":
+            return mc.deliver_phone(
+                doc.get("channel"), doc.get("recipient"), doc.get("text", ""),
+                attachments=_media_list(doc.get("attachments")),
+                limit=doc.get("limit", 4000), repo=target), 200
+        if action == "register_device":
+            return mc.register_device(
+                doc.get("channel"), doc.get("account"),
+                doc.get("device_id"), repo=target), 200
+        if action == "disconnect_device":
+            return mc.disconnect_device(
+                doc.get("channel"), doc.get("account"),
+                doc.get("device_id"), repo=target), 200
+        if action == "devices":
+            return mc.account_devices(doc.get("channel"), doc.get("account"),
+                                      repo=target), 200
+        if action == "ffmpeg_probe":
+            return {"ok": True, **mc.ffmpeg_probe()}, 200
+        if action == "video_plan":
+            return mc.video_plan(doc.get("path", "")), 200
+        return {"error": "unknown action"}, 400
+    except mc.MediaError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"mediachannels write failed ({type(exc).__name__})"}, 503
+
+
+def collect_access(repo: Path | None = None) -> tuple[dict, int]:
+    """GET /api/access — secret-free readout of auth/lock/boundary state."""
+    from mycore import access as ac
+    try:
+        return {"read_only": True, **ac.access_readout(repo=repo)}, 200
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"access unavailable ({type(exc).__name__})"}, 503
+
+
+def apply_access_action(doc: dict, repo: Path | None = None
+                        ) -> tuple[dict, int]:
+    """POST /api/access — Bearer-gated owner auth/session/boundary actions."""
+    from mycore import access as ac
+    target = repo if repo is not None else REPO
+    action = str(doc.get("action") or "").strip()
+    try:
+        if action == "set_password":
+            return ac.set_owner_password(doc.get("password"), repo=target), 200
+        if action == "set_auth_mode":
+            return ac.set_auth_mode(doc.get("mode"),
+                                    require_startup=doc.get("require_startup",
+                                                            False),
+                                    repo=target), 200
+        if action == "authenticate":
+            return ac.authenticate(doc.get("password"), repo=target), 200
+        if action == "logout":
+            return ac.logout(repo=target), 200
+        if action == "begin_startup":
+            return ac.begin_startup(repo=target), 200
+        if action == "check_access":
+            return ac.check_access(doc.get("capability"), repo=target), 200
+        if action == "access_matrix":
+            return ac.access_matrix(repo=target), 200
+        if action == "lock":
+            return ac.lock_session(doc.get("conversation"),
+                                   reason=str(doc.get("reason") or "owner"),
+                                   repo=target), 200
+        if action == "unlock":
+            return ac.unlock_session(doc.get("password"), repo=target), 200
+        if action == "offline":
+            return ac.engage_offline(doc.get("conversation"),
+                                     reason=str(doc.get("reason") or "away"),
+                                     repo=target), 200
+        if action == "next_turn":
+            return ac.next_turn_gate(repo=target), 200
+        if action == "input_allowed":
+            return ac.input_allowed(repo=target), 200
+        if action == "connection":
+            return ac.check_connection(
+                is_loopback=doc.get("is_loopback", True) is not False,
+                host=str(doc.get("host") or "127.0.0.1:19167"),
+                origin=doc.get("origin"), method=str(doc.get("method") or "GET"),
+                passphrase=doc.get("passphrase"), repo=target), 200
+        if action == "enable_remote":
+            return ac.enable_remote(doc.get("passphrase"), repo=target), 200
+        if action == "disable_remote":
+            return ac.disable_remote(repo=target), 200
+        if action == "internal_token":
+            return ac.ensure_internal_token(rotate=bool(doc.get("rotate")),
+                                            repo=target), 200
+        return {"error": "unknown action"}, 400
+    except ac.AccessError as exc:
+        code = 401 if exc.code == "bad_password" else 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"access write failed ({type(exc).__name__})"}, 503
+
+
+def collect_modelux(params: dict, repo: Path | None = None
+                    ) -> tuple[dict, int]:
+    """GET /api/modelux — saved routes, thinking plan, usage, threshold."""
+    from mycore import modelux as mx
+    try:
+        target = repo if repo is not None else REPO
+        raw_support = (params.get("support") or ["1"])[0]
+        support = str(raw_support).strip().lower() not in ("0", "false", "no")
+        summary = mx.state_summary(repo=target)
+        return {"read_only": True, "routes": mx.list_routes(repo=target),
+                "active": summary.get("active"),
+                "thinking": mx.thinking_plan(model_support=support,
+                                             repo=target),
+                "turn": mx.current_turn(repo=target).get("turn"),
+                "usage": mx.usage_log(limit=50, repo=target),
+                "context_threshold": summary.get("context_threshold")}, 200
+    except mx.ModelUxError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"modelux unavailable ({type(exc).__name__})"}, 503
+
+
+def apply_modelux_action(doc: dict, repo: Path | None = None
+                         ) -> tuple[dict, int]:
+    """POST /api/modelux — Bearer model route/thinking/usage actions."""
+    from mycore import modelux as mx
+    target = repo if repo is not None else REPO
+    action = str(doc.get("action") or "").strip()
+    try:
+        if action == "save_route":
+            return mx.save_route(
+                doc.get("name"), doc.get("base_url"), doc.get("key_slot"),
+                doc.get("model", ""), provider=doc.get("provider", "custom"),
+                route_id=str(doc.get("route_id") or ""), repo=target), 200
+        if action == "select_route":
+            return mx.select_route(doc.get("id"), repo=target), 200
+        if action == "delete_route":
+            return mx.delete_route(doc.get("id"), repo=target), 200
+        if action == "fetch_models":
+            return mx.fetch_models(doc.get("id"), None, repo=target), 200
+        if action == "pick_model":
+            return mx.pick_model(doc.get("id"), doc.get("model"),
+                                 repo=target), 200
+        if action == "set_thinking":
+            return mx.set_thinking_depth(doc.get("level"), repo=target), 200
+        if action == "set_context_threshold":
+            return mx.set_context_threshold(doc.get("percent"),
+                                            repo=target), 200
+        if action == "record_usage":
+            return mx.record_usage(
+                route_id=str(doc.get("route_id") or ""),
+                input_tokens=doc.get("input_tokens", 0),
+                output_tokens=doc.get("output_tokens", 0),
+                cache_hit_tokens=doc.get("cache_hit_tokens", 0),
+                cache_creation_tokens=doc.get("cache_creation_tokens", 0),
+                duration_ms=doc.get("duration_ms", 0),
+                ok=doc.get("ok", True), repo=target), 200
+        if action == "clear_usage":
+            return mx.clear_usage(repo=target), 200
+        if action == "begin_turn":
+            return mx.begin_turn(model_support=doc.get("model_support", True),
+                                 repo=target), 200
+        if action == "end_turn":
+            return mx.end_turn(repo=target), 200
+        if action == "context_ring":
+            return mx.context_ring(doc.get("used_tokens", 0),
+                                   doc.get("limit_tokens", 1), repo=target), 200
+        if action == "auto_summary":
+            return mx.auto_summary(doc.get("text", ""),
+                                   max_chars=doc.get("max_chars", 240)), 200
+        return {"error": "unknown action"}, 400
+    except mx.ModelUxError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"modelux write failed ({type(exc).__name__})"}, 503
+
+
+def collect_extensions_lifecycle(repo: Path | None = None) -> tuple[dict, int]:
+    """GET /api/extensions/lifecycle — MCP states + installed skills."""
+    from mycore import extensions as ex
+    try:
+        target = repo if repo is not None else REPO
+        return {"read_only": True,
+                "mcp": ex.mcp_status(repo=target),
+                "skills": ex.list_skills(repo=target)}, 200
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"extensions unavailable ({type(exc).__name__})"}, 503
+
+
+def apply_extensions_lifecycle(doc: dict, repo: Path | None = None
+                               ) -> tuple[dict, int]:
+    """POST /api/extensions/lifecycle — Bearer extension lifecycle actions."""
+    from mycore import extensions as ex
+    target = repo if repo is not None else REPO
+    action = str(doc.get("action") or "").strip()
+    try:
+        if action == "mcp_register":
+            return ex.register_mcp(doc.get("name"), doc.get("config") or {},
+                                   repo=target), 200
+        if action == "mcp_unregister":
+            return ex.unregister_mcp(doc.get("name"), repo=target), 200
+        if action == "mcp_preview":
+            return ex.first_use_preview(doc.get("name"), repo=target), 200
+        if action == "mcp_confirm":
+            return ex.confirm_first_use(doc.get("name"),
+                                        doc.get("approved") is True,
+                                        repo=target), 200
+        if action == "mcp_connect":
+            return ex.connect_on_demand(doc.get("name"), None,
+                                        repo=target), 200
+        if action == "mcp_disconnect":
+            return ex.disconnect_mcp(doc.get("name"), repo=target), 200
+        if action == "mcp_use":
+            return ex.use_mcp(doc.get("name"), tool=doc.get("tool", ""),
+                              repo=target), 200
+        if action == "skill_install":
+            return ex.install_skill(doc.get("slug"), doc.get("source"),
+                                    repo=target), 200
+        if action == "skill_uninstall":
+            return ex.uninstall_skill(doc.get("slug"), repo=target), 200
+        if action == "skill_program_confirm":
+            return ex.confirm_program_skill(doc.get("slug"),
+                                            doc.get("approved") is True,
+                                            repo=target), 200
+        if action == "skill_launch":
+            return ex.launch_skill(doc.get("slug"), repo=target), 200
+        if action == "skill_check":
+            return ex.check_skill_action(doc.get("slug"),
+                                         doc.get("action_tool") or
+                                         doc.get("tool_action") or {},
+                                         permitted_tools=doc.get("permitted"),
+                                         repo=target), 200
+        return {"error": "unknown action"}, 400
+    except ex.ExtError as exc:
+        if exc.code == "not_found":
+            code = 404
+        elif exc.code in ("needs_confirmation", "review_failed", "revoked",
+                          "program_confirmation_required"):
+            code = 409
+        else:
+            code = 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"extensions write failed ({type(exc).__name__})"}, 503
+
+
+def collect_workmerge(params: dict, repo: Path | None = None
+                      ) -> tuple[dict, int]:
+    """GET /api/workmerge — isolated employee change proposals read face."""
+    from mycore import workmerge as wm
+    try:
+        status = (params.get("status") or [None])[0] or None
+        emp_id = (params.get("employee_id") or [None])[0] or None
+        listed = wm.list_changes(status=status, emp_id=emp_id,
+                                 repo=repo if repo is not None else REPO)
+        return {"read_only": True, **listed}, 200
+    except wm.WorkError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"workmerge unavailable ({type(exc).__name__})"}, 503
+
+
+def apply_workmerge_action(doc: dict, repo: Path | None = None
+                           ) -> tuple[dict, int]:
+    """POST /api/workmerge — Bearer-gated change/review/merge/undo actions."""
+    from mycore import workmerge as wm
+    target_repo = repo if repo is not None else REPO
+    action = doc.get("action")
+    try:
+        if action == "propose":
+            return wm.propose_change(
+                doc.get("employee_id"), doc.get("target"),
+                doc.get("new_text", ""), repo=target_repo,
+                summary=doc.get("summary", ""),
+                task_id=str(doc.get("task_id") or ""),
+                review_required=bool(doc.get("review_required", True))), 200
+        if action == "review":
+            return wm.submit_review(
+                doc.get("id"), doc.get("reviewer_id"),
+                doc.get("approved"), note=doc.get("note", ""),
+                repo=target_repo), 200
+        if action == "merge":
+            return wm.merge_change(
+                doc.get("id"), reviewer_id=str(doc.get("reviewer_id") or ""),
+                repo=target_repo), 200
+        if action == "undo":
+            return wm.undo_merge(doc.get("id"), repo=target_repo), 200
+        if action == "direct_write":
+            return wm.direct_write(
+                doc.get("employee_id"), doc.get("target"),
+                doc.get("new_text", ""), repo=target_repo,
+                summary=doc.get("summary", "")), 200
+        if action == "diff":
+            return wm.workspace_diff(doc.get("id"), repo=target_repo), 200
+        return {"error": "unknown action"}, 400
+    except wm.WorkError as exc:
+        if exc.code == "not_found":
+            code = 404
+        elif exc.code in ("review_required", "target_changed", "file_changed",
+                          "undo_expired"):
+            code = 409
+        else:
+            code = 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"workmerge write failed ({type(exc).__name__})"}, 503
+
+
+def collect_wake(params: dict, authenticated: bool = False
+                 ) -> tuple[dict, int]:
+    """GET /api/wake — self-wake read model."""
+    from mycore import wake as WK
+    try:
+        required = WK.auth_required()
+        if required and not authenticated:
+            return {"read_only": True, "auth_required": True,
+                    "blocked": True, "error": "auth_required", "wakes": [],
+                    "missed": [], "next": None}, 401
+        payload = {
+            "read_only": True,
+            "auth_required": required,
+            "blocked": False,
+            "wakes": WK.list_wakes()["wakes"],
+            "next": WK.next_wake()["next"],
+            "missed": WK.missed_list(authenticated=True)["missed"],
+        }
+        return payload, 200
+    except WK.WakeError as exc:
+        code = 404 if exc.code == "not_found" else (
+            401 if exc.code == "auth_required" else 400)
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"wake unavailable ({type(exc).__name__})"}, 503
+
+
+def apply_wake_action(doc: dict, repo: Path | None = None) -> tuple[dict, int]:
+    """POST /api/wake — Bearer-gated self-wake actions."""
+    from mycore import wake as WK
+    target_repo = repo if repo is not None else REPO
+    action = doc.get("action")
+    try:
+        if action == "create":
+            return WK.create_wake(doc.get("text"), doc.get("spec"),
+                                  category=doc.get("category", "temporary"),
+                                  repo=target_repo), 200
+        if action == "action":
+            return WK.update_wake(doc.get("id"),
+                                  doc.get("verb") or doc.get("op"),
+                                  repo=target_repo), 200
+        if action == "scan":
+            return WK.scan(authenticated=True, repo=target_repo), 200
+        if action == "fire":
+            return WK.fire(doc.get("id"), authenticated=True,
+                           repo=target_repo), 200
+        if action == "decide":
+            return WK.decide(doc.get("id"), doc.get("choice"),
+                             authenticated=True, repo=target_repo), 200
+        return {"error": "unknown action"}, 400
+    except WK.WakeError as exc:
+        code = 404 if exc.code == "not_found" else (
+            401 if exc.code == "auth_required" else 400)
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"wake write failed ({type(exc).__name__})"}, 503
+
+
+def collect_journal(params: dict) -> tuple[dict, int]:
+    """GET /api/journal — task journal + background queue read face."""
+    from mycore import taskjournal as TJ
+    try:
+        payload = {
+            "read_only": True,
+            "background": TJ.background_view(repo=REPO),
+            "stuck": TJ.stuck_jobs(repo=REPO),
+            "monitors": TJ.monitors(repo=REPO),
+            "missions": TJ.missions(repo=REPO),
+            "progress": TJ.todo_progress(repo=REPO),
+            "injection": TJ.render_injection(repo=REPO),
+            "events": TJ.webhook_events(limit=20, include_payload=False,
+                                        repo=REPO),
+        }
+        task_id = (params.get("task_id") or [""])[0]
+        if task_id:
+            payload["task"] = TJ.get_task(task_id, repo=REPO)
+            payload["progress"] = TJ.todo_progress(task_id, repo=REPO)
+        else:
+            limit = 50
+            raw_limit = (params.get("limit") or [""])[0].strip()
+            if raw_limit:
+                if not raw_limit.isascii() or not raw_limit.isdigit():
+                    return {"error": "limit must be a positive integer"}, 400
+                limit = int(raw_limit)
+            payload["journal"] = TJ.journal(
+                status=(params.get("status") or [None])[0] or None,
+                kind=(params.get("kind") or [None])[0] or None,
+                limit=limit, repo=REPO)
+        return payload, 200
+    except TJ.JournalError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001 — honest failed read
+        return {"error": f"journal unavailable ({type(exc).__name__})"}, 503
+
+
+def apply_journal_action(doc: dict, repo: Path | None = None) -> tuple[dict, int]:
+    """POST /api/journal — Bearer-gated journal/background write actions."""
+    from mycore import taskjournal as TJ
+    target_repo = repo if repo is not None else REPO
+    action = doc.get("action")
+    try:
+        if action == "create_task":
+            return TJ.create_task(doc.get("title"), kind=doc.get("kind", "task"),
+                                  steps=doc.get("steps"),
+                                  source=doc.get("source", "owner"),
+                                  repo=target_repo), 200
+        if action == "update_task":
+            return TJ.update_task(
+                doc.get("id"), title=doc.get("title"), status=doc.get("status"),
+                steps=doc.get("steps"), add_step=doc.get("add_step"),
+                add_lesson=doc.get("add_lesson"), repo=target_repo), 200
+        if action == "set_step":
+            return TJ.set_step(doc.get("id"), doc.get("index"),
+                               doc.get("status"), repo=target_repo), 200
+        if action == "enqueue":
+            return TJ.enqueue(doc.get("label"), task_id=str(doc.get("task_id", "")),
+                              owner=doc.get("owner", "main"),
+                              repo=target_repo), 200
+        if action == "promote":
+            return TJ.promote_next(repo=target_repo), 200
+        if action == "start_job":
+            return TJ.start_job(doc.get("id"), pid=doc.get("pid"),
+                                repo=target_repo), 200
+        if action == "wait_job":
+            return TJ.wait_job(doc.get("id"), repo=target_repo), 200
+        if action == "touch_job":
+            return TJ.touch_job(doc.get("id"), repo=target_repo), 200
+        if action == "finish_job":
+            return TJ.finish_job(doc.get("id"), result=doc.get("result", ""),
+                                 ok=bool(doc.get("ok", True)),
+                                 repo=target_repo), 200
+        if action == "stop_job":
+            return TJ.stop_job(doc.get("id"), reason=doc.get("reason", "stopped"),
+                               repo=target_repo), 200
+        if action == "reconcile":
+            return TJ.reconcile_after_restart(repo=target_repo), 200
+        if action == "create_monitor":
+            return TJ.create_monitor(doc.get("key"), doc.get("title"),
+                                     secret=doc.get("secret", ""),
+                                     steps=doc.get("steps"),
+                                     source=doc.get("source", "owner"),
+                                     repo=target_repo), 200
+        if action == "create_mission":
+            return TJ.create_mission(
+                doc.get("kind"), doc.get("title"), spec=doc.get("spec", ""),
+                goal=doc.get("goal", ""), category=doc.get("category", "temporary"),
+                steps=doc.get("steps"), source=doc.get("source", "owner"),
+                repo=target_repo), 200
+        if action == "mission_action":
+            return TJ.mission_action(doc.get("id"), doc.get("action_name")
+                                     or doc.get("verb"), repo=target_repo), 200
+        if action == "stop_process":
+            return TJ.stop_process_tree(doc.get("pid"), repo=target_repo), 200
+        if action == "pending":
+            return TJ.pending_results(task_id=doc.get("task_id"),
+                                      repo=target_repo), 200
+        if action == "take":
+            return TJ.take_results(task_id=doc.get("task_id"),
+                                   repo=target_repo), 200
+        return {"error": "unknown action"}, 400
+    except TJ.JournalError as exc:
+        code = 404 if exc.code == "not_found" else (
+            403 if exc.code == "forbidden" else 400)
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001 — honest failed write
+        return {"error": f"journal write failed ({type(exc).__name__})"}, 503
+
+
+def apply_journal_hook(key: str, payload, token: str = "",
+                       repo: Path | None = None) -> tuple[dict, int]:
+    """POST /api/hooks/<key> — webhook event intake for a monitor."""
+    from mycore import taskjournal as TJ
+    try:
+        return TJ.post_webhook(key, payload, token=token,
+                               repo=repo if repo is not None else REPO), 200
+    except TJ.JournalError as exc:
+        code = 404 if exc.code == "not_found" else (
+            403 if exc.code == "forbidden" else 400)
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001 — honest failed intake
+        return {"error": f"hook unavailable ({type(exc).__name__})"}, 503
+
+
+def collect_knowledge(params: dict, authenticated: bool = False
+                      ) -> tuple[dict, int]:
+    """GET /api/knowledge — local wiki + owner profile read face."""
+    from mycore import knowledge as K
+    try:
+        if K.auth_required() and not authenticated:
+            return {"error": "auth_required", "auth_required": True}, 401
+        q = (params.get("q") or [""])[0]
+        title = (params.get("title") or [""])[0]
+        payload = {
+            "read_only": True,
+            "auth_required": K.auth_required(),
+            "overview": K.overview(authenticated=True, repo=REPO),
+        }
+        if title:
+            payload["page"] = K.get_page(title, repo=REPO)
+        if q:
+            payload["search"] = K.search(
+                q, since=(params.get("since") or [None])[0],
+                until=(params.get("until") or [None])[0],
+                category=(params.get("category") or [None])[0],
+                repo=REPO, authenticated=True)
+        return payload, 200
+    except K.KnowledgeError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001 - read face stays honest
+        return {"error": f"knowledge unavailable ({type(exc).__name__})"}, 503
+
+
+def apply_knowledge_action(doc: dict, repo: Path | None = None
+                           ) -> tuple[dict, int]:
+    """POST /api/knowledge — Bearer-gated write actions."""
+    from mycore import knowledge as K
+    action = doc.get("action")
+    try:
+        if action == "save_page":
+            payload = K.save_page(
+                doc.get("title"), doc.get("body", ""),
+                category=doc.get("category", "other"),
+                tags=doc.get("tags", ()),
+                expected_digest=doc.get("expected_digest"),
+                repo=repo if repo is not None else REPO)
+            return payload, 200
+        if action == "delete_page":
+            return K.delete_page(doc.get("title"),
+                                 repo=repo if repo is not None else REPO), 200
+        if action == "restore_version":
+            return K.restore_version(
+                doc.get("title"), doc.get("version_id"),
+                repo=repo if repo is not None else REPO), 200
+        if action == "merge_pages":
+            return K.merge_pages(
+                doc.get("target"), doc.get("source"),
+                delete_source=bool(doc.get("delete_source", True)),
+                repo=repo if repo is not None else REPO), 200
+        if action == "resolve_page_conflict":
+            return K.resolve_page_conflict(
+                doc.get("id"), doc.get("choice"), text=doc.get("text"),
+                repo=repo if repo is not None else REPO), 200
+        if action == "profile_set":
+            return K.profile_set(
+                doc.get("key"), doc.get("value"),
+                category=doc.get("category", "other"),
+                source=doc.get("source", "owner"),
+                confidence=doc.get("confidence", 1.0),
+                repo=repo if repo is not None else REPO), 200
+        if action == "profile_delete":
+            return K.profile_delete(
+                doc.get("key"),
+                repo=repo if repo is not None else REPO), 200
+        if action == "resolve_profile_conflict":
+            return K.resolve_profile_conflict(
+                doc.get("id"), doc.get("choice"), value=doc.get("value"),
+                repo=repo if repo is not None else REPO), 200
+        if action == "capture_raw":
+            return K.capture_raw(
+                doc.get("text", ""), title=doc.get("title", ""),
+                repo=repo if repo is not None else REPO), 200
+        if action == "promote_raw":
+            return K.promote_raw(
+                doc.get("id"), doc.get("title"),
+                category=doc.get("category", "other"),
+                tags=doc.get("tags", ()),
+                repo=repo if repo is not None else REPO), 200
+        return {"error": "unknown action"}, 400
+    except K.KnowledgeConflict as exc:
+        return {"error": str(exc), "code": exc.code,
+                "conflict": exc.conflict}, 409
+    except K.KnowledgeError as exc:
+        code = 404 if exc.code == "not_found" else 400
+        return {"error": str(exc), "code": exc.code}, code
+    except Exception as exc:  # noqa: BLE001 - write face stays honest
+        return {"error": f"knowledge write failed ({type(exc).__name__})"}, 503
+
+
+def render_knowledge_page(params: dict, authenticated: bool = False
+                          ) -> tuple[str, int]:
+    """GET /knowledge — read-only HTML page over the local knowledge store."""
+    from mycore import knowledge as K
+    if K.auth_required() and not authenticated:
+        return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                "<title>AiDog knowledge</title></head><body><h1>AiDog "
+                "knowledge</h1><p>Authentication required.</p></body></html>",
+                401)
+    title = (params.get("title") or [""])[0]
+    q = (params.get("q") or [""])[0]
+    return K.render_html(title=title, q=q, repo=REPO), 200
+
+
 def collect_memory(query: str = "") -> dict:
     """GET /api/memory — the read-only browsable view of the curated memory
     files (Need-B B-11). Local-only, no auth, never writes; an absent file
@@ -12979,6 +13881,19 @@ class Handler(BaseHTTPRequestHandler):
             if payload.get("ok") is False:      # local validation, not upstream
                 return self._json(payload, 400)
             return self._json(payload)
+        if path == "/ckxk/rp":
+            return self._json(_ckxk_public())
+        if path == "/api/auth/totp":
+            return self._json({"ok": True, **totp_state()})
+        if path == "/api/auth/ckxk":
+            if not self._require_token():
+                return
+            try:
+                return self._json({"ok": True, **_ckxk_status_doc()})
+            except SecretsStoreError as e:
+                return self._json({"ok": False, "error": str(e)[:80]}, 503)
+            except Exception:
+                return self._json({"ok": False, "error": "ckxk status failed"}, 400)
         if path == "/api/voice":
             return self._json(collect_voice())
         if path == "/api/computer/screenshots":
@@ -13020,6 +13935,100 @@ class Handler(BaseHTTPRequestHandler):
                 sys.stderr.write(f"backend status failed err={type(e).__name__}\n")
                 payload = {"ok": False, "error": "backend status unavailable"}
             return self._json(payload)
+        if path == "/api/computer/assist":
+            # Transient assist presence for the Desktop mini bar (no auth, no
+            # content — only active/since; stale markers expire in mycore).
+            try:
+                from mycore import computer_use as _cu
+                payload = _cu.assist_status()
+            except Exception:  # noqa: BLE001
+                payload = {"active": False}
+            return self._json({"ok": True, **payload})
+        if path == "/api/computer/takeover":
+            return self._handle_computer_takeover()
+        if path == "/api/acceptance":
+            try:
+                from mycore import acceptance as _acc
+                return self._json(_acc.report())
+            except Exception:  # noqa: BLE001
+                return self._json({"ok": False, "error": "acceptance unavailable"})
+        if path == "/api/controllers/external":
+            try:
+                from mycore import external_controller as _ec
+                return self._json(_ec.list_controllers())
+            except Exception:  # noqa: BLE001
+                return self._json({"ok": False, "error": "controllers unavailable"})
+        if path == "/api/camera/events":
+            try:
+                from mycore import camera_events as _ce
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                lim = int((qs.get("limit") or ["20"])[0] or 20)
+                return self._json(_ce.list_events(limit=lim))
+            except Exception:  # noqa: BLE001
+                return self._json({"ok": False, "error": "camera events unavailable"})
+        if path == "/api/data/inventory":
+            try:
+                from mycore import data_lifecycle as _dl
+                from lib import profile_paths as _pp
+                return self._json(_dl.inventory(_pp.state_dir(
+                    _dl.Path(__file__).resolve().parent.parent)))
+            except Exception:  # noqa: BLE001
+                return self._json({"ok": False, "error": "inventory unavailable"})
+        if path == "/api/safety/benchmark":
+            try:
+                from mycore import safety_benchmark as _sb
+                return self._json(_sb.run_benchmark())
+            except Exception:  # noqa: BLE001
+                return self._json({"ok": False, "error": "benchmark unavailable"})
+        if path == "/api/computer/prefs":
+            from mycore import takeover_config as _tc
+            return self._json({"ok": True, "prefs": _tc.load()})
+        if path == "/api/devices/openapi":
+            from mycore import device_registry as _dr
+            return self._json(_dr.device_openapi())
+        if path == "/api/devices/status":
+            from mycore import device_registry as _dr
+            return self._json(_dr.peripheral_status())
+        if path == "/api/devices":
+            try:
+                from mycore import device_registry as _dr
+                return self._json(_dr.list_devices())
+            except Exception:  # noqa: BLE001
+                return self._json({"ok": True, "devices": []})
+        if path == "/api/computer/perception":
+            try:
+                from mycore import live_perception as _lp
+                ps = _lp.PerceptionStream()
+                frame = ps.capture()
+                return self._json({**ps.status(), "frame": frame})
+            except Exception:  # noqa: BLE001
+                return self._json({"ok": False, "error": "perception unavailable"}, 200)
+        if path == "/api/teamrooms":
+            from mycore import teamrooms as _tr
+            try:
+                roles = _tr.list_roles()
+                return self._json({"ok": True,
+                                   "employees": _tr.list_employees()["employees"],
+                                   "rooms": _tr.list_rooms()["rooms"],
+                                   "roles": roles["roles"],
+                                   "default_roles": roles["default_count"],
+                                   "custom_roles": roles["custom_count"]})
+            except Exception:  # noqa: BLE001
+                return self._json({"ok": True, "employees": [], "rooms": [],
+                                   "roles": [], "default_roles": 5,
+                                   "custom_roles": 0})
+        if path == "/api/startup":
+            from mycore import startup_progress as _sp
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            raw_skip = (qs.get("skip") or [""])[0]
+            skip = [x.strip() for x in raw_skip.split(",") if x.strip()][:5]
+            try:
+                return self._json(_sp.run_startup(skip=skip))
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"startup check failed err={type(e).__name__}\n")
+                return self._json({"ok": False, "ready": False,
+                                   "failed": ["startup"],
+                                   "steps": [], "total_ms": 0}, 200)
         if path == "/api/guide/active":
             # Guide highlight read face: the loopback Desktop overlay polls
             # this (no auth, like /api/health). It returns only the active
@@ -13030,6 +14039,58 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001 — a read face never 500s
                 event = None
             return self._json({"ok": True, "active": event})
+        if path == "/api/voice/stream":
+            # Streaming skeleton (E-VOICE-1): live SSE of a voice session's
+            # events until the turn ends or max_ms (100..30000). Input still
+            # rides the existing POST actions; this replaces client polling.
+            if not self._require_token():
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            sid = (qs.get("id") or [""])[0]
+            try:
+                since = int((qs.get("since") or ["0"])[0] or 0)
+                max_ms = int((qs.get("max_ms") or ["60000"])[0] or 60000)
+            except ValueError:
+                return self._json({"error": "since/max_ms must be integers"}, 400)
+            max_ms = max(100, min(30000, max_ms))
+            sess = voice_session.get(sid)
+            if sess is None:
+                return self._json({"error": "unknown voice session"}, 404)
+            self._sse_start()
+            snap = sess.snapshot()
+            if not self._sse("session", {
+                    "session_id": snap.get("session_id"),
+                    "state": snap.get("state"),
+                    "metrics": snap.get("metrics") or {}}):
+                return
+            deadline = time.time() + max_ms / 1000.0
+            last_beat = time.time()
+            terminal = {"reply", "error", "stopped", "closed"}
+            while time.time() < deadline:
+                payload = sess.events_since(since)
+                events = payload.get("events") or []
+                self._reject_timed_out_voice_plans(events)
+                done = False
+                for ev in events:
+                    seq = int(ev.get("seq") or 0)
+                    if seq <= since:
+                        continue
+                    kind = str(ev.get("type") or "event")
+                    if not self._sse(kind, {"seq": seq, "ts": ev.get("ts"),
+                                            "data": ev.get("data") or {}}):
+                        return
+                    since = seq
+                    if kind in terminal:
+                        done = True
+                if done:
+                    break
+                if not events and time.time() - last_beat >= 5.0:
+                    if not self._sse("keepalive", {"state": sess.state}):
+                        return
+                    last_beat = time.time()
+                time.sleep(0.05)
+            self.close_connection = True
+            return
         if path == "/api/voice/session":
             if not self._require_token():
                 return
@@ -13132,6 +14193,63 @@ class Handler(BaseHTTPRequestHandler):
             if preview is None:
                 return self._json({"error": "no current approval preview"}, 404)
             return self._json(preview)
+        if path == "/knowledge":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            body, code = render_knowledge_page(params,
+                                               self._has_valid_token())
+            return self._send(code, body.encode("utf-8"),
+                              "text/html; charset=utf-8")
+        if path == "/api/knowledge":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            payload, code = collect_knowledge(params,
+                                              self._has_valid_token())
+            return self._json(payload, code)
+        if path == "/api/journal":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            payload, code = collect_journal(params)
+            return self._json(payload, code)
+        if path == "/api/wake":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            payload, code = collect_wake(params, self._has_valid_token())
+            return self._json(payload, code)
+        if path == "/api/workmerge":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            payload, code = collect_workmerge(params, REPO)
+            return self._json(payload, code)
+        if path == "/api/extensions/lifecycle":
+            payload, code = collect_extensions_lifecycle(REPO)
+            return self._json(payload, code)
+        if path == "/api/modelux":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            payload, code = collect_modelux(params, REPO)
+            return self._json(payload, code)
+        if path == "/api/access":
+            payload, code = collect_access(REPO)
+            return self._json(payload, code)
+        if path == "/api/mediachannels":
+            payload, code = collect_mediachannels(REPO)
+            return self._json(payload, code)
+        if path == "/api/errorguide":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            payload, code = collect_errorguide(params)
+            return self._json(payload, code)
+        if path == "/api/simplemode":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            payload, code = collect_simplemode(params)
+            return self._json(payload, code)
+        if path == "/api/upgradeguard":
+            params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                      if "?" in self.path else {})
+            payload, code = collect_upgradeguard(params)
+            return self._json(payload, code)
         if path == "/api/memory":
             q = ""
             if "?" in self.path:
@@ -13229,6 +14347,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_setup_token()
         if path == "/api/settings":
             return self._handle_settings_write()
+        if path.startswith("/api/hooks/"):
+            return self._handle_journal_hook(path[len("/api/hooks/"):])
+        if path == "/api/journal":
+            return self._handle_journal()
+        if path == "/api/wake":
+            return self._handle_wake()
+        if path == "/api/workmerge":
+            return self._handle_workmerge()
+        if path == "/api/extensions/lifecycle":
+            return self._handle_extensions_lifecycle()
+        if path == "/api/modelux":
+            return self._handle_modelux()
+        if path == "/api/access":
+            return self._handle_access()
+        if path == "/api/mediachannels":
+            return self._handle_mediachannels()
+        if path == "/api/errorguide":
+            return self._handle_errorguide()
+        if path == "/api/knowledge":
+            return self._handle_knowledge()
         if path == "/api/memory/forget":
             return self._handle_memory_forget()
         if path == "/api/console/port":
@@ -13251,6 +14389,139 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_discussion_write("comment")
         if path == "/api/voice/probe":
             return self._handle_voice_probe()
+        if path == "/api/auth/totp":
+            return self._handle_totp_post()
+        if path == "/api/computer/takeover":
+            return self._handle_computer_takeover()
+        if path == "/api/controllers/external":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            from mycore import external_controller as _ec
+            act = str(doc.get("action") or "").strip()
+            try:
+                if act == "install":
+                    return self._json(_ec.install(
+                        doc.get("manifest") or {}, confirm=doc.get("confirm") is True))
+                if act == "uninstall":
+                    return self._json(_ec.uninstall(str(doc.get("id") or "")))
+                if act == "status":
+                    return self._json(_ec.list_controllers())
+                return self._json({"ok": False, "error": "action must be install|uninstall|status"}, 400)
+            except _ec.ExternalControllerError as e:
+                return self._json({"ok": False, "error": e.code}, 400)
+        if path == "/api/camera/events":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(16 * 1024)
+            if doc is None:
+                return
+            from mycore import camera_events as _ce
+            act = str(doc.get("action") or "").strip()
+            try:
+                if act == "enable":
+                    return self._json(_ce.configure(enabled=True))
+                if act == "disable":
+                    return self._json(_ce.configure(enabled=False))
+                if act == "configure":
+                    return self._json(_ce.configure(
+                        enabled=doc.get("enabled") if isinstance(doc.get("enabled"), bool) else None,
+                        retention=doc.get("retention")))
+                if act == "record":
+                    res = _ce.record_event(str(doc.get("label") or ""),
+                                           source=str(doc.get("source") or "camera"),
+                                           snapshot_digest=str(doc.get("digest") or ""))
+                    return self._json(res)
+                if act == "clear":
+                    return self._json(_ce.clear_events(confirm=str(doc.get("confirm") or "")))
+                if act == "status":
+                    return self._json(_ce.status())
+                return self._json({"ok": False, "error": "action must be enable|disable|configure|record|clear|status"}, 400)
+            except _ce.CameraEventError as e:
+                return self._json({"ok": False, "error": e.code}, 409 if e.code == "camera_events_disabled" else 400)
+        if path == "/api/data/clear":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(16 * 1024)
+            if doc is None:
+                return
+            from mycore import data_lifecycle as _dl
+            from lib import profile_paths as _pp
+            try:
+                return self._json(_dl.clear_category(
+                    _pp.state_dir(_dl.Path(__file__).resolve().parent.parent),
+                    str(doc.get("category") or ""),
+                    confirm=str(doc.get("confirm") or "")))
+            except _dl.DataLifecycleError as e:
+                return self._json({"ok": False, "error": e.code}, 400)
+        if path == "/api/devices":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(64 * 1024)
+            if doc is None:
+                return
+            from mycore import device_registry as _dr
+            act = str(doc.get("action") or "").strip()
+            try:
+                if act == "add":
+                    return self._json(_dr.add_device(
+                        doc.get("name"), doc.get("kind", "other"),
+                        capabilities=doc.get("capabilities"),
+                        risk=doc.get("risk", "low"),
+                        status=doc.get("status", "unknown"),
+                        address_hint=doc.get("address_hint", "")))
+                if act == "update":
+                    return self._json(_dr.update_device(
+                        str(doc.get("device_id") or ""), doc.get("patch") or {}))
+                if act == "remove":
+                    return self._json(_dr.remove_device(str(doc.get("device_id") or "")))
+                if act == "list":
+                    return self._json(_dr.list_devices())
+                if act == "stop_peripherals":
+                    return self._json(_dr.stop_peripherals())
+                if act == "start_peripherals":
+                    return self._json(_dr.start_peripherals())
+                if act == "emergency_stop":
+                    return self._json(_dr.emergency_stop())
+                if act == "peripheral_status":
+                    return self._json(_dr.peripheral_status())
+                if act == "execute":
+                    res = _dr.gateway_execute(
+                        str(doc.get("device_id") or ""),
+                        str(doc.get("action_name") or doc.get("device_action") or ""),
+                        doc.get("params") if isinstance(doc.get("params"), dict) else {},
+                        approved=doc.get("approved") is True,
+                        action_id=doc.get("action_id"),
+                        idempotency_key=doc.get("idempotency_key"))
+                    return self._json(res, 200 if res.get("ok") else 409
+                                      if res.get("error") in (
+                                          "approval_required", "device_unknown_or_offline",
+                                          "unverified", "idempotency_conflict",
+                                          "peripheral_stopped")
+                                      else 400)
+                return self._json({"ok": False, "error": "action must be add|update|remove|list|execute|stop_peripherals|start_peripherals|emergency_stop"}, 400)
+            except _dr.DeviceError as e:
+                return self._json({"ok": False, "error": e.code}, 400)
+        if path == "/api/computer/prefs":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(16 * 1024)
+            if doc is None:
+                return
+            try:
+                from mycore import takeover_config as _tc
+                return self._json(_tc.update(doc))
+            except Exception as e:  # noqa: BLE001
+                code = getattr(e, "code", None) or "invalid prefs"
+                return self._json({"ok": False, "error": str(code)[:120]}, 400)
+        if path == "/api/teamrooms":
+            return self._handle_teamrooms_post()
+        if path == "/api/auth/ckxk":
+            return self._handle_ckxk_post()
+        if path == "/api/broker/approve":
+            return self._handle_broker_approve_post()
         if path == "/api/say":
             return self._handle_say()
         if path == "/api/selfrepair":
@@ -13402,6 +14673,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_computer_ocr()
         if path == "/api/computer/see":
             return self._handle_computer_see()
+        if path == "/api/camera/see":
+            return self._handle_camera_see()
         if path == "/api/computer/narrate":
             return self._handle_computer_narrate()
         if path == "/api/computer/backend":
@@ -13410,6 +14683,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_computer_guide()
         if path == "/api/computer/guide/clear":
             return self._handle_computer_guide_clear()
+        if path == "/api/computer/annotate":
+            return self._handle_computer_annotate()
         if path == "/api/computer/plan":
             if not self._require_token():
                 return
@@ -13423,9 +14698,13 @@ class Handler(BaseHTTPRequestHandler):
             doc = self._read_json_body(64 * 1024)
             if doc is None:
                 return
-            out = computer_use.execute_batch(
-                doc.get("steps") or [],
-                approval=str(doc.get("approval") or ""))
+            computer_use.assist_mark(True)
+            try:
+                out = computer_use.execute_batch(
+                    doc.get("steps") or [],
+                    approval=str(doc.get("approval") or ""))
+            finally:
+                computer_use.assist_mark(False)
             return self._json(out, 200 if out.get("ok") else 409
                               if out.get("error") in ("approval_required",
                                                       "approval_invalid",
@@ -15616,6 +16895,116 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             return p.name
 
+    def _handle_errorguide(self) -> None:
+        """POST /api/errorguide — Bearer classification helpers."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_errorguide_action(doc)
+        return self._json(payload, code)
+
+    def _handle_mediachannels(self) -> None:
+        """POST /api/mediachannels — Bearer media/binding/device actions."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_mediachannels_action(doc, REPO)
+        return self._json(payload, code)
+
+    def _handle_access(self) -> None:
+        """POST /api/access — Bearer owner auth/session/boundary actions."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_access_action(doc, REPO)
+        return self._json(payload, code)
+
+    def _handle_modelux(self) -> None:
+        """POST /api/modelux — Bearer route/thinking/usage actions."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_modelux_action(doc, REPO)
+        return self._json(payload, code)
+
+    def _handle_extensions_lifecycle(self) -> None:
+        """POST /api/extensions/lifecycle — Bearer MCP/skill lifecycle."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_extensions_lifecycle(doc, REPO)
+        return self._json(payload, code)
+
+    def _handle_workmerge(self) -> None:
+        """POST /api/workmerge — Bearer WEB_TOKEN; change/review/merge/undo."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_workmerge_action(doc, REPO)
+        return self._json(payload, code)
+
+    def _handle_wake(self) -> None:
+        """POST /api/wake — Bearer WEB_TOKEN; self-wake actions."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_wake_action(doc, REPO)
+        return self._json(payload, code)
+
+    def _handle_journal(self) -> None:
+        """POST /api/journal — Bearer WEB_TOKEN; journal/background actions."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_journal_action(doc, REPO)
+        return self._json(payload, code)
+
+    def _handle_journal_hook(self, key: str) -> None:
+        """POST /api/hooks/<key> — external webhook intake for a monitor."""
+        from mycore import taskjournal as TJ
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json({"error": "bad content-length"}, 400)
+        if length <= 0:
+            return self._json({"error": "empty body"}, 400)
+        if length > TJ.MAX_PAYLOAD + 1024:
+            return self._json({"error": "payload too large"}, 413)
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return self._json({"error": "invalid JSON body"}, 400)
+        token = self.headers.get("X-AIDOG-Hook-Token", "")
+        body, code = apply_journal_hook(
+            urllib.parse.unquote(key), payload, token=token, repo=REPO)
+        return self._json(body, code)
+
+    def _handle_knowledge(self) -> None:
+        """POST /api/knowledge — Bearer WEB_TOKEN; wiki/profile write actions."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body()
+        if doc is None:
+            return
+        payload, code = apply_knowledge_action(doc, REPO)
+        return self._json(payload, code)
+
     def _handle_memory_forget(self) -> None:
         """POST /api/memory/forget — Bearer WEB_TOKEN; {slot, title}.
 
@@ -15993,6 +17382,182 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "OCR failed"}, 500)
         return self._json({"ok": True, **res})
 
+    def _handle_teamrooms_post(self) -> None:
+        """POST /api/teamrooms — Bearer; employees and team rooms CRUD."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(128 * 1024)
+        if doc is None:
+            return
+        from mycore import teamrooms as _tr
+        action = str(doc.get("action") or "").strip()
+        try:
+            if action == "add_employee":
+                return self._json(_tr.add_employee(
+                    doc.get("name"), doc.get("role", "assistant"),
+                    skills=doc.get("skills"), tools=doc.get("tools"),
+                    model=doc.get("model"), temperature=doc.get("temperature", 0.7),
+                    thinking_depth=doc.get("thinking_depth", "medium"),
+                    persona=doc.get("persona", ""),
+                    avatar=doc.get("avatar", ""),
+                    concurrency=doc.get("concurrency", 5),
+                    run_commands=doc.get("run_commands", False),
+                    mcp=doc.get("mcp"), role_id=doc.get("role_id", "")))
+            if action == "list_roles":
+                return self._json(_tr.list_roles())
+            if action == "add_role":
+                return self._json(_tr.add_role(
+                    doc.get("name"), summary=doc.get("summary", ""),
+                    persona=doc.get("persona", "")))
+            if action == "remove_role":
+                return self._json(_tr.remove_role(str(doc.get("role_id") or "")))
+            if action == "employee_card":
+                return self._json(_tr.employee_card(
+                    str(doc.get("employee_id") or "")))
+            if action == "chat":
+                return self._json(_tr.chat_with_employee(
+                    str(doc.get("employee_id") or ""), doc.get("text"),
+                    urgent=doc.get("urgent", False)))
+            if action == "chat_history":
+                return self._json(_tr.employee_chat(
+                    str(doc.get("employee_id") or "")))
+            if action == "remember":
+                return self._json(_tr.remember_employee(
+                    str(doc.get("employee_id") or ""), doc.get("note")))
+            if action == "enqueue_job":
+                return self._json(_tr.employee_enqueue(
+                    str(doc.get("employee_id") or ""), doc.get("label"),
+                    task_id=str(doc.get("task_id") or "")))
+            if action == "reviewer_gate":
+                return self._json(_tr.reviewer_gate(
+                    str(doc.get("employee_id") or "")))
+            if action == "list_forwarded":
+                return self._json(_tr.list_forwarded())
+            if action == "update_employee":
+                return self._json(_tr.update_employee(
+                    str(doc.get("employee_id") or ""), doc.get("patch") or {}))
+            if action == "remove_employee":
+                return self._json(_tr.remove_employee(str(doc.get("employee_id") or "")))
+            if action == "create_room":
+                return self._json(_tr.create_room(
+                    doc.get("title"), doc.get("purpose", ""),
+                    doc.get("member_ids") or [], external=doc.get("external"),
+                    coordinator=doc.get("coordinator"),
+                    max_turns=doc.get("max_turns", 12)))
+            if action == "post":
+                return self._json(_tr.post_message(
+                    str(doc.get("room_id") or ""), str(doc.get("sender") or ""),
+                    doc.get("text")))
+            if action == "finish_room":
+                return self._json(_tr.finish_room(
+                    str(doc.get("room_id") or ""), doc.get("delivery"),
+                    summary=str(doc.get("summary") or ""),
+                    sender=str(doc.get("sender") or "coordinator")))
+            if action == "get_room":
+                return self._json(_tr.get_room(str(doc.get("room_id") or "")))
+            if action == "run_room":
+                mr = doc.get("max_rounds", 2)
+                if isinstance(mr, bool) or not isinstance(mr, int):
+                    mr = 2
+                return self._json(_tr.run_room_model(
+                    str(doc.get("room_id") or ""), doc.get("task"),
+                    max_rounds=max(1, min(mr, 6))))
+            if action == "finish_room_model":
+                return self._json(_tr.finish_room_model(
+                    str(doc.get("room_id") or "")))
+            return self._json({"ok": False, "error": "action must be add_employee|"
+                               "update_employee|remove_employee|create_room|post|"
+                               "finish_room|get_room|run_room|finish_room_model|"
+                               "list_roles|add_role|remove_role|employee_card|"
+                               "chat|chat_history|remember|enqueue_job|"
+                               "reviewer_gate|list_forwarded"}, 400)
+        except _tr.TeamError as e:
+            return self._json({"ok": False, "error": e.code}, 400)
+
+    def _handle_computer_takeover(self) -> None:
+        """GET/POST /api/computer/takeover — desktop takeover runtime.
+
+        GET is a status read. POST is Bearer; actions: start {goal,
+        max_steps?} (requires computer_use enabled), status, pause, resume,
+        cancel, steer {text}. Only one job runs at a time; sensitive
+        surfaces/approval rules live in TakeoverJob + broker."""
+        if self.command == "GET":
+            from mycore import takeover_service as _ts
+            return self._json(_ts.get_service().status())
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        from mycore import takeover_service as _ts
+        from mycore import computer_use as _cu
+        action = str(doc.get("action") or "").strip().lower()
+        svc = _ts.get_service()
+        try:
+            if action == "start":
+                try:
+                    enabled = bool(_cu.read_settings().get("enabled"))
+                except Exception:  # noqa: BLE001
+                    enabled = False
+                if not enabled:
+                    return self._json({"ok": False,
+                                       "error": "computer_use_disabled"}, 409)
+                goal = str(doc.get("goal") or "")
+                max_steps = doc.get("max_steps")
+                if max_steps is not None and (
+                        isinstance(max_steps, bool) or not isinstance(max_steps, int)):
+                    max_steps = None
+                res = svc.start(goal, max_steps=max_steps)
+                return self._json(res, 200 if res.get("ok") else 409)
+            if action == "status":
+                return self._json(svc.status())
+            if action in ("pause", "yield", "resume", "cancel", "steer"):
+                res = svc.control(action, text=str(doc.get("text") or ""))
+                return self._json(res, 200 if res.get("ok") else 409)
+            return self._json({"ok": False,
+                               "error": "action must be start|status|pause|yield|resume|cancel|steer"}, 400)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"takeover control failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "error": "takeover control failed"}, 400)
+
+    def _handle_camera_see(self) -> None:
+        """POST /api/camera/see (Bearer) — explicit one-photo vision turn.
+
+        Accepts one JPEG/PNG data URL (<= 4 MB decoded), sends it only to the
+        configured model for this one explicit request, writes nothing to
+        disk and returns the answer (or an honest vision rejection)."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(6 * 1024 * 1024)
+        if doc is None:
+            return
+        image = doc.get("image")
+        if not isinstance(image, str) or not image.startswith("data:image/"):
+            return self._json({"error": "image must be a JPEG or PNG data URL"}, 400)
+        head, sep, b64 = image.partition(",")
+        if not sep or head not in ("data:image/jpeg;base64", "data:image/png;base64"):
+            return self._json({"error": "only JPEG or PNG images are accepted"}, 400)
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except Exception:
+            return self._json({"error": "image could not be read"}, 400)
+        question = doc.get("question")
+        if question is not None and not isinstance(question, str):
+            return self._json({"error": "question must be text"}, 400)
+        if isinstance(question, str) and len(question) > 500:
+            return self._json({"error": "question is too long"}, 400)
+        try:
+            from mycore import screensense as _ss
+            res = _ss.describe_image(raw, question=question or None)
+        except ValueError as e:
+            return self._json({"error": str(e)}, 400)
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "InputError":
+                return self._json({"error": str(e)}, 400)
+            sys.stderr.write(f"camera see failed err={type(e).__name__}\n")
+            return self._json({"error": "vision request failed"}, 502)
+        return self._json({**res, "retention": "none"})
+
     def _handle_computer_see(self) -> None:
         """POST /api/computer/see (Bearer) — one vision description turn."""
         if not self._require_token():
@@ -16039,6 +17604,24 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write(f"computer narrate failed err={type(e).__name__}\n")
             return self._json({"error": "speech failed"}, 500)
         return self._json({"ok": True, **res})
+
+    def _handle_computer_annotate(self) -> None:
+        """POST /api/computer/annotate (Bearer) — up to 12 numbered boxes."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        try:
+            from mycore import guide as _guide
+            event = _guide.annotate(doc.get("items"),
+                                    ttl=doc.get("ttl", 6), source="api")
+        except _guide.GuideError as e:
+            return self._json({"error": str(e)}, 400)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"annotate failed err={type(e).__name__}\n")
+            return self._json({"error": "annotate failed"}, 500)
+        return self._json({"ok": True, **event})
 
     def _handle_computer_guide(self) -> None:
         """POST /api/computer/guide (Bearer) — mark a target, never click.
@@ -16746,6 +18329,19 @@ class Handler(BaseHTTPRequestHandler):
         model."""
         return self._json(self._broker_state())
 
+    def _broker_ckxk_tx(self, row: dict) -> dict:
+        """Canonical CKX-K transaction bound to one broker row/digest."""
+        kind = str(row.get("kind") or "session")
+        digest = str(row.get("digest") or "")
+        action = {"exchange-plan": "payout", "fleet-plan": "delegation.issue",
+                  "wallet-policy": "vault.export"}.get(kind, "session")
+        tx = {"action": action, "resource": f"aidog:{kind}:{digest}",
+              "nonce": str(row.get("id") or ""),
+              "note": str(row.get("summary") or "")[:200]}
+        if action == "payout":
+            tx["amount"] = "0"
+        return tx
+
     def _broker_gate(self, kind: str, ref: str, digest: str,
                      summary: str) -> "bool | None":
         """Consume a signature for this exact ask, or answer 409 asking for
@@ -17010,7 +18606,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "unknown voice session"}, 404)
         if action == "start_listening":
             return self._json(sess.start_listening())
-        if action in ("transcript", "ask"):
+        if action == "transcript":
+            raw_text = doc.get("text") or ""
+            try:
+                from mycore import takeover_service as _tsv
+                svc = _tsv.get_service()
+                st = svc.status()
+                if st.get("active") or st.get("status") == "paused":
+                    cmd = _tsv.voice_command(raw_text)
+                    if cmd.get("action") == "resume" and st.get("status") != "paused":
+                        cmd = {"action": "steer", "text": raw_text}
+                    if cmd.get("action") == "pause" and st.get("status") == "paused":
+                        cmd = {"action": "resume", "text": raw_text}
+                    res = svc.control(cmd["action"], text=str(raw_text))
+                    return self._json({"ok": bool(res.get("ok")),
+                                       "handled": "takeover",
+                                       "takeover_action": cmd["action"],
+                                       "takeover": res,
+                                       "state": sess.state,
+                                       "session_id": sess.id})
+            except Exception as e:  # noqa: BLE001 — voice control never crashes
+                sys.stderr.write(f"voice takeover route failed err={type(e).__name__}\n")
+            return self._json(sess.transcript(raw_text))
+        if action == "ask":
             return self._json(sess.transcript(doc.get("text") or ""))
         if action == "barge_in":
             return self._json(sess.barge_in())
@@ -18777,6 +20395,239 @@ class Handler(BaseHTTPRequestHandler):
         code = 404 if reason in ("no workspace found", "directory not found",
                                  "not a workspace") else 400
         return self._json(out, code)
+
+    def _handle_broker_approve_post(self) -> None:
+        """POST /api/broker/approve — Bearer; credential-backed approval.
+
+        Body: {request_id, response} (CKX-K response text/dict) or
+        {request_id, code} (6-digit TOTP). Only a verified phone-key
+        signature or a fresh TOTP code can decide; click/terminal paths keep
+        using the CLI/chat command and click can never satisfy L3/L4/L5."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        rid = str(doc.get("request_id") or "")
+        from mycore import ckxk_authority as _ca
+        if doc.get("response") is not None:
+            raw = doc.get("response")
+            if isinstance(raw, dict):
+                raw = json.dumps(raw, ensure_ascii=False)
+            try:
+                ver = ckxk_authority().verify_approval(raw)
+            except _ca.AuthorityError as e:
+                return self._json({"ok": False, "code": e.code,
+                                   "error": "approval response refused"}, 401
+                                  if e.code == "CKXK_ASSERTION_INVALID" else 400)
+            except SecretsStoreError as e:
+                return self._json({"ok": False, "error": str(e)[:80]}, 503)
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"broker keyqr verify failed err={type(e).__name__}\n")
+                return self._json({"ok": False, "error": "approval failed"}, 400)
+            if ver.get("approval_id") != rid:
+                return self._json({"ok": False,
+                                   "error": "this phone approval belongs to another request"}, 409)
+            proof = {"verified": True, "approval_id": ver.get("approval_id"),
+                     "credential_id": ver.get("credential_id"), "tx": ver.get("tx")}
+            try:
+                row = broker_decide_keyqr(rid, proof=proof)
+                return self._json({"ok": True, "request": row,
+                                   "assurance": "keyqr",
+                                   "credential_id": ver.get("credential_id")})
+            except broker_mod.BrokerError as e:
+                return self._json({"ok": False, "error": str(e)[:160]}, 409)
+        if doc.get("code") is not None:
+            if not _totp_rate_ok():
+                return self._json({"ok": False, "error": "too many tries",
+                                   "retry_after_sec": int(TOTP_FAIL_WINDOW)}, 429)
+            try:
+                cres = totp_confirm(doc.get("code"))
+            except SecretsStoreError as e:
+                return self._json({"ok": False, "error": str(e)[:80]}, 503)
+            if not cres.get("ok"):
+                _totp_record_fail()
+                return self._json({"ok": False, "error": "code not accepted"}, 400)
+            _totp_clear_fails()
+            try:
+                row = broker_decide_totp(rid, code="", verify_fn=lambda _c: True)
+                return self._json({"ok": True, "request": row,
+                                   "assurance": "totp"})
+            except broker_mod.BrokerError as e:
+                return self._json({"ok": False, "error": str(e)[:160]}, 409)
+        return self._json({"ok": False, "error": "response or code is required"}, 400)
+
+    def _handle_ckxk_post(self) -> None:
+        """POST /api/auth/ckxk — Bearer; im-CryptoKey (CKX-K) local authority.
+
+        Actions: pair, enroll/challenge, enroll/complete, approval/challenge,
+        approval/verify, devices, revoke, recovery/rotate, recovery/use,
+        audit. Responses carry public keys/fingerprints/URIs only — the RP
+        seed stays in secrets.env and the user's private key never arrives."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(64 * 1024)
+        if doc is None:
+            return
+        action = str(doc.get("action") or "").strip()
+        from mycore import ckxk_authority as _ca
+        from mycore import qr as _qr
+
+        def _with_qr(result):
+            out = dict(result)
+            text = out.get("payload_text")
+            if text and "qr_svg" not in out:
+                try:
+                    out["qr_svg"] = _qr.svg(text)
+                except Exception:  # noqa: BLE001
+                    pass
+            return out
+
+        def _code_status(code: str) -> int:
+            if code in ("CKXK_ASSERTION_INVALID",):
+                return 401
+            if code == "CKXK_KEYER_REQUIRED":
+                return 403
+            if code in ("CKXK_TOO_MANY_CREDS",):
+                return 409
+            return 400
+
+        try:
+            auth = ckxk_authority()
+            if action == "pair":
+                return self._json({"ok": True, **_with_qr(auth.pair_payload())})
+            if action in ("enroll/challenge", "enroll_challenge"):
+                replaces = doc.get("replaces")
+                res = auth.enroll_challenge(replaces=str(replaces) if replaces else None,
+                                            ttl_sec=doc.get("ttl_sec", 600))
+                return self._json(_with_qr(res))
+            if action in ("enroll/complete", "enroll_complete"):
+                raw = doc.get("response")
+                if isinstance(raw, dict):
+                    raw = json.dumps(raw, ensure_ascii=False)
+                res = auth.enroll_complete(raw)
+                return self._json({"ok": True, **res})
+            if action in ("approval/challenge", "approval_challenge"):
+                res = auth.approval_challenge(
+                    doc.get("tx"), approval_id=str(doc.get("approval_id") or ""),
+                    cred_id=doc.get("credential_id") or None,
+                    ttl_sec=doc.get("ttl_sec", 150))
+                return self._json(_with_qr(res))
+            if action in ("approval/verify", "approval_verify"):
+                raw = doc.get("response")
+                if isinstance(raw, dict):
+                    raw = json.dumps(raw, ensure_ascii=False)
+                res = auth.verify_approval(raw)
+                return self._json({"ok": True, **res})
+            if action in ("broker/challenge", "broker_challenge"):
+                rid = str(doc.get("request_id") or "")
+                row = broker_mod.waiting_row(rid)
+                if row is None:
+                    return self._json({"ok": False, "error": "no such pending request"}, 404)
+                tx = _broker_ckxk_tx(row)
+                res = auth.approval_challenge(tx, approval_id=rid,
+                                              ttl_sec=doc.get("ttl_sec", 180))
+                out = _with_qr(res)
+                out["summary"] = row.get("summary", "")
+                out["kind"] = row.get("kind", "")
+                out["request_id"] = rid
+                out["digest"] = str(row.get("digest") or "")[:12]
+                return self._json(out)
+            if action == "devices":
+                return self._json(auth.devices())
+            if action == "revoke":
+                cid = str(doc.get("credential_id") or "")
+                res = auth.revoke_device(cid)
+                if res.get("ok"):
+                    self._broker_mark_ckxk_revoked(cid)
+                return self._json(res)
+            if action in ("recovery/rotate", "recovery_rotate"):
+                return self._json(auth.rotate_recovery())
+            if action in ("recovery/use", "recovery_use"):
+                return self._json(auth.use_recovery(str(doc.get("code") or "")))
+            if action == "audit":
+                return self._json(auth.audit_tail(doc.get("limit", 30)))
+            if action == "status":
+                return self._json({"ok": True, **_ckxk_status_doc()})
+            return self._json({"ok": False, "code": "CKXK_BAD_ACTION"}, 400)
+        except _ca.AuthorityError as e:
+            code = e.code
+            return self._json({"ok": False, "code": code,
+                               "error": "action refused" if code == "CKXK_ASSERTION_INVALID"
+                                        else code}, _code_status(code))
+        except SecretsStoreError as e:
+            return self._json({"ok": False, "error": str(e)[:80]}, 503)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"ckxk action failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "error": "ckxk action failed"}, 400)
+
+    def _broker_mark_ckxk_revoked(self, cred_id: str) -> None:
+        """Best-effort: invalidate pending approvals tied to a revoked key."""
+        try:
+            broker_mod.ckxk_revoked(cred_id)
+        except Exception:  # noqa: BLE001 — broker hook optional in old fixtures
+            pass
+
+    def _handle_totp_post(self) -> None:
+        """POST /api/auth/totp — Bearer; light-approval TOTP enrollment.
+
+        Actions: enroll {replace?}, confirm/verify {code}, disable, status.
+        The secret lives only in secrets.env (0600/encrypted store); the
+        enrollment URI (contains the secret by design) is returned once to
+        the owner's authenticated console and never logged. No code format
+        details or secret values appear in error bodies."""
+        if not self._require_token():
+            return
+        doc = self._read_json_body(16 * 1024)
+        if doc is None:
+            return
+        action = str(doc.get("action") or "").strip()
+        from mycore import totp as _totp
+        try:
+            if action == "status":
+                return self._json({"ok": True, **totp_state()})
+            if action == "enroll":
+                replace = doc.get("replace") is True
+                try:
+                    res = totp_enroll(replace)
+                except _totp.TotpError as e:
+                    return self._json({"ok": False, "error": str(e)[:120]}, 409)
+                try:
+                    from mycore import qr as _qr
+                    res = dict(res)
+                    res["qr_svg"] = _qr.svg(res.get("uri", ""))
+                except Exception:  # noqa: BLE001 — URI alone still works
+                    res = dict(res)
+                return self._json(res)
+            if action in ("confirm", "verify"):
+                if not _totp_rate_ok():
+                    self.send_response(429)
+                    self.send_header("Retry-After", str(int(TOTP_FAIL_WINDOW)))
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    body = json.dumps({"ok": False, "error": "too many tries",
+                                       "retry_after_sec": int(TOTP_FAIL_WINDOW)}).encode()
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                res = totp_confirm(doc.get("code"))
+                if not res.get("ok"):
+                    _totp_record_fail()
+                    return self._json(res, 400)
+                _totp_clear_fails()
+                res = dict(res)
+                res["ok"] = True
+                return self._json(res)
+            if action == "disable":
+                res = totp_disable()
+                _totp_clear_fails()
+                return self._json(res)
+            return self._json({"ok": False, "error": "action must be enroll|confirm|verify|disable|status"}, 400)
+        except SecretsStoreError as e:
+            return self._json({"ok": False, "error": str(e)[:80]}, 503)
+        except Exception as e:  # noqa: BLE001 — no secret/traceback in the answer
+            sys.stderr.write(f"totp action failed err={type(e).__name__}\n")
+            return self._json({"ok": False, "error": "totp action failed"}, 400)
 
     def _handle_voice_probe(self) -> None:
         """POST /api/voice/probe — refresh the cast's voice list.

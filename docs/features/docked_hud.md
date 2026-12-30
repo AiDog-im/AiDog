@@ -129,10 +129,10 @@ So the bar now has a **third size** and a clock:
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6280/6280** ·
-  `python3 tests/web_console_p3.py` → **1331/1331** ·
-  `python3 tests/frontend_touch4.py` → **1434/1434** · `npm --prefix desktop
-  test` → **196/196** · locale packs **3716** keys per pack.
+- **Standing gates**: `python3 -m mycore.tests.run` → **6685/6685** ·
+  `python3 tests/web_console_p3.py` → **1449/1449** ·
+  `python3 tests/frontend_touch4.py` → **1536/1536** · `npm --prefix desktop
+  test` → **200/200** · locale packs **4047** keys per pack.
 
 The lanes: desktop `hudframe.test.mjs` (20 legs — the docked corner on one and
 on two displays, the resting and open widths, a page that needs 74px getting
@@ -190,3 +190,104 @@ Desktop language:
   `tray.*` labels (`setTrayLang`), closing the last English menu surface when
   the console is Chinese;
 - a waiting ask still outranks every hidden mode.
+
+## Car UX-5a (2026-12-29) — assist compact mode: top-center pill
+
+For the SSOT v3.3 Phase A desktop compact bar, the same HUD now supports a
+second dock: `anchor: "top"` places the bar at the top-center of the current
+display (12px below the work-area top), fully rounded, and grows downward so
+its note card hangs below instead of above. The ordinary bottom-right dock is
+unchanged (`anchor` defaults to bottom).
+
+- `hudframe.js`: `hudFrame(area, need, anchor)` and
+  `hudTween(from, to, ms, elapsed, anchor)` keep the top edge and horizontal
+  center anchored in top mode; `TOP_GAP = 12` stays inside short displays.
+- `hud.js`: remembers `aidog_hud_anchor`; reports it with every `hudResize`;
+  `measure()` now takes the union of visible children's boxes (works for both
+  bottom-up and top-down growth).
+- Right-click menu has one checkbox (`hub.hud.menu.dockTop` / 停靠到顶部居中);
+  the choice is a renderer preference today and can later be driven by the
+  assistant when it starts controlling another window.
+- `app.css` adds `body.hud.is-top`: centered flex column, pill radius, note
+  order 1 (below the bar), and a rounded dot tab.
+- Tests remain 200/200: top-center geometry, centered tween, clamped short
+  display, menu label/state, and CSS top-dock assertions live in the existing
+  HUD tests. Locale packs gain one key (`hub.hud.menu.dockTop`, 3716 → 4002).
+
+
+## Text in the compact bar (SSOT Phase A, E-UX-5, 2026-12-29)
+
+The open HUD now carries a keyboard button (`#dHudAskBtn`, hidden at rest like
+the other open-state actions). Clicking it reveals one short input row
+(`#dHudAsk`) plus a reply area below the bar; clicking again hides it and
+returns the window to its exact 64px height. The panel is on demand, so the
+resting/open dimensions tested by HD-7/HD-10/HD-13 are unchanged.
+
+- Enter or Send POSTs `{text}` to the existing `/api/chat` SSE with the HUD's
+  own Bearer token and streams deltas into the reply line; the authoritative
+  `done.text` replaces it at the end. Errors show a short plain sentence
+  (`hub.hud.chatFail` / `hub.hud.needToken`), never a stack or token.
+- Top-center dock still works: `reportSize()` only adds `anchor: "top"` in top
+  mode, keeping the historical `{width, height}` bottom report byte-compatible.
+- Six short keys (`hub.hud.ask`, `askPh`, `send`, `thinking`, `needToken`,
+  `chatFail`, en/zh, packs 4002). `applyI18n` now also repaints
+  `data-i18n-ph` placeholders inside the HUD.
+- Tests: `test_hud_ask` (HA-1…HA-5) proves the 64px open baseline, on-demand
+  input + window growth, streamed answer + cleared input, close back to 64px,
+  Chinese copy and zero errors. HD-1…HD-16 still pass; desktop 200/200;
+  frontend gate 1536/1536.
+
+
+## Auto compact while the dog operates the computer (SSOT Phase A, E-UX-5)
+
+When a real desktop batch runs, the Desktop now gets out of the way and comes
+back by itself:
+
+- `mycore/computer_use.assist_mark()` writes a tiny transient marker at
+  `state/computer/assist.json` around `desktop_cmd`/`/api/computer/run`
+  execution (always cleared in `finally`; a stale marker expires after 900s).
+  `GET /api/computer/assist` returns `{ok, active, since}` — no content, no
+  token, loopback read.
+- Desktop main registers `shell:assist-enter` / `shell:assist-exit` IPC:
+  enter places the HUD at the top-center of the main window's display, asks
+  the HUD to switch to its top anchor, and hides the main window when it was
+  visible; exit restores the previous anchor and returns the main window.
+- `desktop/app/hud.js` can dock top/bottom via `anchor:top`/`anchor:bottom`
+  commands and treats a running assist as seen; `desktop/app/app.js` polls the
+  assist endpoint only inside the Electron shell (1.5s) and calls the IPC.
+  Quick batches that end before the main window is hidden still restore
+  because the hidden page keeps polling; the HUD also watches assist state.
+- The compact bar keeps the manual right-click top-center toggle from slice 1
+  (`hub.hud.menu.dockTop`) and the on-demand Ask-by-text row from slice 6.
+- Tests: `test_hud_ask` (HA-1…HA-6) now includes top-center/bottom command
+  reporting; desktop suite 200/200; frontend gate 1536/1536; packs 4002.
+
+
+## Voice inside the compact bar (SSOT Phase A, E-UX-5, 2026-12-29)
+
+The HUD ball now talks inline when a microphone API is present (Electron):
+one click opens the bar's Ask row, shows `Listening…`, records with
+MediaRecorder and animates the ball; a second click stops, releases the
+stream, POSTs the clip to the local `/api/stt`, then sends the transcript
+through the same `/api/chat` SSE path as text and speaks the reply with
+`/api/say` (best-effort; the words are always shown). Microphone refusal
+shows a short plain sentence; an empty clip says `Didn't hear anything — try
+again.` With no microphone API (plain browser/tests) the ball keeps the
+existing door: expand the window with the voice panel. Three short keys
+(`hub.hud.listening`, `needMicPerm`, `noSpeech`; packs 4002).
+
+Tests: `test_hud_voice` (HV-1…HV-4) proves the inline listen state, STT →
+streamed reply → not-listening, zero page errors, and the no-API fallback
+to the main voice window. `test_hud_ask` (6/6) and `test_hud_dock` (16/16)
+still pass; frontend gate 1536/1536.
+
+
+## Multi-display memory for the bar (SSOT Phase A, E-UX-5, 2026-12-29)
+
+The companion bar remembers the display it last lived on across launches:
+Desktop main saves the display id in `hud-display.json` under Electron's
+userData whenever the HUD window moves (`win.on('moved')`), and
+`createHudWindow` starts from that display's work area (falling back to the
+primary display if the monitor is gone). Assist mode still overrides with
+the main window's display at enter time, then restores the previous anchor on
+exit. No credentials or screen contents are stored — only a numeric id.

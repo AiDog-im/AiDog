@@ -295,3 +295,47 @@ Tests: `python3 tests/memory_persist_p4.py` (offline, writes only under /tmp;
 58 checks — roundtrip, credential gate, tar-slip, missing source, config
 non-clobber, list verify, `aidog_memory` import contract, P5-4 memory-home
 chain).
+
+
+## Local wiki, owner profile and authenticated recall (Phase D E-AIVY-5)
+
+`mycore/knowledge.py` adds a local-only three-layer knowledge store under
+`<state>/knowledge/`: `raw/` captured notes (layer 1), `pages/` curated
+Markdown pages with frontmatter metadata (layer 2) and a derived master index
+(layer 3). Writes are atomic (temp file + fsync + replace, mode 0600), each
+update keeps up to 20 prior versions in `versions/<slug>/`, and every write
+appends one metadata-only row (operation, target, digest, bytes, actor — never
+the text) to a 0600 `audit.jsonl`.
+
+- `[[Title]]` / `[[Title|label]]` links resolve to pages; `backlinks()` and
+  `get_page()` report outbound links (with an honest `exists: false` for a
+  missing target) and incoming backlinks.
+- Conflicts never overwrite silently: `save_page(..., expected_digest=...)`
+  with a stale digest raises `KnowledgeConflict`, storing old and new texts
+  side by side in `conflicts.json` for `resolve_page_conflict(id, old|new|merge)`.
+  Duplicate pages are proposed by `duplicates()` (same normalised title or
+  body token similarity) and `merge_pages()` folds one into another without
+  losing the source version.
+- Search is local and model-free (`method: "local_hybrid"`): weighted lexical
+  terms over title/tags/links/body, CJK bigrams for Chinese, small link
+  neighbour expansion and `since`/`until` time bounds (epoch or `YYYY-MM-DD`
+  UTC day) on `updated_at`; results carry bounded snippets.
+- The owner profile stores facts in closed categories (`identity`,
+  `preferences`, `work`, `habits`, `devices`, `relationships`, `goals`,
+  `health`, `other`), keyed by `[a-z0-9][a-z0-9_.-]{0,63}`; a changed value
+  becomes a pending conflict resolved with `old`, `new` or `merge`.
+- `index_injection()` returns the bounded master index (categories, pages,
+  backlink counts, profile summary) for prompt injection. When
+  `AIDOG_KNOWLEDGE_AUTH` is truthy, unauthenticated `search`, `profile_get`,
+  `index_injection` and `overview` return blocked empty results; callers that
+  verified the owner pass `authenticated=True`.
+- Console surfaces: `GET /api/knowledge` (read model, `?q=` search,
+  `?title=` page detail), Bearer `POST /api/knowledge` (`save_page`,
+  `delete_page`, `restore_version`, `merge_pages`, `resolve_page_conflict`,
+  `profile_set`, `profile_delete`, `resolve_profile_conflict`, `capture_raw`,
+  `promote_raw`) and the read-only HTML page `GET /knowledge` (search box,
+  profile groups, pages, conflicts old/new side by side, version list, index;
+  every stored string is HTML-escaped and the page carries no script).
+- Bounds: 500 pages, 64 KiB page body, 20 KiB raw note, 20 versions per page,
+  20 search hits, 8 KiB index, 100 audit rows returned. Deleting a page keeps
+  its version snapshots and takes effect immediately on search and lists.

@@ -25,9 +25,11 @@ English comments per repo i18n policy (Chinese risk words as \\u escapes).
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 import time
+from pathlib import Path
 
 DEFAULTS = {"enabled": False, "approval": "high", "max_steps": 10,
             "max_wait_ms": 5000, "retry_ms": 250, "max_retries": 6,
@@ -97,6 +99,64 @@ def read_settings() -> dict:
         return clean if not err else dict(DEFAULTS)
     except Exception:  # noqa: BLE001
         return dict(DEFAULTS)
+
+
+ASSIST_FILE = "assist.json"
+ASSIST_TTL = 900.0
+
+
+def _assist_path(state_dir=None) -> Path:
+    from lib import profile_paths as pp
+    base = Path(state_dir) if state_dir is not None else pp.state_dir(
+        Path(__file__).resolve().parent.parent)
+    return base / "computer" / ASSIST_FILE
+
+
+def assist_mark(active: bool, *, state_dir=None, now: float | None = None) -> bool:
+    """Transient "the dog is operating this computer" marker for the Desktop.
+
+    Written only around a concrete desktop batch, removed in a finally; a stale
+    marker expires after ASSIST_TTL so a crashed process cannot pin the UI in
+    assist mode forever. Never a credential, never screen content.
+    """
+    try:
+        path = _assist_path(state_dir)
+        if active:
+            stamp = float(time.time() if now is None else now)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"active": True, "since": stamp,
+                                       "updated": stamp}), encoding="utf-8")
+            tmp.replace(path)
+        else:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
+        return True
+    except Exception:  # noqa: BLE001 — a marker must never break the action
+        return False
+
+
+def assist_status(*, state_dir=None, now: float | None = None) -> dict:
+    """{"active": bool, "since": float} — honest, stale markers are inactive."""
+    try:
+        doc = json.loads(_assist_path(state_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"active": False}
+    if not isinstance(doc, dict) or doc.get("active") is not True:
+        return {"active": False}
+    stamp = float(time.time() if now is None else now)
+    try:
+        updated = float(doc.get("updated") or 0.0)
+        since = float(doc.get("since") or updated)
+    except (TypeError, ValueError):
+        return {"active": False}
+    if stamp - updated > ASSIST_TTL:
+        return {"active": False}
+    return {"active": True, "since": since}
 
 
 def platform_probe(probe_fn=None, runner=None) -> dict:

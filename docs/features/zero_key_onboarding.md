@@ -121,3 +121,85 @@ before the manual `base_url` prompt.**
 
 Suite totals after car G (v0.5.32): core **1020/1020**, smoke **165/165**, wizard
 **99/99**.
+
+
+## Simple home for first-time visitors (SSOT Phase A, 2026-12-29)
+
+A plain visit to the console (no `?view=` deep link) now opens a short,
+jargon-free home instead of the full 12-view console. Explicit `?view=...`
+links and the full console are unchanged, so operator bookmarks and every
+existing view keep working.
+
+- **One thing to do**: one question ("What can I do for you?"), one input,
+  Send and one voice button. Three short example chips fill that input; Enter
+  or Send carries the request into the existing Chat turn (same session,
+  same model/tools/approval path — no second chat implementation).
+- **Three plain cards** read real state: In progress (`/api/control`
+  running/tail), Needs you (gate/budget blocked — Review jumps to the
+  approval surface; the button is hidden when nothing waits), Devices
+  (`/api/voice` + `/api/computer/capability` readiness; Check opens Settings
+  and scrolls to the Voice check card). Unknown/unreachable reads say
+  "Checking…" or "Some setup needed", never a fake ready.
+- **Quiet sidebar**: while simple mode is on only Home, Chat, Help and
+  Settings stay visible; the write-target banner, tool strip, command
+  palette, ops button and status jargon are hidden. One button reads
+  "More settings" (`home.advanced`) and switches to the full console; once in
+  the full console the same control reads "Simple mode" and stores the choice
+  in `localStorage` (`aidog_simple_mode`, default on for plain visits).
+- **Language**: all new copy lives in `overlay/locales/{en,zh}.json`
+  (23 keys, concise sentences, no engineering terms). Switching language
+  repaints the simple home and its switch label too.
+- **Tests**: `tests/frontend_touch4.py` `test_simple_home` (SH-1…SH-7) proves
+  the plain-visit landing, zero-jargon visible text, live status cards, chip
+  fill + Enter into Chat, More settings toggle, zh copy and zero sideways
+  scroll at 390px. Desktop suite stays 200/200; locale packs are 4002 keys.
+
+
+## Three-step first-run guide (SSOT Phase A, E-UX-2, 2026-12-29)
+
+When a plain visit opens the simple home and `/api/setup` reports the model is
+not connected, a small centered guide opens itself (steps: brain → voice →
+ready). It never opens when the setup read is unavailable; a `Later` choice is
+stored in `aidog_onboard_later`, and finishing stores `aidog_onboard_done`.
+The home footer's **Guide** link (`onb.guide`) can reopen it any time.
+
+- **Step 1 — give AiDog a brain**: one short sentence plus live status from
+  `/api/setup` (`Connected` / `Not connected yet`). The primary button says
+  `Connect` and lands on the existing model field via `actFix`; when already
+  connected it says `Next`.
+- **Step 2 — let me hear you**: live status from `/api/voice`
+  (`available` + `stt`). `Check voice` lands on the Settings Media card and
+  scrolls to the Voice check card; `Skip` moves on; a ready voice shows `Next`.
+  Voice stays optional — typing always works.
+- **Step 3 — ready**: one sentence, one `Start` button; clicking closes the
+  guide, remembers completion and focuses the one home input.
+- **Zero jargon + short copy**: 17 keys (`onb.*`, en/zh), no API/token/endpoint
+  words on the three screens; hidden state uses the native `hidden` attribute
+  and Esc/backdrop/× mean `Later`. Reopening from **Guide** starts at step 2
+  if the model is already connected, else step 1.
+- **Tests**: `tests/frontend_touch4.py` `test_onboard_wizard` (OW-1…OW-7)
+  covers auto-open, no-jargon copy, Later persistence across reload, Guide
+  reopen, configured-model skip to step 2, Chinese copy, Skip/Start focus and
+  localStorage completion. Locale packs: 4002 keys; frontend gate: 1536/1536.
+
+
+## Three-row quick check panel (SSOT Phase A, E-UX-3, 2026-12-29)
+
+The simple home's Devices card now opens a short centered **Quick check**
+panel instead of jumping straight into advanced Settings. Three rows, all
+reads the simple home already made, all in plain words:
+
+- **Thinking** — `/api/setup` model reachability; `Ready` or `Not connected`
+  with one `Fix` button that lands on the existing model field.
+- **Voice** — `/api/voice` (`available` + `stt`); `Ready` or `Not ready` with
+  `Check voice` (opens Settings Media and scrolls to the Voice check card).
+- **Computer** — `/api/computer/capability` (`available`); `Ready` or `Not
+  available` with one `Open` button (lands on the Eyes/desktop control card).
+- Unknown reads show `Not sure yet` with no button; never a fake ready.
+  `Check again` re-reads all three endpoints in place; Close / Esc / backdrop
+  dismiss. Copy is 15 short `chk.*` keys in en+zh (packs 4002), with no
+  API/token/endpoint/MCP/controller words on the panel.
+
+Tests: `tests/frontend_touch4.py` `test_check_panel` (CK-1…CK-5) covers the
+three rows, no-jargon copy, true re-read flipping voice to Not ready + fix
+button, Close, Chinese names and zero page errors (frontend gate 1536/1536).

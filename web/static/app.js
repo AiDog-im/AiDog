@@ -227,6 +227,8 @@ async function loadLang(lang) {
   renderOvState();             // round C (P4): status sentence follows the pack
   renderOvTech();              // round C (P4): technical rows follow the pack
   paintOvTechBtn();            // round C (P4): disclosure label follows the pack
+  applySimpleMode();            // simple home: switch label follows the language
+  if (simpleHomeData) paintSimpleHome();
   paintSaveBar();              // round C (P6): bar state follows the pack
   applyRegion();               // car I: region tier (dim notes / TG row / exchange gate)
   setView(currentView, false);    // re-resolve the view title in the new language
@@ -509,6 +511,354 @@ async function refreshCaps() {
   applyExNav();                // 0.5.56: auto mode follows the fresh catalog
 }
 
+/* SSOT Phase B · E-VOICE-1/2/3: full-duplex streaming voice loop.
+   Short local STT segments accumulate into partial text; a pause or sentence
+   punctuation sends a final transcript to the server voice session, whose
+   SSE stream drives reply/sentence events into a TTS queue. Speaking over the
+   reply stops audio and sends barge_in, then listens again. */
+let vfSid = "", vfSince = 0, vfSegTimer = null, vfFinalTimer = null;
+let vfPartial = "", vfHearing = false, vfThinking = false, vfSpeaking = false;
+let vsSpaceMuted = false;
+let vfTtsQ = [], vfAudio = null, vfHadSentence = false, vfRetryTimer = null;
+
+function vfToken() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
+function vfSleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+async function vfPost(body) {
+  const tok = vfToken();
+  if (!tok) return { ok: false, status: 0, doc: { error: "no token" } };
+  try {
+    const res = await fetch("/api/voice/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + tok },
+      body: JSON.stringify(body) });
+    const doc = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, doc };
+  } catch (e) { return { ok: false, status: 0, doc: {} }; }
+}
+
+async function vfStart() {
+  if (vsOn) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia ||
+      typeof MediaRecorder === "undefined") {
+    vsState(t("voice.vs.noSupport",
+              "this browser cannot record audio (no MediaRecorder)"), true);
+    return;
+  }
+  if (!vfToken()) {
+    vsState(t("voice.vf.noToken", "Save the access token first."), true);
+    return;
+  }
+  if (capsData && capsData.media && capsData.media.stt &&
+      capsData.media.stt.available === false) {
+    vsState(t("voice.vs.sttDown",
+              "speech-to-text unavailable on the server — voice session not started"),
+            true);
+    return;
+  }
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    vsState(t("voice.vs.noMic",
+              "microphone access denied — allow it in the browser and retry"), true);
+    return;
+  }
+  const out = await vfPost({ action: "start" });
+  if (!out.ok || !out.doc || !out.doc.session_id) {
+    stream.getTracks().forEach(tr => { try { tr.stop(); } catch (e) {} });
+    vsState(t("voice.vs.sttDown",
+              "speech-to-text unavailable on the server — voice session not started"), true);
+    return;
+  }
+  vfSid = String(out.doc.session_id);
+  vfSince = 0;
+  vfPartial = ""; vfHearing = false; vfThinking = false; vfSpeaking = false;
+  vfTtsQ = []; vfAudio = null; vfHadSentence = false;
+  const cands = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+  let mime = "";
+  try {
+    mime = cands.find(m => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || "";
+  } catch (e) { mime = ""; }
+  let rec = null;
+  try {
+    rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  } catch (e) {
+    stream.getTracks().forEach(tr => { try { tr.stop(); } catch (e2) {} });
+    vsState(t("voice.vs.noSupport",
+              "this browser cannot record audio (no MediaRecorder)"), true);
+    return;
+  }
+  vsStream = stream; vsRec = rec; vsMime = mime;
+  vsSpaceMuted = false;
+  vsOn = true; vsPhase = "listen";
+  try { paintBgBadge(); } catch (e) {}
+  vsUi(); vsLive(""); vsDoubt(null);
+  vsState(t("voice.vf.listening", "Listening — just speak."), false);
+  vfStreamLoop();
+  vfSegmentLoop();
+}
+
+function vfStop() {
+  vsOn = false;
+  clearTimeout(vfSegTimer); vfSegTimer = null;
+  clearTimeout(vfFinalTimer); vfFinalTimer = null;
+  if (vfRetryTimer) { clearTimeout(vfRetryTimer); vfRetryTimer = null; }
+  if (vfAudio) { try { vfAudio.pause(); } catch (e) {} vfAudio = null; }
+  vfTtsQ = []; vfSpeaking = false;
+  if (vsRec) {
+    vsRec.ondataavailable = null; vsRec.onstop = null;
+    try { if (vsRec.state !== "inactive") vsRec.stop(); } catch (e) {}
+    vsRec = null;
+  }
+  if (vsStream) {
+    vsStream.getTracks().forEach(tr => { try { tr.stop(); } catch (e) {} });
+    vsStream = null;
+  }
+  const sid = vfSid;
+  vfSid = "";
+  if (sid) vfPost({ action: "close", id: sid }).catch(() => {});
+  vfPartial = ""; vfHearing = false; vfThinking = false;
+  vsPhase = "wake";
+  vsUi(); vsLive(""); vsDoubt(null);
+  vsState(t("voice.vs.idle", "mic off — tap MIC to listen"), false);
+  try { paintBgBadge(); } catch (e) {}
+}
+
+function vfSegmentLoop() {
+  if (!vsOn || !vsRec) return;
+  const chunks = [];
+  const rec = vsRec;
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    clearTimeout(vfSegTimer); vfSegTimer = null;
+    if (!vsOn) return;
+    const blob = new Blob(chunks, { type: (vsMime || "audio/webm").split(";")[0] });
+    await vfHear(blob);
+    if (vsOn) setTimeout(vfSegmentLoop, 40);
+  };
+  try { rec.start(); } catch (e) {
+    vsState(t("voice.vs.noSupport",
+              "this browser cannot record audio (no MediaRecorder)"), true);
+    vfStop();
+    return;
+  }
+  vfSegTimer = setTimeout(() => {
+    try { if (vsRec && vsRec.state !== "inactive") vsRec.stop(); } catch (e) {}
+  }, 1000);
+}
+
+async function vfHear(blob) {
+  if (vfHearing || !vsOn) return;
+  vfHearing = true;
+  try {
+    let res = null, body = {};
+    try {
+      res = await fetch("/api/stt", {
+        method: "POST",
+        headers: { "Content-Type": (vsMime || blob.type || "audio/webm").split(";")[0] },
+        body: blob,
+      });
+      body = await res.json().catch(() => ({}));
+    } catch (e) {
+      return;
+    }
+    if (!vsOn) return;
+    if (!res.ok) {
+      if (res.status === 503 || res.status === 413 || res.status === 415 || res.status === 403) {
+        vsState(t("voice.vf.sttErr", "Hearing is unavailable right now."), true);
+        vfStop();
+      }
+      return;
+    }
+    const q = body && body.quality;
+    if (q && q.noise) return;
+    const text = String((body && body.text) || "").trim();
+    if (!text) {
+      if (vfPartial && !vfThinking) {
+        clearTimeout(vfFinalTimer);
+        vfFinalTimer = setTimeout(() => vfSendTranscript(), 900);
+      }
+      return;
+    }
+    if (vfSpeaking || vfAudio) vfBargeIn();
+    clearTimeout(vfFinalTimer);
+    vfPartial = vfPartial ? (vfPartial + " " + text) : text;
+    vsLive(vfPartial);
+    if (vfPartial.length > 160 || /[.?!。？！]$/.test(vfPartial)) {
+      vfSendTranscript();
+    } else if (!vfThinking) {
+      vsState(t("voice.vf.hearing", "Hearing you…"), false);
+      vfFinalTimer = setTimeout(() => vfSendTranscript(), 900);
+    }
+  } finally {
+    vfHearing = false;
+  }
+}
+
+async function vfSendTranscript() {
+  clearTimeout(vfFinalTimer); vfFinalTimer = null;
+  const text = vfPartial.trim();
+  if (!text || !vsSidReady()) return;
+  vfPartial = "";
+  vfHadSentence = false;
+  const out = await vfPost({ action: "transcript", id: vfSid, text });
+  if (out.ok && out.doc && out.doc.handled === "takeover") {
+    vfThinking = false;
+    vsPhase = "listen"; vsUi();
+    const act = String(out.doc.takeover_action || "");
+    const msg = act === "cancel" ? t("voice.vf.stopDone", "Stopped the task.")
+      : act === "resume" ? t("voice.vf.resumeDone", "Continuing the task.")
+      : act === "pause" ? t("voice.vf.pauseDone", "Paused the task.")
+      : t("voice.vf.steerDone", "Got it — changing the task.");
+    vsState(msg, false);
+  } else if (out.ok && out.doc && out.doc.ok) {
+    vfThinking = true;
+    vsPhase = "thinking"; vsUi();
+    vsState(t("voice.vf.thinking", "Thinking…"), false);
+  } else if (out.doc && out.doc.error === "busy_thinking") {
+    const st = await vfPost({ action: "steer", id: vfSid, text });
+    if (st.ok && st.doc && st.doc.ok) vsState(t("voice.vf.steer", "Got it — I will take that in."), false);
+  }
+}
+function vsSidReady() { return !!vfSid && vsOn; }
+
+function vfBargeIn() {
+  if (vfAudio) { try { vfAudio.pause(); } catch (e) {} vfAudio = null; }
+  vfTtsQ = []; vfSpeaking = false;
+  vsState(t("voice.vf.barge", "I'm listening — go ahead."), false);
+  if (vfSid) vfPost({ action: "barge_in", id: vfSid }).catch(() => {});
+}
+
+function vfQueueSpeak(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  vfTtsQ.push(clean.slice(0, 1200));
+  vfPumpTts();
+}
+
+async function vfPumpTts() {
+  if (vfSpeaking || !vfTtsQ.length || !vsOn) return;
+  vfSpeaking = true;
+  const text = vfTtsQ.shift();
+  vsPhase = "speaking"; vsUi();
+  vsState(t("voice.vf.speaking", "Speaking — speak to interrupt."), false);
+  try {
+    const tok = vfToken();
+    const res = await fetch("/api/say", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + tok },
+      body: JSON.stringify({ text, lang: document.documentElement.lang }),
+    });
+    if (!res.ok) { await res.text().catch(() => ""); return; }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    vfAudio = audio;
+    await new Promise((resolve) => {
+      let done = false;
+      const fin = () => { if (!done) { done = true; resolve(); } };
+      audio.onended = fin; audio.onerror = fin;
+      try {
+        const p = audio.play();
+        if (p && p.then) p.then(() => {}).catch(fin);
+      } catch (e) { fin(); }
+      setTimeout(fin, 60000);
+    });
+    try { URL.revokeObjectURL(url); } catch (e) {}
+  } catch (e) {}
+  finally {
+    vfAudio = null;
+    vfSpeaking = false;
+    if (vsOn && vfTtsQ.length) vfPumpTts();
+    else if (vsOn && vsPhase === "speaking") {
+      vfPost({ action: "reply_done", id: vfSid }).catch(() => {});
+      vsPhase = "listen"; vsUi();
+      vsState(t("voice.vf.listening", "Listening — just speak."), false);
+    }
+  }
+}
+
+async function vfStreamLoop() {
+  while (vsOn && vfSid) {
+    const tok = vfToken();
+    let res = null;
+    try {
+      res = await fetch("/api/voice/stream?id=" + encodeURIComponent(vfSid) +
+                        "&since=" + encodeURIComponent(String(vfSince)) +
+                        "&max_ms=15000", {
+        headers: { "Authorization": "Bearer " + tok } });
+    } catch (e) { res = null; }
+    if (!vsOn || !vfSid) break;
+    if (!res || !res.ok || !res.body) {
+      await vfSleep(600);
+      continue;
+    }
+    try { await vfReadSSE(res.body); } catch (e) {}
+    if (vsOn && vfSid) await vfSleep(250);
+  }
+}
+
+async function vfReadSSE(body) {
+  const reader = body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  while (vsOn) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n\n")) >= 0) {
+      const frame = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      let kind = "message", data = "";
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) kind = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      let doc = {};
+      try { doc = data ? JSON.parse(data) : {}; } catch (e) { doc = {}; }
+      vfHandleEvent(kind, doc);
+    }
+  }
+}
+
+function vfHandleEvent(kind, doc) {
+  if (!doc || typeof doc !== "object") return;
+  if (kind === "session") {
+    const st = String(doc.state || "");
+    if (st === "listening") { vsPhase = "listen"; vsUi(); }
+    return;
+  }
+  const seq = Number(doc.seq);
+  if (Number.isFinite(seq) && seq > vfSince) vfSince = seq;
+  const d = (doc.data && typeof doc.data === "object") ? doc.data : {};
+  if (kind === "sentence") {
+    vfHadSentence = true;
+    vfQueueSpeak(d.text);
+  } else if (kind === "reply") {
+    vfThinking = false;
+    if (!vfHadSentence) vfQueueSpeak(d.text);
+    else vfHadSentence = false;
+  } else if (kind === "interrupted") {
+    vfThinking = false;
+    if (vfAudio) { try { vfAudio.pause(); } catch (e) {} vfAudio = null; }
+    vfTtsQ = []; vfSpeaking = false;
+  } else if (kind === "stopped") {
+    vfThinking = false;
+    vsPhase = "listen"; vsUi();
+  } else if (kind === "state") {
+    const st = String(d.state || "");
+    if (st === "listening") { vsPhase = "listen"; vsUi(); }
+  } else if (kind === "error") {
+    vfThinking = false;
+    vsState(t("voice.vf.err", "That did not work — try again."), true);
+    vsPhase = "listen"; vsUi();
+  }
+}
+
 function mediaLangRefresh() {
   vsUi();
   sttCapHint();
@@ -654,7 +1004,7 @@ function vsRestAfter(text) {       // words spoken after the wake phrase
   return m ? m.rest : "";
 }
 
-async function vsToggle() { if (vsOn) vsStop(); else await vsStart(); }
+async function vsToggle() { if (vsOn) vfStop(); else await vfStart(); }
 
 async function vsStart() {
   if (vsOn) return;
@@ -11924,6 +12274,11 @@ function wireComp() {
     guide.dataset.wired = "1";
     guide.addEventListener("click", () => compGuideText());
   }
+  const annotBtn = document.getElementById("compAnnotBtn");
+  if (annotBtn && !annotBtn.dataset.wired) {
+    annotBtn.dataset.wired = "1";
+    annotBtn.addEventListener("click", () => compAnnotate());
+  }
   const clearGuide = document.getElementById("compClearGuide");
   if (clearGuide && !clearGuide.dataset.wired) {
     clearGuide.dataset.wired = "1";
@@ -12130,6 +12485,41 @@ async function compGuideText() {
     const ev = body.active || {};
     compSetMsg(t("comp.guideDone", "Highlight shown on screen ({ttl} s).")
       .replace("{ttl}", String(Math.round(Number(ev.ttl || 0)))), false);
+  } catch (e) {
+    compSetMsg(String(e).slice(0, 120), true);
+  }
+}
+async function compAnnotate() {
+  const input = document.getElementById("compAnnotText");
+  const raw = String((input && input.value) || "").trim();
+  const items = [];
+  if (raw) {
+    for (const line of raw.split(/\r?\n/)) {
+      const tline = line.trim();
+      if (!tline) continue;
+      const parts = tline.split(",").map(x => x.trim());
+      if (parts.length < 4) { compSetMsg(t("comp.annotBad", "Each line needs x,y,w,h,label with 0..1 numbers."), true); return; }
+      const nums = parts.slice(0, 4).map(Number);
+      if (nums.some(v => !Number.isFinite(v) || v < 0 || v > 1)) {
+        compSetMsg(t("comp.annotBad", "Each line needs x,y,w,h,label with 0..1 numbers."), true); return;
+      }
+      items.push({ box: { x: nums[0], y: nums[1], w: nums[2], h: nums[3] },
+                   label: parts.slice(4).join(",") });
+    }
+  }
+  if (!items.length) { compSetMsg(t("comp.annotBad", "Each line needs x,y,w,h,label with 0..1 numbers."), true); return; }
+  compSetMsg(t("workdesk.generating", "Working…"), false);
+  try {
+    const res = await compAuthFetch("/api/computer/annotate", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || body.ok !== true) {
+      compSetMsg((body && body.error) ? String(body.error) : t("comp.annotBad", "Each line needs x,y,w,h,label with 0..1 numbers."), true);
+      return;
+    }
+    const n = Array.isArray(body.items) ? body.items.length : items.length;
+    compSetMsg(t("comp.annotDone", "Marked {n} box(es) on screen.").replace("{n}", String(n)), false);
   } catch (e) {
     compSetMsg(String(e).slice(0, 120), true);
   }
@@ -13752,6 +14142,433 @@ async function refreshSecurity(fromButton) {
 const secRunEl = document.getElementById("secRun");
 if (secRunEl) secRunEl.addEventListener("click", () => refreshSecurity(true));
 
+/* SSOT Phase B · E-AUTH-2: phone-code (TOTP) light approval setup.
+   Presence-only status; enrollment returns the one-time QR SVG; the secret
+   never enters console storage. Codes are 6 digits, sent over the Bearer
+   POST, and are consumed once by the server. */
+let totpStatus = null;
+function paintTotp() {
+  const st = (totpStatus && typeof totpStatus === "object") ? totpStatus : {};
+  const msg = document.getElementById("totpMsg");
+  const toggle = document.getElementById("totpToggle");
+  const dis = document.getElementById("totpDisable");
+  const setup = document.getElementById("totpSetup");
+  const enabled = st.enabled === true;
+  const pending = st.pending === true;
+  if (toggle) toggle.textContent = t(enabled || pending ? "totp.reset" : "totp.setup",
+    enabled || pending ? "Reset phone code" : "Set up phone code");
+  if (dis) dis.hidden = !enabled;
+  if (msg && msg.dataset.state) {
+    msg.textContent = t("totp." + msg.dataset.state,
+      { off: "Off", pending: "Scan the code, then enter the 6 digits.",
+        on: "On — light approvals ask for the 6-digit code.",
+        done: "Done — phone code is on.", turnedOff: "Phone code is off.",
+        badCode: "Enter the 6 digits.",
+        mismatch: "Code didn't match — try the newest 6 digits.",
+        used: "That code was already used — wait for the next one.",
+        tooMany: "Too many tries — wait a minute.",
+        error: "Something went wrong — try again." }[msg.dataset.state] || "");
+  } else if (msg && msg.className.indexOf("err") < 0) {
+    msg.className = "save-state";
+    msg.dataset.state = enabled ? "on" : (pending ? "pending" : "off");
+    paintTotp();
+    return;
+  }
+  if (setup && !pending) setup.hidden = true;
+}
+function setTotpMsg(state, err, text) {
+  const msg = document.getElementById("totpMsg");
+  if (!msg) return;
+  msg.className = "save-state" + (err ? " err" : "");
+  if (state) msg.dataset.state = state; else delete msg.dataset.state;
+  if (text) msg.textContent = text; else paintTotp();
+}
+async function loadTotp() {
+  try {
+    const res = await fetch("/api/auth/totp");
+    const doc = await res.json().catch(() => ({}));
+    if (res.ok && doc && doc.ok) {
+      totpStatus = doc;
+      const setup = document.getElementById("totpSetup");
+      if (setup && !doc.pending) setup.hidden = true;
+      paintTotp();
+    }
+  } catch (e) { /* status read is best-effort */ }
+}
+async function totpPost(body) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  const msg = document.getElementById("totpMsg");
+  if (!token) {
+    if (msg) { msg.className = "save-state err";
+      msg.textContent = badTokenText(); }
+    return null;
+  }
+  const res = await fetch("/api/auth/totp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json",
+               "Authorization": "Bearer " + token },
+    body: JSON.stringify(body) });
+  const doc = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    if (msg) { msg.className = "save-state err";
+      msg.textContent = badTokenText(); }
+    return null;
+  }
+  return { res, doc };
+}
+async function totpEnroll(replace) {
+  const out = await totpPost({ action: "enroll", replace: !!replace });
+  if (!out) return;
+  const { res, doc } = out;
+  if (!res.ok || !doc || !doc.ok) {
+    setTotpMsg("error", true, (doc && doc.error) ? String(doc.error) : undefined);
+    return;
+  }
+  totpStatus = { configured: true, pending: true, enabled: false };
+  const setup = document.getElementById("totpSetup");
+  const qr = document.getElementById("totpQr");
+  const code = document.getElementById("totpCode");
+  if (qr) qr.innerHTML = (typeof doc.qr_svg === "string" && doc.qr_svg.indexOf("<svg") === 0)
+    ? doc.qr_svg : "";
+  if (code) code.value = "";
+  if (setup) setup.hidden = false;
+  const msg = document.getElementById("totpMsg");
+  if (msg) { msg.className = "save-state"; msg.dataset.state = "pending"; }
+  paintTotp();
+  if (code) code.focus();
+}
+async function totpConfirm() {
+  const input = document.getElementById("totpCode");
+  const raw = input ? String(input.value || "").replace(/\D/g, "") : "";
+  if (!/^\d{6}$/.test(raw)) { setTotpMsg("badCode", true); return; }
+  const out = await totpPost({ action: "confirm", code: raw });
+  if (!out) return;
+  const { res, doc } = out;
+  if (!res.ok || !doc || !doc.ok) {
+    const err = (doc && doc.error) ? String(doc.error) : "";
+    if (res.status === 429) setTotpMsg("tooMany", true);
+    else if (err.indexOf("already used") >= 0) setTotpMsg("used", true);
+    else if (err.indexOf("did not match") >= 0) setTotpMsg("mismatch", true);
+    else setTotpMsg("error", true);
+    if (input) input.value = "";
+    return;
+  }
+  totpStatus = { configured: true, pending: false, enabled: true };
+  if (input) input.value = "";
+  setTotpMsg("done", false);
+}
+async function totpDisable() {
+  const out = await totpPost({ action: "disable" });
+  if (!out) return;
+  const { res, doc } = out;
+  if (!res.ok || !doc || !doc.ok) { setTotpMsg("error", true); return; }
+  totpStatus = { configured: false, pending: false, enabled: false };
+  const setup = document.getElementById("totpSetup");
+  const qr = document.getElementById("totpQr");
+  if (setup) setup.hidden = true;
+  if (qr) qr.innerHTML = "";
+  setTotpMsg("turnedOff", false);
+}
+/* SSOT Phase B · E-AUTH-3/4/5: phone key (im-CryptoKey CKX-K) setup,
+   device list, pending approval QR and audit. All writes are Bearer. */
+let ckxkState = null;
+let ckxkEnrollStage = "idle";
+let ckxkScanTarget = null;
+let ckxkApproveId = null;
+
+async function ckxkPost(body) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { ckxkSay("needToken", true); return null; }
+  try {
+    const res = await fetch("/api/auth/ckxk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify(body) });
+    const doc = await res.json().catch(() => ({}));
+    return { res, doc };
+  } catch (e) { return { res: { ok: false, status: 0 }, doc: {} }; }
+}
+function ckxkSay(key, err, text) {
+  const msg = document.getElementById("ckxkMsg");
+  if (!msg) return;
+  msg.className = "save-state" + (err ? " err" : "");
+  const fallback = { needToken: "Save the access token first.",
+    off: "Not set up", on: "On", ok: "Done.", badResp: "That response was not accepted — try again.",
+    needResp: "Paste or scan the phone response first." };
+  msg.textContent = text || t("ck." + key, fallback[key] || "");
+}
+function ckxkSvg(boxId, svg) {
+  const box = document.getElementById(boxId);
+  if (!box) return;
+  box.innerHTML = (typeof svg === "string" && svg.indexOf("<svg") === 0) ? svg : "";
+}
+function ckxkRenderDevices() {
+  const box = document.getElementById("ckxkDevices");
+  if (!box) return;
+  const rows = (ckxkState && Array.isArray(ckxkState.devices)) ? ckxkState.devices : [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("ck.noDevices", "No phone key yet.")) + '</span></div>';
+    return;
+  }
+  box.innerHTML = rows.map(r => '<div class="ladder-row" data-ck-id="' +
+    escapeHtml(String(r.credential_id || "")) + '"><span>' +
+    escapeHtml(String(r.fingerprint || "")) + '</span><span class="what">' +
+    escapeHtml(String(r.credential_id || "").slice(0, 10)) +
+    '</span><button class="btn ckxk-revoke" type="button" data-id="' +
+    escapeHtml(String(r.credential_id || "")) + '">' +
+    escapeHtml(t("ck.revoke", "Remove")) + '</button></div>').join("");
+  box.querySelectorAll(".ckxk-revoke").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const out = await ckxkPost({ action: "revoke", credential_id: btn.dataset.id });
+      if (out && out.res.ok) { ckxkSay("ok"); loadCkxk(); }
+      else ckxkSay("badResp", true);
+    });
+  });
+}
+function ckxkRenderAudit() {
+  const box = document.getElementById("ckxkAudit");
+  if (!box) return;
+  const rows = (ckxkState && Array.isArray(ckxkState.audit)) ? ckxkState.audit.slice(0, 8) : [];
+  box.innerHTML = rows.length ? rows.map(r => '<div class="ladder-row"><span>' +
+    escapeHtml(String(r.event || "")) + '</span><span class="what">' +
+    escapeHtml(String(r.result || "")) + '</span><span class="chip">' +
+    escapeHtml(String(r.digest_prefix || r.credential_id || "").slice(0, 12)) +
+    '</span></div>').join("")
+    : '<div class="ladder-row"><span class="what">&ndash;</span></div>';
+}
+async function ckxkRenderPending() {
+  const box = document.getElementById("ckxkPending");
+  if (!box) return;
+  let doc = {};
+  try {
+    const res = await fetch("/api/broker");
+    doc = await res.json();
+  } catch (e) {}
+  const rows = (doc && Array.isArray(doc.pending)) ? doc.pending : [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="ladder-row"><span class="what">' +
+      escapeHtml(t("ck.noPending", "Nothing is waiting.")) + '</span></div>';
+    return;
+  }
+  box.innerHTML = rows.map(r => {
+    const id = String(r.id || "");
+    const req = String(r.required_assurance || "click");
+    let act = '<span class="what">' + escapeHtml(req) + '</span>';
+    if (req === "keyqr") {
+      act = '<button class="btn ckxk-qr" type="button" data-id="' + escapeHtml(id) +
+        '">' + escapeHtml(t("ck.approveQr", "Scan to approve")) + '</button>';
+    } else if (req === "totp") {
+      act = '<input class="ckxk-code" type="text" inputmode="numeric" maxlength="6" ' +
+        'placeholder="' + escapeHtml(t("ck.codePh", "6-digit code")) +
+        '" data-id="' + escapeHtml(id) + '"><button class="btn ckxk-totp" ' +
+        'type="button" data-id="' + escapeHtml(id) + '">' +
+        escapeHtml(t("ck.approveCode", "Enter phone code")) + '</button>';
+    }
+    return '<div class="ladder-row" data-pending-id="' + escapeHtml(id) + '"><span>' +
+      escapeHtml(String(r.summary || r.ref || "")) + '</span>' +
+      '<span class="chip">' + escapeHtml(String(r.digest || "")) + '</span>' +
+      act + '</div>';
+  }).join("");
+  box.querySelectorAll(".ckxk-qr").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const out = await ckxkPost({ action: "broker/challenge",
+                                   request_id: btn.dataset.id });
+      if (!out || !out.res.ok || !out.doc.ok) { ckxkSay("badResp", true); return; }
+      ckxkApproveId = btn.dataset.id;
+      ckxkSay("ok");
+      const txt = document.getElementById("ckxkApproveText");
+      if (txt) txt.textContent = String(out.doc.summary || "");
+      ckxkSvg("ckxkApproveQr", out.doc.qr_svg);
+      const resp = document.getElementById("ckxkApproveResp");
+      if (resp) resp.value = "";
+      const ab = document.getElementById("ckxkApproveBox");
+      if (ab) ab.hidden = false;
+    });
+  });
+  box.querySelectorAll(".ckxk-totp").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      const inp = box.querySelector('.ckxk-code[data-id="' + id + '"]');
+      const code = inp ? String(inp.value || "").replace(/\D/g, "") : "";
+      if (!/^\d{6}$/.test(code)) { ckxkSay("badResp", true); return; }
+      const token = localStorage.getItem(TOKEN_KEY) || "";
+      try {
+        const res = await fetch("/api/broker/approve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json",
+            "Authorization": "Bearer " + token },
+          body: JSON.stringify({ request_id: id, code }) });
+        const doc = await res.json().catch(() => ({}));
+        if (res.ok && doc.ok) { ckxkSay("ok"); loadCkxk(); loadBrokerStatus(); }
+        else ckxkSay("badResp", true);
+      } catch (e) { ckxkSay("badResp", true); }
+    });
+  });
+}
+async function loadCkxk() {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { ckxkSay("off"); return; }
+  try {
+    const res = await fetch("/api/auth/ckxk", {
+      headers: { "Authorization": "Bearer " + token } });
+    const doc = await res.json().catch(() => ({}));
+    if (res.ok && doc && doc.ok) {
+      ckxkState = doc;
+      const add = document.getElementById("ckxkAdd");
+      const rot = document.getElementById("ckxkRotate");
+      if (add) add.hidden = false;
+      if (rot) rot.hidden = !doc.paired;
+      ckxkSay(doc.paired ? "on" : "off");
+    }
+  } catch (e) {}
+  ckxkRenderDevices();
+  ckxkRenderAudit();
+  ckxkRenderPending();
+}
+function ckxkFillResponse(text) {
+  const id = ckxkEnrollStage === "approval" ? "ckxkApproveResp" : "ckxkResp";
+  const el = document.getElementById(id);
+  if (el) { el.value = String(text || ""); el.focus(); }
+}
+async function ckxkStartPair() {
+  const out = await ckxkPost({ action: "pair" });
+  if (!out || !out.res.ok || !out.doc.ok) { ckxkSay("badResp", true); return; }
+  ckxkEnrollStage = "pair";
+  ckxkSvg("ckxkPairQr", out.doc.qr_svg);
+  const txt = document.getElementById("ckxkPairText");
+  if (txt) txt.textContent = t("ck.pairHint",
+    "Scan the pairing code in im-CryptoKey and check the fingerprint matches:") +
+    " " + String(out.doc.fingerprint || "");
+  const pb = document.getElementById("ckxkPairBox");
+  if (pb) pb.hidden = false;
+  const eb = document.getElementById("ckxkEnrollBox");
+  if (eb) eb.hidden = true;
+}
+async function ckxkStartEnroll() {
+  const out = await ckxkPost({ action: "enroll/challenge", ttl_sec: 600 });
+  if (!out || !out.res.ok || !out.doc.ok) { ckxkSay("badResp", true); return; }
+  ckxkEnrollStage = "enroll";
+  const pb = document.getElementById("ckxkPairBox");
+  if (pb) pb.hidden = true;
+  ckxkSvg("ckxkEnrollQr", out.doc.qr_svg);
+  const txt = document.getElementById("ckxkEnrollText");
+  if (txt) txt.textContent = t("ck.enrollHint",
+    "Now scan this code with the phone, then scan the phone's response code below.");
+  const eb = document.getElementById("ckxkEnrollBox");
+  if (eb) eb.hidden = false;
+  const resp = document.getElementById("ckxkResp");
+  if (resp) { resp.value = ""; resp.focus(); }
+}
+async function ckxkFinishEnroll() {
+  const el = document.getElementById("ckxkResp");
+  const raw = el ? String(el.value || "").trim() : "";
+  if (!raw) { ckxkSay("needResp", true); return; }
+  const out = await ckxkPost({ action: "enroll/complete", response: raw });
+  if (!out || !out.res.ok || !out.doc.ok) { ckxkSay("badResp", true); return; }
+  const eb = document.getElementById("ckxkEnrollBox");
+  if (eb) eb.hidden = true;
+  const codes = out.doc.recovery_codes;
+  if (Array.isArray(codes) && codes.length) {
+    const box = document.getElementById("ckxkCodes");
+    if (box) {
+      box.hidden = false;
+      box.textContent = t("ck.codes",
+        "Save these recovery codes now — they are shown once:") +
+        "\n" + codes.join("\n");
+    }
+  }
+  ckxkSay("ok");
+  loadCkxk();
+}
+async function ckxkFinishApprove() {
+  const el = document.getElementById("ckxkApproveResp");
+  const raw = el ? String(el.value || "").trim() : "";
+  if (!raw || !ckxkApproveId) { ckxkSay("needResp", true); return; }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  try {
+    const res = await fetch("/api/broker/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify({ request_id: ckxkApproveId, response: raw }) });
+    const doc = await res.json().catch(() => ({}));
+    if (res.ok && doc.ok) {
+      const ab = document.getElementById("ckxkApproveBox");
+      if (ab) ab.hidden = true;
+      ckxkApproveId = null;
+      ckxkSay("ok");
+      loadCkxk();
+      loadBrokerStatus();
+    } else ckxkSay("badResp", true);
+  } catch (e) { ckxkSay("badResp", true); }
+}
+(function wireCkxk() {
+  const on = (id, fn) => { const el = document.getElementById(id);
+    if (el) el.addEventListener("click", fn); };
+  on("ckxkAdd", async () => {
+    ckxkEnrollStage = "pair";
+    await ckxkStartPair();
+  });
+  on("ckxkEnrollBtn", ckxkStartEnroll);
+  on("ckxkComplete", ckxkFinishEnroll);
+  on("ckxkApproveFinish", ckxkFinishApprove);
+  const scan = async (target) => {
+    ckxkEnrollStage = target === "approval" ? "approval" : "enroll";
+    ckxkScanTarget = target;
+    if (window.aidogShell && typeof window.aidogShell.openCamera === "function") {
+      window.aidogShell.openCamera();
+    } else {
+      window.open("/app/camera.html", "_blank", "noopener");
+    }
+  };
+  on("ckxkScan", () => scan("enroll"));
+  on("ckxkApproveScan", () => scan("approval"));
+  const up = document.getElementById("ckxkUploadBtn");
+  const file = document.getElementById("ckxkFile");
+  if (up && file) {
+    up.addEventListener("click", () => file.click());
+    file.addEventListener("change", () => {
+      const f = file.files && file.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => ckxkFillResponse(String(reader.result || "").slice(0, 65536));
+      reader.readAsText(f);
+    });
+  }
+  on("ckxkRotate", async () => {
+    const out = await ckxkPost({ action: "recovery/rotate" });
+    if (!out || !out.res.ok || !out.doc.ok) { ckxkSay("badResp", true); return; }
+    const box = document.getElementById("ckxkCodes");
+    if (box) {
+      box.hidden = false;
+      box.textContent = t("ck.rotated", "New recovery codes — save them now:") +
+        "\n" + (out.doc.recovery_codes || []).join("\n");
+    }
+    loadCkxk();
+  });
+  if (window.aidogShell && typeof window.aidogShell.onCameraQr === "function") {
+    window.aidogShell.onCameraQr((value) => {
+      if (ckxkScanTarget) ckxkFillResponse(value);
+    });
+  }
+})();
+
+(function wireTotp() {
+  const toggle = document.getElementById("totpToggle");
+  if (toggle) toggle.addEventListener("click", () =>
+    totpEnroll(!!(totpStatus && (totpStatus.enabled || totpStatus.pending))));
+  const confirmBtn = document.getElementById("totpConfirm");
+  if (confirmBtn) confirmBtn.addEventListener("click", totpConfirm);
+  const code = document.getElementById("totpCode");
+  if (code) code.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); totpConfirm(); }
+  });
+  const dis = document.getElementById("totpDisable");
+  if (dis) dis.addEventListener("click", totpDisable);
+})();
+
 /* car 7 (D11): the leash read face — tail state + budget status. Refreshed
    on the SAME cadence as the status panel plus right after every control
    action/save, so the Overview row and the Guardrails card never show a
@@ -14464,6 +15281,7 @@ function settingsRelang() {
   renderAgentPlans();         // car C: plan rows follow the pack too
   renderRecovery();           // car K: recovery rows follow the pack too
   renderSecurity();           // car E: security rows follow the pack too
+  paintTotp();
   paintPresetMsg();           // car B: preset status line follows the pack
   renderFederation();         // car F (F3): the FRIENDS card's painted rows
   discPaintMsg();              // D1: discovery status line repaints
@@ -18949,10 +19767,19 @@ async function commSendReply(num) {
 /* All ten views live in the same document; the inactive ones are hidden with
    CSS, so every poller keeps writing into real DOM and ids stay stable.
    ?view=<name> deep-links the active view (default: overview). */
-const VIEWS = ["overview", "chat", "skills", "pipeline", "exchange", "evolution",
+const VIEWS = ["home", "overview", "chat", "skills", "pipeline", "exchange", "evolution",
                "stream", "community", "sniff", "help", "settings"];
 const QS_VIEW = (params.get("view") || "").toLowerCase();
-let currentView = VIEWS.includes(QS_VIEW) ? QS_VIEW : "overview";
+const SIMPLE_KEY = "aidog_simple_mode";
+function simpleStored() {
+  try { return localStorage.getItem(SIMPLE_KEY) !== "0"; }
+  catch (e) { return true; }
+}
+let simpleMode = QS_VIEW ? (QS_VIEW === "home") : simpleStored();
+let currentView = VIEWS.includes(QS_VIEW) ? QS_VIEW : (simpleMode ? "home" : "overview");
+let simpleHomeData = null;
+let simpleHomeMission = null;
+let homeListening = false;
 
 /* ============================ Wave 6 delta2: X12/X13/X15/X16/X17 ==========
    Five parity faces, one lane:
@@ -21566,6 +22393,202 @@ async function sniffAddRule() {
   if (a) a.hidden = false;
 }
 
+function applySimpleMode() {
+  document.body.classList.toggle("simple-mode", !!simpleMode);
+  const btn = document.getElementById("simpleBtn");
+  if (btn) {
+    const label = simpleMode ? t("home.advanced", "More settings")
+                             : t("home.simple", "Simple mode");
+    const lbl = document.getElementById("simpleBtnLabel");
+    if (lbl) lbl.textContent = label;
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("aria-pressed", simpleMode ? "false" : "true");
+  }
+}
+
+function setSimpleMode(on) {
+  simpleMode = !!on;
+  try { localStorage.setItem(SIMPLE_KEY, simpleMode ? "1" : "0"); }
+  catch (e) { /* private mode: the choice lasts this visit */ }
+  applySimpleMode();
+  setView(simpleMode ? "home" : "overview", true);
+}
+
+function plainTaskState(state) {
+  const map = {
+    planned: ["home.taskQueued", "Queued"],
+    running: ["home.taskWorking", "Working"],
+    paused_user: ["home.taskPaused", "Paused"],
+    degraded: ["home.taskCheck", "Needs a check"],
+    paused_approve: ["home.taskWaiting", "Waiting for you"],
+    done: ["home.taskDone", "Done"],
+    sealed: ["home.taskDone", "Done"],
+    partial: ["home.taskPartial", "Partly done"],
+    failed: ["home.taskFailed", "Failed"],
+    rejected: ["home.taskCancelled", "Cancelled"],
+    cancelled: ["home.taskCancelled", "Cancelled"],
+    expired: ["home.taskExpired", "Expired"],
+  };
+  const hit = map[String(state || "").toLowerCase()] ||
+    ["home.taskCheck", "Needs a check"];
+  return t(hit[0], hit[1]);
+}
+
+function paintHomeDevDetail() {
+  const box = document.getElementById("homeDevDetail");
+  if (!box || box.hidden) return;
+  const d = simpleHomeData || {};
+  const ready = t("home.dev.ready", "Ready");
+  const no = t("home.dev.notReady", "Needs setup");
+  const unk = t("home.dev.unknown", "Not checked yet");
+  const comp = document.getElementById("homeDevComputer");
+  const mic = document.getElementById("homeDevMic");
+  const cam = document.getElementById("homeDevCamera");
+  if (comp) comp.textContent = d.capReady === true ? ready
+    : (d.capReady === false ? no : unk);
+  if (mic) mic.textContent = d.voiceReady === true ? ready
+    : (d.voiceReady === false ? no : unk);
+  if (cam) cam.textContent = t("home.dev.camOffShort", "Off by default");
+}
+
+function paintHomeMission() {
+  const box = document.getElementById("homeMission");
+  const active = simpleHomeMission && simpleHomeMission.active
+    ? simpleHomeMission.active : null;
+  if (!box) return;
+  box.hidden = !active;
+  if (!active) return;
+  const goal = document.getElementById("homeMissionGoal");
+  const step = document.getElementById("homeMissionStep");
+  const bar = document.getElementById("homeMissionBar");
+  const wrap = document.getElementById("homeMissionBarWrap");
+  const pctEl = document.getElementById("homeMissionPct");
+  if (goal) goal.textContent = String(active.goal || "").slice(0, 140);
+  const prog = (active.progress && typeof active.progress === "object")
+    ? active.progress : {};
+  const done = Number(prog.done || 0);
+  const total = Number(prog.total || 0);
+  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(done * 100 / total))) : 0;
+  if (step) {
+    const st = plainTaskState(active.state);
+    step.textContent = total > 0
+      ? t("home.taskStep", "Step {n} of {m}").replace("{n}", String(Math.min(total, done + 1))).replace("{m}", String(total)) + " · " + st
+      : st;
+  }
+  if (bar) bar.style.width = pct + "%";
+  if (wrap) wrap.setAttribute("aria-valuenow", String(pct));
+  if (pctEl) pctEl.textContent = total > 0
+    ? t("home.taskPct", "{p}% complete").replace("{p}", String(pct)) : "";
+}
+
+function paintHomeTasks() {
+  const layer = document.getElementById("homeTasksLayer");
+  if (!layer || layer.hidden) return;
+  const m = simpleHomeMission || {};
+  const rows = [];
+  const seen = new Set();
+  for (const row of [m.active].concat(Array.isArray(m.recent) ? m.recent : [])) {
+    if (!row || typeof row !== "object") continue;
+    const id = String(row.id || "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    rows.push(row);
+  }
+  const cols = { working: [], waiting: [], done: [] };
+  for (const row of rows) {
+    const st = String(row.state || "").toLowerCase();
+    if (st === "paused_approve") cols.waiting.push(row);
+    else if (st === "done" || st === "sealed" || st === "partial" ||
+             st === "failed" || st === "cancelled" || st === "rejected" ||
+             st === "expired") cols.done.push(row);
+    else cols.working.push(row);
+  }
+  const paint = (id, items, empty) => {
+    const box = document.getElementById(id);
+    if (!box) return;
+    if (!items.length) {
+      box.innerHTML = `<div class="home-task-empty">${escapeHtml(empty)}</div>`;
+      return;
+    }
+    box.innerHTML = items.map(row => {
+      const goal = String(row.goal || "").slice(0, 140);
+      const state = plainTaskState(row.state);
+      const prog = (row.progress && typeof row.progress === "object") ? row.progress : {};
+      const pct = Number(prog.total || 0) > 0
+        ? " · " + Math.round(Number(prog.done || 0) * 100 / Number(prog.total)) + "%" : "";
+      return `<div class="home-task-card"><p>${escapeHtml(goal)}</p>` +
+        `<span class="home-task-state">${escapeHtml(state + pct)}</span></div>`;
+    }).join("");
+  };
+  const empty = t("home.tasksEmpty", "Nothing here yet.");
+  paint("homeTasksWorking", cols.working, empty);
+  paint("homeTasksWaiting", cols.waiting, empty);
+  paint("homeTasksDone", cols.done, empty);
+}
+
+function paintSimpleHome() {
+  const d = simpleHomeData;
+  const now = document.getElementById("homeNowText");
+  const wait = document.getElementById("homeWaitText");
+  const waitBtn = document.getElementById("homeWaitBtn");
+  const dev = document.getElementById("homeDevText");
+  if (now) now.textContent = !d ? t("act.checking", "Checking…")
+    : (d.running ? t("home.working", "Working on it")
+                 : t("home.idle", "Nothing right now"));
+  if (wait) wait.textContent = !d ? t("act.checking", "Checking…")
+    : (d.pending ? t("home.waiting", "One thing to confirm")
+                 : t("home.noWait", "Nothing to confirm"));
+  if (waitBtn) waitBtn.hidden = !(d && d.pending);
+  if (dev) dev.textContent = !d ? t("act.checking", "Checking…")
+    : (d.devReady === true ? t("home.devReady", "Voice and computer are ready")
+       : t("home.devNeeds", "Some setup needed"));
+  paintHomeMission();
+  paintHomeDevDetail();
+  paintHomeTasks();
+}
+
+async function refreshSimpleHome() {
+  if (currentView !== "home") return;
+  let ctl = null, voice = null, cap = null, setup = null, mission = null;
+  try {
+    const [r1, r2, r3, r4, r5] = await Promise.all([
+      fetch("/api/control").then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch("/api/voice").then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch("/api/computer/capability").then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch("/api/setup").then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch("/api/mission").then(r => r.ok ? r.json() : null).catch(() => null),
+    ]);
+    ctl = r1; voice = r2; cap = r3; setup = r4; mission = r5;
+  } catch (e) { /* honest fallback below */ }
+  simpleHomeMission = (mission && typeof mission === "object") ? mission : null;
+  const pending = !!(ctl && ((ctl.gate && ctl.gate.allowed === false)
+    || (ctl.budget && ctl.budget.usd && ["blocked", "over"].includes(ctl.budget.usd.state))));
+  const running = !!(ctl && (ctl.running === true || ctl.tail_state === "working"));
+  const voiceReady = voice ? !!(voice.available && voice.stt) : null;
+  const capReady = cap ? !!cap.available : null;
+  let devReady = null;
+  if (voice || cap) devReady = !!voiceReady && !!capReady;
+  const modelReady = (setup && setup.model && typeof setup.model.reachable === "boolean")
+    ? setup.model.reachable : null;
+  simpleHomeData = { pending, running, devReady, modelReady, voiceReady, capReady };
+  paintSimpleHome();
+  maybeAutoOpenOnboard();
+  const cl = document.getElementById("checkLayer");
+  if (cl && !cl.hidden) renderCheckRows();
+}
+
+function homeAsk(text) {
+  const body = String(text || "").trim();
+  if (!body) return;
+  const input = document.getElementById("homeInput");
+  if (input) input.value = "";
+  const chatInput = document.getElementById("chatInput");
+  if (chatInput) chatInput.value = body;
+  setView("chat", true);
+  if (typeof chatSend === "function") chatSend();
+}
+
 function setView(name, fromUser) {
   if (!VIEWS.includes(name)) name = "overview";
   // car I Q3: under region cn the Exchange view never activates — deep
@@ -21629,6 +22652,11 @@ function setView(name, fromUser) {
     if (fromUser || !fleetPlanData) refreshFleetPlans();  // P1b fleet sign-off
     if (fromUser || !recData) refreshRecovery();   // car K: recovery facts
     if (fromUser || !secData) refreshSecurity();   // car E: security check
+    if (fromUser || !totpStatus) loadTotp();       // SSOT B: phone code
+    loadCkxk();                                    // SSOT B: phone key
+    loadTeam();                                    // SSOT C: team rooms
+    loadTakeoverPrefs();                           // SSOT C: takeover prefs
+    loadDevices();                                 // SSOT C: devices
     // car F (F3): the FRIENDS card follows the same lazy rule (the listener
     // state and the thread rows change server-side, so a poll keeps it honest)
     if (fromUser || !fedData) refreshFederation();
@@ -21658,6 +22686,11 @@ function setView(name, fromUser) {
   // PIPELINE car: the acquisition board lazy-loads on the same rule — first
   // open, then only on a user nav click (the stages change server-side).
   if (name === "pipeline" && (fromUser || !pipeData)) refreshPipeline();
+  if (name === "home") {
+    paintSimpleHome();
+    if (fromUser || !simpleHomeData) refreshSimpleHome();
+    if (fromUser) { const i = document.getElementById("homeInput"); if (i) i.focus(); }
+  }
 }
 
 /* ======================== PIPELINE car: acquisition pipeline ==============
@@ -22972,7 +24005,10 @@ document.addEventListener("click", e => {
   if (btn) chanVerify(btn.dataset.chanVerify);
 });
 const micBtnEl = document.getElementById("micBtn");
-if (micBtnEl) micBtnEl.addEventListener("click", () => { vsToggle(); });
+if (micBtnEl) micBtnEl.addEventListener("click", () => {
+  if (vsOn && bgListenOn()) { setBgListen(false); return; }
+  vsToggle();
+});
 const sttCopyEl = document.getElementById("sttCopy");
 if (sttCopyEl) sttCopyEl.addEventListener("click", sttCopy);
 const sttInstallBtnEl = document.getElementById("sttInstallBtn");
@@ -24029,6 +25065,72 @@ function renderFileFace() {
   if (!input || !name) return;
   const f = input.files && input.files[0];
   name.textContent = f ? f.name : t("bk.noFile", "no file chosen");
+}
+
+/* SSOT E-BACKUP-1: data inventory, confirmed clear and uninstall guide. */
+function dataSay(key, err, text) {
+  const el = document.getElementById("dataMsg");
+  if (!el) return;
+  el.className = "save-state" + (err ? " err" : "");
+  el.textContent = text || t(key, "");
+}
+function dataBytes(n) {
+  const v = Number(n || 0);
+  if (v >= 1048576) return (v / 1048576).toFixed(1) + " MB";
+  if (v >= 1024) return (v / 1024).toFixed(1) + " KB";
+  return v + " B";
+}
+async function loadDataCard() {
+  const invEl = document.getElementById("dataInv");
+  const sel = document.getElementById("dataClearCat");
+  const unEl = document.getElementById("dataUninstall");
+  try {
+    const res = await fetch("/api/data/inventory", { cache: "no-store" });
+    const doc = await res.json().catch(() => ({}));
+    if (!doc || !doc.ok) throw new Error("bad");
+    const cats = Array.isArray(doc.categories) ? doc.categories : [];
+    if (invEl) invEl.textContent = t("data.invFmt", "{cats} categories · {size}")
+      .replace("{cats}", String(cats.length)).replace("{size}", dataBytes(doc.total_bytes));
+    if (sel) {
+      const clearable = Array.isArray(doc.clearable) ? doc.clearable : [];
+      sel.innerHTML = clearable.map(id => '<option value="' + escapeHtml(id) + '">' +
+        escapeHtml(id) + '</option>').join("");
+    }
+    if (unEl) {
+      const u = doc.uninstall || {};
+      unEl.textContent = t("data.uninstall", "Uninstall: {keep} · {del}")
+        .replace("{keep}", t("data.keep", "keep data"))
+        .replace("{del}", t("data.del", "delete everything after confirming"));
+    }
+  } catch (e) {
+    if (invEl) invEl.textContent = t("data.failed", "Could not load the data list.");
+  }
+}
+async function dataClear() {
+  const sel = document.getElementById("dataClearCat");
+  const conf = document.getElementById("dataConfirm");
+  const tok = localStorage.getItem(TOKEN_KEY) || "";
+  if (!tok) { dataSay("data.needToken", true); return; }
+  const category = sel ? String(sel.value || "") : "";
+  if (!category) { dataSay("data.failed", true); return; }
+  try {
+    const res = await fetch("/api/data/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok },
+      body: JSON.stringify({ category: category, confirm: conf ? conf.value : "" }),
+    });
+    const doc = await res.json().catch(() => ({}));
+    if (!res.ok || !doc.ok) { dataSay("data.failed", true); return; }
+    dataSay("data.cleared", false, t("data.cleared", "Cleared {n} file(s).")
+      .replace("{n}", String(doc.removed_files || 0)));
+    if (conf) conf.value = "";
+    loadDataCard();
+  } catch (e) { dataSay("data.failed", true); }
+}
+function wireDataCard() {
+  const btn = document.getElementById("dataClearBtn");
+  if (btn) btn.addEventListener("click", dataClear);
+  loadDataCard();
 }
 
 function wireBackup() {
@@ -25263,10 +26365,12 @@ if (presetAnyEl) presetAnyEl.addEventListener("click", presetManual);
 
 wireIntentRoute();
 wireBackup();
+wireDataCard();
 wireRoundC();                // round C: P4 disclosure + P6 sticky save bar
 
 const startLang = QS_LANG || localStorage.getItem(LANG_KEY) || browserLang();
 runBoot();
+applySimpleMode();
 setView(currentView, false);      // deep link applied before the first paint
 loadLang(startLang);
 loadSettings().then(() => { scheduleRefresh(); renderVoice(); initSettingsPanels(); renderExtensions(); associateSettingsLabels(); scheduleWebAutoUpdate(1500); });
@@ -25810,4 +26914,889 @@ async function chatSuggestLoad(prefix) {
   });
   window.addEventListener("resize", advPopoverPlace);
   window.addEventListener("scroll", advPopoverPlace, true);
+})();
+
+/* --- SSOT Phase A / E-VOICE-2: voice check card --------------------------
+   Four rows, one real pass:
+     mic  — browser getUserMedia (permission + device),
+     stt  — /api/capabilities media.stt (local voice pack installed + engine),
+     tts  — a real POST /api/say (the same synthesis path the chat uses),
+     play — play that returned audio through an Audio element.
+   Nothing here touches a microphone without the click, and no state is saved
+   beyond the one result summary in memory. */
+let vcBusy = false;
+function vcT(key, fallback) { return t(key, fallback); }
+function vcSet(id, state, text) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.className = "vc-state " + (state || "");
+  const row = el.closest(".vc-row");
+  if (row) row.dataset.state = state || "";
+}
+function vcReset() {
+  for (const id of ["vcMic", "vcStt", "vcTts", "vcPlay"]) vcSet(id, "", "—");
+  const sum = document.getElementById("vcSummary");
+  if (sum) { sum.textContent = ""; sum.className = "stat-note vc-summary"; }
+}
+async function vcCheckMic() {
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    return { ok: false, msg: vcT("vc.micDenied", "Microphone permission was refused — allow it in the browser or system settings, then run the check again.") };
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    try { stream.getTracks().forEach(tr => tr.stop()); } catch (e) { /* ignore */ }
+    return { ok: true, msg: vcT("vc.ok", "Ready") };
+  } catch (e) {
+    const name = (e && e.name) || "";
+    if (name === "NotFoundError" || name === "DevicesNotFoundError" || name === "OverconstrainedError") {
+      return { ok: false, msg: vcT("vc.micMissing", "No microphone was found on this computer.") };
+    }
+    return { ok: false, msg: vcT("vc.micDenied", "Microphone permission was refused — allow it in the browser or system settings, then run the check again.") };
+  }
+}
+async function vcCheckTtsAndPlay() {
+  const lang = String(document.documentElement.lang || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
+  const line = vcT("vc.testLine", "Hi, I am AiDog. Voice check passed.");
+  let blob = null;
+  try {
+    const res = await fetch("/api/say", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: line, lang }),
+    });
+    if (!res.ok) {
+      let why = "HTTP " + res.status;
+      try { const j = await res.json(); if (j && j.error) why = String(j.error); } catch (e) { /* keep code */ }
+      return { ttsOk: false, playOk: false, ttsMsg: vcT("vc.sayFail", "Speech synthesis failed — check the voice engine below.") + (why ? " (" + why + ")" : ""), playMsg: vcT("vc.skip", "Skipped") };
+    }
+    blob = await res.blob();
+  } catch (e) {
+    return { ttsOk: false, playOk: false, ttsMsg: vcT("vc.sayFail", "Speech synthesis failed — check the voice engine below."), playMsg: vcT("vc.skip", "Skipped") };
+  }
+  let playOk = false;
+  let playMsg = "";
+  try {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    audio.volume = 0.5;
+    await new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (ok, err) => {
+        if (done) return; done = true;
+        clearTimeout(timer);
+        try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+        if (ok) resolve(); else reject(err || new Error("play failed"));
+      };
+      const timer = setTimeout(() => finish(false, new Error("timeout")), 4000);
+      audio.addEventListener("ended", () => finish(true), { once: true });
+      audio.addEventListener("error", () => finish(false, new Error("audio error")), { once: true });
+      const p = audio.play();
+      if (p && typeof p.then === "function") p.then(() => { /* ended decides */ }).catch(err => finish(false, err));
+    });
+    playOk = true;
+    playMsg = vcT("vc.ok", "Ready");
+  } catch (e) {
+    playMsg = vcT("vc.playFail", "The browser could not play audio — check the speaker/output device, then try again.");
+  }
+  return { ttsOk: true, playOk, ttsMsg: vcT("vc.ok", "Ready"), playMsg };
+}
+async function runVoiceCheck() {
+  if (vcBusy) return;
+  vcBusy = true;
+  const btn = document.getElementById("vcRun");
+  if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
+  const sum = document.getElementById("vcSummary");
+  if (sum) { sum.textContent = vcT("vc.running", "Checking…"); sum.className = "stat-note vc-summary"; }
+  for (const id of ["vcMic", "vcStt", "vcTts", "vcPlay"]) vcSet(id, "busy", "…");
+  try {
+    // 1. microphone permission/device (user gesture -> browser prompt)
+    const mic = await vcCheckMic();
+    vcSet("vcMic", mic.ok ? "ok" : "fail", mic.ok ? vcT("vc.ok", "Ready") : mic.msg);
+
+    // 2/3/4. real capability reads + a real synth/playback pass
+    await refreshCaps();
+    await refreshVoiceCap();
+    const stt = capsData && capsData.media ? capsData.media.stt : null;
+    const sttOk = !!(stt && stt.available && stt.engine);
+    vcSet("vcStt", sttOk ? "ok" : "fail", sttOk
+      ? vcT("vc.ok", "Ready")
+      : vcT("vc.sttMissing", "Speech recognition is not ready — install the voice pack first (see below)."));
+
+    const ttsPlay = await vcCheckTtsAndPlay();
+    vcSet("vcTts", ttsPlay.ttsOk ? "ok" : "fail", ttsPlay.ttsMsg);
+    vcSet("vcPlay", ttsPlay.playOk ? "ok" : (ttsPlay.ttsOk ? "fail" : "skip"), ttsPlay.playMsg);
+
+    const allOk = mic.ok && sttOk && ttsPlay.ttsOk && ttsPlay.playOk;
+    if (sum) {
+      sum.textContent = allOk
+        ? vcT("vc.done", "Voice is ready: you can talk to AiDog.")
+        : vcT("vc.partial", "Some checks need attention — see the rows above.");
+      sum.className = "stat-note vc-summary " + (allOk ? "ok" : "warn");
+    }
+  } catch (e) {
+    if (sum) { sum.textContent = vcT("vc.partial", "Some checks need attention — see the rows above."); sum.className = "stat-note vc-summary warn"; }
+  } finally {
+    vcBusy = false;
+    if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); }
+  }
+}
+document.addEventListener("DOMContentLoaded", () => {
+  const btn = document.getElementById("vcRun");
+  if (btn) btn.addEventListener("click", runVoiceCheck);
+  vcReset();
+});
+(function bindVoiceCheckNow() {
+  const btn = document.getElementById("vcRun");
+  if (!btn) return;
+  if (!btn.dataset.vcBound) {
+    btn.dataset.vcBound = "1";
+    btn.addEventListener("click", runVoiceCheck);
+  }
+})();
+
+
+/* --- SSOT Phase A (E-UX-1): simple home wiring --------------------------- */
+(function wireSimpleHome() {
+  const form = document.getElementById("homeForm");
+  const input = document.getElementById("homeInput");
+  if (form) form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    homeAsk(input ? input.value : "");
+  });
+  const chips = document.getElementById("homeChips");
+  if (chips) chips.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-home-fill]");
+    if (!btn) return;
+    if (input) { input.value = btn.textContent.trim(); input.focus(); }
+  });
+  const mic = document.getElementById("homeMic");
+  if (mic) mic.addEventListener("click", () => {
+    homeListening = !homeListening;
+    const bar = document.getElementById("homeVoiceBar");
+    mic.classList.toggle("is-listening", homeListening);
+    mic.setAttribute("aria-pressed", homeListening ? "true" : "false");
+    const lbl = homeListening ? t("home.micStop", "Stop listening")
+                              : t("home.micTip", "Talk instead");
+    mic.title = lbl;
+    mic.setAttribute("aria-label", lbl);
+    if (bar) bar.hidden = !homeListening;
+    if (homeListening) {
+      try { if (typeof armVoice === "function") armVoice(); } catch (e) { /* no-op */ }
+    } else {
+      try { if (typeof vfStop === "function") vfStop(); } catch (e) { /* no-op */ }
+    }
+  });
+  const devToggle = document.getElementById("homeDevToggle");
+  if (devToggle) devToggle.addEventListener("click", () => {
+    const box = document.getElementById("homeDevDetail");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    devToggle.textContent = box.hidden ? t("home.devView", "View")
+                                       : t("home.devHide", "Hide");
+    if (!box.hidden) paintHomeDevDetail();
+  });
+  const tasksBtn = document.getElementById("homeTasksBtn");
+  const tasksLayer = document.getElementById("homeTasksLayer");
+  const closeTasks = () => { if (tasksLayer) tasksLayer.hidden = true; };
+  if (tasksBtn && tasksLayer) tasksBtn.addEventListener("click", () => {
+    tasksLayer.hidden = false;
+    paintHomeTasks();
+    const closeBtn = document.getElementById("homeTasksClose");
+    if (closeBtn) closeBtn.focus();
+  });
+  const tasksClose = document.getElementById("homeTasksClose");
+  if (tasksClose) tasksClose.addEventListener("click", closeTasks);
+  if (tasksLayer) tasksLayer.addEventListener("click", (ev) => {
+    if (ev.target === tasksLayer) closeTasks();
+  });
+  const tasksDetails = document.getElementById("homeTasksDetails");
+  if (tasksDetails) tasksDetails.addEventListener("click", () => {
+    closeTasks();
+    setView("settings", true);
+    setTimeout(() => {
+      const card = document.getElementById("missionCard");
+      if (card) card.scrollIntoView({ block: "center" });
+    }, 80);
+  });
+  const waitBtn = document.getElementById("homeWaitBtn");
+  if (waitBtn) waitBtn.addEventListener("click", () => setView("exchange", true));
+  const devBtn = document.getElementById("homeDevBtn");
+  if (devBtn) devBtn.addEventListener("click", () => openCheck());
+  const cam = document.getElementById("homeCamera");
+  if (cam) cam.addEventListener("click", () => {
+    if (window.aidogShell && typeof window.aidogShell.openCamera === "function") {
+      window.aidogShell.openCamera();
+    } else {
+      window.open("/app/camera.html", "_blank", "noopener");
+    }
+  });
+  const mem = document.getElementById("homeMemory");
+  if (mem) mem.addEventListener("click", () => setView("settings", true));
+  const openChat = document.getElementById("homeOpenChat");
+  if (openChat) openChat.addEventListener("click", () => setView("chat", true));
+  const toggle = document.getElementById("simpleBtn");
+  if (toggle) toggle.addEventListener("click", () => setSimpleMode(!simpleMode));
+})();
+
+
+/* --- SSOT Phase A (E-UX-2): tiny first-run guide -------------------------
+   Three short steps: one AI service, optional voice, start. It opens itself
+   only when /api/setup says the model is really not connected; the Guide
+   link on the simple home can reopen it any time. Never shows a model key,
+   URL, token or other technical word. */
+let onbStep = 1;
+function onboardSeen(key) {
+  try { return localStorage.getItem(key) === "1"; } catch (e) { return false; }
+}
+function onboardMark(key) {
+  try { localStorage.setItem(key, "1"); } catch (e) { /* private visit */ }
+}
+function onboardVoiceSettings() {
+  closeOnboard(false);
+  setView("settings", true);
+  const tier = document.querySelector('.set-tier-btn[data-tier="advanced"]');
+  if (tier) tier.click();
+  setTimeout(() => {
+    const card = document.getElementById("voiceCheck");
+    if (card) card.scrollIntoView({ block: "center" });
+  }, 80);
+}
+function renderOnboard() {
+  const layer = document.getElementById("onboardLayer");
+  if (!layer || layer.hidden) return;
+  const d = simpleHomeData || {};
+  const title = document.getElementById("onbTitle");
+  const body = document.getElementById("onbBody");
+  const status = document.getElementById("onbStatus");
+  const primary = document.getElementById("onbPrimary");
+  const second = document.getElementById("onbSecond");
+  const dots = document.querySelectorAll("#onbDots i");
+  dots.forEach((el, i) => el.classList.toggle("on", i === onbStep - 1));
+  status.className = "onb-status";
+  second.hidden = true;
+  second.onclick = null;
+  if (onbStep === 1) {
+    title.textContent = t("onb.s1.title", "First, give AiDog a brain");
+    body.textContent = t("onb.s1.body", "Pick an AI service. About one minute.");
+    const ok = d.modelReady === true;
+    status.textContent = ok ? t("onb.s1.ok", "Connected")
+                            : t("onb.s1.no", "Not connected yet");
+    status.classList.add(ok ? "ok" : "no");
+    primary.textContent = ok ? t("onb.next", "Next") : t("onb.s1.go", "Connect");
+    primary.onclick = () => {
+      if (ok) { onbStep = 2; renderOnboard(); return; }
+      closeOnboard(false);
+      if (typeof actFix === "function") actFix("model_endpoint");
+      else setView("settings", true);
+    };
+  } else if (onbStep === 2) {
+    title.textContent = t("onb.s2.title", "Let me hear you");
+    body.textContent = t("onb.s2.body", "Voice is optional. You can type too.");
+    const ok = d.voiceReady === true;
+    status.textContent = ok ? t("onb.s2.ok", "Voice is ready")
+                            : t("onb.s2.no", "Voice is not ready");
+    status.classList.add(ok ? "ok" : "no");
+    primary.textContent = ok ? t("onb.next", "Next") : t("onb.s2.go", "Check voice");
+    primary.onclick = () => {
+      if (ok) { onbStep = 3; renderOnboard(); return; }
+      onboardVoiceSettings();
+    };
+    second.hidden = false;
+    second.textContent = t("onb.s2.skip", "Skip");
+    second.onclick = () => { onbStep = 3; renderOnboard(); };
+  } else {
+    title.textContent = t("onb.s3.title", "Ready");
+    body.textContent = t("onb.s3.body", "Say what you need. I'll handle the rest.");
+    status.textContent = "";
+    primary.textContent = t("onb.start", "Start");
+    primary.onclick = () => {
+      closeOnboard(false);
+      onboardMark("aidog_onboard_done");
+      try { localStorage.removeItem("aidog_onboard_later"); } catch (e) {}
+      const input = document.getElementById("homeInput");
+      if (input) input.focus();
+    };
+  }
+}
+function showOnboard(step) {
+  const layer = document.getElementById("onboardLayer");
+  if (!layer) return;
+  onbStep = Math.min(3, Math.max(1, Number(step) || 1));
+  layer.hidden = false;
+  renderOnboard();
+  const primary = document.getElementById("onbPrimary");
+  if (primary) primary.focus();
+}
+function closeOnboard(later) {
+  const layer = document.getElementById("onboardLayer");
+  if (layer) layer.hidden = true;
+  if (later) onboardMark("aidog_onboard_later");
+}
+function maybeAutoOpenOnboard() {
+  if (currentView !== "home" || !simpleHomeData) return;
+  const layer = document.getElementById("onboardLayer");
+  if (!layer || !layer.hidden) return;
+  const check = document.getElementById("checkLayer");
+  if (check && !check.hidden) return;
+  if (simpleHomeData.modelReady !== false) return;
+  if (onboardSeen("aidog_onboard_done") || onboardSeen("aidog_onboard_later")) return;
+  showOnboard(1);
+}
+(function wireOnboard() {
+  const guide = document.getElementById("homeGuide");
+  if (guide) guide.addEventListener("click", () => {
+    const d = simpleHomeData || {};
+    showOnboard(d.modelReady === true ? 2 : 1);
+  });
+  const close = document.getElementById("onbClose");
+  if (close) close.addEventListener("click", () => closeOnboard(true));
+  const layer = document.getElementById("onboardLayer");
+  if (layer) layer.addEventListener("click", (ev) => {
+    if (ev.target === layer) closeOnboard(true);
+  });
+  document.addEventListener("keydown", (ev) => {
+    const l = document.getElementById("onboardLayer");
+    if (ev.key === "Escape" && l && !l.hidden) closeOnboard(true);
+  });
+})();
+
+
+/* --- SSOT Phase A (E-UX-3): quick check panel ---------------------------
+   Three rows, three plain words, one fix button per row. Reads only what
+   the simple home already read; unknown is shown as unknown, never ready. */
+function closeCheck() {
+  const layer = document.getElementById("checkLayer");
+  if (layer) layer.hidden = true;
+}
+function openCheckPanelGo(kind) {
+  closeCheck();
+  if (kind === "brain") {
+    if (typeof actFix === "function") actFix("model_endpoint");
+    else setView("settings", true);
+    return;
+  }
+  if (kind === "voice") { onboardVoiceSettings(); return; }
+  setView("settings", true);
+  setTimeout(() => {
+    const card = document.getElementById("compState") || document.getElementById("eyesCard");
+    if (card) card.scrollIntoView({ block: "center" });
+  }, 80);
+}
+function renderCheckRows() {
+  const box = document.getElementById("chkRows");
+  if (!box) return;
+  const d = simpleHomeData || {};
+  const rows = [
+    { kind: "brain", name: t("chk.brain", "Thinking"),
+      ok: d.modelReady, okText: t("chk.ok", "Ready"),
+      noText: t("chk.brainNo", "Not connected"), go: t("chk.fix", "Fix") },
+    { kind: "voice", name: t("chk.voice", "Voice"),
+      ok: d.voiceReady, okText: t("chk.ok", "Ready"),
+      noText: t("chk.voiceNo", "Not ready"), go: t("chk.voiceGo", "Check voice") },
+    { kind: "computer", name: t("chk.computer", "Computer"),
+      ok: d.capReady, okText: t("chk.ok", "Ready"),
+      noText: t("chk.compNo", "Not available"), go: t("chk.compGo", "Open") },
+  ];
+  box.textContent = "";
+  for (const r of rows) {
+    const row = document.createElement("div");
+    row.className = "chk-row";
+    const name = document.createElement("span");
+    name.className = "chk-name";
+    name.textContent = r.name;
+    const st = document.createElement("span");
+    st.className = "chk-state " + (r.ok === true ? "ok" : (r.ok === false ? "no" : ""));
+    st.textContent = r.ok === true ? r.okText
+      : r.ok === false ? r.noText : t("chk.unknown", "Not sure yet");
+    row.appendChild(name);
+    row.appendChild(st);
+    if (r.ok === false) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn";
+      btn.textContent = r.go;
+      btn.addEventListener("click", () => openCheckPanelGo(r.kind));
+      row.appendChild(btn);
+    }
+    box.appendChild(row);
+  }
+}
+function openCheck() {
+  const layer = document.getElementById("checkLayer");
+  if (!layer) return;
+  renderCheckRows();
+  layer.hidden = false;
+  const again = document.getElementById("chkAgain");
+  if (again) again.focus();
+  refreshSimpleHome();
+}
+
+/* SSOT Phase C E-SKY-3: report takeover state to the desktop shell overlay
+   (golden edge glow + top execution bar) and forward its buttons. */
+var takeoverActive = false;
+var takeoverPrefs = {};
+function tkHotkeyMatches(ev, combo) {
+  const parts = String(combo || "Escape").split("+").map(x => x.trim().toLowerCase());
+  const needCtrl = parts.includes("ctrl") || parts.includes("cmd");
+  const needShift = parts.includes("shift");
+  const needAlt = parts.includes("alt");
+  const key = parts.filter(x => !["ctrl", "cmd", "shift", "alt"].includes(x)).pop() || "";
+  if (!!ev.ctrlKey !== needCtrl && !(needCtrl && (ev.ctrlKey || ev.metaKey))) return false;
+  if (!!ev.shiftKey !== needShift || !!ev.altKey !== needAlt) return false;
+  return String(ev.key || "").toLowerCase() === key ||
+    String(ev.code || "").toLowerCase() === key;
+}
+async function refreshTakeoverOverlay() {
+  if (!window.aidogShell || typeof window.aidogShell.takeoverState !== "function") return;
+  try {
+    const res = await fetch("/api/computer/takeover", { cache: "no-store" });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d || d.ok !== true) return;
+    const steps = Array.isArray(d.steps) ? d.steps : [];
+    const total = steps.length;
+    const cur = total ? steps[total - 1] : null;
+    const paused = d.paused === true || d.status === "paused";
+    const active = d.active === true || d.status === "running" || d.status === "paused";
+    takeoverActive = active;
+    takeoverPrefs = (d.prefs && typeof d.prefs === "object") ? d.prefs : {};
+    const overlayOn = takeoverPrefs.show_overlay !== false;
+    const labels = {
+      title: paused ? t("tout.paused", "Paused — letting you work")
+                    : t("tout.working", "AiDog is working"),
+      step: t("tout.step", "Step {n} of {m}")
+        .replace("{n}", String(Math.max(1, total)))
+        .replace("{m}", String(Math.max(total, 1))),
+      pause: t("tout.pause", "Pause"),
+      resume: t("tout.resume", "Continue"),
+      stop: t("tout.stop", "Stop"),
+      status: String(d.status || ""),
+      hideStop: d.status === "done",
+    };
+    window.aidogShell.takeoverState({
+      active: active && overlayOn, paused, status: d.status || "",
+      action: cur ? String(cur.kind || "") : "",
+      goal: String(d.goal || ""), labels,
+    });
+  } catch (e) { /* status poll is best-effort */ }
+}
+async function takeoverControl(action) {
+  const tok = localStorage.getItem(TOKEN_KEY) || "";
+  try {
+    await fetch("/api/computer/takeover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + tok },
+      body: JSON.stringify({ action: String(action || "") }),
+    }).then(r => r.text()).catch(() => "");
+  } catch (e) {}
+  refreshTakeoverOverlay();
+}
+
+
+/* SSOT Phase C E-SKY-5: background listening preference + privacy indicator. */
+var BG_LISTEN_KEY = "aidog_bg_listen";
+function bgListenOn() {
+  try { return localStorage.getItem(BG_LISTEN_KEY) === "1"; } catch (e) { return false; }
+}
+function paintBgBadge() {
+  const cb = document.getElementById("vsBgListen");
+  const badge = document.getElementById("vsBgBadge");
+  const on = bgListenOn();
+  if (cb) cb.checked = on;
+  if (badge) badge.hidden = !(on && vsOn);
+}
+async function setBgListen(on) {
+  try {
+    if (on) localStorage.setItem(BG_LISTEN_KEY, "1");
+    else localStorage.removeItem(BG_LISTEN_KEY);
+  } catch (e) {}
+  const cb = document.getElementById("vsBgListen");
+  if (cb) cb.checked = !!on;
+  if (on) {
+    if (!vsOn) await vfStart();
+  } else if (vsOn || vsSpaceMuted) {
+    vfStop();
+  }
+  paintBgBadge();
+}
+(function wireBgListen() {
+  const cb = document.getElementById("vsBgListen");
+  if (cb) {
+    cb.checked = bgListenOn();
+    cb.addEventListener("change", () => { setBgListen(cb.checked); });
+  }
+  paintBgBadge();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && bgListenOn() && !vsOn) {
+      vfStart();
+    }
+  });
+})();
+/* SSOT Phase C E-SKY-5: Space mutes/resumes the voice session (except while
+   typing in an input/textarea/contenteditable) and Escape stops it. */
+function vfEditableTarget(el) {
+  if (!el || !el.tagName) return false;
+  const tag = String(el.tagName).toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (el.isContentEditable) return true;
+  return !!(el.closest && el.closest('[contenteditable="true"]'));
+}
+document.addEventListener("keydown", (ev) => {
+  if (ev.defaultPrevented) return;
+  if (takeoverActive && tkHotkeyMatches(ev, takeoverPrefs.emergency_stop_hotkey || "Escape")) {
+    ev.preventDefault();
+    takeoverControl("cancel");
+    return;
+  }
+  if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  if (vfEditableTarget(ev.target)) return;
+  if (ev.code === "Space" || ev.key === " ") {
+    if (!vsOn && !vsSpaceMuted) return;
+    ev.preventDefault();
+    if (vsOn && !vsSpaceMuted) {
+      vfStop();
+      vsSpaceMuted = true;
+      vsState(t("voice.vf.muted", "Muted — press Space again to listen."), false);
+    } else if (vsSpaceMuted) {
+      vsSpaceMuted = false;
+      vfStart();
+    }
+  } else if (ev.key === "Escape") {
+    if (vsOn || vsSpaceMuted) {
+      ev.preventDefault();
+      vfStop();
+      vsSpaceMuted = false;
+      vsState(t("voice.vf.esc", "Stopped."), false);
+    }
+  }
+});
+
+/* SSOT Phase C E-SKY-7: Team rooms card (employees + room chat/delivery). */
+var teamData = null;
+var teamOpenRoom = null;
+var teamShowAll = false;
+function teamSay(key, err) {
+  const el = document.getElementById("teamMsg");
+  if (!el) return;
+  el.className = "save-state" + (err ? " err" : "");
+  el.textContent = t(key, "");
+}
+async function teamPost(body) {
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { teamSay("team.needToken", true); return null; }
+  try {
+    const res = await fetch("/api/teamrooms", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify(body) });
+    const doc = await res.json().catch(() => ({}));
+    if (!res.ok || !doc.ok) { teamSay("team.failed", true); return null; }
+    return doc;
+  } catch (e) { teamSay("team.failed", true); return null; }
+}
+function renderTeam() {
+  const empBox = document.getElementById("teamEmployees");
+  const roomBox = document.getElementById("teamRooms");
+  if (!empBox || !roomBox) return;
+  const emps = (teamData && Array.isArray(teamData.employees)) ? teamData.employees : [];
+  const rooms = (teamData && Array.isArray(teamData.rooms)) ? teamData.rooms : [];
+  empBox.innerHTML = emps.length ? emps.map(e => '<div class="ladder-row" data-team-emp="' +
+    escapeHtml(String(e.id || "")) + '"><span>' + escapeHtml(String(e.name || "")) +
+    '</span><span class="what">' + escapeHtml(String(e.role || "")) + '</span>' +
+    '<span class="chip">' + escapeHtml(t("team." + (e.status || "idle"), e.status || "idle")) +
+    '</span><span class="what">T=' + escapeHtml(String(e.temperature)) + ' · ' +
+    escapeHtml(String(e.thinking_depth || "")) + '</span></div>').join("")
+    : '<div class="ladder-row"><span class="what">' + escapeHtml(t("team.noEmp", "No helpers yet.")) + '</span></div>';
+  roomBox.innerHTML = rooms.length ? rooms.map(r => '<div class="ladder-row" data-team-room="' +
+    escapeHtml(String(r.id || "")) + '"><span>' + escapeHtml(String(r.title || "")) +
+    '</span><span class="what">' + escapeHtml(String(r.turns || 0)) + '/' +
+    escapeHtml(String(r.max_turns || 0)) + '</span><span class="chip">' +
+    escapeHtml(String(r.status || "")) + '</span><button class="btn team-open" type="button" data-id="' +
+    escapeHtml(String(r.id || "")) + '">' + escapeHtml(t("team.open", "Open")) + '</button></div>').join("")
+    : '<div class="ladder-row"><span class="what">' + escapeHtml(t("team.noRooms", "No rooms yet.")) + '</span></div>';
+  roomBox.querySelectorAll(".team-open").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const out = await teamPost({ action: "get_room", room_id: btn.dataset.id });
+      if (out && out.room) { teamOpenRoom = out.room; renderTeamRoom(); }
+    });
+  });
+  renderTeamRoom();
+}
+function renderTeamRoom() {
+  const box = document.getElementById("teamRoomView");
+  if (!box) return;
+  const r = teamOpenRoom;
+  if (!r) { box.innerHTML = ""; return; }
+  const allMsgs = Array.isArray(r.messages) ? r.messages : [];
+  const msgs = teamShowAll ? allMsgs.slice(-50) : allMsgs.slice(-6);
+  const rows = msgs.map(m => '<div class="ladder-row"><span>' +
+    escapeHtml(String(m.sender || "")) + '</span><span class="what">' +
+    escapeHtml(String(m.text || "").slice(0, 160)) + '</span></div>').join("") +
+    (allMsgs.length > 6 ? '<div class="ladder-row"><button class="btn" id="teamToggleMsgs" type="button">' +
+      escapeHtml(t(teamShowAll ? "team.showLess" : "team.showAll",
+        teamShowAll ? "Show less" : "Show all")) + '</button></div>' : "");
+  const teamEmps = (teamData && Array.isArray(teamData.employees)) ? teamData.employees : [];
+  const memberRows = (Array.isArray(r.members) ? r.members : []).map(m => {
+    const emp = teamEmps.find(e => String(e.id || "") === String(m.id || "")) || {};
+    const name = String(emp.name || m.name || m.id || "");
+    const role = String(emp.role || m.role || "");
+    const st = emp.status ? t("team." + emp.status, emp.status) : "";
+    return '<span class="chip" data-team-member="' + escapeHtml(String(m.id || "")) + '">' +
+      escapeHtml(name + (role ? " · " + role : "") + (st ? " · " + st : "")) + '</span>';
+  }).join(" ");
+  const summaryLine = t("team.roomSummary", "{n} members · {m} messages")
+    .replace("{n}", String((r.members || []).length))
+    .replace("{m}", String(allMsgs.length));
+  box.innerHTML = '<div class="stat-note">' + escapeHtml(String(r.title || "")) +
+    ' · <span class="chip">' + escapeHtml(String(r.status || "")) + '</span> · ' +
+    escapeHtml(summaryLine) + '</div>' +
+    (memberRows ? '<div class="stat-note team-members">' + memberRows + '</div>' : '') +
+    '<div id="teamMessages">' + rows + '</div>' +
+    (r.status === "open"
+      ? '<div class="cron-create"><input type="text" id="teamTaskInput" maxlength="4000" ' +
+        'data-i18n-ph="team.taskPh" placeholder="Task for the team">' +
+        '<button class="btn primary" id="teamRunBtn" type="button" data-i18n="team.run">Run team</button>' +
+        '<button class="btn" id="teamCoordBtn" type="button" data-i18n="team.coord">Coordinator delivers</button></div>' +
+        '<div class="cron-create"><input type="text" id="teamSayInput" maxlength="4000" ' +
+        'data-i18n-ph="team.sayPh" placeholder="Say something to the room">' +
+        '<button class="btn" id="teamSendBtn" type="button" data-i18n="team.send">Send</button></div>' +
+        '<div class="cron-create"><input type="text" id="teamDelivery" maxlength="4000" ' +
+        'data-i18n-ph="team.deliveryPh" placeholder="Final result to deliver">' +
+        '<button class="btn primary" id="teamFinishBtn" type="button" data-i18n="team.finish">Finish with this result</button></div>'
+      : '<div class="stat-note">' + escapeHtml(t("team.delivered", "Delivered:")) + ' ' +
+        escapeHtml(String((r.delivery || {}).text || "")) + '</div>') +
+    '<span class="save-state" id="teamRoomMsg" role="status"></span>';
+  const send = document.getElementById("teamSendBtn");
+  if (send) send.addEventListener("click", async () => {
+    const inp = document.getElementById("teamSayInput");
+    const text = inp ? String(inp.value || "").trim() : "";
+    if (!text) return;
+    const out = await teamPost({ action: "post", room_id: r.id, sender: "owner", text });
+    if (out) { inp.value = ""; await teamReload(r.id); }
+  });
+  const toggleMsgs = document.getElementById("teamToggleMsgs");
+  if (toggleMsgs) toggleMsgs.addEventListener("click", () => {
+    teamShowAll = !teamShowAll; renderTeamRoom();
+  });
+  const runBtn = document.getElementById("teamRunBtn");
+  if (runBtn) runBtn.addEventListener("click", async () => {
+    const inp = document.getElementById("teamTaskInput");
+    const task = inp ? String(inp.value || "").trim() : "";
+    if (!task) return;
+    teamSay("team.running", false);
+    const out = await teamPost({ action: "run_room", room_id: r.id,
+                                 task, max_rounds: 2 });
+    if (out) { if (inp) inp.value = ""; teamSay("team.ran", false); await teamReload(r.id); }
+  });
+  const coordBtn = document.getElementById("teamCoordBtn");
+  if (coordBtn) coordBtn.addEventListener("click", async () => {
+    teamSay("team.running", false);
+    const out = await teamPost({ action: "finish_room_model", room_id: r.id });
+    if (out) { await teamReload(r.id); teamSay("team.done", false); }
+  });
+  const fin = document.getElementById("teamFinishBtn");
+  if (fin) fin.addEventListener("click", async () => {
+    const inp = document.getElementById("teamDelivery");
+    const delivery = inp ? String(inp.value || "").trim() : "";
+    if (!delivery) return;
+    const out = await teamPost({ action: "finish_room", room_id: r.id,
+                                 delivery, sender: "coordinator" });
+    if (out) { await teamReload(r.id); teamSay("team.done", false); }
+  });
+}
+async function teamReload(openId) {
+  try {
+    const res = await fetch("/api/teamrooms", { cache: "no-store" });
+    teamData = await res.json();
+  } catch (e) { teamData = teamData || {employees: [], rooms: []}; }
+  if (openId) {
+    const out = await teamPost({ action: "get_room", room_id: openId });
+    if (out && out.room) teamOpenRoom = out.room;
+  }
+  renderTeam();
+}
+async function loadTeam() { await teamReload(teamOpenRoom && teamOpenRoom.id); }
+(function wireTeam() {
+  const add = document.getElementById("teamAddEmp");
+  if (add) add.addEventListener("click", async () => {
+    const nameEl = document.getElementById("teamEmpName");
+    const roleEl = document.getElementById("teamEmpRole");
+    const name = nameEl ? String(nameEl.value || "").trim() : "";
+    if (!name) { teamSay("team.needName", true); return; }
+    const out = await teamPost({ action: "add_employee", name,
+      role: (roleEl && roleEl.value.trim()) || "assistant" });
+    if (out) { if (nameEl) nameEl.value = ""; if (roleEl) roleEl.value = "";
+      teamSay("team.added", false); await teamReload(); }
+  });
+  const nr = document.getElementById("teamNewRoom");
+  if (nr) nr.addEventListener("click", async () => {
+    const titleEl = document.getElementById("teamRoomTitle");
+    const title = titleEl ? String(titleEl.value || "").trim() : "";
+    const emps = (teamData && teamData.employees) || [];
+    if (!title) { teamSay("team.needTitle", true); return; }
+    if (emps.length < 2) { teamSay("team.needTwo", true); return; }
+    const extEl = document.getElementById("teamExtName");
+    const extName = extEl ? String(extEl.value || "").trim() : "";
+    const body = { action: "create_room", title,
+      member_ids: emps.map(e => e.id), max_turns: 12 };
+    if (extName) body.external = [{ name: extName, role: "external" }];
+    const out = await teamPost(body);
+    if (out && out.room) {
+      if (titleEl) titleEl.value = "";
+      teamOpenRoom = out.room;
+      teamSay("team.created", false);
+      await teamReload(out.room.id);
+    }
+  });
+})();
+
+/* SSOT Phase C E-SKY-12: takeover preferences card (GET/POST /api/computer/prefs). */
+async function loadTakeoverPrefs() {
+  try {
+    const res = await fetch("/api/computer/prefs", { cache: "no-store" });
+    const doc = await res.json();
+    const p = (doc && doc.prefs) || {};
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+    const chk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+    set("topAutoResume", p.auto_resume || "manual");
+    set("topHotkey", p.emergency_stop_hotkey || "Escape");
+    chk("topShowOverlay", p.show_overlay !== false);
+    chk("topRestoreFocus", p.restore_focus !== false);
+    chk("topCapture", p.capture_enabled !== false);
+    chk("topPrivacyPause", p.privacy_pause !== false);
+    chk("topBrowserVisible", p.browser_visible === true);
+    set("topStepDelay", p.step_delay_ms == null ? 120 : p.step_delay_ms);
+    set("topMaxSteps", p.max_steps == null ? 20 : p.max_steps);
+  } catch (e) {}
+}
+function topVal(id, fallback) { const el = document.getElementById(id); return el ? el.value : fallback; }
+function topChk(id) { const el = document.getElementById(id); return !!(el && el.checked); }
+async function saveTakeoverPrefs() {
+  const msg = document.getElementById("topMsg");
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { if (msg) { msg.className = "save-state err"; msg.textContent = t("top.needToken", "Save the access token first."); } return; }
+  const body = {
+    auto_resume: topVal("topAutoResume", "manual"),
+    emergency_stop_hotkey: topVal("topHotkey", "Escape"),
+    show_overlay: topChk("topShowOverlay"),
+    restore_focus: topChk("topRestoreFocus"),
+    capture_enabled: topChk("topCapture"),
+    privacy_pause: topChk("topPrivacyPause"),
+    browser_visible: topChk("topBrowserVisible"),
+    step_delay_ms: Number(topVal("topStepDelay", "120")) || 0,
+    max_steps: Number(topVal("topMaxSteps", "20")) || 20,
+  };
+  try {
+    const res = await fetch("/api/computer/prefs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + token },
+      body: JSON.stringify(body) });
+    const doc = await res.json().catch(() => ({}));
+    if (msg) {
+      msg.className = "save-state" + (res.ok && doc.ok ? "" : " err");
+      msg.textContent = res.ok && doc.ok ? t("top.saved", "Saved.") : t("top.saveFailed", "Could not save — check the values.");
+    }
+    if (res.ok && doc.ok) loadTakeoverPrefs();
+  } catch (e) {
+    if (msg) { msg.className = "save-state err"; msg.textContent = t("top.saveFailed", "Could not save — check the values."); }
+  }
+}
+
+/* SSOT Phase C E-DEVICE-1 UI: local device registry card. */
+var deviceList = [];
+function devSay(key, err, text) {
+  const el = document.getElementById("deviceMsg");
+  if (!el) return;
+  el.className = "save-state" + (err ? " err" : "");
+  el.textContent = text || t(key, "");
+}
+async function devPost(body) {
+  const tok = localStorage.getItem(TOKEN_KEY) || "";
+  if (!tok) { devSay("dev.needToken", true); return null; }
+  try {
+    const res = await fetch("/api/devices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+        "Authorization": "Bearer " + tok },
+      body: JSON.stringify(body) });
+    const doc = await res.json().catch(() => ({}));
+    if (!res.ok || !doc.ok) { devSay("dev.failed", true, doc && doc.error ? String(doc.error) : ""); return null; }
+    return doc;
+  } catch (e) { devSay("dev.failed", true); return null; }
+}
+async function loadDevices() {
+  try {
+    const res = await fetch("/api/devices", { cache: "no-store" });
+    const doc = await res.json();
+    deviceList = (doc && Array.isArray(doc.devices)) ? doc.devices : [];
+  } catch (e) { deviceList = []; }
+  const box = document.getElementById("deviceList");
+  if (!box) return;
+  if (!deviceList.length) {
+    box.innerHTML = '<div class="ladder-row"><span class="what">' + escapeHtml(t("dev.empty", "No devices yet.")) + '</span></div>';
+    return;
+  }
+  box.innerHTML = deviceList.map(d => '<div class="ladder-row" data-device-id="' +
+    escapeHtml(String(d.id || "")) + '"><span>' + escapeHtml(String(d.name || "")) +
+    '</span><span class="what">' + escapeHtml(String(d.kind || "")) + '</span>' +
+    '<span class="chip">' + escapeHtml(t("dev.status." + (d.status || "unknown"), d.status || "unknown")) +
+    '</span><button class="btn dev-check" type="button" data-id="' + escapeHtml(String(d.id || "")) +
+    '">' + escapeHtml(t("dev.check", "Check")) + '</button>' +
+    '<button class="btn dev-remove" type="button" data-id="' + escapeHtml(String(d.id || "")) +
+    '">' + escapeHtml(t("dev.remove", "Remove")) + '</button></div>').join("");
+  box.querySelectorAll(".dev-check").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      devSay("dev.checking", false);
+      const out = await devPost({ action: "execute", device_id: btn.dataset.id, action_name: "status" });
+      if (out) devSay("dev.ok", false, t("dev.checkOk", "OK: ") + String(out.evidence || ""));
+    });
+  });
+  box.querySelectorAll(".dev-remove").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const out = await devPost({ action: "remove", device_id: btn.dataset.id });
+      if (out) { devSay("dev.removed", false); await loadDevices(); }
+    });
+  });
+}
+(function wireDevices() {
+  const add = document.getElementById("deviceAddBtn");
+  if (add) add.addEventListener("click", async () => {
+    const nameEl = document.getElementById("deviceName");
+    const kindEl = document.getElementById("deviceKind");
+    const name = nameEl ? String(nameEl.value || "").trim() : "";
+    if (!name) { devSay("dev.needName", true); return; }
+    const out = await devPost({ action: "add", name,
+      kind: (kindEl && kindEl.value) || "other", status: "online" });
+    if (out) { nameEl.value = ""; devSay("dev.added", false); await loadDevices(); }
+  });
+})();
+(function wireTakeoverPrefs() {
+  const btn = document.getElementById("topSaveBtn");
+  if (btn) btn.addEventListener("click", saveTakeoverPrefs);
+})();
+(function wireTakeoverOverlay() {
+  if (window.aidogShell && typeof window.aidogShell.onTakeoverControl === "function") {
+    window.aidogShell.onTakeoverControl((action) => takeoverControl(action));
+  }
+  if (window.aidogShell && typeof window.aidogShell.takeoverState === "function") {
+    refreshTakeoverOverlay();
+    setInterval(refreshTakeoverOverlay, 1500);
+  }
+})();
+(function wireCheckPanel() {
+  const close = document.getElementById("chkClose");
+  if (close) close.addEventListener("click", closeCheck);
+  const layer = document.getElementById("checkLayer");
+  if (layer) layer.addEventListener("click", (ev) => {
+    if (ev.target === layer) closeCheck();
+  });
+  const again = document.getElementById("chkAgain");
+  if (again) again.addEventListener("click", () => { refreshSimpleHome(); });
+  document.addEventListener("keydown", (ev) => {
+    const l = document.getElementById("checkLayer");
+    if (ev.key === "Escape" && l && !l.hidden) closeCheck();
+  });
 })();

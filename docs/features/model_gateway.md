@@ -286,12 +286,12 @@ ADD/dedup/chips/bar, checkbox skip, 32 cap, zh/en repaint, reload restores).
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6280/6280** ·
-  `python3 tests/web_console_p3.py` → **1331/1331** · `python3
+- **Standing gates**: `python3 -m mycore.tests.run` → **6685/6685** ·
+  `python3 tests/web_console_p3.py` → **1449/1449** · `python3
   tests/frontend_touch4.py` → **250/250** (legs EC1–EC8: the per-endpoint cap
   pair renders, prefills a declared value, stays empty when inheriting, is
   read-only on the primary row, ships ONLY declared caps, and keeps an
-  explicit 0 distinct from a cleared field) · locale packs **3716** keys per
+  explicit 0 distinct from a cleared field) · locale packs **4047** keys per
   pack.
 
 ## Deliberately not in this car
@@ -302,3 +302,43 @@ ADD/dedup/chips/bar, checkbox skip, 32 cap, zh/en repaint, reload restores).
 * any local proxy process (owner decision: panel, not gateway daemon),
 * touching the one-line spec's permissive `key_env` grammar (operator-level
   trust, unchanged).
+
+
+## Saved model routes, thinking depth, usage log and context ring (Phase D E-AIVY-9)
+
+`mycore/modelux.py` stores model UX state under `<state>/modelux/`
+(`modelux.json` + `usage.jsonl`, 0600 files, 0700 folders):
+
+- **Saved routes**: `save_route` keeps multiple routes per provider, each
+  with its own `name`, `base_url`, `model` and `key_slot` (an uppercase
+  `KEY_SLOT` name; raw key values are refused with `raw_key_refused`),
+  updating in place via `route_id`. Changing an address never borrows another
+  route's key. `select_route` persists the global active route;
+  `resolve_active` returns its public fields and slot name only.
+  `list_routes` shows saved models and the active item; `pick_model` updates
+  a route's model globally when active; `delete_route` clears the active id
+  when needed. `fetch_models(route_id, fetcher)` uses an injected fetcher
+  seam (no network without one → `fetch_unavailable`) receiving only public
+  route fields, and stores up to 200 model ids.
+- **Thinking depth**: five levels `default/off/low/medium/high` mapped to
+  `None/none/low/medium/high`. `thinking_plan(model_support=False)` disables
+  non-default options with an explicit explanation and falls back to default.
+  `set_thinking_depth` validates the level; `begin_turn` snapshots route and
+  thinking depth for the current turn (reused while active), so mid-turn
+  changes affect only the next turn (`effective_next`), and `end_turn`
+  clears the snapshot.
+- **Usage / cache log**: `record_usage` appends metadata only (tokens,
+  cache hits/creation, duration, ok, route/provider/model — never content or
+  key material), bounded to 1000 rows. `usage_log` returns newest rows plus
+  totals and cache hit rate; `clear_usage` empties the log.
+- **Context ring**: `context_ring(used_tokens, limit_tokens)` returns
+  percent, remaining tokens, a 20-cell ring string and state
+  `ok|near|compact` plus `compact_due`, using the persisted threshold
+  (`set_context_threshold`, 50..95, default 80; invalid input refused).
+  `auto_summary` gives a bounded deterministic summary of long task text or
+  message lists.
+- **HTTP**: `GET /api/modelux` (read model; `?support=0` shows the
+  unsupported-model plan) and Bearer `POST /api/modelux` (`save_route`,
+  `select_route`, `delete_route`, `fetch_models`, `pick_model`,
+  `set_thinking`, `set_context_threshold`, `record_usage`, `clear_usage`,
+  `begin_turn`, `end_turn`, `context_ring`, `auto_summary`).

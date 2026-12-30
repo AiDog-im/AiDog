@@ -52,7 +52,7 @@ uses the same pattern:
 
 ```
 python3 -m mycore.aipay grant --chain <chain> --asset <asset> --to <recipient> \
-  --per-payment <n> --per-window <n> --window-seconds <86400> --total <n> \
+  --per-payment <n> --per-window <n> --window-seconds <86432> --total <n> \
   --approval-mode auto --escalate-above <n> --expiry <ISO-8601>
 ```
 

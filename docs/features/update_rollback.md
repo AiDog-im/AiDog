@@ -60,3 +60,54 @@ Every update is reversible, and applying an update on a schedule is opt-in.
   network, no credential read or write, state confined to temp dirs.
 - Core suite, source-language lint, the publish gate and `aidog doctor` all
   pass with this change in the tree.
+
+
+## Upgrade safety, data lifecycle and unified error guide (Phase D E-AIVY-12)
+
+`mycore/upgradeguard.py` covers install/upgrade/startup safety:
+
+- **Data separation**: `verify_separation(program_dir, state_dir, secrets_path)`
+  reports whether state sits outside the program tree and whether the secrets
+  file is private (0600) with named checks.
+- **Upgrade backup**: `prepare_upgrade(paths, backup_dir, from/to_version)`
+  copies every existing data area (settings/memory/skills/tasks/config/access)
+  into a 0700 backup directory with 0600 files and a sha256 `manifest.json`
+  (files, bytes, digest per area, missing areas listed);
+  `restore_backup` verifies digests before restoring and refuses missing or
+  tampered entries (`bad_manifest`, `digest_mismatch`).
+- **Config repair/archive**: `load_or_repair` repairs BOM/trailing-comma JSON
+  in place while archiving the broken input; an unrepairable file is archived
+  byte-for-byte (never silently deleted), a fresh default is written and a
+  rebuild guide is returned.
+- **Uninstall choices**: `uninstall_plan` lists locations/sizes and the
+  keep-data vs delete-everything choices; `apply_uninstall` requires an
+  explicit `UNINSTALL` confirmation and reports removed/kept paths.
+- **Update notice**: `compare_versions`/`update_notice` report availability
+  honestly and drop unsafe download URLs (`url_safe: false`).
+- **Step progress**: `step_progress`/`advance_step` compute percent and
+  labels (including failure) for startup/upgrade steps.
+- **Proxy support**: `parse_proxy`/`proxy_env` accept HTTP(S), SOCKS5 and
+  SOCKS5H proxies (default ports for HTTP/SOCKS), validate host/port, mark
+  basic auth without echoing credentials, and keep loopback in `NO_PROXY`.
+- **Reconnect**: `backoff_delay` doubles 1→2→4… capped at 60s;
+  `reconnect_tick` tracks attempts/next retry and resets on success;
+  `reconnect_due` lists components ready to retry after a network/background
+  restart.
+
+`mycore/errorguide.py` turns every failure into one three-part answer:
+
+- `classify_error(error, status, message, kind)` maps HTTP statuses and
+  message keywords to ten stable types (`network`, `auth`, `rate_limit`,
+  `timeout`, `config`, `permission`, `not_found`, `validation`, `upstream`,
+  `unknown`), returns `what`/`why`/`next` plus model guidance (`retry`,
+  `switch_route`, `ask_user`, `fix_config`) and a Chinese `voice_text` for
+  spoken errors; `render_ui` formats the three-part block.
+- `partial_result` keeps completed results and states unfinished counts and
+  timeout; `search_gap` never claims completeness when sources are missing,
+  partial or truncated; `preserve_conversation` returns the conversation
+  unchanged with `reset: false` / `context_intact: true` when a failure
+  happens.
+- **HTTP**: `GET /api/errorguide` (classification without echoing the
+  message), Bearer `POST /api/errorguide` (`classify`, `partial_result`,
+  `search_gap`, `preserve_conversation`) and read-only
+  `GET /api/upgradeguard` (`view=notice|proxy|progress`).

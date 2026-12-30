@@ -970,12 +970,60 @@ def release_inputs(sys_platform: str | None = None, *, runner=None,
         exe = which("osascript")
         if not exe:
             return {"ok": False, "platform": plat}
-        script = ('tell application "System Events" to key up '
-                  '{command down, shift down, option down, control down}')
+        script = ("ObjC.import('CoreGraphics'); "
+                  "var src=$.CGEventSourceCreate($.kCGEventSourceStateHIDSystemState); "
+                  "[55,56,58,59].forEach(function(c){ "
+                  "var e=$.CGEventCreateKeyboardEvent(src,c,false); "
+                  "$.CGEventPost($.kCGHIDEventTap,e); }); 'DONE';")
         try:
-            rc, out, err = _run([exe, "-e", script], env=_env(), runner=runner,
-                                timeout=8)
+            rc, out, err = _run([exe, "-l", "JavaScript", "-e", script],
+                                env=_env(), runner=runner, timeout=8)
             return {"ok": rc == 0, "platform": plat}
         except Exception:  # noqa: BLE001
             return {"ok": False, "platform": plat}
     return {"ok": False, "platform": plat}
+
+
+def clipboard_write(text: object, *, sys_platform: str | None = None,
+                    runner=None, which=shutil.which) -> dict:
+    """Set the system clipboard (max 20000 chars). Never echoes the text."""
+    if not isinstance(text, str) or len(text) > 20000:
+        raise InputError("clipboard text must be a string of up to 20000 chars")
+    plat = _platform(sys_platform)
+    if plat == "windows":
+        script = "Set-Clipboard -Value $env:AIDOG_DIN_TEXT; 'DONE'"
+        rc, out, err = _ps(_encoded(script),
+                           {**_env(), "AIDOG_DIN_TEXT": text}, runner=runner)
+    elif plat == "macos":
+        rc, out, err = _run(
+            ["osascript", "-e", "on run argv",
+             "-e", "set the clipboard to (item 1 of argv)",
+             "-e", "end run", text], env=_env(), runner=runner)
+        out = "DONE" if rc == 0 else out
+    else:
+        raise InputError("clipboard is implemented for Windows and macOS only")
+    if rc != 0 or "DONE" not in out:
+        msg = (err or out or f"exit {rc}").strip().splitlines()[-1:] or [""]
+        raise InputError("clipboard write failed: " + msg[0][:120])
+    return {"ok": True, "chars": len(text)}
+
+
+def clipboard_read(*, sys_platform: str | None = None, runner=None,
+                   which=shutil.which, max_chars: int = 4000) -> dict:
+    """Read the clipboard (bounded). Callers must redact before logging."""
+    plat = _platform(sys_platform)
+    if plat == "windows":
+        rc, out, err = _ps(_encoded(
+            "$v = Get-Clipboard -Raw; if ($null -eq $v) { $v = '' }; $v"),
+            _env(), runner=runner)
+    elif plat == "macos":
+        rc, out, err = _run(["pbpaste"], env=_env(), runner=runner)
+    else:
+        raise InputError("clipboard is implemented for Windows and macOS only")
+    if rc != 0:
+        msg = (err or out or f"exit {rc}").strip().splitlines()[-1:] or [""]
+        raise InputError("clipboard read failed: " + msg[0][:120])
+    limit = max(1, min(int(max_chars or 4000), 20000))
+    body = str(out or "")
+    return {"ok": True, "text": body[:limit], "chars": len(body),
+            "truncated": len(body) > limit}

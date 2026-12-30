@@ -146,7 +146,9 @@ def review_package(pkg: Path, slug: str, *, source: str = "staged") -> dict:
     if out["revoked"]:
         out["reason"] = "revoked"
         return out
-    if source != "staged":
+    allowed_sources = ("staged", "local", "subdir", "github", "pip",
+                       "marketplace", "remote", "repo")
+    if source not in allowed_sources:
         out["reason"] = "source_not_allowed"
         return out
     try:

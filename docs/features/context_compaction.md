@@ -112,3 +112,17 @@ unrelated.
   everything else lands in ONE merged line, the payload stays below the
   source, and marker origin parsing)
 - `python3 tests/docs_numbers.py` → this page's numbers match the tree
+
+
+## Handoff, archive paging and screenshot downgrade (Phase C)
+
+`mycore/compaction_upgrade.py` adds three bounded helpers without changing the
+existing fold contract: a five-section informational handoff
+(`goal/constraints/progress/evidence/open_questions`, plus optional screenshot
+notes) explicitly marked non-authoritative (`can_change_permissions:false`,
+`can_approve:false`); a local `compaction_archive.jsonl` archive written 0600
+with paged recall (bounded page size and filename validation); and
+`downgrade_old_screenshots`, which replaces old image/large payload rows with
+`[old screenshot omitted]` while preserving the newest rows. Tests cover
+bounds, authority flags, paging, 0600 mode, traversal refusal and payload
+reduction.

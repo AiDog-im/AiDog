@@ -433,6 +433,18 @@ _JS_CLICK = ("(function () {" + _JS_HELPERS + r"""
   return JSON.stringify(out);
 })()""")
 
+_JS_RECT = ("(function () {" + _JS_HELPERS + r"""
+  var els = interactive();
+  var el = els[{N} - 1];
+  if (!el) return JSON.stringify({ok: false, reason: 'notfound'});
+  var r = el.getBoundingClientRect();
+  var x = Math.round(r.left + r.width / 2);
+  var y = Math.round(r.top + r.height / 2);
+  if (r.width <= 0 && r.height <= 0) return JSON.stringify({ok: false, reason: 'notvisible'});
+  return JSON.stringify({ok: true, x: x, y: y, tag: el.tagName.toLowerCase(),
+                         label: label(el), vw: window.innerWidth, vh: window.innerHeight});
+})()""")
+
 _JS_FOCUS = ("(function () {" + _JS_HELPERS + r"""
   var els = interactive();
   var el = els[{N} - 1];
@@ -457,7 +469,8 @@ _JS_FOCUS = ("(function () {" + _JS_HELPERS + r"""
 class _Browser:
     def __init__(self, binary: str, port: int, profile: Path,
                  proc: subprocess.Popen, cdp: _CDP, sid: str,
-                 err_path: Path) -> None:
+                 err_path: Path, *, ephemeral: bool = True) -> None:
+        self.ephemeral = bool(ephemeral)
         self.binary = binary
         self.port = port
         self.profile = profile
@@ -485,7 +498,8 @@ class _Browser:
                         break
                     except Exception:                            # noqa: BLE001
                         continue
-            shutil.rmtree(self.profile, ignore_errors=True)
+            if self.ephemeral:
+                shutil.rmtree(self.profile, ignore_errors=True)
 
 
 _LOCK = threading.RLock()
@@ -511,24 +525,119 @@ def _stderr_tail(path: Path, n: int = 400) -> str:
         return ""
 
 
+PROFILE_MODES = ("personal", "clean")
+PROFILE_FILE = "profile.json"
+
+
+def _profile_root(state_dir=None) -> Path:
+    if state_dir is not None:
+        return Path(state_dir) / "browser"
+    from lib import profile_paths as _pp
+    return _pp.state_dir(REPO) / "browser"
+
+
+def profile_mode(state_dir=None) -> str:
+    try:
+        p = _profile_root(state_dir) / PROFILE_FILE
+        if p.is_file():
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and doc.get("mode") in PROFILE_MODES:
+                return str(doc["mode"])
+    except Exception:  # noqa: BLE001
+        pass
+    return "clean"
+
+
+def set_profile_mode(mode: str, state_dir=None) -> dict:
+    m = str(mode or "").strip().lower()
+    if m not in PROFILE_MODES:
+        raise ToolError("profile mode must be personal|clean")
+    closed = False
+    if state_dir is None:
+        with _LOCK:
+            if _BROWSER is not None:
+                _close_locked()
+                closed = True
+    root = _profile_root(state_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    target = root / PROFILE_FILE
+    tmp = target.with_suffix(".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps({"mode": m}).encode("utf-8"))
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, target)
+    return {"ok": True, "mode": m, "closed_session": closed,
+            "login_state": "persisted" if m == "personal" else "ephemeral"}
+
+
+def profile_paths(mode: str | None = None,
+                  state_dir=None) -> tuple[Path, bool]:
+    """Return (profile directory, ephemeral) for the chosen mode."""
+    m = mode or profile_mode(state_dir)
+    if m == "personal":
+        p = _profile_root(state_dir) / "personal-profile"
+        p.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(p, 0o700)
+        except OSError:
+            pass
+        return p, False
+    p = Path(tempfile.mkdtemp(prefix="aidog-browser-"))
+    return p, True
+
+
+def launch_args(binary: str, port: int, profile: Path, *,
+                visible: bool = False) -> list[str]:
+    """Chrome command line. Visible mode omits --headless; CDP input events
+    still do not move the OS pointer, so clicks do not steal the user mouse."""
+    cmd = [binary]
+    if not visible:
+        cmd.append("--headless")
+    cmd += ["--no-sandbox", "--disable-gpu",
+            "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
+            "--disable-background-networking", "--disable-component-update",
+            "--disable-sync", "--disable-default-apps", "--remote-allow-origins=*",
+            f"--remote-debugging-port={port}", f"--user-data-dir={profile}"]
+    if visible:
+        cmd += ["--window-size=1280,860", "--window-position=40,40"]
+    cmd.append("about:blank")
+    return cmd
+
+
+def visible_mode() -> bool:
+    raw = str(os.environ.get("AIDOG_BROWSER_VISIBLE", "") or "").strip().lower()
+    if raw:
+        return raw in ("1", "true", "yes", "on")
+    try:
+        from mycore import takeover_config as _tc
+        return _tc.load().get("browser_visible") is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _start() -> _Browser:
     binary, attempts = find_binary()
     if not binary:
         raise ToolError("browser binary not found; tried: " + " · ".join(attempts))
     port = _free_port()
-    profile = Path(tempfile.mkdtemp(prefix="aidog-browser-"))
+    profile, ephemeral = profile_paths()
     err_path = profile / "chrome.stderr.log"
-    cmd = [binary, "--headless", "--no-sandbox", "--disable-gpu",
-           "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
-           "--disable-background-networking", "--disable-component-update",
-           "--disable-sync", "--disable-default-apps", "--remote-allow-origins=*",
-           f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
-           "about:blank"]
+    cmd = launch_args(binary, port, profile, visible=visible_mode())
     try:
         with err_path.open("wb") as err_f:
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_f)
     except OSError as e:
-        shutil.rmtree(profile, ignore_errors=True)
+        shutil.rmtree(profile, ignore_errors=True) if ephemeral else None
         raise ToolError(f"cannot launch {binary}: {type(e).__name__}: {e}") from None
     # DevTools readiness via GET /json/version (NOT /json/new — modern Chrome
     # requires PUT there; navigation goes through the websocket instead).
@@ -538,7 +647,7 @@ def _start() -> _Browser:
     while time.monotonic() < deadline and not ws_url:
         if proc.poll() is not None:
             tail = _stderr_tail(err_path)
-            shutil.rmtree(profile, ignore_errors=True)
+            shutil.rmtree(profile, ignore_errors=True) if ephemeral else None
             raise ToolError(f"browser exited with code {proc.returncode} during startup"
                             + (f"; stderr tail: {tail}" if tail else ""))
         try:
@@ -558,7 +667,7 @@ def _start() -> _Browser:
             proc.wait(timeout=3)
         except Exception:                                        # noqa: BLE001
             pass
-        shutil.rmtree(profile, ignore_errors=True)
+        shutil.rmtree(profile, ignore_errors=True) if ephemeral else None
         raise ToolError(f"browser DevTools endpoint not ready after "
                         f"{STARTUP_TIMEOUT:g}s ({last})")
     try:
@@ -579,11 +688,12 @@ def _start() -> _Browser:
             proc.wait(timeout=3)
         except Exception:                                        # noqa: BLE001
             pass
-        shutil.rmtree(profile, ignore_errors=True)
+        shutil.rmtree(profile, ignore_errors=True) if ephemeral else None
         if isinstance(e, ToolError):
             raise
         raise ToolError(f"CDP handshake failed: {type(e).__name__}: {e}") from None
-    return _Browser(binary, port, profile, proc, cdp, sid, err_path)
+    return _Browser(binary, port, profile, proc, cdp, sid, err_path,
+                    ephemeral=ephemeral)
 
 
 def _close_locked() -> None:
@@ -930,24 +1040,96 @@ def snapshot() -> str:
     return out
 
 
-def click(ref: str) -> str:
-    """browser_click: click the element at a positional @eN ref."""
-    n = _ref_index(ref)
+def _parse_click_target(ref: object):
+    """Return ('el', n) for @eN/eN/N or ('xy', x, y) for @x,y / x,y."""
+    if isinstance(ref, str):
+        raw = ref.strip()
+        m = re.fullmatch(r"@?\s*(-?\d+)\s*,\s*(-?\d+)\s*", raw)
+        if m:
+            x, y = int(m.group(1)), int(m.group(2))
+            if not (0 <= x <= 20000 and 0 <= y <= 20000):
+                raise ToolError("click coordinates must be within 0..20000")
+            return ("xy", x, y)
+    return ("el", _ref_index(ref))
+
+
+def _dispatch_click_at(b, x: int, y: int, *, button: str = "left",
+                       double: bool = False) -> None:
+    btn = {"left": "left", "right": "right", "middle": "middle"}.get(button)
+    if btn is None:
+        raise ToolError("button must be left|right|middle|hover")
+    counts = [1, 2] if double else [1]
+    for count in counts:
+        for typ in ("mousePressed", "mouseReleased"):
+            b.cdp.call("Input.dispatchMouseEvent", {
+                "type": typ, "x": int(x), "y": int(y),
+                "button": btn, "clickCount": count,
+                "buttons": (1 if btn == "left" else 2 if btn == "right" else 4)
+                           if typ == "mousePressed" else 0,
+            }, session=b.sid, timeout=15)
+
+
+def click(ref: str, *, button: str = "left", double: bool = False,
+          scroll: float | int = 0) -> str:
+    """browser_click: click/right-click/double-click/hover/scroll at @eN or
+    at page coordinates '@x,y'. A plain @eN left click keeps the old reply."""
+    kind, *rest = _parse_click_target(ref)
+    btn = str(button or "left").strip().lower()
+    if btn not in ("left", "right", "middle", "hover"):
+        raise ToolError("button must be left|right|middle|hover")
+    try:
+        delta = float(scroll or 0)
+    except (TypeError, ValueError):
+        raise ToolError("scroll must be a number") from None
+    if delta != delta or abs(delta) > 10000:
+        raise ToolError("scroll must be within +-10000")
     with _LOCK:
         _require()
-        d = _as_obj(_evaluate(_JS_CLICK.replace("{N}", str(n))))
-        if not d.get("ok"):
-            if d.get("reason") == "notfound":
-                raise ToolError(f"ref not found, re-snapshot (@e{n} does not exist "
-                                "in the current DOM — refs are positional)")
-            if d.get("reason") == "clickerror":
-                raise ToolError(f"click on @e{n} raised {d.get('error')}")
-            raise ToolError(f"cannot click @e{n}: {d.get('reason')}")
+        label_el, tag = "", ""
+        if kind == "el":
+            n = rest[0]
+            d = _as_obj(_evaluate(_JS_RECT.replace("{N}", str(n))))
+            if not d.get("ok"):
+                if d.get("reason") == "notfound":
+                    raise ToolError(f"ref not found, re-snapshot (@e{n} does not exist "
+                                    "in the current DOM — refs are positional)")
+                raise ToolError(f"cannot reach @e{n}: {d.get('reason')}")
+            x, y = int(d.get("x", 0)), int(d.get("y", 0))
+            label_el, tag = str(d.get("label", "")), str(d.get("tag", ""))
+            vw, vh = int(d.get("vw") or 0), int(d.get("vh") or 0)
+            if (vw and not 0 <= x < vw) or (vh and not 0 <= y < vh):
+                raise ToolError(f"@e{n} is outside the current viewport")
+            where = f"@e{n}"
+        else:
+            x, y = rest[0], rest[1]
+            where = f"@{x},{y}"
+        b = _require()
+        if delta:
+            b.cdp.call("Input.dispatchMouseEvent", {
+                "type": "mouseWheel", "x": x, "y": y,
+                "deltaX": 0, "deltaY": delta}, session=b.sid, timeout=15)
+            t0 = time.monotonic()
+            time.sleep(0.08)
+            return f"scrolled {where} by {delta:g}"
+        if btn == "hover":
+            b.cdp.call("Input.dispatchMouseEvent", {
+                "type": "mouseMoved", "x": x, "y": y,
+                "button": "none", "buttons": 0}, session=b.sid, timeout=15)
+            time.sleep(0.05)
+            return f"hovered {where}" + (f" [{tag}]" if kind == "el" else "")
+        _dispatch_click_at(b, x, y, button=btn, double=bool(double))
         time.sleep(0.05)                 # let a navigation commit
         b = _require()
         if _evaluate("String(document.readyState)") != "complete":
-            _wait_settled(b, f"click on @e{n}")
-    return f"clicked @e{n} [{d.get('tag', '')}] \"{d.get('label', '')}\""
+            _wait_settled(b, f"click on {where}")
+    suffix = ""
+    if btn != "left":
+        suffix += f" ({btn})"
+    if double:
+        suffix += " (double)"
+    if kind == "el":
+        return f"clicked @e{rest[0]} [{tag}] \"{label_el}\"{suffix}"
+    return f"clicked {where}{suffix}"
 
 
 def type_text(ref: str, text: str, submit: bool = False) -> str:
@@ -1010,4 +1192,221 @@ def close() -> str:
         if _BROWSER is None:
             return "no browser session"
         _close_locked()
-    return "browser closed (process and temp profile removed)"
+    return "browser closed (process stopped; clean profile removed, personal kept)"
+
+
+# --------------------------------------- multi-tab / dialogs / deep DOM -----
+
+_JS_DEEP_HELPERS = r"""
+  function rootsAll() {
+    var out = [document];
+    function walk(root) {
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      var node = walker.currentNode;
+      while (node) {
+        if (node.shadowRoot) { out.push(node.shadowRoot); walk(node.shadowRoot); }
+        if (node.tagName === 'IFRAME') {
+          try { var d = node.contentDocument;
+                if (d) { out.push(d); walk(d); } } catch (e) {}
+        }
+        node = walker.nextNode();
+      }
+    }
+    walk(document);
+    return out;
+  }
+  function deepInteraction(sel) {
+    var out = [];
+    rootsAll().forEach(function (root) {
+      if (!root || !root.querySelectorAll) return;
+      Array.prototype.forEach.call(root.querySelectorAll(sel), function (el) {
+        var r = el.getBoundingClientRect();
+        if ((r.width > 0 || r.height > 0) || el.getClientRects().length > 0) out.push(el);
+      });
+    });
+    return out;
+  }
+"""
+
+_JS_DEEP_FIND = ("(function () {" + _JS_DEEP_HELPERS + r"""
+  var needle = {NEEDLE};
+  var raw = [];
+  rootsAll().forEach(function (root) {
+    var txt = '';
+    try { txt = (root.body && root.body.innerText) || root.textContent || ''; }
+    catch (e) { txt = ''; }
+    var low = txt.toLowerCase();
+    var pos = 0;
+    while (raw.length < {MAX}) {
+      var idx = low.indexOf(needle.toLowerCase(), pos);
+      if (idx < 0) break;
+      raw.push(txt.slice(Math.max(0, idx - 40), idx + needle.length + 40));
+      pos = idx + Math.max(1, needle.length);
+    }
+  });
+  return JSON.stringify({ok: true, count: raw.length, matches: raw.slice(0, {MAX})});
+})()""")
+
+ENGINES = ("cdp", "playwright", "jsdom")
+
+
+def select_engine(availability=None) -> dict:
+    """Pick an engine: CDP first, then Playwright, then JS-DOM fallback."""
+    avail = availability if isinstance(availability, dict) else None
+    if avail is None:
+        try:
+            avail = {"cdp": available(), "playwright": False,
+                     "jsdom": bool(shutil.which("node"))}
+        except Exception:  # noqa: BLE001
+            avail = {"cdp": False, "playwright": False, "jsdom": False}
+    for name in ENGINES:
+        if avail.get(name):
+            return {"ok": True, "engine": name, "available": True,
+                    "fallback": name != "cdp"}
+    return {"ok": False, "engine": "", "available": False,
+            "reason": "no_browser_engine", "tried": list(ENGINES)}
+
+
+def _target_pages(cdp) -> list[dict]:
+    res = cdp.call("Target.getTargets", timeout=10)
+    out = []
+    for t in (res or {}).get("targetInfos") or []:
+        if not isinstance(t, dict) or t.get("type") != "page":
+            continue
+        out.append({"id": str(t.get("targetId") or ""),
+                    "url": str(t.get("url") or ""),
+                    "title": str(t.get("title") or "")})
+    return out
+
+
+def tabs() -> list[dict]:
+    """List open page targets (bounded to 32)."""
+    with _LOCK:
+        b = _require()
+        return _target_pages(b.cdp)[:32]
+
+
+def open_tab(url: str) -> str:
+    """Open a new browser tab (URL policy applies)."""
+    u = _check_url(url)
+    with _LOCK:
+        b = _require()
+        res = b.cdp.call("Target.createTarget",
+                         {"url": u, "newWindow": False}, timeout=15)
+        tid = str((res or {}).get("targetId") or "")
+        if not tid:
+            raise ToolError("Target.createTarget returned no targetId")
+    return f"opened tab {tid[:12]} at {u}"
+
+
+def activate_tab(target_id: str) -> str:
+    """Bring an existing tab to the front."""
+    tid = str(target_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9]{4,40}", tid):
+        raise ToolError("bad target id")
+    with _LOCK:
+        b = _require()
+        b.cdp.call("Target.activateTarget", {"targetId": tid}, timeout=10)
+    return f"activated tab {tid[:12]}"
+
+
+def close_tab(target_id: str) -> str:
+    tid = str(target_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9]{4,40}", tid):
+        raise ToolError("bad target id")
+    with _LOCK:
+        b = _require()
+        res = b.cdp.call("Target.closeTarget", {"targetId": tid}, timeout=10)
+    if isinstance(res, dict) and res.get("success") is False:
+        raise ToolError("tab could not be closed")
+    return f"closed tab {tid[:12]}"
+
+
+def new_targets(before: list[str], after: list[dict]) -> list[dict]:
+    """Diff page targets to find popups/new pages opened by the last action."""
+    seen = set(str(x) for x in (before or []))
+    return [t for t in (after or [])
+            if str(t.get("id") or "") and str(t.get("id")) not in seen]
+
+
+def dialog_plan(accept: bool = True, prompt_text: str = "") -> dict:
+    if not isinstance(accept, bool):
+        raise ToolError("accept must be a boolean")
+    text = str(prompt_text or "")[:1000]
+    return {"ok": True, "accept": accept, "promptText": text}
+
+
+def handle_dialog(accept: bool = True, prompt_text: str = "") -> str:
+    """Accept/dismiss the pending JavaScript dialog if the browser fires one."""
+    plan = dialog_plan(accept, prompt_text)
+    with _LOCK:
+        b = _require()
+        b.cdp.call("Page.handleJavaScriptDialog", plan, session=b.sid,
+                   timeout=10)
+    return "dialog accepted" if plan["accept"] else "dialog dismissed"
+
+
+def set_zoom(factor) -> str:
+    """Set the visual page scale factor (0.25..5)."""
+    if isinstance(factor, bool):
+        raise ToolError("zoom must be a number")
+    try:
+        value = float(factor)
+    except (TypeError, ValueError):
+        raise ToolError("zoom must be a number") from None
+    if value != value or not 0.25 <= value <= 5.0:
+        raise ToolError("zoom must be within 0.25..5")
+    with _LOCK:
+        b = _require()
+        b.cdp.call("Emulation.setPageScaleFactor",
+                   {"pageScaleFactor": value}, session=b.sid, timeout=10)
+    return f"zoomed to {value:g}"
+
+
+def find_text(text: str, *, max_matches: int = 20) -> dict:
+    """Find text across the page, open shadow roots and same-origin frames."""
+    needle = str(text or "").strip()
+    if not needle or len(needle) > 200:
+        raise ToolError("search text must be 1..200 characters")
+    try:
+        cap = max(1, min(int(max_matches or 20), 50))
+    except (TypeError, ValueError):
+        cap = 20
+    expr = (_JS_DEEP_FIND.replace("{NEEDLE}", json.dumps(needle))
+            .replace("{MAX}", str(cap)))
+    with _LOCK:
+        res = _as_obj(_evaluate(expr))
+    if not res.get("ok"):
+        raise ToolError(f"find failed: {res.get('reason') or 'unknown'}")
+    return {"ok": True, "count": int(res.get("count") or 0),
+            "matches": list(res.get("matches") or [])[:cap]}
+
+
+def fill_fields(fields) -> dict:
+    """Batch-fill ordered [{'ref','text'}] fields; reports filled/total."""
+    if not isinstance(fields, (list, tuple)) or not fields:
+        raise ToolError("fields must be a non-empty list")
+    if len(fields) > 30:
+        raise ToolError("at most 30 fields per batch")
+    filled = 0
+    errors = []
+    for i, item in enumerate(fields):
+        if not isinstance(item, dict):
+            errors.append({"index": i, "error": "bad_field"})
+            continue
+        try:
+            type_text(item.get("ref"), str(item.get("text") or ""),
+                      submit=bool(item.get("submit")))
+            filled += 1
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"index": i, "error": type(exc).__name__})
+    return {"ok": not errors, "filled": filled,
+            "total": len(fields), "errors": errors[:10]}
+
+
+def deep_selector_js(selector: str = "*") -> str:
+    """JavaScript returning counts across document/shadow-root/iframes."""
+    sel = str(selector or "*")[:120]
+    return ("(function () {" + _JS_DEEP_HELPERS +
+            "var els = deepInteraction(" + json.dumps(sel) + ");"
+            "return JSON.stringify({ok: true, count: els.length});})()")

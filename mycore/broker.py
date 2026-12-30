@@ -60,7 +60,8 @@ STATE_VERSION = 1
 
 # The requests this build can gate. A kind is a FAMILY of decision, not a
 # tool name: the console asks for one, the plan store owns the payload.
-KINDS: tuple[str, ...] = ("exchange-plan", "fleet-plan", "wallet-policy")
+KINDS: tuple[str, ...] = ("exchange-plan", "fleet-plan", "wallet-policy",
+                          "desktop-action")
 MONEY_KINDS: tuple[str, ...] = ("exchange-plan", "fleet-plan")
 
 DEFAULTS: dict = {
@@ -79,6 +80,17 @@ SUMMARY_MAX_CHARS = 120
 REF_MAX_CHARS = 64
 ROW_STATUSES: tuple[str, ...] = ("pending", "approved", "rejected",
                                  "consumed")
+# SSOT E-AUTH-1: assurance ladder. L4/L5 always require a key QR proof;
+# click/totp can never satisfy them. L0/L1 are automatic and never reach the
+# broker; L2 defaults to click; L3 requires TOTP (verified by the caller
+# before decide_totp / decide with proof).
+ASSURANCES: tuple[str, ...] = ("click", "totp", "keyqr")
+ASSURANCE_RANK = {"click": 0, "totp": 1, "keyqr": 2}
+RISK_LEVELS: tuple[str, ...] = ("L0", "L1", "L2", "L3", "L4", "L5")
+POLICY: dict[str, str] = {
+    "L0": "click", "L1": "click", "L2": "click", "L3": "totp",
+    "L4": "keyqr", "L5": "keyqr",
+}
 ID_RE = re.compile(r"^br_[0-9a-f]{12}$")
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 REF_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -301,9 +313,17 @@ def _prune(rows: list[dict]) -> list[dict]:
     return rows[:MAX_ROWS]
 
 
+def required_assurance(level: object = "L2") -> str:
+    """Policy matrix lookup: an unknown level fails closed to keyqr."""
+    if isinstance(level, str) and level in POLICY:
+        return POLICY[level]
+    return "keyqr"
+
+
 def request(kind: object, ref: object, digest: object, summary: object, *,
             state_dir: str | Path | None = None, now: float | None = None,
-            block: dict | None = None, max_pending: int | None = None) -> dict:
+            block: dict | None = None, max_pending: int | None = None,
+            level: str = "L2") -> dict:
     """Open (or re-open) a request for a human's signature.
 
     Idempotent by (kind, ref, digest): asking twice returns the row already
@@ -317,6 +337,9 @@ def request(kind: object, ref: object, digest: object, summary: object, *,
     if not isinstance(digest, str) or not DIGEST_RE.match(digest):
         raise BrokerError("a request needs the plan's digest (64 hex chars)")
     summary_s = _str(summary, SUMMARY_MAX_CHARS) or ref_s
+    if not isinstance(level, str) or level not in RISK_LEVELS:
+        raise BrokerError("risk level must be L0..L5")
+    need = required_assurance(level)
     cfg = dict(DEFAULTS) if block is None else block
     stamp = float(now if now is not None else time.time())
     cap = int(max_pending if max_pending is not None else cfg.get("max_pending")
@@ -336,7 +359,9 @@ def request(kind: object, ref: object, digest: object, summary: object, *,
     row = {"id": "br_" + secrets.token_hex(6), "kind": kind, "ref": ref_s,
            "digest": digest, "summary": summary_s, "created": stamp,
            "expires": stamp + ttl, "status": "pending", "decided": None,
-           "at": None}
+           "at": None, "level": level, "required_assurance": need,
+           "assurance": None, "credential_id": None,
+           "action_digest": digest}
     doc["rows"] = _prune([dict(row, sig=_sign(row, key))] + doc["rows"])
     if not save(doc, state_dir):
         raise BrokerError("could not write the approval ledger")
@@ -386,6 +411,11 @@ def public_row(row: dict, now: float | None = None) -> dict:
             "age_sec": int(max(0.0, stamp - created)) if created else None,
             "expires_in_sec": (int(_num(row.get("expires")) - stamp)
                                if _num(row.get("expires")) else None),
+            "level": str(row.get("level") or "L2"),
+            "required_assurance": str(row.get("required_assurance") or "click"),
+            "assurance": row.get("assurance"),
+            "credential_id": row.get("credential_id"),
+            "action_digest": digest[:12],
             "command": command_for(str(row.get("id") or ""))}
 
 
@@ -393,9 +423,14 @@ def command_for(request_id: str) -> str:
     return f"aidog broker approve {request_id}"
 
 
+def _assurance_ok(required: str, got: str | None) -> bool:
+    return ASSURANCE_RANK.get(str(got or ""), -1) >= ASSURANCE_RANK.get(str(required or "click"), 99)
+
+
 def decide(request_id: str, action: str, *,
            state_dir: str | Path | None = None, now: float | None = None,
-           by_human: bool = False) -> dict:
+           by_human: bool = False, assurance: str = "click",
+           credential_id: str | None = None, proof: dict | None = None) -> dict:
     """Sign (or refuse) ONE request on a human's word.
 
     `by_human` is the caller's promise that a person asked for this, and it
@@ -431,8 +466,111 @@ def decide(request_id: str, action: str, *,
         raise BrokerError("this request has expired — ask again")
     if status != "pending":
         raise BrokerError(f"this request is already {status}")
+    if action == "approve":
+        need = str(row.get("required_assurance") or "click")
+        if assurance == "keyqr":
+            raise BrokerError("use the phone QR approval ceremony for keyqr")
+        if assurance == "totp" and not (isinstance(proof, dict)
+                                        and proof.get("totp_verified") is True):
+            raise BrokerError("this request needs a verified phone code")
+        if not _assurance_ok(need, assurance):
+            raise BrokerError(f"this request needs a {need} approval")
+    else:
+        if assurance not in ASSURANCES:
+            raise BrokerError("assurance must be click|totp|keyqr")
     decided = dict(row, status=("approved" if action == "approve" else "rejected"),
-                   decided=stamp, at="terminal")
+                   decided=stamp, at="terminal",
+                   assurance=(assurance if action == "approve" else "click"),
+                   credential_id=(credential_id if action == "approve" else None))
+    doc["rows"] = _prune([_signed(decided, key)
+                          if r is row else r for r in doc["rows"]])
+    if not save(doc, state_dir):
+        raise BrokerError("could not write the approval ledger")
+    return public_row(decided, stamp)
+
+
+def decide_keyqr(request_id: str, *, proof: object,
+                 state_dir: str | Path | None = None, now: float | None = None) -> dict:
+    """Approve ONE request only with a verified CKX-K response proof.
+
+    The proof comes from the phone QR ceremony after the local authority
+    verified signature/challenge/tx/credential/expiry. This function still
+    refuses any attempt to use it for a different request or digest, and a
+    click/TOTP path can never call its way here (decide(keyqr) refuses)."""
+    rid = str(request_id or "").strip()
+    if not ID_RE.match(rid):
+        raise BrokerError("that is not a request id (br_ + 12 hex chars)")
+    if not isinstance(proof, dict) or proof.get("verified") is not True:
+        raise BrokerError("a key QR approval needs a verified phone response")
+    stamp = float(now if now is not None else time.time())
+    doc = load(state_dir)
+    key = _key(state_dir)
+    row = _find(doc, rid)
+    if row is None:
+        raise BrokerError(f"unknown request {rid}")
+    if row.get("sig") != _sign(row, key):
+        raise BrokerError("this record was altered after it was written — "
+                          "nothing was decided (aidog broker list)")
+    status = _status(row, stamp)
+    if status == "expired":
+        raise BrokerError("this request has expired — ask again")
+    if status != "pending":
+        raise BrokerError(f"this request is already {status}")
+    if str(proof.get("approval_id") or "") != rid:
+        raise BrokerError("this phone approval belongs to another request")
+    tx = proof.get("tx")
+    if not isinstance(tx, dict) or str(tx.get("nonce") or "") != rid:
+        raise BrokerError("the phone approval is not bound to this request")
+    digest = str(row.get("digest") or "")
+    resource = str(tx.get("resource") or "")
+    if not digest or digest not in resource:
+        raise BrokerError("the phone approval is not bound to this action digest")
+    cred_id = str(proof.get("credential_id") or "")
+    if not cred_id:
+        raise BrokerError("the phone approval carries no credential")
+    decided = dict(row, status="approved", decided=stamp, at="keyqr",
+                   assurance="keyqr", credential_id=cred_id)
+    doc["rows"] = _prune([_signed(decided, key)
+                          if r is row else r for r in doc["rows"]])
+    if not save(doc, state_dir):
+        raise BrokerError("could not write the approval ledger")
+    return public_row(decided, stamp)
+
+
+def decide_totp(request_id: str, *, code: str, verify_fn,
+                state_dir: str | Path | None = None, now: float | None = None) -> dict:
+    """Approve a TOTP-level request after a fresh code verification.
+
+    `verify_fn(code)` is the product's local TOTP verifier (rate limited,
+    replay-safe); this helper only binds a successful verification to THIS
+    pending row and refuses click-only paths from satisfying it."""
+    rid = str(request_id or "").strip()
+    if not ID_RE.match(rid):
+        raise BrokerError("that is not a request id (br_ + 12 hex chars)")
+    stamp = float(now if now is not None else time.time())
+    doc = load(state_dir)
+    key = _key(state_dir)
+    row = _find(doc, rid)
+    if row is None:
+        raise BrokerError(f"unknown request {rid}")
+    if row.get("sig") != _sign(row, key):
+        raise BrokerError("this record was altered after it was written — "
+                          "nothing was decided (aidog broker list)")
+    if _status(row, stamp) == "expired":
+        raise BrokerError("this request has expired — ask again")
+    if _status(row, stamp) != "pending":
+        raise BrokerError(f"this request is already {_status(row, stamp)}")
+    need = str(row.get("required_assurance") or "click")
+    if need not in ("click", "totp"):
+        raise BrokerError("this request needs a key QR approval")
+    try:
+        ok = bool(verify_fn(code))
+    except Exception:  # noqa: BLE001 — verifier refusal is a refusal
+        ok = False
+    if not ok:
+        raise BrokerError("that phone code was not accepted")
+    decided = dict(row, status="approved", decided=stamp, at="totp",
+                   assurance="totp", credential_id="totp")
     doc["rows"] = _prune([_signed(decided, key)
                           if r is row else r for r in doc["rows"]])
     if not save(doc, state_dir):
@@ -478,6 +616,9 @@ def consume(kind: str, ref: str, digest: str, *,
             break
     if live is None:
         raise BrokerError("no signature for this exact request yet")
+    if not _assurance_ok(str(live.get("required_assurance") or "click"),
+                         str(live.get("assurance") or "click")):
+        raise BrokerError("this approval does not carry the required assurance")
     spent = _signed(dict(live, status="consumed", decided=stamp), key)
     doc["rows"] = _prune([spent if r is live else r for r in doc["rows"]])
     if not save(doc, state_dir):
@@ -527,3 +668,30 @@ def summary(*, state_dir: str | Path | None = None,
             "ttl_sec": int(cfg.get("ttl_sec") or DEFAULTS["ttl_sec"]),
             "counts": counts, "pending": rows[:8],
             "waiting": len(rows)}
+
+
+def ckxk_revoked(cred_id: str, *, state_dir: str | Path | None = None,
+                 now: float | None = None) -> int:
+    """Invalidate unconsumed keyqr approvals tied to a revoked credential."""
+    cid = str(cred_id or "")
+    if not cid:
+        return 0
+    stamp = float(now if now is not None else time.time())
+    doc = load(state_dir)
+    key = _key(state_dir, create=False)
+    if not key:
+        return 0
+    rows = []
+    changed = 0
+    for row in doc.get("rows", []):
+        if (row.get("credential_id") == cid and row.get("assurance") == "keyqr"
+                and _status(row, stamp) in ("approved", "pending")):
+            rows.append(_signed(dict(row, status="rejected", decided=stamp,
+                                     at="revoked"), key))
+            changed += 1
+        else:
+            rows.append(row)
+    if changed:
+        doc["rows"] = rows
+        save(doc, state_dir)
+    return changed

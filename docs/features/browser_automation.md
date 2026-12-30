@@ -112,3 +112,64 @@ connects to `127.0.0.1` / `localhost` / `::1`, `ws://` only.
   `tmp/e2e_car4b.py` (tmp harness, outside the gate suites).
 
 Suite totals after car G (v0.5.32): core **1020/1020**, smoke **165/165**.
+
+
+## Coordinate, right-click, double-click, hover and scroll (SSOT Phase C, E-SKY-6)
+
+`browser_click` now accepts:
+- `ref`: existing `@eN` snapshot refs, or page coordinates `@x,y` / `x,y`
+  (0..20000 validated; coordinates are dispatched with CDP mouse events);
+- optional `button`: `left` (default), `right`, `middle`, or `hover`;
+- optional `double: true` for a double click (clickCount 1 then 2);
+- optional `scroll` deltaY (mouseWheel at the ref center or coordinates).
+Ref targets now resolve their center via a visibility/rect check (hidden or
+off-viewport elements are refused honestly). A plain `@eN` left click keeps
+its old reply text; other modes append the mode and report coordinates.
+The `browser_click` tool schema exposes the optional parameters without
+adding new tool names.
+
+Tests: core `test_browser` covers coordinate parsing/range refusal and mocked
+CDP dispatch for right click, double click, hover and wheel.
+
+
+## Visible browser mode (SSOT Phase C, E-SKY-6)
+
+`AIDOG_BROWSER_VISIBLE=1|true|yes|on` launches Chrome without `--headless`
+with a 1280x860 window at (40,40) while keeping the same remote debugging
+CDP session. Mouse/keyboard actions still use CDP `Input.dispatch*` events,
+so they target the page without moving the OS mouse pointer or stealing the
+user's cursor. `launch_args()` / `visible_mode()` are pure/testable; default
+stays headless. Tests: core `test_browser` checks headless vs visible
+command lines and env parsing.
+
+
+## Browser profile modes (Phase C)
+
+`mycore/browser.py` now supports `personal` vs `clean` profiles persisted in
+`state/browser/profile.json` (0600). `personal` keeps a stable profile
+directory for login state; `clean` creates a fresh ephemeral profile per
+session and removes it on close. Switching mode closes an active browser
+session; invalid modes are refused. Pages remain isolated from the user's
+normal browser; upload still requires explicit owner confirmation.
+
+
+## Multi-tab, popups, dialogs, deep DOM and engine fallback (Phase C E-AIVY-3)
+
+`mycore/browser.py` adds CDP helpers beyond single-page snapshots:
+
+- `tabs()` lists page targets (bounded to 32); `open_tab(url)` creates a tab
+  (URL policy applies), `activate_tab(target_id)` and `close_tab(target_id)`
+  validate target ids and report close failures.
+- `new_targets(before, after)` diffs page target ids to surface popups/new
+  pages opened by an action.
+- `dialog_plan`/`handle_dialog` accept or dismiss a JavaScript dialog with an
+  optional prompt text.
+- `set_zoom(factor)` sets the page scale factor within 0.25..5.
+- Deep DOM traversal (`_JS_DEEP_HELPERS` / `deep_selector_js`) walks the
+  document, open shadow roots and same-origin iframes; `find_text` searches
+  across those roots with a match cap and snippet matches.
+- `fill_fields` batch-fills ordered `[{ref, text, submit?}]` fields (max 30)
+  and reports filled/total plus per-field errors honestly.
+- `select_engine` chooses the first available engine in order
+  `cdp -> playwright -> jsdom`, marks fallbacks and reports
+  `no_browser_engine` when none is available.

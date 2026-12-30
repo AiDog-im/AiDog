@@ -44,7 +44,7 @@ the same batch instead of losing it.
                           // the lanes that already ship
  "quiet_hours": "",       // "" = per-lane windows only (today's behaviour)
  "daily_cap": 12,         // 1..96, live whether or not `enabled` is true
- "min_interval_s": 0,     // 0..86400, 0 = off
+ "min_interval_s": 0,     // 0..86432, 0 = off
  "mode": "digest",        // digest | chatty
  "checkin_at": "",        // "" or HH:MM
  "tags": [], "mute_tags": [],
@@ -161,8 +161,8 @@ PROACTIVE_ERR   lane=checkin err=ModelError
   NOTHING = nothing sent and nothing spent, a model failure = one log line
   after which the leg still speaks, a live turn holds it).
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6280/6280** ·
-  `python3 tests/web_console_p3.py` → **1331/1331** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6685/6685** ·
+  `python3 tests/web_console_p3.py` → **1449/1449** ·
   `python3 tests/frontend_touch4.py` → **471/471** ·
-  locale packs **3716** · `python3 tests/source_lang_check.py` → 0 CJK ·
+  locale packs **4047** · `python3 tests/source_lang_check.py` → 0 CJK ·
   `python3 deploy/check_publish.py` → READY (0).

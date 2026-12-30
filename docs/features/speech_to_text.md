@@ -235,3 +235,33 @@ decoder now travel inside `runtime/`:
 - `mycore/tts.py` uses the bundled `edge_tts` module when no PATH binary
   exists; on macOS the console falls back to the built-in `say` command and
   returns WAV (`audio/wav`) when the online engine is unavailable.
+
+
+## 10. Voice check card (SSOT Phase A, 2026-12-29)
+
+The Media card now opens with a one-tap **Voice check** card (E-VOICE-2): it
+answers "can I talk to AiDog right now?" in one click with four honest rows
+instead of asking a beginner to interpret five separate settings.
+
+- **Microphone** — a real `getUserMedia({audio:true})` request followed by
+  stopping the track; permission refusal and "no microphone found" are named
+  separately, with the fix (browser/system privacy setting) in the text.
+- **Speech recognition** — the live `/api/capabilities` media.stt read
+  (`available` and a resolved `engine`), so a missing voice pack fails the row
+  and points at the download card below instead of faking a pass.
+- **Speech synthesis** — a real `POST /api/say` round-trip for one short
+  localized test line using the same path as chat replies (edge/local/byok
+  rules unchanged; failure shows a plain-language reason, no secret/path).
+- **Playback** — the returned audio is played through an `Audio` element and
+  only counts as ready when playback actually starts/ends; a blocked output
+  device is reported as its own row failure.
+
+The summary line is "Voice is ready: you can talk to AiDog." only when all
+four rows pass; otherwise it says some checks need attention and the failing
+row carries the next action. Nothing is saved to settings and no microphone is
+opened until the button is pressed.
+
+Regression: `tests/frontend_touch4.py` `test_voice_check_card` (VC-1…VC-5)
+covers the four row names, the all-green path with a stubbed WAV/Audio,
+missing STT pack, denied microphone permission, and the Chinese pack/zero page
+errors. Locale keys `vc.*` (18 keys, en/zh parity) bring packs to 4002.

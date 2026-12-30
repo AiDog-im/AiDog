@@ -52,6 +52,11 @@ class VoiceSession:
         self._now = now or time.time
         self._pending_approval: dict | None = None
         self._approval_expired_info: dict | None = None
+        self._turn_start: float | None = None
+        self._turn_marks: dict = {}
+        self._last_output_ts: float | None = None
+        self._metrics: dict = {"turns": 0, "barge_count": 0,
+                               "last": {}, "samples": []}
         try:
             timeout = float(approval_timeout) if approval_timeout is not None \
                 else APPROVAL_TIMEOUT_SEC
@@ -64,13 +69,47 @@ class VoiceSession:
     def _emit(self, kind: str, data: dict) -> dict:
         with self._lock:
             self._seq += 1
-            ev = {"seq": self._seq, "type": kind, "ts": self._now(),
+            ts = self._now()
+            ev = {"seq": self._seq, "type": kind, "ts": ts,
                   "data": data}
+            self._note_metric(kind, ts)
             self.events.append(ev)
             if len(self.events) > NOISY_EVENT_LIMIT:
                 # Keep the first ready event and the newest tail.
                 self.events = self.events[:1] + self.events[-NOISY_EVENT_LIMIT:]
             return ev
+
+    def _note_metric(self, kind: str, ts: float) -> None:
+        """Local timing samples (no text/content): first delta/sentence/reply
+        and total turn milliseconds, kept to the newest 20 turns."""
+        if kind in ("delta", "sentence", "reply", "speak", "stopped", "error"):
+            self._last_output_ts = ts
+        start = self._turn_start
+        if start is None or ts < start:
+            return
+        ms = lambda: round((ts - start) * 1000.0, 1)
+        marks = self._turn_marks
+        if kind == "delta" and "first_delta_ms" not in marks:
+            marks["first_delta_ms"] = ms()
+        elif kind == "sentence" and "first_sentence_ms" not in marks:
+            marks["first_sentence_ms"] = ms()
+        elif kind in ("reply", "speak"):
+            if "reply_ms" not in marks:
+                marks["reply_ms"] = ms()
+            if kind == "reply":
+                marks["total_ms"] = ms()
+                self._record_turn_metrics()
+        elif kind in ("stopped", "error"):
+            marks["total_ms"] = ms()
+            self._record_turn_metrics()
+
+    def _record_turn_metrics(self) -> None:
+        marks = dict(self._turn_marks)
+        if not marks:
+            return
+        self._metrics["last"] = marks
+        self._metrics["samples"] = (self._metrics["samples"] + [marks])[-20:]
+        self._turn_marks = {}
 
     def _expire_approval_locked(self) -> dict | None:
         info = self._pending_approval
@@ -95,14 +134,16 @@ class VoiceSession:
             return {"session_id": self.id, "state": self.state,
                     "events": rows[:max(1, int(limit))],
                     "last_seq": self._seq,
-                    "pending_approval": self._pending_approval}
+                    "pending_approval": self._pending_approval,
+                    "metrics": dict(self._metrics)}
 
     def snapshot(self) -> dict:
         with self._lock:
             self._expire_approval_locked()
             return {"session_id": self.id, "state": self.state,
                     "last_seq": self._seq,
-                    "pending_approval": self._pending_approval}
+                    "pending_approval": self._pending_approval,
+                    "metrics": dict(self._metrics)}
 
     # ----------------------------------------------------------- lifecycle --
     def start_listening(self) -> dict:
@@ -140,6 +181,12 @@ class VoiceSession:
                 return {"ok": False, "error": "session_closed"}
             self.state = "interrupted"
             self._steer.clear()
+            self._metrics["barge_count"] = int(self._metrics.get("barge_count") or 0) + 1
+            if self._last_output_ts is not None:
+                self._metrics.setdefault("last", {})["barge_after_output_ms"] = round(
+                    max(0.0, (self._now() - self._last_output_ts) * 1000.0), 1)
+            self._turn_start = None
+            self._turn_marks = {}
             self._emit("interrupted", {"reason": "barge_in"})
             self.state = "listening"
             self._emit("state", {"state": "listening"})
@@ -210,6 +257,9 @@ class VoiceSession:
             self._cancel = threading.Event()
             self._steer = []
             self.state = "thinking"
+            self._turn_start = self._now()
+            self._turn_marks = {}
+            self._metrics["turns"] = int(self._metrics.get("turns") or 0) + 1
             self._emit("transcript", {"chars": len(body)})
             self._emit("progress", {"stage": "thinking"})
             runner = self.runner

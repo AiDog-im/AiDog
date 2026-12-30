@@ -91,9 +91,9 @@ and the docs say so in the same sentence the user reads before trusting it.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6280/6280** ·
-  `python3 tests/web_console_p3.py` → **1331/1331** ·
-  `python3 tests/frontend_touch4.py` → **1434/1434** · locale packs **3716**
+- **Standing gates**: `python3 -m mycore.tests.run` → **6685/6685** ·
+  `python3 tests/web_console_p3.py` → **1449/1449** ·
+  `python3 tests/frontend_touch4.py` → **1536/1536** · locale packs **4047**
   keys per pack.
 
 The lanes: core `broker:` (59 legs — the ask/decide split, the four refusals a
@@ -117,3 +117,191 @@ and switched-off sentences, the altered warning, and that reading never posts).
 - **A second signature for non-money families** — `gate: "all"` is wired, but
   today's only two families are the money ones (exchange plans, fleet
   dispatches); adding a family is one `KINDS` entry plus its own tests.
+
+
+## TOTP helper for light approvals (SSOT Phase B, E-AUTH-2, 2026-12-29)
+
+`mycore/totp.py` adds a pure stdlib RFC 6238 TOTP foundation for the light
+approval tier (Phase B; no UI or secret storage yet):
+
+- `generate_secret()` (20 random bytes base32), `normalize_secret()` (spaces/
+  hyphens/case tolerant, validates base32 and minimum length);
+- `code()` / `code_at_step()` (HMAC-SHA1/256/512, 6–8 digits, 30s default);
+- `verify()` accepts ±window steps (0…5), compares constant-time, and refuses
+  a replayed step when the caller passes `last_step`; returns `{ok,
+  matched_step, delta, error}`; malformed input returns a typed error rather
+  than raising at the verify boundary;
+- `seconds_remaining()` and `otpauth_uri()` (issuer `AiDog`, label
+  `AiDog:owner`, secret in URI by design for enrollment QR — callers must
+  treat it as secret and never log it).
+
+Core coverage: `test_totp` (5 checks) pins RFC 6238 vectors (94287082 /
+287082 / 07081804), generation/normalization/URI shape, drift acceptance,
+replay refusal, wrong code, malformed input, and algorithm/digit validation.
+Core gate is now 6432/6432; modules 121; LOC 74.3k; packs 4002 unchanged.
+
+
+## Light-approval TOTP storage and API (SSOT Phase B, E-AUTH-2, 2026-12-29)
+
+The TOTP secret is stored only in `secrets.env` under the fixed,
+console-catalog-invisible slot `AIDOG_TOTP_SECRET` through the same
+`write_env_slot` path (0600, encrypted-store aware, locked store refuses
+without a plaintext fallback). Enrollment state (`enabled`, `pending`,
+`last_step`, `updated_at`) lives in `state/auth/totp.json` (mode 0600, atomic
+replace); it never contains the secret.
+
+- `GET /api/auth/totp` — tokenless presence-only status
+  `{ok, configured, pending, enabled, digits, period, issuer, account}`; never
+  returns the secret or provisioning URI.
+- `POST /api/auth/totp` — Bearer required. `action=enroll` (or `replace:true`)
+  generates a fresh secret, stores it, and returns the `otpauth://` URI once
+  to the authenticated console; `confirm`/`verify` with a 6-digit `code`
+  accepts ±1 step, enables on success, advances `last_step` so a code cannot
+  replay, and rate-limits failures (8 per 60 s → 429 with Retry-After);
+  `disable` clears the slot and state; `status` repeats presence-only status.
+- The secret is never logged or echoed in errors; only the one-time enrollment
+  URI carries it. This covers L2/L3 light approvals only — L4/L5 stay bound to
+  the im-CryptoKey QR ceremony and can never downgrade to TOTP.
+
+Tests: core `test_totp` includes enroll/confirm/replay/disable and 0600 state
+checks; smoke covers presence-only GET, 401 without Bearer, and status POST.
+
+### Phone-code card in Settings
+
+The Security card carries a small phone-code block (`#totpBlock`) wired to
+the API above: one Set up button enrolls and renders the one-time `otpauth://`
+QR SVG locally (only rects and numbers, payload never printed as text), then
+a single 6-digit field (Enter or Confirm) verifies and enables. Messages are
+short and plain (off / scan / on / mismatch / used / too many tries), every
+write is Bearer-authenticated, and Turn off disables and clears the secret.
+The block stays hidden in the guided tier until Security is shown or
+Advanced is selected; no secret value enters browser storage.
+
+Test: `test_totp_card` TC-1…TC-7 (enrollment QR, wrong code, Enter confirm,
+disable, Bearer on every write, Chinese copy, zero page errors; frontend gate
+1536/1536).
+
+
+## im-CryptoKey (CKX-K) authority and approval challenges (Phase B E-AUTH-3/4)
+
+`mycore/ckxk.py` is a pure-standard-library port of the official CKX-K
+reference protocol (v0.5 / wire 0x04, Ed25519 RFC 8032, official M and
+CKXKE1 envelope bytes, canonical `tx` binding). Its tests pin the RFC 8032
+vector, byte-for-byte M/envelope/signature compatibility with the official
+SDK, origin/tx refusal rules, and fingerprint `KZDV-VJ2U` for a fixed test
+key. The RP identity uses the HTTPS origin `https://aidog.im` (the official
+protocol rejects non-HTTPS and IP-literal origins); the desktop console
+performs pairing and verification locally with no network requirement.
+
+`mycore/ckxk_authority.py` stores only public keys, pending challenges
+(one-shot, TTL-bound, epoch/auth_seq fenced), recovery-code hashes and a
+bounded audit tail in `state/auth/ckxk.json` (mode 0600). The RP Ed25519
+seed lives only in the `AIDOG_CKXK_RP_KEY` slot of `secrets.env` via the
+standard slot reader/writer, never in state or logs.
+
+- `GET /ckxk/rp` — public discovery (`rpId`, `origin`, `pub`, `kid`,
+  `alg`, `algs`, `label`, `fingerprint`).
+- `GET /api/auth/ckxk` — Bearer; status, devices, discovery and audit tail.
+- `POST /api/auth/ckxk` — Bearer; actions `pair`, `enroll/challenge`
+  (optional `replaces`), `enroll/complete`, `approval/challenge`
+  (`approval_id`, canonical `tx`, TTL 30–600s), `approval/verify`,
+  `devices`, `revoke`, `recovery/rotate`, `recovery/use`, `audit`, `status`.
+  Challenges return an `otpauth`-independent CKX-K QR payload plus a local
+  SVG QR. Verification consumes the challenge on any attempt, refuses
+  changed `tx` (`CKXK_TX_MISMATCH`), stale `auth_seq`/epoch, wrong
+  credential or signature (`CKXK_ASSERTION_INVALID`), and increments
+  `auth_seq` only on success. Enrollment returns 8 one-time recovery codes
+  once (stored as SHA-256 hashes); revocation bumps `epoch` and clears
+  pending challenges.
+
+Tests: core `test_ckxk` covers RFC vectors, official SDK byte compatibility,
+origin/tx validation, envelope/signature verification, one-use challenges,
+tx mismatch, expiry, recovery codes, revocation, state mode 0600 and audit
+tail without secrets.
+
+
+## Assurance ladder and credential-bound approvals (Phase B E-AUTH-1)
+
+`mycore/broker.py` now binds every request to a risk level and a required
+assurance from the fixed matrix: L0/L1/L2 → `click`, L3 → `totp`,
+L4/L5 → `keyqr`. Rows store `level`, `required_assurance`, `assurance`,
+`credential_id` and `action_digest` alongside the existing digest/expiry/
+one-use fields; `public_row` exposes only the prefix and labels, never a
+signature or key. `decide()` refuses a lower assurance than required (for
+example click or TOTP for L4/L5, with a clear "needs a keyqr approval"
+refusal) and refuses to mint a `keyqr` approval directly.
+
+New credential-bound paths:
+- `decide_keyqr(request_id, proof=...)` — requires a verified proof whose
+  `approval_id` and transaction `nonce` equal the request id and whose
+  `resource` carries the exact action digest; records `at="keyqr"` and the
+  credential id. Click/TOTP paths cannot reach it.
+- `decide_totp(request_id, code=..., verify_fn=...)` — verifies the code
+  through the caller's local TOTP verifier (rate-limited/replay-safe) and
+  records `assurance="totp"`; refuses keyqr-level requests.
+- `consume()` re-checks that the approved row's assurance satisfies the
+  requirement, so an old click row cannot satisfy an L4/L5 ask.
+- `ckxk_revoked(cred_id)` invalidates unconsumed keyqr approvals tied to a
+  revoked credential (revocation bumps the epoch and clears challenges).
+
+HTTP surface (Bearer for every write):
+- `POST /api/auth/ckxk` action `broker/challenge` with `{request_id}` —
+  builds a canonical CKX-K `tx` from the pending broker row
+  (`resource = aidog:<kind>:<digest>`, `nonce = request id`, summary as
+  `note`), returns a short-TTL challenge QR + plain summary.
+- `POST /api/broker/approve` with `{request_id, response}` verifies the
+  CKX-K response through the local authority and calls `decide_keyqr`;
+  `{request_id, code}` verifies a fresh TOTP code through the existing
+  rate limiter and calls `decide_totp`. No click route exists: old paths
+  (`POST/PUT /api/broker`, `POST /api/broker/<id>/approve`) still answer
+  404/405/501.
+
+Tests: core `test_broker_assurance` (policy matrix, L4/L5 click/TOTP/bypass
+refusals, digest-bound proof, one-use consume, L3 TOTP, L2 compatibility,
+L5 keyqr-only, revocation invalidation); smoke checks the no-token 401 and
+missing/malformed response refusals; existing broker chat/CLI tests keep
+working for L2 click rows.
+
+
+## Phone-key setup, QR ceremony and audit card (Phase B E-AUTH-3/4/5)
+
+The Settings → Security card now carries a Phone key block (`#ckxkBlock`)
+with plain-language steps:
+1. **Add phone key** calls `pair` and shows the RP fingerprint plus the
+   one-time pairing QR (for the phone's im-CryptoKey).
+2. After confirming the pairing, **Phone paired — add key** calls
+   `enroll/challenge` and shows the enrollment QR; the phone's response
+   QR/text is entered by **Scan with camera** (camera page sends the decoded
+   value over the desktop `camera:qr` IPC bridge), paste, or **Upload
+   response file** — no click-only fallback exists.
+3. **Finish adding** calls `enroll/complete`; recovery codes are shown once
+   and the paired device/fingerprint appears in the list with **Remove**
+   (revokes and bumps the epoch). A **New recovery codes** button rotates
+   them; the recent audit tail is listed underneath.
+
+Pending broker requests are listed in the same block. `keyqr` rows show
+**Scan to approve**, which calls `broker/challenge`, displays the large
+challenge QR with the plain action summary, and submits the scanned/pasted
+response to `POST /api/broker/approve`; `totp` rows show a 6-digit field and
+**Enter phone code**. All writes carry the Bearer token; the private phone
+key never leaves the phone.
+
+Tests: `test_phone_key_card` PK-1…PK-8 (pair QR, enroll QR, recovery codes,
+device removal, approval QR + submit, Bearer on every write, Chinese copy,
+zero page errors; frontend gate 1536/1536).
+
+
+## Desktop action approval path (SSOT Phase C, E-SKY-8/11)
+
+`broker.KINDS` adds `desktop-action`. `TakeoverJob.run()` accepts an optional
+`approve_fn(action, observation)`: when the safety gate returns
+`requires_approval` (destructive shortcuts such as Alt+F4 or Cmd/Ctrl+Q),
+the job pauses with `pause_reason:"approval"` instead of executing or
+failing; calling `resume()` retries the gate with the same observation
+binding. Without an `approve_fn` the action stays hard-blocked as before.
+`TakeoverService` supplies a broker-backed callback: it computes a stable
+digest over the action digest plus window/title, consumes an approved
+`desktop-action` row when present, otherwise opens a pending request with a
+plain summary ("Desktop action needs approval: key") and returns false until
+a human approves it via the normal broker human path.
+Tests: core `test_safety_gate` verifies pause → resume → approved execution.

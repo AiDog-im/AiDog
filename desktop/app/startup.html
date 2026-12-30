@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AiDog — starting up</title>
+<style>
+  html, body { margin:0; padding:0; background:#fcfcfa; color:#001633;
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif; }
+  .wrap { max-width:640px; margin:0 auto; padding:42px 24px; }
+  h1 { font-size:22px; margin:0 0 6px; }
+  .sub { color:#5d6c7d; font-size:13px; margin:0 0 20px; }
+  ol { list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:8px; }
+  li { padding:10px 12px; border:1px solid #dbe4ee; border-radius:10px;
+    background:#fff; display:flex; flex-direction:column; gap:4px; }
+  li .head { display:flex; align-items:center; gap:10px; }
+  li .name { font-weight:600; flex:1; }
+  li .st { font-size:12px; font-weight:700; padding:2px 8px; border-radius:999px; }
+  li.ok .st { background:#e5f7ec; color:#0d6b37; }
+  li.failed { border-color:#f0b3a8; background:#fff8f6; }
+  li.failed .st { background:#fde7e2; color:#a12812; }
+  li.skipped .st { background:#eef1f5; color:#5d6c7d; }
+  li .ms { font-size:12px; color:#6b7b8c; }
+  li .detail { font-size:12.5px; color:#3d4e61; }
+  li .repair { font-size:12.5px; color:#8a3a12; }
+  li .acts { display:flex; gap:8px; margin-top:4px; }
+  button { border:1px solid #c8d4e2; background:#fff; color:#001633;
+    border-radius:8px; padding:5px 10px; font-size:12px; cursor:pointer; }
+  button.primary { background:#2892ff; border-color:#2892ff; color:#fff; }
+  .foot { display:flex; align-items:center; gap:12px; margin-top:18px; }
+  #startupVerdict { font-size:13px; flex:1; }
+  #startupVerdict.bad { color:#a12812; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1 data-i18n="startup.title">Starting AiDog</h1>
+    <p class="sub" data-i18n="startup.hint">Checking each step and showing how long it takes. If a step fails, you can retry or skip it.</p>
+    <ol id="startupSteps" aria-live="polite"></ol>
+    <div class="foot">
+      <span id="startupVerdict" role="status"></span>
+      <button class="primary" id="startupRetry" type="button" data-i18n="startup.retry">Try again</button>
+      <button class="primary" id="startupContinue" type="button" data-i18n="startup.continue" hidden>Continue to AiDog</button>
+    </div>
+  </div>
+  <script src="/app/startup.js"></script>
+</body>
+</html>

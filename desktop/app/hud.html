@@ -30,6 +30,9 @@
     <button class="d-ib" id="dHudShot" type="button" data-i18n-t="hub.d.shot" title="Screenshot" aria-label="Screenshot">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.8 2.3v3.5H2.3M13.7 5.8H10.2V2.3M10.2 13.7v-3.5h3.5M2.3 10.2h3.5v3.5"/></svg>
     </button>
+    <button class="d-ib" id="dHudAskBtn" type="button" data-i18n-t="hub.hud.ask" data-i18n-aria="hub.hud.ask" title="Type a message" aria-label="Type a message" aria-expanded="false">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.4" width="12" height="9.2" rx="2"/><path d="M5 6.4h6M5 8.7h6M5 11h3.4"/></svg>
+    </button>
     <button class="d-ib" id="dHudExpand" type="button" data-i18n-t="hub.d.expand" title="Expand the window" aria-label="Expand">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 2.6H2.6v3.6M9.8 13.4h3.6V9.8M2.6 2.6l3.9 3.9M13.4 13.4 9.5 9.5"/></svg>
     </button>
@@ -57,6 +60,16 @@
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 6.4 8 10.2l3.8-3.8"/></svg>
     </button>
   </span>
+</div>
+
+<div class="d-hudask" id="dHudAsk" hidden>
+  <div class="d-hudask-row">
+    <input id="dHudInput" class="d-hudinput" maxlength="1000" autocomplete="off"
+           placeholder="Type a message" data-i18n-ph="hub.hud.askPh">
+    <button class="btn primary d-mini" id="dHudSend" type="button"
+            data-i18n="hub.hud.send">Send</button>
+  </div>
+  <div class="d-hudreply" id="dHudReply" role="status" aria-live="polite" hidden></div>
 </div>
 
 <!-- Car HUB-22: the hidden state. NOT the ball -- the ball means "microphone"

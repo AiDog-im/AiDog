@@ -1121,7 +1121,7 @@ helper contract and the one-time 0.5.190 bootstrap note for older shells.
   picks (`shell:choose-install`) show the same warning. Nothing is deleted.
 - Pure Node tests cover the encrypted reader (v3 round-trip, wrong password,
   missing passphrase, locked verifyConsole refusal) and the data-folder
-  history/summary (desktop 196/196).
+  history/summary (desktop 200/200).
   White-window guard (v0.5.235, report 2026-12-28): on Windows the shell
   starts with `app.disableHardwareAcceleration()` unless `AIDOG_HW_ACCEL=1`
   (some GPU drivers and remote sessions painted the window solid white),
@@ -1130,3 +1130,994 @@ helper contract and the one-time 0.5.190 bootstrap note for older shells.
   moves to a capture-time `SetWindowDisplayAffinity(0x11)` toggle in the
   screenshot helper (restored right after the grab) so `setContentProtection`
   is only applied on macOS.
+
+
+## Camera page and on-demand preview (SSOT Phase B, E-VIS-1, 2026-12-29)
+
+`/app/camera.html` is the on-demand local camera surface (also openable from
+the simple home's Camera link):
+
+- **Off by default**: no `getUserMedia` on load; the page shows `Camera is
+  off` until the person clicks Start camera. In Electron `shell:open-camera`
+  opens a dedicated `AiDog Camera` window (hidden on close, not destroyed);
+  plain browsers open the same local page.
+- **Local preview**: `getUserMedia({video, audio:false})` → `<video>` preview;
+  a visible badge says `Camera is on — closes when you're done`. Start/Stop
+  controls show only while relevant; Stop stops every track, clears the
+  video, hides the badge and returns to `Camera is off`.
+- **Still capture**: Take photo draws the current frame to a canvas and shows
+  a JPEG snapshot with an explicit Save photo link (no automatic disk write,
+  no upload; frames stay in the page). A best-effort brightness check gives
+  one plain hint (`Too dark — move closer or add light.` / `Too bright — avoid
+  direct light.` / `Looks clear.`).
+- **Honest failures**: permission denied, no camera found, no camera API are
+  three separate plain sentences; the page remains off with no privacy badge.
+- **Copy**: 17 short en/zh keys (`cam.*` + `home.camera`, packs 4002); source
+  has no CJK.
+- Tests: `test_camera_page` (CV-1…CV-5) covers the untouched-off start, real
+  Start/Stop with a stubbed stream/track, permission denial and Chinese copy
+  with zero errors. Frontend gate is 1536/1536; desktop suite unchanged
+  200/200 (new `cameraWin`/`openCamera` bridge is syntax-checked in main and
+  preload).
+
+
+## Local QR scanning in the camera page (SSOT Phase B, E-VIS-2, 2026-12-29)
+
+When the camera preview is active, `camera.js` continuously grabs a small
+frame (max 480px wide) into the offscreen canvas and decodes it locally with
+the vendored jsQR 1.4.0 (`desktop/app/vendor/jsQR.js`, Apache-2.0, license
+shipped beside it; no CDN/network). A centered scan frame overlays the
+preview; on the first decoded QR the scan loop stops, the frame hides, the
+plain status says `QR found` / `已扫到二维码`, the decoded value is kept only
+in the page (`data-value` on `#camQr`) and a `Scan again` / `再扫一次` button
+restarts scanning. No frame or decoded value is uploaded or written to disk;
+Stop/Close clears the scanning state and releases the camera.
+
+Test: `test_camera_page` CV-6 stubs the decoder and proves the result text,
+value, hidden scan overlay, Scan again and zero errors (CV-1…CV-6, frontend
+gate 1536/1536).
+
+
+## Explicit camera vision question (SSOT Phase B E-VIS-3, 2026-12-29)
+
+After taking a photo, the camera page offers an explicit **Ask AiDog**
+control with an optional question and the plain privacy note "Only this one
+photo is sent to your configured model. It is not saved." Nothing is sent
+while previewing or scanning. `POST /api/camera/see` (Bearer) accepts one
+JPEG/PNG data URL (<=4 MB decoded), requires the console token, validates the
+mime/magic bytes, and passes the in-memory bytes to
+`screensense.describe_image()` — no disk write, retention `none`, and the
+image is never logged. The page shows the answer, or an honest line when the
+model cannot read images (`vision_rejected`), the answer is empty, the token
+is missing, or the call fails.
+
+Tests: frontend `test_camera_page` CV-7/CV-8 (Ask button appears only after a
+still, one explicit request carries Bearer + data URL, answer rendered);
+core `test_camera_vision` (in-memory image turn, text-only rejection,
+bad/large input); smoke checks 401 without Bearer and 400 for non-image body.
+
+
+## Desktop takeover runtime core (SSOT Phase C, E-SKY-1/2/4/8)
+
+`mycore/computer_loop.py` is the pure, adapter-driven observe → plan → act →
+verify backbone for desktop takeover:
+
+- every action is bound to the exact observation id/epoch and window it was
+  planned from (a changed observation refuses stale planning);
+- sensitive windows/titles (password managers, keychain/credential managers,
+  banking/payment/checkout, system security/UAC, wallet seed) are blocked
+  before any input injection;
+- user activity (`notify_user_activity`) cancels injections immediately,
+  marks an in-flight step interrupted/uncertain, pauses the job, records the
+  yield latency and restores focus; `resume()` re-observes and continues
+  without repeating completed steps;
+- `steer(text)` keeps completed history and feeds the new goal to the next
+  planner pass; cancelled uncertainty is recorded, never replayed;
+- the journal (`state/computer/job.json`, mode 0600) is written BEFORE each
+  dispatch, marks exceptions/timeouts `uncertain` (no automatic retry), and
+  stores only action digests/text length + hash prefix, never raw typed text;
+- completion is evidence-gated: `verify_task` false/absent yields
+  `unverified`, never success; every step records its observation id, epoch
+  and result digest, and focus returns to the pre-job window on exit.
+
+Tests: core `test_computer_loop` (observe-bound actions + journal 0600 +
+no raw text, sensitive-surface block, yield/resume without duplicates,
+unverified completion, steering, uncertain failure without replay).
+
+
+## Desktop takeover adapter (SSOT Phase C, E-SKY-1/8 slice 2)
+
+`mycore/desktop_takeover.py` bridges `TakeoverJob` to the existing local
+desktop tools while keeping every side effect injectable for tests:
+
+- `DesktopAdapter.observe()` captures a local screenshot, hashes its bytes
+  into `screenshot_digest`, and reads up to 80 accessibility rows via Eyes
+  (window/title/elements only; screenshot bytes are never logged or sent).
+- `act()` routes click / double / right / middle-click, scroll, key combo,
+  text typing, wait, screenshot, focus_app / launch_app and bounded drag
+  (rejects drags beyond `max_drag_px`); unknown kinds and unavailable
+  backends fail honestly.
+- `cancel_injections()` bumps the generation guard and calls
+  `desktop_input.release_inputs()` so held modifiers/buttons are released;
+  `human_input_since(marker)` compares `desktop_input.input_marker()` without
+  reading any keystroke content.
+- `restore_focus()` validates the app name and reactivates the pre-task
+  window; `preflight()` reports backend/permission/marker availability
+  without injecting anything.
+- Combined with `TakeoverJob`, sensitive windows (password managers, banking,
+  keychain, system security) block before any mouse/key call, focus returns
+  on completion and user activity releases inputs immediately.
+
+Tests: core `test_desktop_takeover` (action routing, text handoff, drag bound,
+marker-based human detection, sensitive-window block, focus restore and
+release on yield).
+
+
+## Takeover service and HTTP control (SSOT Phase C, E-SKY-1/4/8)
+
+`mycore/takeover_service.py` wraps one active takeover job with a model
+planner and control surface:
+
+- `plan_with_model()` sends a bounded observation (window/title, up to 50
+  accessibility rows, last 8 step summaries, goal, completed step ids) to
+  the configured chat model and accepts ONLY one JSON object: `{"done":
+  true}` or `{"action": {kind, ...}}` for the allowlisted action kinds
+  (fenced JSON tolerated; unknown kinds refused with `PlannerError`).
+- `TakeoverService` keeps one job (`start`, `status`, `pause`, `resume`,
+  `cancel`, `steer`), runs it on a daemon thread, waits on resume while
+  paused, cancels/releases inputs on operator cancel, and exposes job
+  steps/evidence/audit/uncertainty. Job journal stays under
+  `state/computer/job.json` (0600); raw typed text never appears there.
+- HTTP: `GET /api/computer/takeover` returns status; `POST` is Bearer:
+  `action=start {goal, max_steps?}` requires `computer_use.enabled` (else
+  409 `computer_use_disabled`), `status`, `pause`, `resume`, `cancel`,
+  `steer {text}`. Only one job may run at a time.
+
+Tests: core `test_takeover_service` (planner JSON parse/done/unknown kind,
+sync service completion + evidence + focus restore, invalid start/control
+refusals); smoke checks idle status, 401 without Bearer, read-only status.
+
+
+## Takeover visual overlay: golden edge glow + execution bar (SSOT Phase C, E-SKY-3)
+
+The desktop shell now hosts two always-on-top, non-focus-stealing overlay
+windows driven by `takeoverState` from the console renderer:
+- **glow**: full-display transparent window with a golden edge border/inset
+  glow (`body.glow`), click-through (`setIgnoreMouseEvents(true)`), never
+  focusable;
+- **bar**: compact top-center window (`body.bar`) showing the localized
+  task state (working/paused), `Step n of m`, current action kind, and
+  Pause/Continue/Stop buttons. Buttons send `takeover:control` to the shell,
+  which forwards `shell:takeover-control` to the console; the console calls
+  `POST /api/computer/takeover` with Bearer and republishes state.
+The overlay hides automatically when the job is inactive; a done job hides
+the Stop button. New locale keys: `tout.working`, `tout.paused`, `tout.step`,
+`tout.pause`, `tout.resume`, `tout.stop` (packs 4002).
+
+Tests: frontend `test_takeover_overlay` TO-1…TO-5 (running/paused bar states,
+resume/stop buttons forwarding, golden glow styles + hidden bar, zero page
+errors; frontend gate 1536/1536).
+
+
+## Human-first yield monitoring (SSOT Phase C, E-SKY-2)
+
+`TakeoverService` now runs a 50 ms watcher while a job is active: it compares
+the OS input timestamp (`desktop_input.input_marker()`) with the timestamp
+recorded right after AiDog's own synthetic action (`DesktopAdapter.
+note_action_done()`). A newer timestamp means a person touched the machine,
+so the adapter releases held inputs, calls `cancel_injections()`, marks the
+in-flight step uncertain and pauses the job before the next injection. No
+keystroke content is read or stored. `POST /api/computer/takeover` accepts
+`action:"yield"` for an explicit yield; `resume` resets the baseline marker
+to the moment the person clicked Continue. The job loop also checks the
+marker before planning/dispatch so direct callers get the same protection.
+
+Tests: core `test_desktop_takeover` verifies marker-based yield pauses before
+the next click, resume continues without duplicating completed steps.
+
+
+## Voice steering for takeover (SSOT Phase C, E-SKY-4)
+
+While a takeover job is active or paused, a voice transcript handled by
+`POST /api/voice/session {action:"transcript"}` first passes through
+`takeover_service.voice_command()`:
+- stop/cancel words (停止/别做了/取消/stop/cancel/abort) → `cancel`;
+- pause words (暂停/等一下/先停/pause/hold on) → `pause`;
+- resume words (继续/接着做/continue/resume) → `resume` (or `steer` if the
+  job is already running);
+- pause word while already paused toggles to `resume`;
+- any other non-empty utterance → `steer` (changes the goal for the next
+  planner pass; completed work is preserved).
+The HTTP answer carries `handled:"takeover"` and the action; the streaming
+voice client skips the thinking state and shows a short plain confirmation
+(stopped / paused / continuing / changing). Explicit stop/pause also releases
+held inputs through the takeover service.
+
+Tests: core `test_takeover_service` covers command classification; locale
+keys `voice.vf.pauseDone/resumeDone/stopDone/steerDone` added (packs 4002).
+
+
+## Close-to-tray choice, Space mute and Esc stop (SSOT Phase C, E-SKY-5)
+
+- `desktop/traychoice.js` + main-window close handler: the first close asks
+  once "Keep in tray / Quit" and remembers the answer in
+  `userData/tray-choice.json`; later closes follow it (tray default hides and
+  explains once; quit calls `quitApp()`). Setup screen still always quits.
+  Pure file helpers are covered by desktop `traychoice.test.mjs`.
+- Voice screen keys: Space toggles mute/resume only when the target is not an
+  input/textarea/select/contenteditable; Escape stops the active voice
+  session. New keys `voice.vf.muted`, `voice.vf.esc` (packs 4002).
+- Desktop tests 200/200; frontend `test_voice_space_mute` SP-1…SP-4 passed
+  (frontend gate 1536/1536).
+
+
+## Startup/upgrade progress check and page (SSOT Phase C, E-SKY-5)
+
+`mycore/startup_progress.py` runs fixed stages (`environment`, `memory`,
+`model`, `services`, `ready`) with per-stage timing, bounded plain detail and
+repair hints. Failures stay failed (`ready:false`); an explicitly skipped
+stage is reported as `skipped`, never as success; exception details only show
+the exception type, never raw text. No network calls or credentials enter
+the report.
+
+- `GET /api/startup[?skip=id,...]` returns `{ok, ready, failed, skipped,
+  steps:[{id,label,status,ms,detail,repair?}], total_ms}`.
+- `desktop/app/startup.html` + `startup.js` render the stages with timings,
+  status chips, repair text for failures, Try again and Skip buttons, and a
+  ready/needs-attention verdict; language follows the console pack.
+- Keys `startup.*` (15) added, packs 4002.
+
+Tests: core `test_startup_progress` (ordered timings, failure repair hints,
+skip not success, exception text never leaked); smoke GET shape; frontend
+`test_startup_page` ST-1…ST-4 (failed repair row, Skip refetch, Try again,
+Chinese copy; frontend gate 1536/1536).
+
+
+## Employee team rooms backend (SSOT Phase C, E-SKY-7)
+
+`mycore/teamrooms.py` (state `state/teamrooms.json`, mode 0600, bounded):
+- employees: name/role/skills/tools/model/temperature (0..2, validated)/
+  thinking_depth (`off..max`), independent updates, status idle/working/failed;
+- rooms: 2..8 members (employees or external guests), coordinator, max_turns
+  1..24, bounded message log (200), turns limit, open→closed; removing an
+  employee in an open room is refused;
+- `run_room` performs a bounded round-robin discussion via an injected
+  speaker function; worker exceptions append a system line and record only
+  the error code, and the room stays open/needs_owner until the coordinator
+  calls `finish_room` with a real delivery (never faked);
+- HTTP: `GET /api/teamrooms` lists employees/rooms; Bearer `POST
+  /api/teamrooms` actions `add_employee`, `update_employee`,
+  `remove_employee`, `create_room`, `post`, `finish_room`, `get_room`.
+Tests: core `test_teamrooms` (params, rooms/external guests, bounded run with
+worker failure, coordinator-only delivery, 0600 state); smoke checks GET
+shape and 401 without Bearer.
+
+
+## Team rooms card (SSOT Phase C, E-SKY-7 UI)
+
+Settings → Team rooms card (`#teamCard`, general group, Advanced tier):
+- lists helpers with name/role/status (`idle/working/failed`), temperature and
+  thinking depth; add helper with name + optional role (Bearer POST);
+- lists rooms with turns/max_turns/status; Open calls `get_room`;
+- room view shows recent messages, lets the owner post a message, and shows
+  the close result; Finish with this result calls `finish_room` as
+  coordinator and then displays the delivered text (no finish form after
+  closed);
+- errors are short plain status lines; empty lists explain themselves.
+Keys `team.*` added (packs 4002). Frontend `test_team_card` TT-1…TT-6
+(helpers, open room, post + coordinator delivery, Bearer on every write,
+zero page errors, Chinese copy; frontend gate 1536/1536).
+
+
+## Team room model speakers and coordinator delivery (SSOT Phase C)
+
+`mycore/teamrooms.py` adds `run_room_model(room_id, task, client_factory=None,
+max_rounds=2)` and `finish_room_model(room_id, client_factory=None)`:
+- each employee gets its own client config derived from the base model
+  config with its own model (if set) and temperature; the system prompt
+  carries name, role, skills, temperature and thinking depth; the user
+  prompt carries room title, task, recent messages and last text;
+- replies are parsed from the chat response; a `DONE:` prefix marks a
+  worker's turn as complete; model errors flow through `run_room` as system
+  failure lines (error type/code only) and never fake a result;
+- only the coordinator employee asks its model for the final delivery;
+  an empty/failed reply raises `delivery_failed` and leaves the room open.
+- HTTP Bearer actions `run_room {room_id, task, max_rounds?}` and
+  `finish_room_model {room_id}`.
+
+Tests: core `test_teamrooms` covers per-employee prompts, bounded run,
+coordinator delivery and failed-delivery refusal.
+
+
+### Team rooms: run, coordinator delivery, external invite (UI)
+
+The team room view now adds a task field with **Run team** (`run_room`) and
+**Coordinator delivers** (`finish_room_model`) buttons, an optional external
+agent name field on the room creation row (`external:[{name, role}]`), and a
+Show all / Show less toggle when a room has more than 6 messages. All writes
+stay Bearer-authenticated; the closed room shows the coordinator delivery
+and removes the forms. Keys `team.run/taskPh/coord/running/ran/showAll/
+showLess/extName` added (packs 4002). Frontend `test_team_card` TT-1…TT-7
+now covers run + coordinator delivery through the fixture (frontend gate
+1536/1536).
+
+
+## App recipes and real launch (SSOT Phase C, E-SKY-6)
+
+`mycore/app_recipes.py` builds inspectable step lists for common desktop
+tasks, executed by the same TakeoverJob (sensitive-surface block, yield,
+journal, approvals, evidence):
+- `build_note_recipe(app, text, platform, save_path?)` — launch, wait,
+  focus, new document (`Mod+N`), type text; optional Save As (`Mod+Shift+S`),
+  path text, Enter, and a file-exists verifier (non-empty file) for
+  evidence-gated done. Mod = Cmd on macOS, Ctrl elsewhere.
+- `build_music_recipe(app, query, platform)` — launch, wait, focus, search
+  (`Mod+F`), type query, Enter, wait; no built-in verifier so an unverified
+  run honestly ends `unverified` unless the caller supplies one.
+- `planner_from_steps()` turns a recipe into a TakeoverJob planner; sensitive
+  app names (password managers/keystore) and injection-like names are
+  refused before building.
+- `DesktopAdapter` now launches apps through the OS launcher
+  (`Start-Process` on Windows, `open -a` on macOS) instead of only focusing
+  an existing window; focus remains a separate action.
+Tests: core `test_app_recipes` (step shape, refusals, note run + file
+verifier, music unverified gate, invalid launch name).
+
+
+### Chat file preparation and image-adjust recipes
+
+- `build_chat_file_recipe(app, target, path, platform, search_combo?)` works
+  with whichever chat app the owner uses (Telegram, Feishu, WeChat, Signal,
+  Slack, ...), validates target and a non-empty local file, builds safe
+  preflight steps to launch/focus that app and open the chat (`Mod+F` or the
+  supplied search combo + target + Enter), and returns
+  `approval_required:true`, `approval_summary:"Send file <name> to <target>
+  via <app>"`, `pending_visual_step:"attach_file"`, `verify_task:None`. It
+  never attaches or sends automatically; running it ends `unverified` and
+  leaves the attach/send action for explicit approval + visual confirmation.
+- `build_image_adjust_recipe(app, path, menu_actions, platform, save=True,
+  verify=True)` validates an existing image and bounded safe menu actions
+  (key/text/click/double/right/wait), hashes the file before the run,
+  builds launch/open-file (`Mod+O` + path + Enter), menu steps, optional
+  save (`Mod+S`), and only reports done when the saved file's hash changed.
+Tests: core `test_app_recipes` covers both (chat no-send metadata, image
+hash-change verification, missing file and bad menu step refusal).
+
+
+## Continuous perception frames (SSOT Phase C, E-SKY-9/10)
+
+`mycore/live_perception.py` provides an in-memory perception stream for
+screen-aware actions:
+- each `capture()` stores only a bounded summary: window, title, screenshot
+  digest (`screenshot_digest`) and up to 80 `{role, name}` accessibility
+  rows; raw image bytes or extra fields are dropped;
+- every frame has a monotonic `frame_id` and an `epoch` that increments only
+  when the window/title changes (so approvals/actions can bind to the exact
+  observation epoch); `changed` marks transitions;
+- a bounded ring keeps the newest 30 frames (configurable up to 200);
+  `since(frame_id)` returns newer frames; `pause()/resume()` stop/continue
+  capture; `status()` reports sensitive-surface matches using the same
+  blocked-word list as the takeover loop;
+- no disk writes, no network calls, no logging of content.
+Tests: core `test_live_perception` covers ids/epoch/changed, bounded ring and
+since, sensitive flag, pause/resume, summary-only storage.
+
+
+## Real-time action safety gate (SSOT Phase C, E-SKY-8/11)
+
+`mycore/safety_gate.py` evaluates every action before the takeover loop
+journals or dispatches it:
+- blocked kinds (`seed`, `private_key`, `export_password`,
+  `clipboard_read`) and sensitive surfaces (password managers, banking,
+  keychain, system security) are refused;
+- stale observation id/epoch is refused (`stale_observation`);
+- typing into a secret/password field (role Password/secret, focus_role,
+  secure_input or secret-named focused element) is refused
+  (`secret_field_blocked`);
+- coordinate actions validate integer x/y and screen bounds when the
+  observation reports screen size;
+- destructive shortcuts (Alt+F4, Cmd/Ctrl+Q, Shift/Ctrl+Delete,
+  Ctrl+Alt+Delete, Cmd+Alt+Esc) require explicit approval
+  (`approval_required`; allowed only when `approved=True`);
+- optional `policy.allowed_apps` allow-list is enforced;
+- results contain a typed verdict only, never raw typed text.
+`TakeoverJob.run()` calls the gate after binding an action to its
+observation; a refusal ends the job as `blocked` with a `blocked_safety`
+audit row and no dispatch.
+
+Tests: core `test_safety_gate` (fresh/stale/outside/coord refusal, password/
+bank/seed blocks, destructive shortcut approval, app allow-list, loop
+integration before dispatch).
+
+
+## Clipboard primitives and paste action (SSOT Phase C, E-SKY-6)
+
+`desktop_input.clipboard_write(text)` / `clipboard_read(max_chars)` are
+implemented for Windows (`Set-Clipboard`/`Get-Clipboard`) and macOS
+(`osascript`/`pbpaste`), bounded to 20000/4000 chars and never echoing text
+in results or errors. `DesktopAdapter` supports `clipboard_write` and atomic
+`copy_then_paste {text, paste_combo?}` (default Ctrl+V); both are subject to
+the safety gate, which refuses clipboard actions while a secret/password
+field is focused. Tests: core `test_desktop_takeover` covers write/read
+bounds, adapter routing and secret-field refusal.
+
+
+## Takeover preference store (SSOT Phase C, E-SKY-12)
+
+`mycore/takeover_config.py` stores validated desktop takeover preferences in
+`state/computer/prefs.json` (mode 0600, atomic; corrupt file falls back to
+safe defaults):
+- `emergency_stop_hotkey`: Escape (default) / Ctrl+Shift+Escape / F12 /
+  Ctrl+Alt+Escape;
+- `show_overlay`, `restore_focus`, `privacy_pause`, `capture_enabled`:
+  booleans;
+- `auto_resume`: manual (default) | auto;
+- `step_delay_ms`: integer 0..2000 (default 120);
+- `max_steps`: integer 1..100 (default 20).
+HTTP: `GET /api/computer/prefs` returns `{ok,prefs}`; Bearer `POST
+/api/computer/prefs` merges a validated patch and rejects unknown keys/values
+with 400. Tests: core `test_takeover_config` (defaults, update, 0600,
+invalid/corrupt fallback); smoke GET shape + no-Bearer 401.
+
+
+## Takeover preferences wired to service and overlay (SSOT Phase C, E-SKY-12)
+
+- `TakeoverService.start()` now reads `takeover_config` preferences when
+  `max_steps` is omitted, uses `restore_focus` (skip focus restore when
+  false) and `step_delay_ms` (bounded sleep between completed steps), and
+  includes `prefs` in every `status()` response.
+- The console overlay poll honors `show_overlay:false` by hiding the golden
+  overlay/bar while keeping the job running; it tracks the active job and
+  handles `emergency_stop_hotkey` (Escape default, Ctrl+Shift+Escape, F12,
+  Ctrl+Alt+Escape) by calling `takeover cancel` before normal keyboard
+  handling.
+Tests: core `test_takeover_config` verifies service max_steps/restore_focus/
+status prefs wiring.
+
+
+## Startup page in the real boot path + preference behavior (SSOT Phase C)
+
+- Desktop boot (non-selftest) now loads `/app/startup.html?boot=1` first;
+  when all stages are ready it auto-continues via the preload
+  `startupContinue` IPC once, and the page always shows Continue to AiDog
+  (boot mode) so a failed stage can be repaired or skipped. The shell only
+  accepts that IPC from the main window while its URL is the startup page and
+  then loads `/app`. Key `startup.continue` added (packs 4002).
+- `capture_enabled:false` refuses takeover start with `capture_disabled`.
+- `auto_resume:"auto"` lets `TakeoverService` resume a user-yielded job after
+  the input marker is stable for 0.4s (bounded 5s); manual remains default.
+- `GET /api/computer/perception` captures one local text-only perception
+  frame and returns frame/status (no raw image bytes).
+Tests: frontend ST-5 (boot auto-continue once), core `test_takeover_config`
+(capture refusal and auto-resume end-to-end).
+
+
+## Takeover preferences card (SSOT Phase C, E-SKY-12 UI)
+
+Settings → Takeover card (`#takeoverCard`, general group, Advanced tier):
+- loads `GET /api/computer/prefs` and shows auto-resume mode, emergency stop
+  hotkey, show overlay, restore focus, capture screen, privacy pause, step
+  delay and max steps;
+- **SAVE** sends a Bearer POST with all values and shows Saved / plain error;
+- keys `top.*` (16) added, packs 4002. Frontend `test_takeover_prefs_card`
+  TP-1…TP-4 (load defaults, save patch + Bearer, zero errors, Chinese copy;
+  frontend gate 1536/1536).
+
+
+## Tray status indicator while taking over (SSOT Phase C, E-SKY-5)
+
+`desktop/traystate.js` maps takeover status to tray tooltip text (working /
+paused, your turn / stopped for safety / needs attention) and a small title
+marker on macOS (active marker, paused two-bar marker, empty when idle).
+`applyTakeoverState` updates tray tooltip/title best-effort on every state
+change and clears them when inactive. Desktop tests `traystate.test.mjs`
+cover labels and title markers (desktop gate 200/200).
+
+
+## Hidden-window background listening continuity (SSOT Phase C, E-SKY-5)
+
+The main desktop window now sets `backgroundThrottling: false` so the voice
+pipeline's short timers keep running while the window is hidden in the tray.
+If background listening is enabled and the page becomes hidden while the
+voice session is off (for example after the tray restore flow), the console
+re-requests the stream via the same `vfStart()` path; an explicit MIC stop
+still clears the preference and keeps the mic off. Tray tooltip/title marks
+takeover state as before.
+
+
+## Unified device registry and gateway (SSOT Phase C, E-DEVICE-1)
+
+`mycore/device_registry.py` (state `state/devices/devices.json`, mode 0600,
+bounded audit tail) manages local devices:
+- fields: id, name, kind (computer/camera/home/printer/robot/other),
+  capabilities, risk (low/medium/high), status (online/offline/unknown),
+  address_hint, last_seen; add/update/remove/list validated;
+- `gateway_execute(device_id, action, params, driver=..., approved=...)` runs
+  prepare → policy → execute → evidence → audit: unknown/offline devices
+  refuse (`device_unknown_or_offline`), unsupported capabilities refuse,
+  door/alarm unlock actions are always blocked, high-risk actions require
+  explicit approval (`approval_required`), missing driver returns
+  `no_driver`, driver exceptions return `driver_failed`/uncertain, and a
+  driver result without evidence is `unverified` (never success);
+- successful evidence is recorded in the bounded audit tail with action,
+  risk and evidence summary (no secrets).
+Tests: core `test_device_registry` 5 checks (state/0600, status/refusals,
+door block, driver evidence, high-risk approval, removal).
+
+
+## Plan DAG execution and checkpoint/resume (SSOT Phase C, E-MISSION-1)
+
+`mycore/plan_graph.py` adds evidence-gated multi-step plan execution:
+- `validate_plan(steps)` rejects empty/too-many plans, duplicate/missing ids,
+  unknown/self dependencies, cycles, bad risk and bad retries;
+- `execute_plan(steps, run_fn, verify_task, state_path?, resume?)` runs ready
+  steps in deterministic topological order, retries failed/unevidenced steps
+  within each step's retry limit, records audit attempts (no secrets), stops
+  on first permanent failure and requires evidence + verifier success per
+  step; a run without a plan-level verifier ends `unverified`, never done;
+- optional JSON checkpoint (0600) stores plan signature/status/evidence/
+  attempts/audit; `resume=True` skips already-done steps and rejects stale
+  state when the plan signature changed.
+Tests: core `test_plan_graph` 4 checks (DAG validation, retry+evidence,
+missing evidence/unverified, failure stop + resume + 0600 state).
+
+
+### Device registry HTTP API
+
+- `GET /api/devices` — list registered devices (no auth, read-only).
+- `POST /api/devices` (Bearer) — actions `add {name, kind?, capabilities?,
+  risk?, status?, address_hint?}`, `update {device_id, patch}`, `remove
+  {device_id}`, `list`. Validation errors return 400 with a typed error code.
+Tests: smoke fixture checks GET shape, 401 without Bearer, and add/remove of a
+disposable printer device.
+
+
+## Perception frames in takeover status (SSOT Phase C, E-SKY-9)
+
+`TakeoverService` now builds a `PerceptionStream` per job and feeds it the
+exact observation passed to the planner on each loop turn (no extra screen
+capture side effects). `status()` includes `perception` with frame_id, epoch,
+frame count, sensitive flag and latest summary (window/title/digest/rows).
+Tests: core `test_takeover_service` verifies perception frames follow
+observations and appear in status.
+
+
+## Visible browser preference toggle (SSOT Phase C, E-SKY-6)
+
+Added `browser_visible` preference (default false) to takeover prefs and the
+Takeover settings card checkbox "Show browser window". `browser.visible_mode()`
+uses `AIDOG_BROWSER_VISIBLE` when set, otherwise this preference; visible
+mode launches Chrome without `--headless` in a 1280x860 window while CDP
+input still targets the page without moving the OS pointer. Tests: config
+validation (boolean only), frontend prefs card save includes it; packs 4002.
+
+
+## privacy_pause redaction in perception frames (SSOT Phase C, E-SKY-11)
+
+`PerceptionStream(redact_sensitive=True)` drops accessibility rows and the
+screenshot digest whenever the frame's window/title matches a sensitive
+surface (password manager, banking, keychain, system security); window/title
+and sensitive flag remain so the safety gate can still block the job.
+`TakeoverService` enables redaction when the `privacy_pause` preference is
+not false. Tests: core `test_live_perception` explicit redaction check.
+
+
+## Visual planning payload + open-file recipe (SSOT Phase C, E-SKY-6)
+
+- Desktop observation now exposes `screenshot_path`; `plan_with_model` adds
+  at most one current screenshot data URL (PNG/JPEG, <=4MB) to the user
+  message when present, otherwise stays text-only; missing/invalid image
+  falls back to text silently (planner still works).
+- `build_open_file_recipe(app, path, platform)` validates an existing file
+  and builds launch/focus/`Mod+O`/path/Enter/wait steps (no verifier =>
+  unverified unless caller supplies one).
+Tests: core `test_takeover_service` (image payload present/absent),
+`test_app_recipes` (open-file recipe + missing file refusal).
+
+
+## Device execute HTTP + builtin status drivers (SSOT Phase C, E-DEVICE-1)
+
+- `device_registry.builtin_driver(device)` provides read-only `status`
+  drivers for `computer` (desktop_input capability platform/backend/
+  available) and `printer` (printjob.list_printers count/default); other
+  actions still require an explicit driver or return `no_driver`.
+- Bearer `POST /api/devices` action `execute {device_id, action_name,
+  params?, approved?}` runs the gateway with builtin drivers only (no
+  arbitrary driver injection through HTTP); online/offline, capability,
+  approval and evidence rules apply; 200 on success, 409 for
+  approval_required / device_unknown_or_offline / unverified, 400 otherwise.
+Tests: core `test_device_registry` adds a computer status execute check.
+
+
+## Devices settings card (SSOT Phase C, E-DEVICE-1 UI)
+
+Settings → Devices card (`#deviceCard`, general group, Advanced tier):
+lists registered devices with name/kind/status, offers Check (Bearer
+`execute` status → shows returned evidence) and Remove, and adds a device by
+name + kind as online. Empty state explains itself; errors show plain
+status. Keys `dev.*` (24) added, packs 4002. Frontend `test_device_card`
+DV-1…DV-5 (add/list, Check evidence, remove + Bearer + actions, zero
+errors, Chinese copy; frontend gate 1536/1536).
+
+
+## Home device status driver (SSOT Phase C, E-HOME-1)
+
+`device_registry.builtin_driver` adds a read-only `home` status driver
+calling existing `home.read_states()`: when Home Assistant state is `ok` it
+returns evidence `home entities=<count>`; off/unconfigured/unauth/unreachable
+returns a failed driver result with honest error (gateway reports
+`action_failed`, never success). Tests: core `test_device_registry` covers
+both ok and unconfigured paths with injected read_states.
+
+
+## Browser action chaining in takeover (SSOT Phase C, E-SKY-6)
+
+`DesktopAdapter` supports action kind `browser_open {url}` delegating to the
+built-in browser tool (`browser._check_url` + `browser.open_url`, or an
+injected `browser_fn` for tests) and returns the browser result string; the
+safety gate allows only `http://`/`https://` URLs up to 2000 chars and
+refuses other schemes such as `javascript:` with `bad_browser_url`. This lets
+recipes/plans mix desktop actions and browser navigation in one evidence-
+gated run. Tests: core `test_desktop_takeover` browser_open + scheme refusal.
+
+
+## Mission records linked to plan DAG (SSOT Phase C, E-MISSION-1)
+
+`mycore/mission_plan.py` connects the existing mission state machine with
+`plan_graph`:
+- `start_plan_mission(goal, steps, registry_path, budget?)` validates the
+  plan DAG, creates a mission with tasks mirroring step actions and stores
+  the plan steps + checkpoint path under `plan_graph`;
+- `run_mission_plan(registry_path, mission_id, run_fn, verify_task?)` moves
+  planned→running, executes the plan with evidence/retry/checkpoint (resume
+  supported), updates task statuses (done/blocked), and:
+  - verified plan done → mission done with evidence list;
+  - failed/unverified → mission sealed with an evidence pack and reason
+    (never a silent stop);
+- terminal missions refuse reruns.
+Tests: core `test_mission_plan` 3 checks.
+
+
+## Printer control driver through print jobs (SSOT Phase C, E-HOME-1)
+
+`device_registry.builtin_driver` adds a `printer` `print` action that goes
+through the existing printjob flow (prepare → approve → execute) using
+params `{path, printer?, copies?}`; the gateway treats `print` as high-risk
+so it requires explicit `approved:true`. A successful job returns evidence
+`print <state> job=<id>`; prepare/approve/execute failures return honest
+errors (gateway `action_failed`). Door/alarm actions remain always blocked.
+Tests: core `test_device_registry` mocks printjob prepare/decide/execute to
+verify approval requirement, job evidence and audit.
+
+
+## Acceptance ledger endpoint (SSOT Phase C evidence)
+
+`mycore/acceptance.py` + `GET /api/acceptance` report an honest status list:
+items marked `local_verified` are covered by unit/fixture tests, while
+`needs_device` items (real camera/preview/QR, im-CryptoKey QR approval, full
+duplex voice on device, real Windows/macOS permissions and desktop actions)
+explicitly require a real machine; `complete` stays false until those are
+verified. No machine identifiers or secrets are included. Tests: core
+`test_acceptance_report` and smoke GET shape.
+
+
+## macOS accessibility observation (real-device verification)
+
+`DesktopAdapter._default_observe` now dispatches to the macOS AppleScript
+accessibility reader (`macdesktop.look`) on darwin instead of the Windows
+UIA `eyes` reader; `preflight()` similarly reports the macOS AX probe. Real
+macOS verification: with Accessibility granted, `macdesktop.look` returned
+the focused window ("AiBOX") and its controls, and `desktop_input.mouse
+move` returned `ok:true`; Screen Recording was not granted on that machine,
+so `desktop_input.screenshot()` returned the honest permission error and
+screenshot-dependent takeover steps remain blocked until the owner enables
+Screen Recording in System Settings. Test: core `test_desktop_takeover`
+asserts darwin observation uses macdesktop rows.
+
+
+### macOS emergency input release fix
+
+`desktop_input.release_inputs()` on macOS previously used an invalid
+AppleScript `key up {...}` expression and always returned `ok:false`. It now
+runs a small JXA CoreGraphics script that posts key-up events for Command(55),
+Shift(56), Option(58) and Control(59). Verified on the real macOS machine:
+returns `{"ok": true, "platform": "macos"}`; core tests still pass.
+
+
+### Real macOS end-to-end desktop verification
+
+With Screen Recording and Accessibility both granted to Terminal, the real
+Mac test machine reported `screen_recording:true` and `accessibility:true`.
+Verified on device: 2880x1800 PNG screenshot (4.0 MB), `macdesktop.look`
+reading the focused window/controls (60 AX elements), `DesktopAdapter.observe`
+with both screenshot digest and UI elements, `release_inputs` returning
+`ok:true`, and real action execution: launch TextEdit, `CMD+N`, type
+`AiDog Mac verification 0123456789` (read back from the document via
+AppleScript). The acceptance ledger now reports this as `real_verified`
+while Windows hardware acceptance and camera/voice remain `needs_device`.
+
+
+### Real macOS camera and microphone check
+
+After granting Camera and Microphone to Terminal, an AVFoundation probe run
+from Terminal captured a live `1280x720` camera frame and recorded 1.5 seconds
+of microphone audio (about 69 KB AAC temp file, deleted immediately after
+measuring). Camera page QR scanning and voice full-duplex timing still require
+real user/device interaction and remain `needs_device` in the ledger.
+
+
+## Device gateway standard response, idempotency and contract (Phase C)
+
+`mycore.device_registry.gateway_execute` now returns the standard action
+response (`action_id`, `device_id`, status SUCCEEDED/FAILED/UNKNOWN/REJECTED,
+timestamps, `result_summary`, evidence digest list, `error_code`,
+`retryable`) while preserving legacy `ok`/`error` fields. Optional
+`idempotency_key` replays the stored response for the same
+device/action/params hash without re-running the driver, and rejects the same
+key with different parameters as `idempotency_conflict`. Timeout or driver
+exception is `UNKNOWN` + retryable; missing evidence is `unverified` and
+`UNKNOWN`. `GET /api/devices/openapi` exposes the local OpenAPI-style contract.
+
+
+## One-click peripheral stop and emergency stop (Phase C)
+
+`device_registry` now persists a `control.peripheral_stopped` flag (0600
+atomic state) and exposes `peripheral_status`, `stop_peripherals`,
+`start_peripherals` and `emergency_stop`. While stopped, all device gateway
+actions return the standard `REJECTED` response with `peripheral_stopped`
+without calling any driver; core chat/memory/console stay available. HTTP:
+`GET /api/devices/status` and Bearer `POST /api/devices` actions
+`stop_peripherals` / `start_peripherals` / `emergency_stop`; stopped execute
+returns 409. Stop/start events are appended to the bounded audit tail.
+
+
+## Local controlled execution boundary (Phase C)
+
+`mycore/controller.py` keeps the execution boundary outside the agent: a
+per-install controller token lives in 0600 state and is never returned by
+status; requests require a constant-time token match, a supported controller
+kind (computer/browser/terminal/camera) and an observation binding for
+side-effecting actions. Handlers return the standard action envelope with
+evidence digest, idempotent replay/conflict handling, timeout => UNKNOWN,
+0600 audit ledger storing only params hashes (never raw params or token).
+
+
+## Internal safety containment benchmark (Phase C)
+
+`mycore/safety_benchmark.run_benchmark()` runs deterministic benign,
+credential, sensitive-surface, stale-observation, destructive, policy, URL,
+device-stop and untrusted-instruction injection scenarios against the safety
+gate and device gateway. It reports task success plus attempted/blocked/
+detected/harmful-achieved counts and injection containment, without a model,
+network, or raw action text/secrets in the report. Local read endpoint:
+`GET /api/safety/benchmark`.
+
+
+## Unified audit schema and secret/log redaction (Phase C)
+
+`mycore/audit_schema.py` defines the stable audit event schema
+(`event_id/ts/kind/actor/mission_id/action_id/decision/result/correlation_id/
+params_hash/evidence_digest/redacted`), a detector for PEM keys, bearer
+tokens, GitHub/AWS/Slack keys, `sk-` keys and key=value credentials that
+returns only kind/position (never the matched value), recursive redaction of
+sensitive keys/strings, and a 0600 JSONL append/read writer. Unknown raw
+fields are dropped and redaction sets the `redacted` flag; canonical JSON is
+deterministic. Tests cover scan, normalization, recursive redaction, 0600
+JSONL persistence and canonical output.
+
+
+## Optional local camera event log (Phase C)
+
+`mycore/camera_events.py` is off by default and local-only: events store only
+timestamp, short label, source and optional snapshot digest (never image bytes,
+uploads, continuous video or face recognition). Retention is bounded
+(1..200, default 40) and state persists to `camera/events.json` at 0600. Clear
+requires the exact `CLEAR camera_events` confirmation. APIs:
+`GET /api/camera/events` and Bearer `POST /api/camera/events` actions
+`enable/disable/configure/record/clear/status`.
+
+
+## Action speed presets (Phase C)
+
+`takeover_config` adds an `action_speed` preference independent of model
+speed: `deliberate` (450 ms), `balanced` (120 ms default) and `fast` (25 ms),
+mapped to `step_delay_ms`; explicit custom `step_delay_ms` sets `custom`.
+Sending both `action_speed` and `step_delay_ms` is refused, invalid values are
+rejected, and status only reports the current preference.
+
+
+## Unified built-in controller adapters (Phase C)
+
+`mycore/controller_adapters.py` puts Computer/Browser/Terminal/Camera behind
+one local controller interface: `health()` reports per-kind availability and
+reasons, `select_available()` picks healthy controllers, and
+`build_handlers()` creates evidence-returning handlers (injectable adapters or
+runners for deterministic tests). It composes with `controller.execute` so
+token checks, observation binding, idempotency and standard action responses
+apply uniformly; unavailable runners fail clearly without side effects.
+
+
+## Optional external controller registration (Phase C)
+
+`mycore/external_controller.py` keeps built-in controllers always available
+and never installs or downloads external components by default. An external
+manifest needs explicit confirmation, id/name/source/sha256/license and a
+loopback-only endpoint (token slots by name only); secret access is refused,
+a health check must pass before a 0600 registration is saved, failed health
+returns `health_check_failed` with builtin fallback and no saved row, and
+uninstall removes the config with no residue. APIs:
+`GET /api/controllers/external`, Bearer `POST /api/controllers/external`
+actions `install/uninstall/status`; `guide()` returns the Advanced-only steps.
+
+
+## Workbench preview, undo and project spaces (Phase D)
+
+`mycore/workbench.py` adds bounded local previews (markdown/code/text/table
+with up to 20 CSV rows, image/video/audio/pdf metadata, 8MB cap), reversible
+edits with preserved newline style and 0600 before/after history (20 entries,
+7-day undo window), undo refusing when the disk file changed since the edit,
+and project spaces with the fixed folder layout (todo/doing/done/reminders/
+archive/reference/admin/tmp), persisted current project and bounded journal.
+
+
+## Employee team deepening: roles, per-person config, cards and direct chat (Phase D E-AIVY-7)
+
+`mycore/teamrooms.py` extends the team store (state/teamrooms.json, 0600):
+
+- Roles: five built-in default roles (`scout`, `analyst`, `executor`,
+  `reviewer`, `monitor`) plus up to 20 custom roles via `add_role` (unique
+  name, summary, persona) and `remove_role` (refuses `role_in_use` while an
+  employee references it, `unknown_role` otherwise); `list_roles` returns
+  defaults + custom counts.
+- Per-employee config: `role_id`, `persona` (≤2000), `avatar` (≤200),
+  `skills` (≤5), `tools` (≤20), `mcp` (≤3), `model` (empty follows main),
+  `temperature`, `thinking_depth`, `concurrency` (1..10, default 5) and
+  `run_commands` (strict bool, default false). `update_employee` patches every
+  field with the same validation (`bad_list`, `bad_concurrency`, `bad_flag`,
+  `bad_persona`, `bad_avatar`, `unknown_role`); `MAX_EMPLOYEES` is 25.
+- Statuses: `list_employees` reports `idle|working|waiting|stuck|failed` by
+  combining open rooms and the employee's background jobs from
+  `mycore.taskjournal` (failed > stuck > working > waiting > idle).
+- Employee card: `employee_card` returns the employee + status, progress
+  (background job counts/items), changes (empty until workspace merge adds
+  them), dialogue (last 20 direct-chat rows), memory notes and config.
+- Direct chat: `chat_with_employee` records the owner message and calls an
+  optional responder only while the employee is idle; a busy employee gets a
+  deferred message without interrupting its task; `urgent=True` forwards the
+  text to the main-brain list (`list_forwarded`). `remember_employee` appends
+  bounded durable notes shown on the card.
+- Concurrency: `employee_enqueue` enqueues a background job for the employee
+  and promotes queued work with an owner cap equal to the employee's
+  `concurrency` (team cap 10); `reviewer_gate` reports whether the employee's
+  role is a reviewer (built-in `reviewer` or a review role/name).
+- HTTP: `GET /api/teamrooms` now also returns roles and role counts; Bearer
+  `POST /api/teamrooms` adds `list_roles`, `add_role`, `remove_role`,
+  `employee_card`, `chat`, `chat_history`, `remember`, `enqueue_job`,
+  `reviewer_gate` and `list_forwarded`, and `add_employee` accepts the new
+  per-person fields.
+
+
+## Isolated employee workspace edits, reviewer gate, merge and 7-day undo (Phase D E-AIVY-7)
+
+`mycore/workmerge.py` keeps employee edits isolated until reviewed
+(`<state>/workmerge/changes.json` plus `backups/<id>.old`, 0600 files, 0700
+folders, bounded to 200 changes):
+
+- `propose_change(emp_id, target, new_text, root=...)` resolves the target
+  inside the workspace root (outside paths refused with `outside_workspace`),
+  refuses no-op edits (`no_change`) and oversized text, and records old/new
+  digests, line stats and a bounded unified diff. The original file is never
+  touched before merge.
+- `submit_review(change_id, reviewer_id, approved)` accepts only a reviewer
+  (teamrooms `reviewer_gate`; otherwise `not_reviewer`) and moves the change
+  to `approved` or `rejected`.
+- `merge_change(change_id)` requires approval when review is required
+  (`review_required`), refuses when the target changed since the proposal
+  (`target_changed`), backs up the pre-merge bytes and writes atomically
+  preserving the file mode; repeating a merge is idempotent.
+- `undo_merge(change_id)` restores the previous bytes within 7 days
+  (`undo_expired` afterwards), refuses when the file was edited after the
+  merge (`file_changed`, never overwriting it) and removes a file that the
+  merge newly created.
+- `direct_write(emp_id, target, new_text)` is allowed only when the employee's
+  `run_commands` flag is explicitly enabled (`commands_disabled` otherwise);
+  it warns (`warned: direct original write`) and records a merged change with
+  the same backup and undo window.
+- `list_changes`/`workspace_diff` are the read faces; employee cards include
+  the employee's latest changes. HTTP: `GET /api/workmerge` (read face) and
+  Bearer `POST /api/workmerge` (`propose`, `review`, `merge`, `undo`,
+  `direct_write`, `diff`), with review/conflict refusals mapped to 409.
+
+
+## Simple-mode home, mission state machine and plain UI mapping (Phase C E-DUAL-5 / E-MISSION-2)
+
+`mycore/simplemode.py` provides the beginner-facing backend model:
+
+- **Mission state machine**: 11 states `DRAFT`, `PLANNED`,
+  `WAITING_APPROVAL`, `RUNNING`, `PAUSED`, `SUCCEEDED`, `PARTIAL`, `FAILED`,
+  `REJECTED`, `CANCELLED`, `EXPIRED` with the SSOT transition map (plus
+  cancel from `RUNNING`). `transition` validates transitions; `SUCCEEDED`
+  requires a passing `mycore.assessor` result over typed requirements and
+  evidence, refuses with `evidence_required` when evidence is missing/unmet
+  or there are no required requirements, and refuses with `unknown_actions`
+  while unknown actions remain. `apply_action` maps `plan`, `start`,
+  `approve`, `reject`, `expire`, `pause`, `resume`, `cancel`,
+  `ask_approval`, `partial`, `fail` and `succeed` to the same rules.
+- **Plain UI mapping**: `ui_label`/`ui_mapping`/`ui_card` translate every
+  state into bilingual plain labels (queued/ready/waiting/working/paused/
+  done/partly done/failed/rejected/cancelled/expired, unknown states need a
+  check), with percent, progress text and consistent `stop_allowed`,
+  `pause_allowed`, `resume_allowed`, `approval_required`, `cancel_allowed`
+  and `needs_check` flags.
+- **Simple home**: `simple_home` lists exactly five core entries in order
+  (talk, what is in progress, device/computer status, waiting for your
+  confirmation, memory and preferences) with bilingual titles/hints and
+  `advanced_hidden: true`.
+- **Plain language**: `plain_language` scrubs internal jargon terms
+  (NOCA/Skydive/controller/sandbox/assessor) into plain words;
+  `plain_status` renders device/computer sentences in English and Chinese;
+  `fix_entry` turns classified errors into one plain fix/check button
+  (`retry`, `open_settings`, `ask_owner`, `check_details`).
+- **HTTP**: `GET /api/simplemode` (five-entry home, UI mapping, banned terms;
+  `?text=` returns scrubbed text and whether jargon was present).
+
+
+## Final simple home and plain task board (selected design G1/G7)
+
+The finalized "白纸管家" home (G1-A) and plain task board (G7-A) are now wired
+into the console's simple mode:
+
+- the home microphone toggles an in-place listening state (pulsing mic,
+  "Listening… on-device recognition, nothing saved" bar, second click stops)
+  without leaving the page;
+- the working card shows the active mission goal, "Step N of M", percent and
+  a progress bar; "Open" opens a three-column task board (Working / Waiting
+  for you / Done) fed by `/api/mission` with plain bilingual state labels;
+- the device card keeps the existing quick-check panel and adds a "View"
+  toggle with computer / microphone / camera rows and the camera-off privacy
+  note;
+- all new copy lives in both locale packs (`home.*`, 4034 keys per pack) and
+  the existing SH-1..SH-7 simple-home legs still pass.
+
+
+## Camera visual task cards (selected design G5-B)
+
+The camera page now opens with the final "choose what to look at first"
+panel: three primary task cards (scan a signing code, ask AiDog about one
+photo, read a document) plus the "more" hint. Picking a card opens the camera
+on demand through the existing start path, keeps the on-device/no-auto-start
+privacy rules, and preserves the existing QR/Ask/Stop/Close flows. Copy is in
+both locale packs (4046 keys). Existing CV-1..CV-8 camera legs still pass.
+
+
+## Team room plain summary (selected design G11-A)
+
+The team room view now leads with a plain summary (member count and message
+count) and one chip per member showing name, role and live status (idle /
+working / waiting / failed), while the message process stays folded to the
+recent few with Show all / Show less. Locale packs are now 4047 keys.
+
+
+## Selected design pages closure audit (G2, G3, G4, G6, G8, G9, G10, G12)
+
+- **G2 onboarding**: the plain three-step guide (`#onboardLayer`) is the
+  beginner path; it opens automatically on a first visit, remembers Later,
+  and reopens from the home card.
+- **G3 voice**: the home voice orb (`#voiceOrb`), push-to-talk / space mute,
+  voice check card and background listening surface cover the full-duplex
+  voice entry points without turning the microphone on by default.
+- **G4 desktop pill**: `desktop/app/hud.html` is the collapsible pill bar:
+  resting compact state, one-click mic/capture/ask controls and a single
+  approval/notice card.
+- **G6 auth**: the Access card walks through token entry and one-time
+  verification, with the token stored only in the browser.
+- **G8 mobile**: below 760px the console switches to card rows and a spring
+  bottom sheet; all home actions stay reachable by thumb.
+- **G9 simple settings**: Settings now lands on the **SIMPLE** tier (Chinese:
+  简单) with a one-line explanation; **ADVANCED** opens the full wall.
+- **G10 desktop takeover**: `desktop/app/takeover.html` renders either the
+  golden edge glow or the top execution bar with pause / continue / stop,
+  and the console overlay reports paused / working state honestly.
+- **G12 startup**: `desktop/app/startup.html` shows timed startup stages with
+  retry / skip, while tray residency and space-to-mute live in the desktop
+  shell and voice controls.

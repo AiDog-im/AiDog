@@ -141,3 +141,22 @@ mode: an offline applier would be a second set of rules.
   `deploy/ckx/VENDOR.md`
 - Neighbours: `docs/features/migration.md` (importing *another agent's*
   workspace), `docs/features/memory_suppression.md` (the travelling set)
+
+
+## Data inventory, confirmed clear and uninstall guidance (Phase C)
+
+`mycore/data_lifecycle.py` inventories names/sizes per data category (memory,
+settings, encrypted keys, missions/checkpoints, devices/policies, audit,
+skills/extensions, desktop screenshots, cache) without exposing file contents;
+reports which categories are covered by backup, a `protected` list, and
+clearable categories. `clear_category` requires the exact phrase
+`CLEAR <category>`, refuses protected/unknown categories and removes only that
+category. `uninstall_guide` provides plain keep-data vs delete-everything
+choices and steps (including stopping peripheral services). Local APIs:
+`GET /api/data/inventory`, Bearer `POST /api/data/clear`.
+
+The Settings **Data & uninstall** card (`#dataCard`) shows the local inventory
+summary, offers a clearable-category selector with an explicit typed
+confirmation phrase, and displays the plain keep-data/delete-everything
+uninstall guidance. Backend clear still enforces the exact confirmation and
+refuses protected categories.

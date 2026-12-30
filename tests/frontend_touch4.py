@@ -427,6 +427,13 @@ class Api:
         self.menu_posts: list[dict] = []        # recorded POST /api/menu
         self.menu_gets = 0                      # GET /api/menu count
         self.say_doc: dict | None = None        # POST /api/say failure shape
+        self.say_audio: bytes | None = None     # POST /api/say success audio (WAV)
+        # SSOT Phase B: phone-code (TOTP) status/enroll/confirm fixture.
+        self.totp_state = {"ok": True, "configured": False, "pending": False,
+                           "enabled": False, "digits": 6, "period": 30,
+                           "issuer": "AiDog", "account": "owner"}
+        self.totp_posts: list[dict] = []
+        self.totp_auth: list[str] = []
         # Car A-6: GET /api/companion fixture (None keeps the historical {}
         # face — the chip then stays hidden, exactly like an offline read).
         self.companion_doc: dict | None = None
@@ -531,6 +538,27 @@ class Api:
         # leg can prove the page never tries to approve anything.
         self.broker_doc: dict | None = None
         self.broker_writes: list[str] = []
+        self.ckxk_state: dict = {"ok": True, "paired": False, "devices": [],
+            "audit": [], "discovery": {"fingerprint": "KZDV-VJ2U",
+            "origin": "https://aidog.im"}, "recovery_remaining": 0}
+        self.ckxk_posts: list[dict] = []
+        self.ckxk_auth: list[str] = []
+        self.broker_approvals: list[dict] = []
+        # SSOT Phase C: team rooms fixture (employees + rooms state).
+        self.team_employees: list[dict] = []
+        self.team_rooms: list[dict] = []
+        self.team_posts: list[dict] = []
+        self.team_auth: list[str] = []
+        self.prefs_doc: dict = {
+            "emergency_stop_hotkey": "Escape", "show_overlay": True,
+            "auto_resume": "manual", "step_delay_ms": 120,
+            "restore_focus": True, "privacy_pause": True,
+            "capture_enabled": True, "max_steps": 20, "browser_visible": False}
+        self.prefs_posts: list[dict] = []
+        self.prefs_auth: list[str] = []
+        self.devices: list[dict] = []
+        self.device_posts: list[dict] = []
+        self.device_auth: list[str] = []
         # Car V-3: the routing slots are READ-ONLY on the page (the turn
         # writes the ledger, and the only control is COPY), so the fixture
         # answers the read model and records any write attempt.
@@ -855,7 +883,8 @@ class Api:
             return route.fulfill(status=200, body=self.comp_shot_bytes,
                                  content_type="image/png")
         if path in ("/api/computer/guide",
-                    "/api/computer/guide/clear") and method == "POST":
+                    "/api/computer/guide/clear",
+                    "/api/computer/annotate") and method == "POST":
             raw = route.request.post_data or "{}"
             try:
                 body = json.loads(raw)
@@ -865,6 +894,15 @@ class Api:
                 "path": path,
                 "auth": route.request.headers.get("authorization") or "",
                 "body": body})
+            if path == "/api/computer/annotate":
+                items = body.get("items")
+                if not isinstance(items, list) or not items:
+                    return route.fulfill(status=400, json={"error": "items required"})
+                return route.fulfill(json={"ok": True, "id": "g-ann-test",
+                    "kind": "annotations", "items": [
+                        {"number": i + 1, "label": str((x or {}).get("label") or ""),
+                         "box": (x or {}).get("box")}
+                        for i, x in enumerate(items)], "ttl": 6})
             if path == "/api/computer/guide":
                 text = str(body.get("text") or "").strip()
                 if not text:
@@ -943,6 +981,8 @@ class Api:
             return route.fulfill(
                 json=dict(self.secrets_doc) if self.secrets_doc is not None
                 else {})
+        if method == "GET" and path == "/api/auth/totp":
+            return route.fulfill(json=dict(self.totp_state))
         if method == "GET" and path == "/api/voice":
             return route.fulfill(
                 json=dict(self.voice_doc) if self.voice_doc is not None
@@ -962,6 +1002,172 @@ class Api:
                     "clients": 1})
             return route.fulfill(json=dict(self.away_doc)
                                  if self.away_doc is not None else {})
+        if path == "/api/devices":
+            if method == "GET":
+                return route.fulfill(json={"ok": True, "devices": list(self.devices)})
+            try:
+                ddoc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                ddoc = {}
+            self.device_posts.append(ddoc if isinstance(ddoc, dict) else {})
+            self.device_auth.append(route.request.headers.get("authorization", ""))
+            act = str(ddoc.get("action") or "")
+            if act == "add":
+                dev = {"id": f"dev_{len(self.devices) + 1}", "name": ddoc.get("name"),
+                       "kind": ddoc.get("kind", "other"), "status": ddoc.get("status", "online"),
+                       "capabilities": [], "risk": "low"}
+                self.devices.append(dev)
+                return route.fulfill(json={"ok": True, "device": dev})
+            if act == "remove":
+                self.devices = [d for d in self.devices if d["id"] != ddoc.get("device_id")]
+                return route.fulfill(json={"ok": True, "removed": ddoc.get("device_id")})
+            if act == "execute":
+                return route.fulfill(json={"ok": True,
+                    "evidence": "printers=1 default=HP"})
+            return route.fulfill(json={"ok": True})
+        if path == "/api/computer/prefs":
+            if method == "GET":
+                return route.fulfill(json={"ok": True, "prefs": dict(self.prefs_doc)})
+            try:
+                pdoc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                pdoc = {}
+            self.prefs_posts.append(pdoc if isinstance(pdoc, dict) else {})
+            self.prefs_auth.append(route.request.headers.get("authorization", ""))
+            if isinstance(pdoc, dict):
+                self.prefs_doc.update(pdoc)
+            return route.fulfill(json={"ok": True, "prefs": dict(self.prefs_doc)})
+        if path == "/api/teamrooms":
+            if method == "GET":
+                return route.fulfill(json={"ok": True,
+                    "employees": list(self.team_employees),
+                    "rooms": [{k: r[k] for k in
+                               ("id", "title", "status", "turns", "max_turns")}
+                              for r in self.team_rooms]})
+            try:
+                tdoc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                tdoc = {}
+            if not isinstance(tdoc, dict):
+                tdoc = {}
+            self.team_posts.append(tdoc)
+            self.team_auth.append(route.request.headers.get("authorization", ""))
+            act = str(tdoc.get("action") or "")
+            if act == "add_employee":
+                emp = {"id": f"emp_{len(self.team_employees) + 1}",
+                       "name": tdoc.get("name"), "role": tdoc.get("role", "assistant"),
+                       "status": "idle", "temperature": 0.7,
+                       "thinking_depth": "medium", "skills": [], "tools": []}
+                self.team_employees.append(emp)
+                return route.fulfill(json={"ok": True, "employee": emp})
+            if act == "create_room":
+                room = {"id": f"room_{len(self.team_rooms) + 1}",
+                        "title": tdoc.get("title"), "status": "open",
+                        "turns": 0, "max_turns": tdoc.get("max_turns", 12),
+                        "members": [{"id": m, "kind": "employee"}
+                                    for m in (tdoc.get("member_ids") or [])],
+                        "messages": [{"kind": "system", "sender": "system",
+                                      "text": "room opened"}],
+                        "delivery": None}
+                self.team_rooms.append(room)
+                return route.fulfill(json={"ok": True, "room": room})
+            if act == "get_room":
+                r = next((x for x in self.team_rooms
+                          if x["id"] == tdoc.get("room_id")), None)
+                if r is None:
+                    return route.fulfill(status=400, json={"ok": False,
+                                                           "error": "unknown_room"})
+                return route.fulfill(json={"ok": True, "room": r})
+            if act == "post":
+                r = next((x for x in self.team_rooms
+                          if x["id"] == tdoc.get("room_id")), None)
+                if r is None:
+                    return route.fulfill(status=400, json={"ok": False,
+                                                           "error": "unknown_room"})
+                r["messages"].append({"kind": "message",
+                                      "sender": tdoc.get("sender"),
+                                      "text": tdoc.get("text")})
+                r["turns"] += 1
+                return route.fulfill(json={"ok": True, "message": r["messages"][-1]})
+            if act == "finish_room":
+                r = next((x for x in self.team_rooms
+                          if x["id"] == tdoc.get("room_id")), None)
+                if r is None:
+                    return route.fulfill(status=400, json={"ok": False,
+                                                           "error": "unknown_room"})
+                r["status"] = "closed"
+                r["delivery"] = {"text": tdoc.get("delivery"),
+                                 "at": 1}
+                return route.fulfill(json={"ok": True, "room": r})
+            if act == "run_room":
+                r = next((x for x in self.team_rooms
+                          if x["id"] == tdoc.get("room_id")), None)
+                if r is None:
+                    return route.fulfill(status=400, json={"ok": False,
+                                                           "error": "unknown_room"})
+                r["messages"].append({"kind": "message", "sender": "emp_1",
+                                      "text": "Team ran: " + str(tdoc.get("task"))})
+                r["turns"] += 1
+                return route.fulfill(json={"ok": True, "room_id": r["id"],
+                    "turns": r["turns"], "status": "open", "errors": 0,
+                    "needs_owner": True})
+            if act == "finish_room_model":
+                r = next((x for x in self.team_rooms
+                          if x["id"] == tdoc.get("room_id")), None)
+                if r is None:
+                    return route.fulfill(status=400, json={"ok": False,
+                                                           "error": "unknown_room"})
+                r["status"] = "closed"
+                r["delivery"] = {"text": "Coordinator result", "at": 2}
+                return route.fulfill(json={"ok": True, "room": r})
+            return route.fulfill(json={"ok": True})
+        if path == "/api/auth/ckxk":
+            if method == "GET":
+                return route.fulfill(json=dict(self.ckxk_state))
+            try:
+                cdoc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                cdoc = {}
+            self.ckxk_posts.append(cdoc if isinstance(cdoc, dict) else {})
+            self.ckxk_auth.append(route.request.headers.get("authorization", ""))
+            act = str(cdoc.get("action") or "")
+            fake_qr = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2">'
+                       '<rect width="2" height="2" fill="#fff"/></svg>')
+            if act == "pair":
+                return route.fulfill(json={"ok": True, "fingerprint": "KZDV-VJ2U",
+                    "origin": "https://aidog.im", "rp_id": "aidog.im",
+                    "qr_svg": fake_qr, "payload_text": "{\"ckxk\":\"pair\"}"})
+            if act == "enroll/challenge":
+                return route.fulfill(json={"ok": True, "sid": "sid1",
+                    "fingerprint": "KZDV-VJ2U", "qr_svg": fake_qr,
+                    "payload_text": "{\"ckxk\":\"enroll\"}", "expires_in": 600})
+            if act == "enroll/complete":
+                self.ckxk_state = {**self.ckxk_state, "paired": True,
+                    "devices": [{"credential_id": "cred_one",
+                                 "fingerprint": "KZDV-VJ2U"}]}
+                return route.fulfill(json={"ok": True, "credential_id": "cred_one",
+                    "fingerprint": "KZDV-VJ2U",
+                    "recovery_codes": ["AAAA-BBBB", "CCCC-DDDD", "EEEE-FFFF",
+                                       "GGGG-HHHH", "IIII-JJJJ", "KKKK-LLLL",
+                                       "MMMM-NNNN", "OOOO-PPPP"]})
+            if act == "recovery/rotate":
+                return route.fulfill(json={"ok": True,
+                    "recovery_codes": ["1111-2222", "3333-4444"]})
+            if act == "revoke":
+                self.ckxk_state = {**self.ckxk_state, "paired": False, "devices": []}
+                return route.fulfill(json={"ok": True, "revoked": cdoc.get("credential_id")})
+            if act == "broker/challenge":
+                return route.fulfill(json={"ok": True, "request_id": cdoc.get("request_id"),
+                    "summary": "Pay demo invoice", "qr_svg": fake_qr,
+                    "payload_text": "{\"ckxk\":\"login\"}", "expires_in": 180})
+            return route.fulfill(json={"ok": True, **self.ckxk_state})
+        if method == "POST" and path == "/api/broker/approve":
+            try:
+                bdoc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                bdoc = {}
+            self.broker_approvals.append(bdoc if isinstance(bdoc, dict) else {})
+            return route.fulfill(json={"ok": True, "assurance": "keyqr"})
         if path.startswith("/api/broker"):
             # Car V-2: read face only. Any other verb — especially the
             # /approve shape a tempting implementation would add — is
@@ -1178,7 +1384,41 @@ class Api:
             self.menu_gets += 1
             return route.fulfill(
                 json=dict(self.menu_doc) if self.menu_doc is not None else {})
+        if method == "POST" and path == "/api/auth/totp":
+            try:
+                doc = json.loads(route.request.post_data or "{}")
+            except ValueError:
+                doc = {}
+            if not isinstance(doc, dict):
+                doc = {}
+            self.totp_posts.append(doc)
+            self.totp_auth.append(route.request.headers.get("authorization", ""))
+            act = str(doc.get("action") or "")
+            if act == "enroll":
+                self.totp_state = {**self.totp_state, "configured": True,
+                                   "pending": True, "enabled": False}
+                return route.fulfill(json={
+                    "ok": True, "pending": True, "enabled": False,
+                    "uri": "otpauth://totp/AiDog%3Aowner?secret=TESTONLY",
+                    "qr_svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2">'
+                              '<rect width="2" height="2" fill="#fff"/></svg>'})
+            if act in ("confirm", "verify"):
+                if str(doc.get("code") or "") == "123456":
+                    self.totp_state = {**self.totp_state, "pending": False,
+                                       "enabled": True}
+                    return route.fulfill(json={"ok": True, "enabled": True,
+                                               "matched_step": 1})
+                return route.fulfill(status=400, json={"ok": False,
+                                       "error": "code did not match"})
+            if act == "disable":
+                self.totp_state = {**self.totp_state, "configured": False,
+                                   "pending": False, "enabled": False}
+                return route.fulfill(json={"ok": True, "enabled": False})
+            return route.fulfill(json=dict(self.totp_state))
         if method == "POST" and path == "/api/say":
+            if self.say_audio is not None:
+                return route.fulfill(status=200, content_type="audio/wav",
+                                     body=self.say_audio)
             doc = self.say_doc or {}
             return route.fulfill(status=int(doc.get("status") or 503),
                                  json={k: v for k, v in doc.items()
@@ -10934,6 +11174,22 @@ def main() -> int:
             errors += test_stt_ears(browser)
             errors += test_stt_doubt(browser)
             errors += test_stt_install(browser)
+            errors += test_voice_check_card(browser)
+            errors += test_totp_card(browser)
+            errors += test_phone_key_card(browser)
+            errors += test_voice_streaming_loop(browser)
+            errors += test_takeover_overlay(browser)
+            errors += test_voice_space_mute(browser)
+            errors += test_startup_page(browser)
+            errors += test_team_card(browser)
+            errors += test_takeover_prefs_card(browser)
+            errors += test_device_card(browser)
+            errors += test_bg_listen(browser)
+            errors += test_annotations_overlay(browser)
+            errors += test_annotations_ui(browser)
+            errors += test_simple_home(browser)
+            errors += test_onboard_wizard(browser)
+            errors += test_check_panel(browser)
             errors += test_eyes(browser)
             errors += test_guide_highlight(browser)
             errors += test_backend_card(browser)
@@ -10948,6 +11204,9 @@ def main() -> int:
             errors += test_window_body(browser)
             errors += test_lang_follow(browser)
             errors += test_hud_dock(browser)
+            errors += test_hud_ask(browser)
+            errors += test_hud_voice(browser)
+            errors += test_camera_page(browser)
             errors += test_hud_idle(browser)
             errors += test_presence_words(browser)
             errors += test_pointer_ask(browser)
@@ -16251,6 +16510,434 @@ def test_hud_dock(browser) -> list[str]:
     return errors
 
 
+# ---------------- SSOT Phase A · E-UX-5 HUD text input -------------------
+def test_hud_ask(browser) -> list[str]:
+    """HA-1..HA-5 — text in the compact bar opens on demand and streams a reply."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.usage_doc = {"today": {"cost": 1.0},
+                     "display": {"symbol": "$", "rate_cny_per_unit": 7.0}}
+    page, errs = _hud_page(browser, api)
+    errors += errs
+    try:
+        page.click("#dHudMore")
+        page.wait_for_timeout(150)
+        open_need = _hud_shape(page)["need"]
+        check("HA-1 the open bar still starts at its 64px height, with one Ask button",
+              open_need == {"width": 460, "height": 64}
+              and page.evaluate("""() => {
+                const b = document.getElementById('dHudAskBtn');
+                return !!b && getComputedStyle(b).display !== 'none'
+                  && b.getAttribute('aria-label') === %s
+                  && document.getElementById('dHudAsk').hidden === true;
+              }""" % json.dumps(en["hub.hud.ask"])), str(open_need))
+        page.click("#dHudAskBtn")
+        page.wait_for_timeout(180)
+        opened = page.evaluate("""() => ({
+          hidden: document.getElementById('dHudAsk').hidden,
+          height: (window.__shell.need.slice(-1)[0] || {}).height || 0,
+          focus: document.activeElement ? document.activeElement.id : '',
+          ph: document.getElementById('dHudInput').placeholder,
+        })""")
+        check("HA-2 Ask reveals one input row and grows the window for it",
+              opened["hidden"] is False and opened["height"] > 64
+              and opened["focus"] == "dHudInput"
+              and opened["ph"] == en["hub.hud.askPh"], str(opened))
+        page.route("**/api/chat", lambda route: route.fulfill(
+            status=200, content_type="text/event-stream",
+            body='event: delta\ndata: {"text":"Hi"}\n\n'
+                 'event: done\ndata: {"text":"Hi there","iterations":1,"tool_calls":0}\n\n'))
+        page.fill("#dHudInput", "hello")
+        page.press("#dHudInput", "Enter")
+        page.wait_for_function(
+            "() => (document.getElementById('dHudReply')?.textContent || '').trim() === %s"
+            % json.dumps("Hi there"), timeout=5000)
+        reply = page.evaluate("""() => ({
+          text: (document.getElementById('dHudReply')?.textContent || '').trim(),
+          hidden: document.getElementById('dHudReply')?.hidden,
+          input: document.getElementById('dHudInput')?.value,
+        })""")
+        check("HA-3 Enter sends, the streamed answer lands in the bar, input clears",
+              reply["text"] == "Hi there" and reply["hidden"] is False
+              and reply["input"] == "", str(reply))
+        page.evaluate("() => document.getElementById('dHudAskBtn').click()")
+        page.wait_for_timeout(150)
+        closed = page.evaluate("""() => ({
+          hidden: document.getElementById('dHudAsk').hidden,
+          height: (window.__shell.need.slice(-1)[0] || {}).height || 0,
+        })""")
+        check("HA-4 Ask again closes the row and returns to the 64px height",
+              closed["hidden"] is True and closed["height"] == 64, str(closed))
+        page.evaluate("() => window.__shell.cmd && window.__shell.cmd('anchor:top')")
+        page.wait_for_timeout(150)
+        top = page.evaluate("""() => ({
+          top: document.body.classList.contains('is-top'),
+          need: window.__shell.need.slice(-1)[0] || null,
+        })""")
+        page.evaluate("() => window.__shell.cmd && window.__shell.cmd('anchor:bottom')")
+        page.wait_for_timeout(150)
+        bottom = page.evaluate("""() => ({
+          top: document.body.classList.contains('is-top'),
+          need: window.__shell.need.slice(-1)[0] || null,
+        })""")
+        check("HA-5 the shell can dock the bar top-center and back bottom without page errors",
+              top["top"] is True and (top["need"] or {}).get("anchor") == "top"
+              and bottom["top"] is False and "anchor" not in (bottom["need"] or {})
+              and not errors, str(top) + " " + str(bottom) + " " + str(errors[:2]))
+        errors += errs
+    finally:
+        page.close()
+
+    api2 = Api()
+    api2.settings_doc = dict(SETTINGS, language="zh")
+    api2.health_doc = {"status": "ok", "language": "zh"}
+    page2, errs2 = _hud_page(browser, api2)
+    errors += errs2
+    try:
+        page2.click("#dHudMore")
+        page2.wait_for_timeout(120)
+        page2.click("#dHudAskBtn")
+        page2.wait_for_timeout(120)
+        zh_rows = page2.evaluate("""() => ({
+          label: document.getElementById('dHudAskBtn')?.getAttribute('aria-label'),
+          ph: document.getElementById('dHudInput')?.placeholder,
+          send: (document.getElementById('dHudSend')?.textContent || '').trim(),
+        })""")
+        check("HA-6 Chinese bar names its input and Send in Chinese, zero errors",
+              zh_rows["label"] == zh["hub.hud.ask"]
+              and zh_rows["ph"] == zh["hub.hud.askPh"]
+              and zh_rows["send"] == zh["hub.hud.send"] and not errors,
+              str(zh_rows) + " " + str(errors[:2]))
+    finally:
+        page2.close()
+    return errors
+
+
+# ---------------- SSOT Phase A · E-UX-5 HUD push-to-talk ------------------
+def test_hud_voice(browser) -> list[str]:
+    """HV-1..HV-4 — the ball listens inline when a microphone API exists."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.usage_doc = {"today": {"cost": 1.0},
+                     "display": {"symbol": "$", "rate_cny_per_unit": 7}}
+    page = browser.new_page(viewport={"width": 460, "height": 200})
+    page_errs: list[str] = []
+    page.on("pageerror", lambda e: page_errs.append(str(e)))
+    page.add_init_script(HUD_SHELL_STUB)
+    page.add_init_script("""
+      window.localStorage.setItem('aidog_token','hud-test');
+      const stream = {getTracks: () => [{stop(){}}]};
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: {getUserMedia: () => Promise.resolve(stream)},
+      });
+      window.MediaRecorder = class {
+        constructor(s) { this.stream = s; this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+        start() { this.state = 'recording'; }
+        stop() {
+          this.state = 'inactive';
+          if (this.ondataavailable) this.ondataavailable({data: new Blob(['abc'], {type: 'audio/webm'})});
+          if (this.onstop) setTimeout(() => this.onstop(), 0);
+        }
+      };
+      window.Audio = class { constructor() {} addEventListener() {} play() { return Promise.resolve(); } };
+    """)
+    page.route("**/*", api.route)
+    page.route("**/api/stt", lambda route: route.fulfill(
+        status=200, content_type="application/json", body='{"text":"hello there"}'))
+    page.route("**/api/chat", lambda route: route.fulfill(
+        status=200, content_type="text/event-stream",
+        body='event: delta\ndata: {"text":"Hi"}\n\n'
+             'event: done\ndata: {"text":"Hi back","iterations":1,"tool_calls":0}\n\n'))
+    page.route("**/api/say", lambda route: route.fulfill(
+        status=200, content_type="audio/mpeg", body=b"ID3"))
+    try:
+        page.goto(f"{ORIGIN}/app/hud.html")
+        page.wait_for_function(
+            "() => (document.getElementById('dHudState')||{}).textContent"
+            " && document.getElementById('dHudState').textContent !== '\u2014'",
+            timeout=12_000)
+        page.wait_for_timeout(200)
+        page.evaluate("() => document.getElementById('dHudMic').click()")
+        page.wait_for_timeout(300)
+        rec = page.evaluate("""() => ({
+          cls: document.body.className,
+          pressed: document.getElementById('dHudMic')?.getAttribute('aria-pressed'),
+          reply: (document.getElementById('dHudReply')?.textContent || '').trim(),
+          expanded: window.__shell.expanded,
+        })""")
+        check("HV-1 the ball listens inline (no main window) and says Listening…",
+              "is-listening" in rec["cls"] and "is-asking" in rec["cls"]
+              and rec["pressed"] == "true" and rec["reply"] == en["hub.hud.listening"]
+              and rec["expanded"] == 0, str(rec))
+        page.evaluate("() => document.getElementById('dHudMic').click()")
+        page.wait_for_function(
+            "() => (document.getElementById('dHudReply')?.textContent || '').includes('Hi back')",
+            timeout=6000)
+        back = page.evaluate("""() => ({
+          reply: (document.getElementById('dHudReply')?.textContent || '').trim(),
+          cls: document.body.className,
+          pressed: document.getElementById('dHudMic')?.getAttribute('aria-pressed'),
+          expanded: window.__shell.expanded,
+        })""")
+        check("HV-2 stopping sends the clip to STT, streams the reply and leaves listening",
+              back["reply"] == "Hi back" and "is-listening" not in back["cls"]
+              and back["pressed"] == "false" and back["expanded"] == 0, str(back))
+        check("HV-3 the inline voice path raises zero page errors", not page_errs,
+              str(page_errs[:2]))
+    finally:
+        page.close()
+
+    # With no microphone API the ball still asks for the main window with mic.
+    api2 = Api()
+    api2.usage_doc = {"today": {"cost": 1.0},
+                      "display": {"symbol": "$", "rate_cny_per_unit": 7}}
+    page2, errs2 = _hud_page(browser, api2)
+    errors += errs2
+    try:
+        page2.click("#dHudMic")
+        page2.wait_for_timeout(120)
+        fallback = page2.evaluate("""() => ({
+          expanded: window.__shell.expanded, why: window.__shell.why,
+          cls: document.body.className,
+        })""")
+        check("HV-4 without microphone API the ball falls back to the window voice door",
+              fallback["expanded"] == 1 and fallback["why"] == "mic"
+              and "is-listening" not in fallback["cls"] and not errors,
+              str(fallback) + " " + str(errors[:2]))
+    finally:
+        page2.close()
+    return errors
+
+
+# ---------------- SSOT Phase B · E-VIS-1 camera page ---------------------
+def _camera_page(browser, api: "Api", *, lang: str = "en", deny: bool = False, qr: bool = False):
+    page = browser.new_page(viewport={"width": 900, "height": 740})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    if deny:
+        script = """
+          Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: {getUserMedia: () => Promise.reject(
+              Object.assign(new Error('denied'), {name: 'NotAllowedError'}))},
+          });
+        """
+    else:
+        script = """
+          window.__cam = {started: 0, stopped: 0};
+          Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: {getUserMedia: () => {
+              window.__cam.started += 1;
+              return Promise.resolve({getTracks: () => [{stop() { window.__cam.stopped += 1; }}]});
+            }},
+          });
+          HTMLMediaElement.prototype.play = () => Promise.resolve();
+          Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+            configurable: true,
+            get() { return this._aidogSrc || null; },
+            set(v) { this._aidogSrc = v; },
+          });
+        """
+    page.add_init_script(script)
+    if qr:
+        page.add_init_script("""
+          Object.defineProperty(HTMLVideoElement.prototype, "videoWidth", {get() { return 640; }});
+          Object.defineProperty(HTMLVideoElement.prototype, "videoHeight", {get() { return 480; }});
+          HTMLCanvasElement.prototype.getContext = function() {
+            return {drawImage() {}, getImageData() { return {data: new Uint8ClampedArray(4)}; }};
+          };
+        """)
+    page.route("**/*", api.route)
+    if qr:
+        page.route("**/app/vendor/jsQR.js", lambda route: route.fulfill(
+            status=200, content_type="text/javascript",
+            body="window.jsQR = () => ({data: 'aidog-qr-test'});"))
+    if lang != "en":
+        api.settings_doc = dict(SETTINGS, language=lang)
+    page.goto(f"{ORIGIN}/app/camera.html")
+    return page, errors
+
+
+def test_camera_page(browser) -> list[str]:
+    """CV-1..CV-5 — camera opens only on click, says when it is on, releases on stop."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.settings_doc = dict(SETTINGS, language="en")
+    page, errs = _camera_page(browser, api)
+    errors += errs
+    try:
+        page.wait_for_function(
+            "() => (document.getElementById('camState')?.textContent || '').trim() === %s"
+            % json.dumps(en["cam.off"]), timeout=8000)
+        initial = page.evaluate("""() => ({
+          off: document.getElementById('camState')?.textContent.trim(),
+          privacy: document.getElementById('camPrivacy')?.hidden,
+          video: document.getElementById('camVideo')?.hidden,
+          started: window.__cam.started,
+          stopHidden: document.getElementById('camStop')?.hidden,
+        })""")
+        check("CV-1 camera starts off: nothing opened, no privacy badge, no Stop",
+              initial["off"] == en["cam.off"] and initial["privacy"] is True
+              and initial["video"] is True and initial["started"] == 0
+              and initial["stopHidden"] is True, str(initial))
+        page.click("#camStart")
+        page.wait_for_function(
+            "() => (document.getElementById('camState')?.textContent || '').trim() === %s"
+            % json.dumps(en["cam.on"]), timeout=5000)
+        on = page.evaluate("""() => ({
+          privacy: document.getElementById('camPrivacy')?.hidden,
+          video: document.getElementById('camVideo')?.hidden,
+          started: window.__cam.started,
+          stop: document.getElementById('camStop')?.hidden,
+          shoot: document.getElementById('camShoot')?.hidden,
+        })""")
+        check("CV-2 Start opens the preview once, shows the privacy badge and buttons",
+              on["privacy"] is False and on["video"] is False and on["started"] == 1
+              and on["stop"] is False and on["shoot"] is False, str(on))
+        page.click("#camStop")
+        page.wait_for_timeout(150)
+        off = page.evaluate("""() => ({
+          state: document.getElementById('camState')?.textContent.trim(),
+          privacy: document.getElementById('camPrivacy')?.hidden,
+          video: document.getElementById('camVideo')?.hidden,
+          stopped: window.__cam.stopped,
+          stop: document.getElementById('camStop')?.hidden,
+          offHidden: document.getElementById('camOff')?.hidden,
+        })""")
+        check("CV-3 Stop releases the stream and returns to the off state",
+              off["state"] == en["cam.off"] and off["privacy"] is True
+              and off["video"] is True and off["stopped"] == 1
+              and off["stop"] is True and off["offHidden"] is False, str(off))
+    finally:
+        page.close()
+
+    api2 = Api()
+    api2.settings_doc = dict(SETTINGS, language="en")
+    page2, errs2 = _camera_page(browser, api2, deny=True)
+    errors += errs2
+    try:
+        page2.wait_for_function(
+            "() => (document.getElementById('camState')?.textContent || '').trim() === %s"
+            % json.dumps(en["cam.off"]), timeout=8000)
+        page2.click("#camStart")
+        page2.wait_for_function(
+            "() => (document.getElementById('camState')?.textContent || '').trim() === %s"
+            % json.dumps(en["cam.denied"]), timeout=5000)
+        denied = page2.evaluate("""() => ({
+          state: document.getElementById('camState')?.textContent.trim(),
+          privacy: document.getElementById('camPrivacy')?.hidden,
+          video: document.getElementById('camVideo')?.hidden,
+        })""")
+        check("CV-4 denied permission is a plain sentence and leaves the camera off",
+              denied["state"] == en["cam.denied"] and denied["privacy"] is True
+              and denied["video"] is True, str(denied))
+    finally:
+        page2.close()
+
+    api_qr = Api()
+    api_qr.settings_doc = dict(SETTINGS, language="en")
+    page_qr, errs_qr = _camera_page(browser, api_qr, qr=True)
+    errors += errs_qr
+    try:
+        page_qr.wait_for_function(
+            "() => (document.getElementById('camState')?.textContent || '').trim() === %s"
+            % json.dumps(en["cam.off"]), timeout=8000)
+        page_qr.click("#camStart")
+        page_qr.wait_for_function(
+            "() => document.getElementById('camQr')?.classList.contains('on')",
+            timeout=5000)
+        gotqr = page_qr.evaluate("""() => ({
+          text: document.getElementById('camQr')?.textContent.trim(),
+          value: document.getElementById('camQr')?.dataset.value,
+          scan: document.getElementById('camScan')?.classList.contains('on'),
+          again: document.getElementById('camAgain')?.hidden,
+        })""")
+        check("CV-6 local QR scan shows a short result and Scan again, no upload",
+              gotqr["text"] == en["cam.qrOk"]
+              and gotqr["value"] == "aidog-qr-test"
+              and gotqr["scan"] is False and gotqr["again"] is False
+              and not errors, str(gotqr) + " " + str(errors[:2]))
+    finally:
+        page_qr.close()
+
+    api_see = Api()
+    api_see.settings_doc = dict(SETTINGS, language="en")
+    page_see, errs_see = _camera_page(browser, api_see, qr=True)
+    errors += errs_see
+    seen = {"posts": [], "auth": []}
+
+    def _see_route(route):
+        seen["posts"].append(route.request.post_data)
+        seen["auth"].append(route.request.headers.get("authorization", ""))
+        route.fulfill(status=200, json={"ok": True, "vision_rejected": False,
+                                        "text": "A cat on a desk",
+                                        "retention": "none"})
+
+    page_see.route("**/api/camera/see", _see_route)
+    try:
+        page_see.evaluate("() => localStorage.setItem('aidog_token', 'tok-see')")
+        page_see.reload()
+        page_see.wait_for_function(
+            "() => (document.getElementById('camState')?.textContent || '').trim() === %s"
+            % json.dumps(en["cam.off"]), timeout=8000)
+        page_see.click("#camStart")
+        page_see.wait_for_function(
+            "() => document.getElementById('camVideo')?.hidden === false", timeout=5000)
+        page_see.click("#camShoot")
+        page_see.wait_for_selector("#camAskBox:not([hidden])", timeout=4000)
+        shot = page_see.evaluate("""() => ({
+          hidden: document.getElementById('camAskBox')?.hidden,
+          hint: (document.querySelector('#camAskBox .cam-hint')?.textContent || '').trim(),
+          out: document.getElementById('camOut')?.hidden,
+          save: !document.getElementById('camSave')?.hidden,
+        })""")
+        check("CV-7 a taken photo offers explicit Ask AiDog with one-photo privacy note",
+              shot["hidden"] is False and shot["hint"] == en["cam.askHint"]
+              and shot["out"] is True and shot["save"] is True, str(shot))
+        page_see.fill("#camQuestion", "what is this")
+        page_see.click("#camAsk")
+        page_see.wait_for_function(
+            "() => (document.getElementById('camOut')?.textContent || '').trim() === %s"
+            % json.dumps("A cat on a desk"), timeout=5000)
+        got = page_see.evaluate(
+            "() => (document.getElementById('camOut')?.textContent || '').trim()")
+        sent = json.loads(seen["posts"][0]) if seen["posts"] else {}
+        check("CV-8 Ask AiDog sends one explicit photo with Bearer and shows the answer",
+              got == "A cat on a desk" and len(seen["posts"]) == 1
+              and seen["auth"][0] == "Bearer tok-see"
+              and str(sent.get("image", "")).startswith("data:image/")
+              and sent.get("question") == "what is this", str((got, seen["auth"])))
+    finally:
+        page_see.close()
+
+    api3 = Api()
+    api3.settings_doc = dict(SETTINGS, language="zh")
+    page3, errs3 = _camera_page(browser, api3, lang="zh")
+    errors += errs3
+    try:
+        page3.wait_for_function(
+            "() => (document.getElementById('camState')?.textContent || '').trim() === %s"
+            % json.dumps(zh["cam.off"]), timeout=8000)
+        zhrows = page3.evaluate("""() => ({
+          title: document.querySelector('h1')?.textContent.trim(),
+          start: document.getElementById('camStart')?.textContent.trim(),
+          privacyText: document.getElementById('camPrivacy')?.textContent.trim(),
+        })""")
+        check("CV-5 Chinese camera copy is plain Chinese, zero page errors",
+              zhrows["title"] == zh["cam.title"]
+              and zhrows["start"] == zh["cam.start"]
+              and zhrows["privacyText"] == zh["cam.on"] and not errors,
+              str(zhrows) + " " + str(errors[:2]))
+    finally:
+        page3.close()
+    return errors
+
+
 # ----------------- car HUB-22 · the bar puts itself away ------------------
 def _hud_page_clock(browser, api: "Api"):
     """The HUD page with a FAKE clock, so 30 seconds cost 30 milliseconds."""
@@ -16905,6 +17592,1524 @@ def test_store_protection_card(browser) -> list[str]:
               not errors, str(errors[:3]))
     finally:
         page.close()
+    return errors
+
+
+# ---------------- SSOT Phase A · E-VOICE-2 voice check card ---------------
+def _wav_silence(seconds: int = 1) -> bytes:
+    import wave
+    import io
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 8000 * seconds)
+    return buf.getvalue()
+
+
+def test_takeover_prefs_card(browser) -> list[str]:
+    """TP-1..TP-3 — takeover prefs card loads, saves validated values, zh copy."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    errors += errs
+    try:
+        page.wait_for_selector("#takeoverCard", timeout=8000)
+        page.wait_for_function(
+            "() => document.getElementById('topStepDelay')?.value === '120'", timeout=5000)
+        first = page.evaluate("""() => ({
+          auto: document.getElementById('topAutoResume')?.value,
+          hot: document.getElementById('topHotkey')?.value,
+          overlay: document.getElementById('topShowOverlay')?.checked,
+          restore: document.getElementById('topRestoreFocus')?.checked,
+          capture: document.getElementById('topCapture')?.checked,
+          privacy: document.getElementById('topPrivacyPause')?.checked,
+          browser: document.getElementById('topBrowserVisible')?.checked,
+          delay: document.getElementById('topStepDelay')?.value,
+          max: document.getElementById('topMaxSteps')?.value,
+        })""")
+        check("TP-1 takeover card loads current preferences",
+              first == {"auto": "manual", "hot": "Escape", "overlay": True,
+                        "restore": True, "capture": True, "privacy": True,
+                        "browser": False, "delay": "120", "max": "20"},
+              str(first))
+        page.select_option("#topAutoResume", "auto")
+        page.select_option("#topHotkey", "F12")
+        page.click("#topShowOverlay")
+        page.click("#topBrowserVisible")
+        page.fill("#topStepDelay", "250")
+        page.fill("#topMaxSteps", "15")
+        page.click("#topSaveBtn")
+        page.wait_for_function(
+            "() => (document.getElementById('topMsg')?.textContent || '').trim() === %s"
+            % json.dumps(en["top.saved"]), timeout=5000)
+        got = page.evaluate("() => document.getElementById('topMsg')?.textContent")
+        body = api.prefs_posts[-1] if api.prefs_posts else {}
+        check("TP-2 Save sends a Bearer patch with the chosen preferences",
+              got == en["top.saved"]
+              and body.get("auto_resume") == "auto"
+              and body.get("emergency_stop_hotkey") == "F12"
+              and body.get("show_overlay") is False
+              and body.get("browser_visible") is True
+              and body.get("step_delay_ms") == 250 and body.get("max_steps") == 15
+              and api.prefs_auth and api.prefs_auth[-1].startswith("Bearer ")
+              and api.prefs_doc["auto_resume"] == "auto", str((body, api.prefs_auth)))
+        check("TP-3 zero page errors on the takeover prefs card", not errors, str(errors[:3]))
+    finally:
+        page.close()
+    api2 = Api()
+    api2.settings_doc = dict(SETTINGS, language="zh")
+    page2, errs2 = open_console(
+        browser, api2, view="settings", lang="zh",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    try:
+        page2.wait_for_selector("#takeoverCard", timeout=8000)
+        zhg = page2.evaluate("""() => ({
+          t: (document.querySelector('#takeoverCard h2')?.textContent || '').trim(),
+          b: (document.getElementById('topSaveBtn')?.textContent || '').trim(),
+        })""")
+        check("TP-4 Chinese takeover card copy is plain Chinese",
+              zhg["t"] == zh["top.title"] and zhg["b"] == zh["top.save"], str(zhg))
+        errors += errs2
+    finally:
+        page2.close()
+    return errors
+
+
+def test_device_card(browser) -> list[str]:
+    """DV-1..DV-4 — device card adds, checks status, removes, zh copy."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    errors += errs
+    try:
+        page.wait_for_selector("#deviceCard", timeout=8000)
+        page.wait_for_function(
+            "() => (document.getElementById('deviceList')?.textContent || '').includes(%s)"
+            % json.dumps(en["dev.empty"]), timeout=5000)
+        page.fill("#deviceName", "Office printer")
+        page.select_option("#deviceKind", "printer")
+        page.click("#deviceAddBtn")
+        page.wait_for_selector("#deviceList [data-device-id]", timeout=4000)
+        row = page.evaluate("""() => ({
+          txt: document.getElementById('deviceList')?.textContent || '',
+          msg: document.getElementById('deviceMsg')?.textContent || '',
+        })""")
+        check("DV-1 adding a device shows name, kind and online status",
+              "Office printer" in row["txt"] and "printer" in row["txt"]
+              and en["dev.status.online"] in row["txt"]
+              and row["msg"] == en["dev.added"], str(row))
+        page.click("#deviceList .dev-check")
+        page.wait_for_function(
+            "() => (document.getElementById('deviceMsg')?.textContent || '').includes('printers=1 default=HP')",
+            timeout=4000)
+        got = page.evaluate("() => document.getElementById('deviceMsg')?.textContent")
+        check("DV-2 Check executes status and shows evidence",
+              got.startswith(en["dev.checkOk"]) and "printers=1" in got, str(got))
+        page.click("#deviceList .dev-remove")
+        page.wait_for_function(
+            "() => (document.getElementById('deviceList')?.textContent || '').includes(%s)"
+            % json.dumps(en["dev.empty"]), timeout=4000)
+        acts = [p.get("action") for p in api.device_posts]
+        check("DV-3 Remove updates the list; every write carries Bearer",
+              acts == ["add", "execute", "remove"]
+              and all(a.startswith("Bearer ") for a in api.device_auth)
+              and not errors, str((acts, api.device_auth, errors[:2])))
+        check("DV-4 zero page errors on the device card", not errors, str(errors[:3]))
+    finally:
+        page.close()
+    api2 = Api()
+    api2.settings_doc = dict(SETTINGS, language="zh")
+    page2, errs2 = open_console(
+        browser, api2, view="settings", lang="zh",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    try:
+        page2.wait_for_selector("#deviceCard", timeout=8000)
+        zhg = page2.evaluate("""() => ({
+          t: (document.querySelector('#deviceCard h2')?.textContent || '').trim(),
+          b: (document.getElementById('deviceAddBtn')?.textContent || '').trim(),
+        })""")
+        check("DV-5 Chinese device card copy is plain Chinese",
+              zhg["t"] == zh["dev.title"] and zhg["b"] == zh["dev.add"], str(zhg))
+        errors += errs2
+    finally:
+        page2.close()
+    return errors
+
+
+def test_bg_listen(browser) -> list[str]:
+    """BG-1..BG-3 — background listening toggle, privacy badge, mic stop clears."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.stt_status = 200
+    api.stt_doc = {"text": ""}
+    init = """
+      (() => {
+        const stream = {getTracks: () => [{stop() {}}]};
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true, value: {getUserMedia: () => Promise.resolve(stream)},
+        });
+        window.MediaRecorder = class {
+          constructor(s) { this.stream = s; this.state = 'inactive'; }
+          static isTypeSupported() { return true; }
+          start() { this.state = 'recording'; }
+          stop() { this.state = 'inactive'; setTimeout(() => { if (this.onstop) this.onstop(); }, 0); }
+        };
+      })();
+    """
+    posts = []
+    page, errs = open_console(browser, api, view="chat", init=init)
+    errors += errs
+
+    def _vs(route):
+        try:
+            doc = json.loads(route.request.post_data or "{}")
+        except ValueError:
+            doc = {}
+        posts.append(doc)
+        return route.fulfill(json={"ok": True, "session_id": "vbg1",
+                                   "state": "listening"})
+
+    page.route("**/api/voice/session", _vs)
+    page.route("**/api/voice/stream*", lambda route: route.fulfill(
+        status=200, content_type="text/event-stream",
+        body='event: session\ndata: {"session_id":"vbg1","state":"listening","metrics":{}}\n\n'))
+    try:
+        page.wait_for_selector("#vsBgListen", timeout=8000)
+        first = page.evaluate("""() => ({
+          checked: document.getElementById('vsBgListen')?.checked,
+          badge: document.getElementById('vsBgBadge')?.hidden,
+          label: document.querySelector('#vsBgListen + span')?.textContent,
+          onTxt: document.getElementById('vsBgBadge')?.textContent,
+        })""")
+        check("BG-1 background listen starts off with label and no privacy badge",
+              first["checked"] is False and first["badge"] is True
+              and first["label"] == en["voice.bg.label"]
+              and first["onTxt"] == en["voice.bg.on"], str(first))
+        page.click("#vsBgListen")
+        page.wait_for_function(
+            "() => document.getElementById('vsBgBadge')?.hidden === false"
+            " && document.getElementById('micBtn')?.getAttribute('aria-pressed') === 'true'",
+            timeout=5000)
+        on = page.evaluate("""() => ({
+          stored: localStorage.getItem('aidog_bg_listen'),
+          badge: document.getElementById('vsBgBadge')?.textContent,
+          pressed: document.getElementById('micBtn')?.getAttribute('aria-pressed'),
+        })""")
+        check("BG-2 enabling background listen starts voice and shows the open-mic badge",
+              on["stored"] == "1" and on["badge"] == en["voice.bg.on"]
+              and on["pressed"] == "true" and any(p.get("action") == "start" for p in posts),
+              str((on, posts[:2])))
+        page.click("#micBtn")
+        page.wait_for_function(
+            "() => document.getElementById('micBtn')?.getAttribute('aria-pressed') === 'false'",
+            timeout=5000)
+        off = page.evaluate("""() => ({
+          checked: document.getElementById('vsBgListen')?.checked,
+          hidden: document.getElementById('vsBgBadge')?.hidden,
+          stored: localStorage.getItem('aidog_bg_listen'),
+        })""")
+        check("BG-3 tapping MIC turns background listen off, hides badge and clears storage",
+              off["checked"] is False and off["hidden"] is True
+              and off["stored"] is None and not errors,
+              str((off, errors[:2])))
+    finally:
+        page.close()
+    return errors
+
+
+def test_startup_page(browser) -> list[str]:
+    """ST-1..ST-4 — timed startup stages, repair + retry/skip, Chinese copy."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    page = browser.new_page(viewport={"width": 800, "height": 700})
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", api.route)
+    reqs = []
+    base_steps = [
+        {"id": "environment", "label": "startup.stage.environment", "status": "ok",
+         "ms": 12.5, "detail": "Linux 6 · Python 3.12"},
+        {"id": "memory", "label": "startup.stage.memory", "status": "failed",
+         "ms": 3.0, "detail": "no model configured yet",
+         "repair": "Open Settings > Model, save a model name and address, then retry."},
+        {"id": "ready", "label": "startup.stage.ready", "status": "ok",
+         "ms": 0.5, "detail": "ready"},
+    ]
+
+    def _startup(route):
+        reqs.append(route.request.url)
+        skip = "skip=memory" in (route.request.url or "")
+        steps = [dict(x) for x in base_steps]
+        if skip:
+            steps[1] = {"id": "memory", "label": "startup.stage.memory",
+                        "status": "skipped", "ms": 0, "detail": "skipped by owner"}
+        route.fulfill(json={"ok": not True if not skip else True,
+                            "ready": skip, "failed": [] if skip else ["memory"],
+                            "skipped": ["memory"] if skip else [],
+                            "steps": steps, "total_ms": 16.0})
+
+    page.route("**/api/startup*", _startup)
+    try:
+        page.goto(f"{ORIGIN}/app/startup.html")
+        page.wait_for_selector("#startupSteps li", timeout=8000)
+        page.wait_for_selector("#startupSteps li.failed", timeout=4000)
+        got = page.evaluate("""() => ({
+          rows: [...document.querySelectorAll('#startupSteps li')].map(li => ({
+            cls: li.className,
+            name: li.querySelector('.name')?.textContent,
+            st: li.querySelector('.st')?.textContent,
+            ms: li.querySelector('.ms')?.textContent,
+            repair: li.querySelector('.repair')?.textContent || '',
+          })),
+          verdict: document.getElementById('startupVerdict')?.textContent || '',
+          verdictBad: document.getElementById('startupVerdict')?.className || '',
+          skipBtn: !!document.querySelector('#startupSteps .startup-skip'),
+        })""")
+        check("ST-1 startup page lists timed stages with status and repair hint",
+              len(got["rows"]) == 3 and got["rows"][0]["cls"] == "ok"
+              and "12.5" in got["rows"][0]["ms"]
+              and got["rows"][0]["st"] == en["startup.status.ok"]
+              and got["rows"][1]["cls"] == "failed"
+              and got["rows"][1]["st"] == en["startup.status.failed"]
+              and "Settings" in got["rows"][1]["repair"]
+              and got["verdict"] == en["startup.notReady"]
+              and got["verdictBad"] == "bad" and got["skipBtn"] is True, str(got))
+        page.click("#startupSteps .startup-skip")
+        page.wait_for_function(
+            "() => document.getElementById('startupVerdict')?.textContent === %s"
+            % json.dumps(en["startup.ready"]), timeout=5000)
+        skipped = page.evaluate("""() => ({
+          cls: document.querySelectorAll('#startupSteps li')[1]?.className,
+          st: document.querySelectorAll('#startupSteps li')[1]?.querySelector('.st')?.textContent,
+          verdict: document.getElementById('startupVerdict')?.textContent,
+        })""")
+        check("ST-2 Skip re-checks with only that stage skipped and shows ready",
+              "skip=memory" in reqs[-1] and skipped["cls"] == "skipped"
+              and skipped["st"] == en["startup.status.skipped"]
+              and skipped["verdict"] == en["startup.ready"], str((reqs[-1:], skipped)))
+        page.click("#startupRetry")
+        page.wait_for_function(
+            "() => document.querySelectorAll('#startupSteps li')[1]?.className === 'skipped'",
+            timeout=5000)
+        check("ST-3 Try again re-runs the check; skipped choice stays in the URL",
+              len(reqs) >= 3 and "skip=memory" in reqs[-1], str(reqs[-2:]))
+        # Chinese copy on the same page
+        page.remove_listener("pageerror", errors.append) if False else None
+        page.close()
+        api2 = Api()
+        api2.settings_doc = dict(SETTINGS, language="zh")
+        page2 = browser.new_page(viewport={"width": 800, "height": 700})
+        page2.on("pageerror", lambda e: errors.append(str(e)))
+        page2.route("**/*", api2.route)
+        page2.route("**/api/startup*", lambda route: route.fulfill(json={
+            "ok": True, "ready": True, "failed": [], "skipped": [],
+            "steps": base_steps[:1], "total_ms": 12.5}))
+        page2.goto(f"{ORIGIN}/app/startup.html")
+        page2.wait_for_selector("#startupSteps li", timeout=8000)
+        zhg = page2.evaluate("""() => ({
+          title: document.querySelector('h1')?.textContent,
+          stage: document.querySelector('#startupSteps .name')?.textContent,
+          verdict: document.getElementById('startupVerdict')?.textContent,
+        })""")
+        check("ST-4 Chinese startup page uses plain Chinese, zero page errors",
+              zhg["title"] == zh["startup.title"]
+              and zhg["stage"] == zh["startup.stage.environment"]
+              and zhg["verdict"] == zh["startup.ready"]
+              and not errors, str((zhg, errors[:2])))
+        page2.close()
+        api3 = Api()
+        page3 = browser.new_page(viewport={"width": 800, "height": 700})
+        page3.on("pageerror", lambda e: errors.append(str(e)))
+        page3.add_init_script("window.__cont = 0; window.aidogShell = { startupContinue() { window.__cont += 1; } };")
+        page3.route("**/*", api3.route)
+        page3.route("**/api/startup*", lambda route: route.fulfill(json={
+            "ok": True, "ready": True, "failed": [], "skipped": [],
+            "steps": base_steps[:1], "total_ms": 12.5}))
+        page3.goto(f"{ORIGIN}/app/startup.html?boot=1")
+        page3.wait_for_timeout(700)
+        check("ST-5 boot mode shows Continue and auto-continues once when ready",
+              page3.evaluate("() => ({c: window.__cont, btn: !document.getElementById('startupContinue').hidden})")
+              == {"c": 1, "btn": True}, str(page3.evaluate("() => window.__cont")))
+        page3.close()
+    finally:
+        try: page.close()
+        except Exception: pass
+    return errors
+
+
+def test_team_card(browser) -> list[str]:
+    """TT-1..TT-6 — team card adds helpers, opens room, sends, delivers."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    errors += errs
+    try:
+        page.wait_for_selector("#teamCard", timeout=8000)
+        page.wait_for_function(
+            "() => (document.getElementById('teamEmployees')?.textContent || '').includes(%s)"
+            % json.dumps(en["team.noEmp"]), timeout=5000)
+        page.fill("#teamEmpName", "Ada")
+        page.fill("#teamEmpRole", "researcher")
+        page.click("#teamAddEmp")
+        page.wait_for_function(
+            "() => document.querySelectorAll('#teamEmployees [data-team-emp]').length === 1",
+            timeout=4000)
+        page.fill("#teamEmpName", "Bo")
+        page.click("#teamAddEmp")
+        page.wait_for_function(
+            "() => document.querySelectorAll('#teamEmployees [data-team-emp]').length === 2",
+            timeout=4000)
+        emps = page.evaluate("""() => ({
+          rows: document.querySelectorAll('#teamEmployees [data-team-emp]').length,
+          text: document.getElementById('teamEmployees')?.textContent || '',
+          msg: document.getElementById('teamMsg')?.textContent || '',
+        })""")
+        check("TT-1 adding two helpers renders names, roles, status and parameters",
+              emps["rows"] == 2 and "Ada" in emps["text"] and "researcher" in emps["text"]
+              and en["team.idle"] in emps["text"] and "T=0.7" in emps["text"]
+              and emps["msg"] == en["team.added"], str(emps))
+        page.fill("#teamRoomTitle", "Launch plan")
+        page.click("#teamNewRoom")
+        page.wait_for_selector("#teamMessages", timeout=4000)
+        room = page.evaluate("""() => ({
+          view: document.getElementById('teamRoomView')?.textContent || '',
+          msgs: document.querySelectorAll('#teamMessages .ladder-row').length,
+          msg: document.getElementById('teamMsg')?.textContent || '',
+        })""")
+        check("TT-2 opening a room shows its title, status and system line",
+              "Launch plan" in room["view"] and "open" in room["view"]
+              and room["msgs"] == 1 and room["msg"] == en["team.created"], str(room))
+        page.fill("#teamSayInput", "please start")
+        page.click("#teamSendBtn")
+        page.wait_for_function(
+            "() => (document.getElementById('teamMessages')?.textContent || '').includes('please start')",
+            timeout=4000)
+        page.fill("#teamDelivery", "Ship Monday")
+        page.click("#teamFinishBtn")
+        page.wait_for_function(
+            "() => (document.getElementById('teamRoomView')?.textContent || '').includes('Ship Monday')",
+            timeout=4000)
+        done = page.evaluate("""() => ({
+          view: document.getElementById('teamRoomView')?.textContent || '',
+          hasFinish: !!document.getElementById('teamFinishBtn'),
+          msg: document.getElementById('teamMsg')?.textContent || '',
+        })""")
+        check("TT-3 posting and coordinator delivery close the room with the result",
+              "Ship Monday" in done["view"] and "closed" in done["view"]
+              and done["hasFinish"] is False and done["msg"] == en["team.done"],
+              str(done))
+        acts = [p.get("action") for p in api.team_posts]
+        check("TT-4 team writes carry the Bearer token and the expected actions",
+              acts[:4] == ["add_employee", "add_employee", "create_room", "get_room"]
+              and "post" in acts and "finish_room" in acts
+              and all(a.startswith("Bearer ") for a in api.team_auth),
+              str((acts[:8], api.team_auth[:2])))
+        page.fill("#teamRoomTitle", "Model room")
+        page.click("#teamNewRoom")
+        page.wait_for_function(
+            "() => (document.getElementById('teamRoomView')?.textContent || '').includes('Model room')",
+            timeout=4000)
+        page.fill("#teamTaskInput", "write draft")
+        page.click("#teamRunBtn")
+        page.wait_for_function(
+            "() => (document.getElementById('teamMessages')?.textContent || '').includes('Team ran: write draft')",
+            timeout=4000)
+        page.click("#teamCoordBtn")
+        page.wait_for_function(
+            "() => (document.getElementById('teamRoomView')?.textContent || '').includes('Coordinator result')",
+            timeout=4000)
+        acts2 = [p.get("action") for p in api.team_posts]
+        view2 = page.evaluate("() => document.getElementById('teamRoomView')?.textContent || ''")
+        check("TT-5 Run team and Coordinator delivers call the model actions and close",
+              acts2[-3:] == ["add_employee", "create_room", "run_room"] or
+              ("run_room" in acts2 and "finish_room_model" in acts2)
+              and "Coordinator result" in view2 and "closed" in view2
+              and not errors, str((acts2[-4:], view2[:120], errors[:2])))
+        check("TT-6 zero page errors on the team card", not errors, str(errors[:3]))
+    finally:
+        page.close()
+    api2 = Api()
+    api2.settings_doc = dict(SETTINGS, language="zh")
+    page2, errs2 = open_console(
+        browser, api2, view="settings", lang="zh",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    try:
+        page2.wait_for_selector("#teamCard", timeout=8000)
+        zhg = page2.evaluate("""() => ({
+          t: (document.querySelector('#teamCard h2')?.textContent || '').trim(),
+          h: (document.querySelector('#teamCard .stat-note')?.textContent || '').trim(),
+          b: (document.getElementById('teamAddEmp')?.textContent || '').trim(),
+        })""")
+        check("TT-7 Chinese team card is plain Chinese",
+              zhg["t"] == zh["team.title"] and zhg["h"] == zh["team.hint"]
+              and zhg["b"] == zh["team.addEmp"], str(zhg))
+        errors += errs2
+    finally:
+        page2.close()
+    return errors
+
+
+def test_voice_space_mute(browser) -> list[str]:
+    """SP-1..SP-4 — Space mutes/resumes voice; inputs keep Space; Esc stops."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.stt_status = 200
+    api.stt_doc = {"text": ""}
+    init = """
+      (() => {
+        const stream = {getTracks: () => [{stop() {}}]};
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true, value: {getUserMedia: () => Promise.resolve(stream)},
+        });
+        window.MediaRecorder = class {
+          constructor(s) { this.stream = s; this.state = 'inactive'; }
+          static isTypeSupported() { return true; }
+          start() { this.state = 'recording'; }
+          stop() { this.state = 'inactive'; setTimeout(() => { if (this.onstop) this.onstop(); }, 0); }
+        };
+      })();
+    """
+    page, errs = open_console(browser, api, view="chat", init=init)
+    errors += errs
+    page.route("**/api/voice/session", lambda route: route.fulfill(
+        json={"ok": True, "session_id": "vsp1",
+              "state": "listening"}))
+    page.route("**/api/voice/stream*", lambda route: route.fulfill(
+        status=200, content_type="text/event-stream",
+        body='event: session\ndata: {"session_id":"vsp1","state":"listening","metrics":{}}\n\n'))
+    try:
+        page.wait_for_selector("#micBtn", timeout=8000)
+        page.click("#micBtn")
+        page.wait_for_function(
+            "() => document.getElementById('micBtn').getAttribute('aria-pressed') === 'true'")
+        page.keyboard.press("Space")
+        page.wait_for_function(
+            "() => document.getElementById('micBtn').getAttribute('aria-pressed') === 'false'")
+        muted = page.evaluate("""() => ({
+          pressed: document.getElementById('micBtn').getAttribute('aria-pressed'),
+          state: (document.getElementById('vsState')?.textContent || '').trim(),
+        })""")
+        check("SP-1 Space in the voice screen mutes immediately",
+              muted["pressed"] == "false" and muted["state"] == en["voice.vf.muted"],
+              str(muted))
+        page.keyboard.press("Space")
+        page.wait_for_function(
+            "() => document.getElementById('micBtn').getAttribute('aria-pressed') === 'true'")
+        page.wait_for_timeout(120)
+        back = page.evaluate("""() => ({
+          pressed: document.getElementById('micBtn').getAttribute('aria-pressed'),
+          state: (document.getElementById('vsState')?.textContent || '').trim(),
+        })""")
+        check("SP-2 Space again resumes listening",
+              back["pressed"] == "true" and back["state"] == en["voice.vf.listening"],
+              str(back))
+        page.evaluate("""() => {
+          const i = document.createElement('input'); i.id = 'spInput';
+          document.body.appendChild(i); i.focus();
+        }""")
+        page.keyboard.press("Space")
+        page.wait_for_timeout(150)
+        typed = page.evaluate("""() => ({
+          pressed: document.getElementById('micBtn').getAttribute('aria-pressed'),
+          val: document.getElementById('spInput').value,
+        })""")
+        check("SP-3 Space in a text input types a space and never toggles voice",
+              typed["pressed"] == "true" and typed["val"] == " ", str(typed))
+        page.evaluate("""() => { const i = document.getElementById('spInput'); if (i) i.remove(); document.body.focus(); }""")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
+        esc = page.evaluate("""() => ({
+          pressed: document.getElementById('micBtn').getAttribute('aria-pressed'),
+          state: (document.getElementById('vsState')?.textContent || '').trim(),
+        })""")
+        check("SP-4 Escape stops the voice session and says so",
+              esc["pressed"] == "false" and esc["state"] == en["voice.vf.esc"]
+              and not errors, str((esc, errors[:2])))
+    finally:
+        page.close()
+    return errors
+
+
+def test_annotations_ui(browser) -> list[str]:
+    """AU-1..AU-4 — Eyes card parses box lines and posts annotations."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    errors += errs
+    try:
+        page.wait_for_selector("#compAnnotBtn", timeout=8000)
+        page.fill("#compAnnotText", "0.1,0.2,0.3,0.1,Save\n0.5,0.5,0.2,0.2,Next")
+        page.click("#compAnnotBtn")
+        page.wait_for_function(
+            "() => (document.getElementById('compMsg')?.textContent || '').includes('2')",
+            timeout=5000)
+        posts = [p for p in api.comp_posts if p["path"] == "/api/computer/annotate"]
+        body = posts[-1]["body"] if posts else {}
+        items = body.get("items") if isinstance(body, dict) else []
+        check("AU-1 Mark boxes parses x,y,w,h,label lines and posts Bearer items",
+              bool(posts) and posts[-1]["auth"].startswith("Bearer ")
+              and len(items) == 2
+              and items[0].get("box") == {"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.1}
+              and items[0].get("label") == "Save"
+              and items[1].get("label") == "Next", str((posts[-1:], items)))
+        msg = page.evaluate("() => document.getElementById('compMsg')?.textContent || ''")
+        check("AU-2 success message names the number of marked boxes",
+              msg == en["comp.annotDone"].replace("{n}", "2"), str(msg))
+        page.fill("#compAnnotText", "bad line")
+        page.click("#compAnnotBtn")
+        page.wait_for_function(
+            "() => (document.getElementById('compMsg')?.textContent || '').trim() === %s"
+            % json.dumps(en["comp.annotBad"]), timeout=4000)
+        after = len([p for p in api.comp_posts if p["path"] == "/api/computer/annotate"])
+        check("AU-3 malformed box line is refused locally without posting",
+              after == len(posts) and not errors, str((after, len(posts), errors[:2])))
+        check("AU-4 zero page errors on annotations UI", not errors, str(errors[:3]))
+    finally:
+        page.close()
+    api2 = Api()
+    api2.settings_doc = dict(SETTINGS, language="zh")
+    page2, errs2 = open_console(
+        browser, api2, view="settings", lang="zh",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    try:
+        page2.wait_for_selector("#compAnnotBtn", timeout=8000)
+        zhg = page2.evaluate("() => document.getElementById('compAnnotBtn')?.textContent")
+        check("AU-5 Chinese annotations button label is plain Chinese",
+              (zhg or "").strip() == zh["comp.annot"], str(zhg))
+        errors += errs2
+    finally:
+        page2.close()
+    return errors
+
+
+def test_annotations_overlay(browser) -> list[str]:
+    """AN-1..AN-3 — Guide overlay draws multiple numbered annotation boxes."""
+    errors: list[str] = []
+    api = Api()
+    page = browser.new_page(viewport={"width": 900, "height": 700})
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", api.route)
+    page.goto(f"{ORIGIN}/app/guide.html")
+    try:
+        page.wait_for_function("() => typeof window.renderGuide === 'function'")
+        ok = page.evaluate("""() => window.renderGuide({
+          kind: 'annotations', items: [
+            {box: {x: 0.1, y: 0.2, w: 0.3, h: 0.1}, label: 'Save', number: 1},
+            {box: {x: 0.5, y: 0.5, w: 0.2, h: 0.2}, label: 'Next', number: 2}
+          ]})""")
+        got = page.evaluate("""() => ({
+          boxes: document.querySelectorAll('#guideRoot .g-ann').length,
+          labels: [...document.querySelectorAll('#guideRoot .g-label')].map(x => x.textContent),
+          left0: document.querySelector('#guideRoot .g-ann')?.style.left,
+          w1: document.querySelectorAll('#guideRoot .g-ann')[1]?.style.width,
+        })""")
+        check("AN-1 annotation render draws numbered boxes with labels",
+              ok is True and got["boxes"] == 2
+              and got["labels"] == ["1. Save", "2. Next"]
+              and got["left0"] == "10%" and got["w1"] == "20%", str(got))
+        page.evaluate("() => window.renderGuide({kind:'annotations', items:[{box:{x:0,y:0,w:0.1,h:0.1}}]})")
+        one = page.evaluate("() => document.querySelectorAll('#guideRoot .g-ann').length")
+        page.evaluate("() => window.clearGuide()")
+        gone = page.evaluate("() => document.getElementById('guideRoot').children.length")
+        check("AN-2 re-render replaces old annotations and clearGuide empties them",
+              one == 1 and gone == 0 and not errors, str((one, gone, errors[:2])))
+    finally:
+        page.close()
+    return errors
+
+
+def test_takeover_overlay(browser) -> list[str]:
+    """TO-1..TO-4 — golden glow mode and execution bar states/buttons."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    page = browser.new_page(viewport={"width": 640, "height": 80})
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.add_init_script("""
+      window.__ctl = [];
+      window.aidogShell = {
+        onTakeoverState(cb) { window.__cb = cb; },
+        takeoverControl(a) { window.__ctl.push(a); }
+      };
+    """)
+    page.route("**/*", api.route)
+    page.goto(f"{ORIGIN}/app/takeover.html?mode=bar")
+    try:
+        page.wait_for_function("() => typeof window.__cb === 'function'")
+        page.evaluate("""(s) => window.__cb(s)""", {
+            "active": True, "paused": False, "status": "running", "action": "click",
+            "labels": {"title": en["tout.working"],
+                       "step": en["tout.step"].replace("{n}", "2").replace("{m}", "5"),
+                       "pause": en["tout.pause"], "resume": en["tout.resume"],
+                       "stop": en["tout.stop"], "status": "running"}})
+        run = page.evaluate("""() => ({
+          cls: document.body.className,
+          title: document.getElementById('toTitle')?.textContent,
+          step: document.getElementById('toStep')?.textContent,
+          action: document.getElementById('toAction')?.textContent,
+          pause: document.getElementById('toPause')?.hidden,
+          resume: document.getElementById('toResume')?.hidden,
+          stop: document.getElementById('toStop')?.hidden,
+          status: document.body.dataset.status,
+        })""")
+        check("TO-1 running state shows task, step n/m, action and Pause/Stop",
+              run["cls"] == "bar" and run["title"] == en["tout.working"]
+              and run["step"] == "Step 2 of 5" and run["action"] == "click"
+              and run["pause"] is False and run["resume"] is True
+              and run["stop"] is False and run["status"] == "running", str(run))
+        page.evaluate("""(s) => window.__cb(s)""", {
+            "active": True, "paused": True, "status": "paused",
+            "labels": {"title": en["tout.paused"], "step": "Step 2 of 5",
+                       "pause": en["tout.pause"], "resume": en["tout.resume"],
+                       "stop": en["tout.stop"]}})
+        paused = page.evaluate("""() => ({
+          title: document.getElementById('toTitle')?.textContent,
+          pause: document.getElementById('toPause')?.hidden,
+          resume: document.getElementById('toResume')?.hidden,
+        })""")
+        check("TO-2 paused state swaps Pause for Continue and says it yielded",
+              paused["title"] == en["tout.paused"]
+              and paused["pause"] is True and paused["resume"] is False, str(paused))
+        page.click("#toResume")
+        page.click("#toStop")
+        ctl = page.evaluate("() => window.__ctl")
+        check("TO-3 bar buttons ask the shell to resume and stop",
+              ctl == ["resume", "cancel"], str(ctl))
+        page.goto(f"{ORIGIN}/app/takeover.html?mode=glow")
+        page.wait_for_selector("body.glow")
+        glow = page.evaluate("""() => ({
+          cls: document.body.className,
+          border: getComputedStyle(document.body).borderTopColor,
+          shadow: getComputedStyle(document.body).boxShadow,
+        })""")
+        check("TO-4 glow mode paints golden edges and hides the action bar",
+              glow["cls"] == "glow" and "255, 186, 64" in glow["border"]
+              and "255, 186, 64" in glow["shadow"]
+              and page.evaluate("() => document.getElementById('toBar').style.display") == "none",
+              str(glow))
+        check("TO-5 overlay pages raise zero page errors", not errors, str(errors[:3]))
+    finally:
+        page.close()
+    return errors
+
+
+def test_voice_streaming_loop(browser) -> list[str]:
+    """VF-1..VF-4 — streaming STT transcript, SSE reply TTS, barge-in, close."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.stt_status = 200
+    api.stt_doc = {"text": "hello there"}
+    api.say_audio = b"RIFF" + b"0" * 40
+    init = """
+      (() => {
+        const stream = {getTracks: () => [{stop() {}}]};
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true, value: {getUserMedia: () => Promise.resolve(stream)},
+        });
+        window.MediaRecorder = class {
+          constructor(s) { this.stream = s; this.state = 'inactive'; }
+          static isTypeSupported() { return true; }
+          start() { this.state = 'recording'; }
+          stop() {
+            this.state = 'inactive';
+            if (this.ondataavailable) this.ondataavailable(
+              {data: new Blob(['x'], {type: 'audio/webm'})});
+            setTimeout(() => { if (this.onstop) this.onstop(); }, 0);
+          }
+        };
+        window.__audios = [];
+        window.Audio = class {
+          constructor(src) { this.src = src; window.__audios.push(this); }
+          play() { return new Promise(() => {}); }
+          pause() { window.__paused = (window.__paused || 0) + 1; }
+        };
+      })();
+    """
+    page, errs = open_console(browser, api, view="chat", init=init)
+    errors += errs
+    posts: list[dict] = []
+    streams: list[str] = []
+    says: list[dict] = []
+
+    def _vsess(route):
+        try:
+            doc = json.loads(route.request.post_data or "{}")
+        except ValueError:
+            doc = {}
+        posts.append(doc if isinstance(doc, dict) else {})
+        act = doc.get("action")
+        if act == "start":
+            return route.fulfill(json={"ok": True, "session_id": "vstream1",
+                                       "state": "listening"})
+        if act == "transcript":
+            return route.fulfill(json={"ok": True, "state": "thinking",
+                                       "session_id": "vstream1"})
+        return route.fulfill(json={"ok": True, "state": "listening"})
+
+    stream_state = {"replied": False}
+
+    def _vstream(route):
+        streams.append(route.request.url)
+        head = 'event: session\ndata: {"session_id":"vstream1","state":"listening","metrics":{}}\n\n'
+        if any(p.get("action") == "transcript" for p in posts) and not stream_state["replied"]:
+            stream_state["replied"] = True
+            body = head + ('event: reply\ndata: {"seq":2,"ts":1,"data":{"text":"Hello back"}}\n\n')
+        else:
+            body = head + 'event: keepalive\ndata: {"state":"listening"}\n\n'
+        return route.fulfill(status=200, content_type="text/event-stream", body=body)
+
+    def _say(route):
+        try:
+            says.append(json.loads(route.request.post_data or "{}"))
+        except ValueError:
+            says.append({})
+        return route.fulfill(status=200, content_type="audio/wav", body=api.say_audio)
+
+    stt_stage = {"mode": "first"}
+
+    def _stt(route):
+        if not any(p.get("action") == "transcript" for p in posts):
+            body = {"text": "hello there"}
+        elif stt_stage["mode"] == "barge":
+            body = {"text": "stop that"}
+        else:
+            body = {"text": ""}
+        return route.fulfill(status=200, json=body)
+
+    page.route("**/api/voice/session", _vsess)
+    page.route("**/api/voice/stream*", _vstream)
+    page.route("**/api/say", _say)
+    page.route("**/api/stt", _stt)
+    try:
+        page.wait_for_selector("#micBtn", timeout=8000)
+        page.click("#micBtn")
+        page.wait_for_function("() => window.__audios !== undefined")
+        page.wait_for_timeout(250)
+        started = [p.get("action") for p in posts]
+        check("VF-1 tap MIC opens a voice session and the SSE event stream",
+              started[:1] == ["start"] and len(streams) >= 1
+              and page.evaluate("() => document.getElementById('micBtn').getAttribute('aria-pressed')") == "true",
+              str((started, streams[:1])))
+        page.wait_for_function(
+            "() => { const s = document.getElementById('vsState'); return s && s.textContent === %s; }"
+            % json.dumps(en["voice.vf.speaking"]), timeout=12000)
+        got = page.evaluate("""() => ({
+          state: (document.getElementById('vsState')?.textContent || '').trim(),
+          audios: (window.__audios || []).length,
+          live: (document.getElementById('vsLive')?.textContent || '').trim(),
+        })""")
+        trans = [p for p in posts if p.get("action") == "transcript"]
+        check("VF-2 short STT segments send a final transcript; SSE reply queues TTS",
+              bool(trans) and trans[0].get("text") == "hello there"
+              and got["state"] == en["voice.vf.speaking"]
+              and got["audios"] == 1 and bool(says),
+              str((trans[:1], got, len(says), streams[:2])))
+        stt_stage["mode"] = "barge"
+        # wait until the next segment is heard while speaking
+        import time as _t
+        deadline = _t.time() + 8
+        while _t.time() < deadline:
+            acts = [p.get("action") for p in posts]
+            if "barge_in" in acts:
+                break
+            page.wait_for_timeout(120)
+        acts = [p.get("action") for p in posts]
+        paused = page.evaluate("() => window.__paused || 0")
+        check("VF-3 speaking over the reply sends barge_in and pauses audio",
+              "barge_in" in acts and paused >= 1, str((acts, paused)))
+        page.click("#micBtn")
+        page.wait_for_timeout(300)
+        acts = [p.get("action") for p in posts]
+        check("VF-4 tap MIC again closes the session and leaves zero page errors",
+              "close" in acts and not errors
+              and page.evaluate("() => document.getElementById('micBtn').getAttribute('aria-pressed')") == "false",
+              str((acts, errors[:2])))
+    finally:
+        page.close()
+    return errors
+
+
+def test_phone_key_card(browser) -> list[str]:
+    """PK-1..PK-7 — phone key setup, recovery codes, approval QR, device remove."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.broker_doc = {"enabled": True, "gate": "money", "pending": [
+        {"id": "br_000000000001", "kind": "exchange-plan", "ref": "p1",
+         "summary": "Pay demo invoice", "digest": "abcdef123456",
+         "required_assurance": "keyqr", "expires_in_sec": 120}]}
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    errors += errs
+    try:
+        page.wait_for_selector("#ckxkBlock", timeout=8000)
+        page.wait_for_function(
+            "() => (document.getElementById('ckxkMsg')?.textContent || '').trim() === %s"
+            % json.dumps(en["ck.off"]), timeout=5000)
+        page.click("#ckxkAdd")
+        page.wait_for_selector("#ckxkPairBox:not([hidden])", timeout=4000)
+        pair = page.evaluate("""() => ({
+          qr: !!document.querySelector('#ckxkPairQr svg'),
+          txt: (document.getElementById('ckxkPairText')?.textContent || ''),
+          msg: (document.getElementById('ckxkMsg')?.textContent || '').trim(),
+        })""")
+        check("PK-1 Add phone key shows the pairing QR and fingerprint",
+              pair["qr"] is True and "KZDV-VJ2U" in pair["txt"]
+              and pair["msg"] == en["ck.off"], str(pair))
+        page.click("#ckxkEnrollBtn")
+        page.wait_for_selector("#ckxkEnrollBox:not([hidden])", timeout=4000)
+        enr = page.evaluate("""() => ({
+          qr: !!document.querySelector('#ckxkEnrollQr svg'),
+          txt: (document.getElementById('ckxkEnrollText')?.textContent || '').trim(),
+          pair: document.getElementById('ckxkPairBox')?.hidden,
+        })""")
+        check("PK-2 enrollment step shows its QR and hides the pair step",
+              enr["qr"] is True and enr["txt"] == en["ck.enrollHint"]
+              and enr["pair"] is True, str(enr))
+        page.fill("#ckxkResp", '{"ckxk":"enroll-resp"}')
+        page.click("#ckxkComplete")
+        page.wait_for_selector("#ckxkCodes:not([hidden])", timeout=4000)
+        done = page.evaluate("""() => ({
+          codes: document.getElementById('ckxkCodes')?.textContent || '',
+          dev: document.querySelectorAll('#ckxkDevices [data-ck-id]').length,
+          msg: (document.getElementById('ckxkMsg')?.textContent || '').trim(),
+        })""")
+        check("PK-3 finish shows recovery codes once and lists the phone",
+              "AAAA-BBBB" in done["codes"] and done["dev"] == 1
+              and done["msg"] == en["ck.on"], str(done))
+        page.wait_for_function(
+            "() => !!document.querySelector('#ckxkPending .ckxk-qr')", timeout=4000)
+        page.click("#ckxkPending .ckxk-qr")
+        page.wait_for_selector("#ckxkApproveBox:not([hidden])", timeout=4000)
+        ch = page.evaluate("""() => ({
+          qr: !!document.querySelector('#ckxkApproveQr svg'),
+          txt: (document.getElementById('ckxkApproveText')?.textContent || '').trim(),
+        })""")
+        check("PK-4 pending high-risk row opens the approval QR with plain summary",
+              ch["qr"] is True and ch["txt"] == "Pay demo invoice", str(ch))
+        page.fill("#ckxkApproveResp", '{"ckxk":"login-resp"}')
+        page.click("#ckxkApproveFinish")
+        page.wait_for_function("() => document.getElementById('ckxkApproveBox')?.hidden === true",
+                               timeout=4000)
+        acts = [p.get("action") for p in api.ckxk_posts]
+        auth_ok = all(a.startswith("Bearer ") for a in api.ckxk_auth)
+        check("PK-5 approval posts the scanned response with the Bearer token",
+              acts == ["pair", "enroll/challenge", "enroll/complete", "broker/challenge"]
+              and api.broker_approvals == [{"request_id": "br_000000000001",
+                                            "response": '{"ckxk":"login-resp"}'}]
+              and auth_ok, str((acts, api.broker_approvals, auth_ok)))
+        page.click("#ckxkDevices .ckxk-revoke")
+        page.wait_for_function(
+            "() => !document.querySelector('#ckxkDevices [data-ck-id]')", timeout=4000)
+        got = page.evaluate("""() => ({
+          empty: (document.getElementById('ckxkDevices')?.textContent || '').trim(),
+          btn: document.getElementById('ckxkAdd')?.textContent || '',
+        })""")
+        check("PK-6 removing the phone updates the list to empty",
+              got["empty"].startswith(en["ck.noDevices"])
+              and got["btn"].strip() == en["ck.add"], str(got))
+        check("PK-7 zero page errors on the phone key card", not errors, str(errors[:3]))
+    finally:
+        page.close()
+    api2 = Api()
+    page2, errs2 = open_console(
+        browser, api2, view="settings", lang="zh",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    try:
+        page2.wait_for_selector("#ckxkBlock", timeout=8000)
+        zhg = page2.evaluate("""() => ({
+          t: (document.querySelector('#ckxkBlock label')?.textContent || '').trim(),
+          h: (document.querySelector('#ckxkBlock .stat-note')?.textContent || '').trim(),
+          b: (document.getElementById('ckxkAdd')?.textContent || '').trim(),
+        })""")
+        check("PK-8 Chinese phone key copy is plain Chinese",
+              zhg["t"] == zh["ck.title"] and zhg["h"] == zh["ck.hint"]
+              and zhg["b"] == zh["ck.add"], str(zhg))
+        errors += errs2
+    finally:
+        page2.close()
+    return errors
+
+
+def test_totp_card(browser) -> list[str]:
+    """TC-1..TC-5 — phone-code setup is simple, local-QR, one-use and off-able."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    page, errs = open_console(
+        browser, api, view="settings",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    errors += errs
+    try:
+        page.wait_for_selector("#totpBlock", timeout=8000)
+        page.wait_for_function(
+            "() => (document.getElementById('totpMsg')?.textContent || '').trim() === %s"
+            % json.dumps(en["totp.off"]), timeout=5000)
+        first = page.evaluate("""() => ({
+          msg: (document.getElementById('totpMsg')?.textContent || '').trim(),
+          btn: (document.getElementById('totpToggle')?.textContent || '').trim(),
+          dis: document.getElementById('totpDisable')?.hidden,
+          setup: document.getElementById('totpSetup')?.hidden,
+          hint: (document.querySelector('#totpBlock .stat-note')?.textContent || '').trim(),
+        })""")
+        check("TC-1 phone-code block starts off with one setup button and a plain hint",
+              first["msg"] == en["totp.off"]
+              and first["btn"] == en["totp.setup"]
+              and first["dis"] is True and first["setup"] is True
+              and first["hint"] == en["totp.hint"], str(first))
+        page.click("#totpToggle")
+        page.wait_for_selector("#totpSetup:not([hidden])", timeout=4000)
+        set1 = page.evaluate("""() => ({
+          qr: !!document.querySelector('#totpQr svg'),
+          msg: (document.getElementById('totpMsg')?.textContent || '').trim(),
+          focus: document.activeElement?.id,
+          dis: document.getElementById('totpDisable')?.hidden,
+        })""")
+        check("TC-2 Set up shows the one-time QR and focuses the 6-digit field",
+              set1["qr"] is True and set1["msg"] == en["totp.pending"]
+              and set1["focus"] == "totpCode" and set1["dis"] is True, str(set1))
+        page.fill("#totpCode", "999999")
+        page.click("#totpConfirm")
+        page.wait_for_function(
+            "() => (document.getElementById('totpMsg')?.textContent || '').trim() === %s"
+            % json.dumps(en["totp.mismatch"]), timeout=4000)
+        bad = page.evaluate("""() => ({
+          msg: (document.getElementById('totpMsg')?.textContent || '').trim(),
+          setup: document.getElementById('totpSetup')?.hidden,
+          code: document.getElementById('totpCode')?.value,
+        })""")
+        check("TC-3 a wrong code answers with a short plain sentence, field cleared",
+              bad["msg"] == en["totp.mismatch"] and bad["setup"] is False
+              and bad["code"] == "", str(bad))
+        page.fill("#totpCode", "123456")
+        page.keyboard.press("Enter")
+        page.wait_for_function(
+            "() => (document.getElementById('totpMsg')?.textContent || '').trim() === %s"
+            % json.dumps(en["totp.done"]), timeout=4000)
+        done = page.evaluate("""() => ({
+          msg: (document.getElementById('totpMsg')?.textContent || '').trim(),
+          btn: (document.getElementById('totpToggle')?.textContent || '').trim(),
+          dis: document.getElementById('totpDisable')?.hidden,
+          setup: document.getElementById('totpSetup')?.hidden,
+        })""")
+        check("TC-4 the right code turns phone code on; off button appears",
+              done["msg"] == en["totp.done"] and done["btn"] == en["totp.reset"]
+              and done["dis"] is False and done["setup"] is True, str(done))
+        page.click("#totpDisable")
+        page.wait_for_function(
+            "() => (document.getElementById('totpMsg')?.textContent || '').trim() === %s"
+            % json.dumps(en["totp.turnedOff"]), timeout=4000)
+        acts = [p.get("action") for p in api.totp_posts]
+        auth_ok = all(a.startswith("Bearer ") for a in api.totp_auth)
+        dis = page.evaluate("""() => ({
+          msg: (document.getElementById('totpMsg')?.textContent || '').trim(),
+          btn: (document.getElementById('totpToggle')?.textContent || '').trim(),
+          dis: document.getElementById('totpDisable')?.hidden,
+        })""")
+        check("TC-5 disable turns it off; every write carried the Bearer token",
+              dis["msg"] == en["totp.turnedOff"] and dis["btn"] == en["totp.setup"]
+              and dis["dis"] is True
+              and acts == ["enroll", "confirm", "confirm", "disable"]
+              and auth_ok, str((dis, acts, auth_ok)))
+        check("TC-6 zero page errors on the phone-code block", not errors,
+              str(errors[:3]))
+    finally:
+        page.close()
+    api2 = Api()
+    api2.settings_doc = dict(SETTINGS, language="zh")
+    page2, errs2 = open_console(
+        browser, api2, view="settings", lang="zh",
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+    try:
+        page2.wait_for_selector("#totpBlock", timeout=8000)
+        page2.wait_for_function(
+            "() => (document.getElementById('totpMsg')?.textContent || '').trim() === %s"
+            % json.dumps(zh["totp.off"]), timeout=5000)
+        zhgot = page2.evaluate("""() => ({
+          btn: (document.getElementById('totpToggle')?.textContent || '').trim(),
+          hint: (document.querySelector('#totpBlock .stat-note')?.textContent || '').trim(),
+        })""")
+        check("TC-7 Chinese phone-code copy is plain Chinese",
+              zhgot["btn"] == zh["totp.setup"]
+              and zhgot["hint"] == zh["totp.hint"], str(zhgot))
+        errors += errs2
+    finally:
+        page2.close()
+    return errors
+
+
+def test_voice_check_card(browser) -> list[str]:
+    """VC-1..VC-5 — one tap checks mic/STT/TTS/playback honestly."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    wav = _wav_silence(1)
+    mic_script = """
+      (() => {
+        const stream = {getTracks: () => [{stop() {}}]};
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true,
+          value: {getUserMedia: () => Promise.resolve(stream)},
+        });
+        window.Audio = class FakeAudio {
+          constructor(src) {
+            this.src = src; this.volume = 0.5; this._listeners = {};
+          }
+          addEventListener(name, fn) {
+            (this._listeners[name] = this._listeners[name] || []).push(fn);
+          }
+          removeEventListener() {}
+          play() {
+            setTimeout(() => {
+              for (const fn of (this._listeners.ended || [])) {
+                try { fn(); } catch (e) {}
+              }
+            }, 20);
+            return Promise.resolve();
+          }
+        };
+      })();
+    """
+
+    api = Api()
+    api.voice_doc = {"available": True, "stt": True}
+    api.capabilities_doc = {"media": {"stt": {
+        "available": True, "engine": "sensevoice", "preferred": "auto",
+        "model": "auto", "installed": {"sensevoice": True},
+        "command": "python3 -m mycore.stt install", "install_mb": 163},
+        "tts": {"engines": {"edge": True, "byok": False}, "active": "edge"}}}
+    api.say_audio = wav
+    page, errs = open_console(browser, api, view="settings", init=mic_script)
+    errors += errs
+    try:
+        page.click('.set-tier-btn[data-tier="advanced"]')
+        page.wait_for_selector("#voiceCheck", state="visible")
+        page.wait_for_timeout(300)
+        shape = page.evaluate("""() => ({
+          rows: [...document.querySelectorAll('#vcRows .vc-row')].length,
+          names: [...document.querySelectorAll('#vcRows .vc-name')].map(e => e.textContent.trim()),
+          button: (document.getElementById('vcRun')?.textContent || '').trim(),
+        })""")
+        check("VC-1 the voice check card offers four named rows and one button",
+              shape["rows"] == 4
+              and shape["names"] == [en["vc.mic"], en["vc.stt"], en["vc.tts"], en["vc.play"]]
+              and shape["button"] == en["vc.run"], str(shape))
+        page.click("#vcRun")
+        page.wait_for_function(
+            "() => document.querySelectorAll('#vcRows .vc-state.ok').length === 4",
+            timeout=8000)
+        got = page.evaluate("""() => ({
+          states: [...document.querySelectorAll('#vcRows .vc-state')].map(e => e.className),
+          summary: (document.getElementById('vcSummary')?.textContent || '').trim(),
+        })""")
+        check("VC-2 all four rows turn ready on a working chain",
+              all("ok" in x for x in got["states"])
+              and got["summary"] == en["vc.done"], str(got)[:250])
+    finally:
+        page.close()
+
+    # Missing STT pack must fail that row, not fake a pass.
+    api2 = Api()
+    api2.voice_doc = {"available": True, "stt": False}
+    api2.capabilities_doc = {"media": {"stt": {
+        "available": False, "engine": "", "preferred": "auto", "model": "auto",
+        "installed": {}, "command": "python3 -m mycore.stt install", "install_mb": 163},
+        "tts": {"engines": {"edge": True, "byok": False}, "active": "edge"}}}
+    api2.say_audio = wav
+    page2, errs2 = open_console(browser, api2, view="settings", init=mic_script)
+    errors += errs2
+    try:
+        page2.click('.set-tier-btn[data-tier="advanced"]')
+        page2.wait_for_selector("#voiceCheck", state="visible")
+        page2.click("#vcRun")
+        page2.wait_for_function(
+            "() => document.getElementById('vcStt')?.closest('.vc-row')?.dataset.state === 'fail'"
+            " && document.getElementById('vcPlay')?.closest('.vc-row')?.dataset.state === 'ok'",
+            timeout=8000)
+        bad = page2.evaluate("""() => ({
+          stt: (document.getElementById('vcStt')?.textContent || '').trim(),
+          summary: (document.getElementById('vcSummary')?.textContent || '').trim(),
+        })""")
+        check("VC-3 missing speech pack fails the STT row and keeps the summary honest",
+              bad["stt"] == en["vc.sttMissing"]
+              and bad["summary"] == en["vc.partial"], str(bad))
+    finally:
+        page2.close()
+
+    # Denied microphone must say why, and still run the rest.
+    api3 = Api()
+    api3.voice_doc = {"available": True, "stt": True}
+    api3.capabilities_doc = api.capabilities_doc
+    api3.say_audio = wav
+    denied_script = """
+      (() => {
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true,
+          value: {getUserMedia: () => Promise.reject(
+            Object.assign(new Error('denied'), {name: 'NotAllowedError'}))},
+        });
+      })();
+    """
+    page3, errs3 = open_console(browser, api3, view="settings", init=denied_script)
+    errors += errs3
+    try:
+        page3.click('.set-tier-btn[data-tier="advanced"]')
+        page3.wait_for_selector("#voiceCheck", state="visible")
+        page3.click("#vcRun")
+        page3.wait_for_function(
+            "() => document.getElementById('vcMic')?.closest('.vc-row')?.dataset.state === 'fail'"
+            " && document.getElementById('vcSummary')?.classList.contains('warn')",
+            timeout=8000)
+        mic = page3.evaluate("""() => ({
+          text: (document.getElementById('vcMic')?.textContent || '').trim(),
+          summary: (document.getElementById('vcSummary')?.textContent || '').trim(),
+        })""")
+        check("VC-4 refused microphone permission names the fix and does not hide it",
+              mic["text"] == en["vc.micDenied"]
+              and mic["summary"] == en["vc.partial"], str(mic))
+    finally:
+        page3.close()
+
+    api4 = Api()
+    api4.settings_doc = dict(SETTINGS, language="zh")
+    api4.voice_doc = {"available": True, "stt": True}
+    api4.capabilities_doc = api.capabilities_doc
+    api4.say_audio = wav
+    page4, errs4 = open_console(browser, api4, view="settings", lang="zh", init=mic_script)
+    errors += errs4
+    try:
+        page4.click('.set-tier-btn[data-tier="advanced"]')
+        page4.wait_for_selector("#voiceCheck", state="visible")
+        page4.wait_for_timeout(250)
+        zh_shape = page4.evaluate("""() => ({
+          title: (document.querySelector('#voiceCheck b')?.textContent || '').trim(),
+          button: (document.getElementById('vcRun')?.textContent || '').trim(),
+        })""")
+        check("VC-5 Chinese console names the voice check in Chinese, zero page errors",
+              zh_shape["title"] == zh["vc.title"]
+              and zh_shape["button"] == zh["vc.run"] and not errors,
+              str(zh_shape) + " " + str(errors[:2]))
+    finally:
+        page4.close()
+
+    return errors
+
+
+# ---------------- SSOT Phase A · E-UX-1 simple home -----------------------
+def _bare_home(browser, api: Api, *, lang: str = "en", width: int = 1280,
+               token: str | None = TOKEN):
+    page = browser.new_page(viewport={"width": width, "height": 900},
+                            service_workers="block")
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.add_init_script(
+        "window.localStorage.setItem('aidog_token', %s);"
+        % json.dumps(token if token is not None else ""))
+    page.route("**/*", api.route)
+    page.goto(f"{ORIGIN}/?skipboot=1&lang={lang}")
+    return page, errors
+
+
+def test_simple_home(browser) -> list[str]:
+    """SH-1..SH-6 — plain visit lands on the jargon-free simple home."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.voice_doc = {"available": True, "stt": True}
+    api.control_doc = {"gate": {"allowed": False}, "tail_state": "working",
+                       "running": True}
+    page, errs = _bare_home(browser, api)
+    errors += errs
+    try:
+        page.wait_for_selector("#view-home.is-active", timeout=8000)
+        page.wait_for_timeout(350)
+        shape = page.evaluate("""() => {
+          const visible = (el) => !!(el && el.getClientRects().length &&
+            getComputedStyle(el).display !== 'none' &&
+            getComputedStyle(el).visibility !== 'hidden');
+          const nav = [...document.querySelectorAll('.nav-item[data-view]')]
+            .filter(visible).map(b => b.dataset.view);
+          return {
+            simple: document.body.classList.contains('simple-mode'),
+            nav,
+            writeVisible: visible(document.getElementById('writeBanner')),
+            switchVisible: visible(document.getElementById('simpleBtn')),
+            switchText: (document.getElementById('simpleBtn')?.textContent || '').trim(),
+            text: (document.querySelector('.main')?.innerText || ''),
+            now: (document.getElementById('homeNowText')?.textContent || '').trim(),
+            wait: (document.getElementById('homeWaitText')?.textContent || '').trim(),
+            waitBtnHidden: document.getElementById('homeWaitBtn')?.hidden,
+        };
+      }""")
+        check("SH-1 a plain visit opens the simple home with only 4 quiet nav items",
+              shape["simple"] is True
+              and shape["nav"] == ["home", "chat", "help", "settings"]
+              and shape["writeVisible"] is False
+              and shape["switchVisible"] is True
+              and shape["switchText"] == en["home.advanced"], str(shape)[:300])
+        jargon = ["NOCA", "Skydive", "controller", "sandbox", "assessor",
+                  "executor", "MCP", "write target", "situational console"]
+        low = shape["text"].lower()
+        hit = [w for w in jargon if w.lower() in low]
+        check("SH-2 the simple home shows no engineering jargon",
+              not hit, f"hit={hit} text={shape['text'][:160]!r}")
+        check("SH-3 the status cards speak plainly from real control state",
+              shape["now"] == en["home.working"]
+              and shape["wait"] == en["home.waiting"]
+              and shape["waitBtnHidden"] is False, str(shape)[:260])
+        page.click('[data-home-fill="1"]')
+        page.wait_for_timeout(100)
+        filled = page.input_value("#homeInput")
+        check("SH-4 an example chip fills the single input in plain words",
+              filled == en["home.chip1"], filled)
+        page.press("#homeInput", "Enter")
+        page.wait_for_timeout(250)
+        view = page.evaluate("() => (document.querySelector('.view.is-active') || {}).id")
+        check("SH-5 sending the request lands in Chat (one ask, one action)",
+              view == "view-chat", str(view))
+        page.click('.nav-item[data-view="home"]')
+        page.wait_for_timeout(150)
+        page.click("#simpleBtn")
+        page.wait_for_timeout(200)
+        advanced = page.evaluate("""() => ({
+          simple: document.body.classList.contains('simple-mode'),
+          view: (document.querySelector('.view.is-active') || {}).id,
+          label: (document.getElementById('simpleBtnLabel')?.textContent || '').trim(),
+        })""")
+        check("SH-6 More settings exits to the full console and back label says Simple mode",
+              advanced["simple"] is False and advanced["view"] == "view-overview"
+              and advanced["label"] == en["home.simple"], str(advanced))
+    finally:
+        page.close()
+
+    # Mobile width: no sideways scroll, and the Chinese pack is shorter/clear.
+    api2 = Api()
+    api2.voice_doc = {"available": True, "stt": True}
+    api2.control_doc = {"gate": {"allowed": True}, "tail_state": "idle", "running": False}
+    page2, errs2 = _bare_home(browser, api2, lang="zh", width=390)
+    errors += errs2
+    try:
+        page2.wait_for_selector("#view-home.is-active", timeout=8000)
+        page2.wait_for_timeout(300)
+        mobile = page2.evaluate("""() => ({
+          sw: document.documentElement.scrollWidth,
+          cw: document.documentElement.clientWidth,
+          title: (document.querySelector('.home-title')?.textContent || '').trim(),
+          wait: (document.getElementById('homeWaitText')?.textContent || '').trim(),
+          hiddenBtn: document.getElementById('homeWaitBtn')?.hidden,
+        })""")
+        check("SH-7 mobile 390px fits, Chinese copy renders, idle wait hides its button",
+              mobile["sw"] <= mobile["cw"] + 1
+              and mobile["title"] == zh["home.title"]
+              and mobile["wait"] == zh["home.noWait"]
+              and mobile["hiddenBtn"] is True and not errors,
+              str(mobile) + " " + str(errors[:2]))
+    finally:
+        page2.close()
+    return errors
+
+
+# ---------------- SSOT Phase A · E-UX-2 tiny first-run guide ------------
+def test_onboard_wizard(browser) -> list[str]:
+    """OW-1..OW-6 — three short steps, zero jargon, no fake ready."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    setup_need = {"model": {"endpoint": "", "reachable": False},
+                  "items": [{"id": "model_endpoint", "required": True,
+                             "ok": False, "state": "empty"}],
+                  "ready": False}
+    api = Api()
+    api.setup_doc = dict(setup_need)
+    api.voice_doc = {"available": True, "stt": False}
+    page, errs = _bare_home(browser, api)
+    errors += errs
+    try:
+        page.wait_for_selector("#onboardLayer:not([hidden])", timeout=8000)
+        step1 = page.evaluate("""() => ({
+          title: (document.getElementById('onbTitle')?.textContent || '').trim(),
+          body: (document.getElementById('onbBody')?.textContent || '').trim(),
+          status: (document.getElementById('onbStatus')?.textContent || '').trim(),
+          primary: (document.getElementById('onbPrimary')?.textContent || '').trim(),
+          secondHidden: document.getElementById('onbSecond')?.hidden,
+          dots: [...document.querySelectorAll('#onbDots i')].filter(i => i.classList.contains('on')).length,
+        })""")
+        check("OW-1 a plain visit with no model opens step 1 in plain words",
+              step1["title"] == en["onb.s1.title"]
+              and step1["body"] == en["onb.s1.body"]
+              and step1["status"] == en["onb.s1.no"]
+              and step1["primary"] == en["onb.s1.go"]
+              and step1["secondHidden"] is True and step1["dots"] == 1,
+              str(step1))
+        jargon = ["NOCA", "Skydive", "controller", "sandbox", "API key", "token", "endpoint"]
+        text = " ".join(step1.values() if isinstance(step1.values(), list) else
+                        [str(v) for v in step1.values()])
+        hit = [w for w in jargon if w.lower() in text.lower()]
+        check("OW-2 the guide never uses engineering words", not hit, str(hit))
+        page.click("#onbClose")
+        page.wait_for_timeout(150)
+        later = page.evaluate("""() => ({
+          hidden: document.getElementById('onboardLayer')?.hidden,
+          later: localStorage.getItem('aidog_onboard_later'),
+        })""")
+        check("OW-3 Later closes the guide and remembers the choice",
+              later["hidden"] is True and later["later"] == "1", str(later))
+        page.reload()
+        page.wait_for_selector("#view-home.is-active", timeout=8000)
+        page.wait_for_timeout(500)
+        still = page.evaluate("() => document.getElementById('onboardLayer')?.hidden")
+        check("OW-4 the guide stays closed after a reload once dismissed",
+              still is True, str(still))
+        page.click("#homeGuide")
+        page.wait_for_timeout(120)
+        reopened = page.evaluate("() => !document.getElementById('onboardLayer')?.hidden")
+        check("OW-5 Guide reopens the guide any time", reopened is True, str(reopened))
+    finally:
+        page.close()
+
+    # Model ready / voice not ready: manual guide starts at step 2, Skip reaches step 3.
+    api2 = Api()
+    api2.setup_doc = {"model": {"endpoint": "http://127.0.0.1:3460/v1", "reachable": True},
+                      "items": [], "ready": True}
+    api2.voice_doc = {"available": True, "stt": False}
+    page2, errs2 = _bare_home(browser, api2, lang="zh")
+    errors += errs2
+    try:
+        page2.wait_for_selector("#view-home.is-active", timeout=8000)
+        page2.wait_for_timeout(400)
+        closed = page2.evaluate("() => document.getElementById('onboardLayer')?.hidden")
+        page2.click("#homeGuide")
+        page2.wait_for_timeout(120)
+        s2 = page2.evaluate("""() => ({
+          title: (document.getElementById('onbTitle')?.textContent || '').trim(),
+          status: (document.getElementById('onbStatus')?.textContent || '').trim(),
+          primary: (document.getElementById('onbPrimary')?.textContent || '').trim(),
+          second: (document.getElementById('onbSecond')?.textContent || '').trim(),
+        })""")
+        check("OW-6 a configured model skips step 1 and voice not ready is honest in Chinese",
+              closed is True and s2["title"] == zh["onb.s2.title"]
+              and s2["status"] == zh["onb.s2.no"]
+              and s2["primary"] == zh["onb.s2.go"]
+              and s2["second"] == zh["onb.s2.skip"], str(s2))
+        page2.click("#onbSecond")
+        page2.wait_for_timeout(100)
+        s3 = page2.evaluate("""() => ({
+          title: (document.getElementById('onbTitle')?.textContent || '').trim(),
+          primary: (document.getElementById('onbPrimary')?.textContent || '').trim(),
+        })""")
+        page2.click("#onbPrimary")
+        page2.wait_for_timeout(150)
+        done = page2.evaluate("""() => ({
+          hidden: document.getElementById('onboardLayer')?.hidden,
+          done: localStorage.getItem('aidog_onboard_done'),
+          focus: document.activeElement ? document.activeElement.id : '',
+        })""")
+        check("OW-7 Skip reaches step 3 and Start closes, remembers and focuses the one input",
+              s3["title"] == zh["onb.s3.title"]
+              and s3["primary"] == zh["onb.start"]
+              and done["hidden"] is True and done["done"] == "1"
+              and done["focus"] == "homeInput" and not errors,
+              str(s3) + " " + str(done) + " " + str(errors[:2]))
+    finally:
+        page2.close()
+    return errors
+
+
+# ---------------- SSOT Phase A · E-UX-3 quick check panel ----------------
+def test_check_panel(browser) -> list[str]:
+    """CK-1..CK-5 — three plain rows, truthful status, one-button fixes."""
+    errors: list[str] = []
+    en, zh = _pack("en"), _pack("zh")
+    api = Api()
+    api.setup_doc = {"model": {"endpoint": "http://127.0.0.1:3460/v1", "reachable": True},
+                     "items": [], "ready": True}
+    api.voice_doc = {"available": True, "stt": True}
+    api.comp_doc = {"available": False, "why": "not here"}
+    api.control_doc = {"gate": {"allowed": True}, "tail_state": "idle", "running": False}
+    page, errs = _bare_home(browser, api)
+    errors += errs
+    try:
+        page.wait_for_selector("#view-home.is-active", timeout=8000)
+        page.wait_for_timeout(350)
+        page.click("#homeDevBtn")
+        page.wait_for_selector("#checkLayer:not([hidden])", timeout=4000)
+        first = page.evaluate("""() => ({
+          title: (document.getElementById('chkTitle')?.textContent || '').trim(),
+          body: (document.getElementById('chkBody')?.textContent || '').trim(),
+          rows: [...document.querySelectorAll('#chkRows .chk-row')].map(r => ({
+            name: (r.querySelector('.chk-name')?.textContent || '').trim(),
+            state: (r.querySelector('.chk-state')?.textContent || '').trim(),
+            btn: (r.querySelector('.btn')?.textContent || '').trim(),
+          })),
+          text: (document.querySelector('.check-card')?.innerText || ''),
+        })""")
+        check("CK-1 Check opens three plain rows with honest ready/not-available state",
+              first["rows"] == [
+                {"name": en["chk.brain"], "state": en["chk.ok"], "btn": ""},
+                {"name": en["chk.voice"], "state": en["chk.ok"], "btn": ""},
+                {"name": en["chk.computer"], "state": en["chk.compNo"],
+                 "btn": en["chk.compGo"]},
+              ], str(first["rows"]))
+        jargon = ["API", "token", "endpoint", "MCP", "controller", "sandbox", "NOCA"]
+        low = first["text"].lower()
+        check("CK-2 the check panel carries no engineering jargon",
+              not [w for w in jargon if w.lower() in low], first["text"][:160])
+        api.voice_doc = {"available": True, "stt": False}
+        page.click("#chkAgain")
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('#chkRows .chk-row')]"
+            ".some(r => r.querySelector('.chk-state')?.textContent === %s)"
+            % json.dumps(en["chk.voiceNo"]), timeout=4000)
+        changed = page.evaluate("""() => [...document.querySelectorAll('#chkRows .chk-row')]
+          .map(r => ({state: (r.querySelector('.chk-state')?.textContent || '').trim(),
+                      btn: (r.querySelector('.btn')?.textContent || '').trim()}))""")
+        check("CK-3 Check again re-reads the truth: voice flips to Not ready with one fix",
+              changed[1] == {"state": en["chk.voiceNo"], "btn": en["chk.voiceGo"]},
+              str(changed))
+        page.click("#chkClose")
+        page.wait_for_timeout(120)
+        hidden = page.evaluate("() => document.getElementById('checkLayer')?.hidden === true")
+        check("CK-4 Close hides the panel", hidden, str(hidden))
+    finally:
+        page.close()
+
+    api2 = Api()
+    api2.setup_doc = {"model": {"endpoint": "http://127.0.0.1:3460/v1", "reachable": True},
+                      "items": [], "ready": True}
+    api2.voice_doc = {"available": True, "stt": True}
+    page2, errs2 = _bare_home(browser, api2, lang="zh")
+    errors += errs2
+    try:
+        page2.wait_for_selector("#view-home.is-active", timeout=8000)
+        page2.wait_for_timeout(300)
+        page2.click("#homeDevBtn")
+        page2.wait_for_selector("#checkLayer:not([hidden])", timeout=4000)
+        zhrows = page2.evaluate("""() => ({
+          title: (document.getElementById('chkTitle')?.textContent || '').trim(),
+          names: [...document.querySelectorAll('#chkRows .chk-name')].map(e => e.textContent.trim()),
+        })""")
+        check("CK-5 Chinese panel names every row in Chinese, zero page errors",
+              zhrows["title"] == zh["chk.title"]
+              and zhrows["names"] == [zh["chk.brain"], zh["chk.voice"], zh["chk.computer"]]
+              and not errors, str(zhrows) + " " + str(errors[:2]))
+    finally:
+        page2.close()
     return errors
 
 

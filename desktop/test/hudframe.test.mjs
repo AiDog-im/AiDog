@@ -18,7 +18,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const {
   hudFrame, hudTween, tweenMs, REST_NEED, DOT_NEED, BAR_WIDTH, REST_WIDTH, BAR_HEIGHT,
-  DOT_WIDTH, DOT_HEIGHT, TWEEN_MS, GAP, EDGE,
+  DOT_WIDTH, DOT_HEIGHT, TWEEN_MS, GAP, EDGE, TOP_GAP,
 } = require('../hudframe.js');
 
 const AREA = { x: 0, y: 0, width: 1920, height: 1040 };
@@ -31,6 +31,19 @@ test('resting: the bar is a tab on the right edge, flush at the bottom', () => {
   assert.equal(f.height, BAR_HEIGHT);
   assert.equal(f.x + f.width, AREA.x + AREA.width - EDGE, 'right side meets the edge');
   assert.equal(f.y + f.height, AREA.y + AREA.height, 'bottom side sits on the edge');
+  // Assist compact mode: the same bar can dock at the top center of the display.
+  const top = hudFrame(AREA, REST, 'top');
+  assert.equal(top.width, REST_WIDTH);
+  assert.equal(top.height, BAR_HEIGHT);
+  assert.equal(top.x + top.width / 2, AREA.x + AREA.width / 2, 'centered horizontally');
+  assert.equal(top.y, AREA.y + TOP_GAP, 'clear of the top edge');
+  const wide = hudFrame(AREA, OPEN, 'top');
+  assert.equal(wide.x + wide.width / 2, AREA.x + AREA.width / 2, 'open stays centered');
+  assert.equal(wide.y, top.y, 'opening grows sideways/down, not upward');
+  // a short display never pushes the top-docked window off the bottom
+  const shortTop = hudFrame({ x: 0, y: 0, width: 1920, height: 100 }, { width: BAR_WIDTH, height: 900 }, 'top');
+  assert.ok(shortTop.y + shortTop.height <= 100);
+  assert.ok(shortTop.height >= BAR_HEIGHT);
 });
 
 test('open: the same corner, wider -- the top-left never moves on a fold', () => {
@@ -141,6 +154,11 @@ test('the docked shape: square right corners, rounded left ones', async () => {
   assert.match(bar, /border-bottom:0/, 'and none along the bottom edge either');
   const note = rule('body.hud .d-note{', 1);
   assert.match(note, /border-radius:14px 0 0 14px/, 'the note docked above it matches');
+  const top = css.slice(css.indexOf('body.hud.is-top{'), css.indexOf('/* 收起态 · 左下通知 */'));
+  assert.match(top, /justify-content:flex-start/, 'top-docked content starts at the top');
+  assert.match(top, /align-items:center/, 'top-docked bar is centered');
+  assert.match(top, /border-radius:999px/, 'fully rounded pill when off the screen edge');
+  assert.match(top, /order:1/, 'its note grows below the bar');
 });
 
 test('the two widths in CSS are the two widths in this module', async () => {
@@ -221,6 +239,14 @@ test('every frame of the tween keeps the docked corner', () => {
     assert.equal(f.y + f.height, to.y + to.height, 'bottom edge never moves');
     assert.ok(f.width >= last, 'opening only ever gets wider');
     last = f.width;
+  }
+  // Top-center tween keeps its center and top edge instead of hugging a corner.
+  const topFrom = hudFrame(AREA, REST_NEED, 'top');
+  const topTo = hudFrame(AREA, { width: BAR_WIDTH, height: BAR_HEIGHT }, 'top');
+  for (let t = 0; t <= TWEEN_MS; t += 8) {
+    const f = hudTween(topFrom, topTo, TWEEN_MS, t, 'top');
+    assert.ok(Math.abs((f.x + f.width / 2) - (topTo.x + topTo.width / 2)) <= 0.5, 'center never drifts');
+    assert.equal(f.y, topTo.y, 'top edge never moves');
   }
 });
 

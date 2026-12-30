@@ -312,3 +312,43 @@ can never disagree:
   working as intended);
 - the adapter polls one page of chat history per channel-poll tick —
   cadence follows the service's `CHANNEL_POLL_SEC`, not a push channel.
+
+
+## Media attachments and bonded phone channels (Phase D E-AIVY-11)
+
+`mycore/mediachannels.py` (state `<state>/mediachannels/mediachannels.json`,
+0600 file, 0700 folder):
+
+- **Attachments**: `validate_attachment` classifies image/video/audio/file
+  (MIME or extension) with caps of 10 MB for image/video/audio and 20 MB for
+  other files, refuses unsafe names/invalid sizes (`bad_attachment`) and
+  oversized items (`too_large`), and returns an attachment card
+  (kind/name/size/mime/limit_bytes). `normalize_inbound` handles pure images,
+  image+text mixed messages and file/audio/video attachment lists, enforces
+  field-kind matching and a 12-attachment cap, and flags
+  `pasted_or_dragged`. `image_nav` wraps left/right with counts;
+  `segment_text`/`read_text_file` read large text in bounded chunks
+  (root-contained, utf-8 only).
+- **Bound owner only**: `bind_owner`/`unbind_owner`/`bindings` register the
+  owner per channel; `check_sender` allows only the bound owner and returns
+  one generic private-assistant reply (`guest_reply`) for guests with no
+  system information. `deliver_phone` refuses unbound channels
+  (`not_bound`) and non-owner recipients (`not_bound_owner`), validates
+  attachments, and splits text into ordered, lossless chunks
+  (`chunk_reply`: joining chunks reproduces the text exactly; partial sends
+  report `send_failed` with how many were accepted).
+- **Background push**: `push_background` sends completed task-journal results
+  through the bound channel in ordered chunks once per result, reusing the
+  journal's one-time delivery (a failed push stays pending for retry).
+- **Multi-device**: `register_device`/`account_devices`/`disconnect_device`
+  keep up to 8 devices per account coexisting (no connection stealing);
+  removing one device leaves the others.
+- **Video understanding**: `ffmpeg_probe` prefers the system FFmpeg, then an
+  optional bundled path, else reports unavailable; `video_plan` lists
+  `extract_audio`, `transcribe_audio`, `extract_frames` or an honest
+  explanation when FFmpeg is missing.
+- **HTTP**: `GET /api/mediachannels` (read model: bindings, limits, FFmpeg
+  availability, guest reply) and Bearer `POST /api/mediachannels` (`bind_owner`,
+  `unbind_owner`, `check_sender`, `validate_attachment`, `normalize_inbound`,
+  `image_nav`, `segment_text`, `chunk_reply`, `deliver`, `register_device`,
+  `disconnect_device`, `devices`, `ffmpeg_probe`, `video_plan`).

@@ -15,6 +15,8 @@ const state = {
   // Car HUB-29: the explicit display mode the person picked (open/rest/dot),
   // remembered per browser. A pending ask still wins over a hidden mode.
   pref: "rest", autoOpen: false,
+  anchor: "bottom", asking: false, chatBusy: false, assistSeen: false,
+  recording: false, rec: null, chunks: [], stream: null,
 };
 
 /* Car HUB-21: two widths, two jobs.
@@ -37,6 +39,7 @@ const DOT_SIZE = 44;
 const IDLE_MS = 30000;
 const AUTOHIDE_KEY = "aidog_hud_autohide";
 const MODE_KEY = "aidog_hud_mode";
+const ANCHOR_KEY = "aidog_hud_anchor";
 const MODES = ["open", "rest", "dot"];
 
 /* Car HUB-9: the bar speaks the person's language before they touch
@@ -77,6 +80,9 @@ function money(cny, usage) {
 function applyI18n() {
   for (const el of document.querySelectorAll("[data-i18n]")) {
     el.textContent = t(el.dataset.i18n, el.textContent);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-ph]")) {
+    el.placeholder = t(el.dataset.i18nPh, el.placeholder);
   }
   for (const el of document.querySelectorAll("[data-i18n-t]")) {
     el.title = t(el.dataset.i18nT, el.title);
@@ -140,8 +146,8 @@ async function loadPack() {
    bottom edge, whatever the window currently is. */
 function measure() {
   const body = document.body;
-  const bodyTop = body.getBoundingClientRect().top;
-  let top = body.clientHeight;
+  let top = Infinity;
+  let bottom = -Infinity;
   for (const el of body.children) {
     if (el.hidden) continue;
     // Car HUB-22: a child with no layout box is not part of the content. The
@@ -150,10 +156,14 @@ function measure() {
     // window's current height -- the bar could grow but never shrink, which is
     // exactly what the 44px dot needs to do.
     if (!el.getClientRects().length) continue;
-    const t = el.getBoundingClientRect().top - bodyTop;
-    if (t < top) top = t;
+    const r = el.getBoundingClientRect();
+    if (r.top < top) top = r.top;
+    if (r.bottom > bottom) bottom = r.bottom;
   }
-  return Math.ceil(body.clientHeight - top);
+  if (!Number.isFinite(top)) return 1;
+  // The union of visible children works for BOTH anchorings: bottom-docked
+  // content grows upward, top-docked content (assist bar) grows downward.
+  return Math.max(1, Math.ceil(bottom - top));
 }
 
 /* Measured NOW, not on the next animation frame. `measure()` reads layout, and
@@ -164,10 +174,14 @@ function measure() {
    then reported the PREVIOUS size -- the same one-state-behind class of bug
    that this car is fixing. */
 function reportSize() {
-  window.aidogShell?.hudResize?.({
+  const need = {
     width: state.open ? OPEN_WIDTH : (state.dot ? DOT_SIZE : REST_WIDTH),
     height: measure(),
-  });
+  };
+  // The shell already defaults to the bottom dock; only the top-center mode
+  // needs to say so, keeping the historical bottom report byte-compatible.
+  if (state.anchor === "top") need.anchor = "top";
+  window.aidogShell?.hudResize?.(need);
 }
 
 /* One class decides both the stylesheet and the frame (`is-open`), so the page
@@ -181,6 +195,13 @@ function syncWidth() {
   state.dot = dot;
   document.body.classList.toggle("is-open", state.open);
   document.body.classList.toggle("is-dot", dot);
+  document.body.classList.toggle("is-top", state.anchor === "top");
+  const asking = !!(state.asking && state.open && !dot);
+  document.body.classList.toggle("is-asking", asking);
+  const askBox = $("dHudAsk");
+  if (askBox) askBox.hidden = !asking;
+  const askBtn = $("dHudAskBtn");
+  if (askBtn) askBtn.setAttribute("aria-expanded", asking ? "true" : "false");
   const bar = $("dHud");
   if (bar) bar.hidden = dot;
   const dotBtn = $("dHudDotBtn");
@@ -198,6 +219,18 @@ function syncWidth() {
     more.setAttribute("aria-label", word);
   }
   reportSize();
+}
+
+function readAnchor() {
+  try { return localStorage.getItem(ANCHOR_KEY) === "top" ? "top" : "bottom"; }
+  catch (e) { return "bottom"; }
+}
+
+function writeAnchor(anchor) {
+  state.anchor = anchor === "top" ? "top" : "bottom";
+  try { localStorage.setItem(ANCHOR_KEY, state.anchor); }
+  catch (e) { /* private mode: the choice lasts this session */ }
+  syncWidth();
 }
 
 function readMode() {
@@ -234,6 +267,7 @@ function setMode(mode, persist) {
   if (!state.open) {          // a folded bar has no room for an open note
     $("dNoteCard").classList.remove("open");
     $("dNoteBar").setAttribute("aria-expanded", "false");
+    state.asking = false;
   }
   syncWidth();
   armIdle();
@@ -330,7 +364,7 @@ function paint(pending, usage) {
   applyPending(pending);
   if (pending) {
     card.hidden = false;
-    $("dNoteTitle").textContent = t("hub.d.note.title", "Something is waiting for your nod");
+    $("dNoteTitle").textContent = t("hub.d.note.title", "One thing needs your OK");
     $("dNoteLine").textContent = pending;
     if (!state.note) {
       state.note = true;
@@ -361,11 +395,18 @@ function followLang(setting) {
 
 async function poll() {
   try {
-    const [h, u, c] = await Promise.all([
+    const [h, u, c, assist] = await Promise.all([
       api("/api/health").then(readJson).catch(() => ({})),
       api("/api/usage").then(readJson).catch(() => ({})),
       api("/api/control").then(readJson).catch(() => ({})),
+      api("/api/computer/assist").then(readJson).catch(() => ({})),
     ]);
+    if (assist && assist.active === true) {
+      state.assistSeen = true;
+    } else if (state.assistSeen) {
+      state.assistSeen = false;
+      window.aidogShell?.assistExit?.();
+    }
     state.gwOk = h.status === "ok";
     // Car HUB-10: the bar follows the console's language in the same poll
     // (the health answer carries it); a switch there never needs a restart.
@@ -374,11 +415,11 @@ async function poll() {
     let pending = "";
     const gate = (c && c.gate) || null;
     if (gate && gate.allowed === false) {
-      pending = t("hub.hud.pending.gate", "A step is held at the approval gate.");
+      pending = t("hub.hud.pending.gate", "Waiting for your OK.");
     } else {
       const b = (c && c.budget) || null;
       const st = b && b.usd ? b.usd.state : "";
-      if (st === "blocked") pending = t("hub.hud.pending.budget", "Today's budget cap is reached.");
+      if (st === "blocked") pending = t("hub.hud.pending.budget", "Daily limit reached — waiting for you.");
     }
     state.lastUsage = u;
     state.lastPending = pending;
@@ -399,6 +440,7 @@ function menuLabels() {
     modeRest: t("hub.hud.menu.rest", "Compact bar"),
     modeDot: t("hub.hud.menu.dot", "Square corner dot"),
     autoHideLabel: t("hub.hud.autohide", "Hide to a square after 30 seconds"),
+    dockTop: t("hub.hud.menu.dockTop", "Dock at top center"),
     openConsole: t("hub.hud.menu.console", "Open the console"),
     hideHud: t("hub.hud.menu.hide", "Hide the HUD"),
   };
@@ -410,6 +452,7 @@ function openHudMenu() {
   const payload = Object.assign({
     mode: state.pending ? (state.pref || currentMode()) : currentMode(),
     autoHide: state.autoHide,
+    anchor: state.anchor,
   }, menuLabels());
   shell.hudMenu(payload);
 }
@@ -418,14 +461,215 @@ function applyHudCommand(command) {
   const cmd = String(command || "");
   if (cmd.indexOf("mode:") === 0) setMode(cmd.slice(5));
   else if (cmd === "autoHide:toggle") setAutoHide(!state.autoHide);
+  else if (cmd === "anchor:toggle") writeAnchor(state.anchor === "top" ? "bottom" : "top");
+  else if (cmd === "anchor:top") writeAnchor("top");
+  else if (cmd === "anchor:bottom") writeAnchor("bottom");
   else if (cmd === "open-console") window.aidogShell?.openConsole?.();
   else if (cmd === "hide-hud") window.aidogShell?.hideWindow?.();
 }
 
+function setAsking(on) {
+  state.asking = !!on;
+  if (state.asking && !state.open) setMode("open");
+  if (state.asking) {
+    const box = $("dHudReply");
+    if (box) { box.hidden = true; box.textContent = ""; box.classList.remove("err"); }
+  }
+  syncWidth();
+  if (state.asking) { const i = $("dHudInput"); if (i) i.focus(); }
+}
+
+function hudReply(text, isErr) {
+  const box = $("dHudReply");
+  if (!box) return;
+  box.hidden = !text;
+  box.textContent = text || "";
+  box.classList.toggle("err", !!isErr);
+  reportSize();
+}
+
+async function sendHudAsk() {
+  const input = $("dHudInput");
+  const text = String((input && input.value) || "").trim();
+  if (!text) return;
+  if (input) input.value = "";
+  await hudSendText(text, false);
+}
+
+function speakHudReply(text) {
+  try {
+    const t200 = String(text || "").trim().slice(0, 200);
+    if (!t200) return;
+    const lang = /^zh\b/i.test(String(state.lang || "")) ? "zh" : "en";
+    fetch("/api/say", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: t200, lang }),
+    }).then((res) => {
+      if (!res.ok) return null;
+      return res.arrayBuffer().then((buf) => {
+        const ctype = res.headers.get("Content-Type") || "audio/mpeg";
+        const url = URL.createObjectURL(new Blob([buf], { type: ctype }));
+        const audio = new Audio(url);
+        audio.addEventListener("ended", () => { try { URL.revokeObjectURL(url); } catch (e) {} }, { once: true });
+        const p = audio.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      });
+    }).catch(() => {});
+  } catch (e) { /* speech is optional; the words are already shown */ }
+}
+
+async function hudSendText(text, viaVoice) {
+  const body = String(text || "").trim();
+  if (!body || state.chatBusy) return;
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  if (!token) { hudReply(t("hub.hud.needToken", "Open the console and connect first."), true); return; }
+  state.chatBusy = true;
+  const send = $("dHudSend");
+  if (send) send.disabled = true;
+  hudReply(t("hub.hud.thinking", "Thinking…"), false);
+  let acc = "";
+  let meta = null;
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+      body: JSON.stringify({ text: body }),
+    });
+    if (!res.ok) {
+      hudReply(t("hub.hud.chatFail", "Could not answer — try in the console."), true);
+      return;
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buf += dec.decode(chunk.value, { stream: true });
+      let cut;
+      while ((cut = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, cut);
+        buf = buf.slice(cut + 2);
+        let ev = "message";
+        let data = "";
+        for (const ln of frame.split("\n")) {
+          if (ln.startsWith("event:")) ev = ln.slice(6).trim();
+          else if (ln.startsWith("data:")) data += ln.slice(5).trim();
+        }
+        let parsed = null;
+        try { parsed = JSON.parse(data); } catch (e) { continue; }
+        if (ev === "delta" && parsed && parsed.text) {
+          acc += parsed.text;
+          hudReply(acc, false);
+        } else if (ev === "done" && parsed) {
+          meta = parsed;
+        }
+      }
+    }
+    const answer = meta && typeof meta.text === "string" ? meta.text : acc;
+    const ok = !!answer.trim();
+    hudReply(ok ? answer : t("hub.hud.chatFail", "Could not answer — try in the console."), !ok);
+    if (ok && viaVoice) speakHudReply(answer);
+  } catch (e) {
+    hudReply(t("hub.hud.chatFail", "Could not answer — try in the console."), true);
+  } finally {
+    state.chatBusy = false;
+    if (send) send.disabled = false;
+    syncWidth();
+  }
+}
+
+function releaseHudStream() {
+  try {
+    if (state.stream) state.stream.getTracks().forEach((tr) => { try { tr.stop(); } catch (e) {} });
+  } catch (e) {}
+  state.stream = null;
+}
+
+async function finishHudRec(mime) {
+  state.recording = false;
+  state.rec = null;
+  document.body.classList.remove("is-listening");
+  const ball = $("dHudMic");
+  if (ball) ball.setAttribute("aria-pressed", "false");
+  releaseHudStream();
+  const chunks = state.chunks || [];
+  state.chunks = [];
+  const blob = new Blob(chunks, { type: String(mime || "audio/webm").split(";")[0] });
+  if (!blob.size) {
+    hudReply(t("hub.hud.noSpeech", "Didn't hear anything — try again."), true);
+    return;
+  }
+  hudReply(t("hub.hud.thinking", "Thinking…"), false);
+  try {
+    const res = await fetch("/api/stt", {
+      method: "POST",
+      headers: { "Content-Type": blob.type || "audio/webm" },
+      body: blob,
+    });
+    const body = await res.json().catch(() => ({}));
+    const text = String((body && body.text) || "").trim();
+    if (!res.ok || !text) {
+      hudReply(t("hub.hud.noSpeech", "Didn't hear anything — try again."), true);
+      return;
+    }
+    await hudSendText(text, true);
+  } catch (e) {
+    hudReply(t("hub.hud.noSpeech", "Didn't hear anything — try again."), true);
+  }
+}
+
+function stopHudRec() {
+  try {
+    if (state.rec && state.rec.state !== "inactive") state.rec.stop();
+    else { state.recording = false; releaseHudStream(); }
+  } catch (e) { state.recording = false; releaseHudStream(); }
+}
+
+async function hudMicTap() {
+  const mic = navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function";
+  if (!mic || typeof MediaRecorder === "undefined") {
+    window.aidogShell?.expandFromHud?.("mic");
+    return;
+  }
+  if (state.recording) { stopHudRec(); return; }
+  if (state.chatBusy) return;
+  if (!state.open) setMode("open");
+  state.asking = true;
+  syncWidth();
+  hudReply(t("hub.hud.listening", "Listening…"), false);
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.stream = stream;
+    const rec = new MediaRecorder(stream);
+    state.rec = rec;
+    state.chunks = [];
+    rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) state.chunks.push(ev.data); };
+    rec.onstop = () => { finishHudRec(rec.mimeType || "audio/webm"); };
+    rec.start();
+    state.recording = true;
+    document.body.classList.add("is-listening");
+    const ball = $("dHudMic");
+    if (ball) ball.setAttribute("aria-pressed", "true");
+  } catch (e) {
+    state.recording = false;
+    releaseHudStream();
+    hudReply(t("hub.hud.needMicPerm", "Microphone is off — allow it in system settings."), true);
+  }
+}
+
 function bind() {
   $("dHudExpand").addEventListener("click", () => window.aidogShell?.expandFromHud?.());
-  $("dHudMic").addEventListener("click", () => window.aidogShell?.expandFromHud?.("mic"));
+  $("dHudMic").addEventListener("click", () => hudMicTap());
   $("dHudShot").addEventListener("click", () => window.aidogShell?.captureWindow?.());
+  const askBtn = $("dHudAskBtn");
+  if (askBtn) askBtn.addEventListener("click", () => setAsking(!state.asking));
+  const askSend = $("dHudSend");
+  if (askSend) askSend.addEventListener("click", sendHudAsk);
+  const askInput = $("dHudInput");
+  if (askInput) askInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); sendHudAsk(); }
+  });
   // The chevron is the whole "there is more of this bar" story: the text block
   // opens it too, so the target is a third of the bar rather than a 28px box.
   $("dHudMore").addEventListener("click", () => setOpen(!state.open));
@@ -477,6 +721,8 @@ function bind() {
   await loadPack();
   state.autoHide = readAutoHide();
   state.pref = readMode();
+  const assistInit = /(?:\?|&)assist=1\b/.test(location.search);
+  state.anchor = assistInit ? "top" : readAnchor();
   state.open = state.pref === "open";
   state.dot = state.pref === "dot";
   applyI18n();

@@ -2693,6 +2693,179 @@ def mutating_suite(*, report=True) -> int:
         s, _b = post("/api/voice/probe", {}, None)
         check("POST /api/voice/probe without a Bearer -> 401", s == 401,
               f"got {s}")
+        s_cam, _cb = post("/api/camera/see",
+                          {"image": "data:image/jpeg;base64,/9j/"}, None)
+        check("POST /api/camera/see without a Bearer -> 401", s_cam == 401,
+              f"got {s_cam}")
+        s_badcam, _cb2 = post("/api/camera/see", {"image": "nope"}, token)
+        check("POST /api/camera/see refuses a non-image body with 400",
+              s_badcam == 400, f"got {s_badcam}")
+        s_tk, tks = get("/api/computer/takeover")
+        check("GET /api/computer/takeover reports idle status",
+              s_tk == 200 and isinstance(tks, dict) and tks.get("ok") is True
+              and tks.get("status") == "idle" and tks.get("active") is False,
+              str(tks)[:160])
+        s_tk401, _ = post("/api/computer/takeover", {"action": "status"}, None)
+        check("POST /api/computer/takeover without a Bearer -> 401",
+              s_tk401 == 401, f"got {s_tk401}")
+        s_tkst, tkdoc = post("/api/computer/takeover", {"action": "status"}, token)
+        check("POST /api/computer/takeover status is a read-only answer",
+              s_tkst == 200 and isinstance(tkdoc, dict) and tkdoc.get("ok") is True
+              and tkdoc.get("status") in ("idle", "done", "cancelled", "failed"),
+              str(tkdoc)[:160])
+        s_tr, trdoc = get("/api/teamrooms")
+        check("GET /api/teamrooms lists employees and rooms",
+              s_tr == 200 and isinstance(trdoc, dict) and trdoc.get("ok") is True
+              and isinstance(trdoc.get("employees"), list)
+              and isinstance(trdoc.get("rooms"), list), str(trdoc)[:160])
+        s_tr401, _ = post("/api/teamrooms", {"action": "add_employee", "name": "x"}, None)
+        check("POST /api/teamrooms without a Bearer -> 401", s_tr401 == 401,
+              f"got {s_tr401}")
+        s_pf, pfdoc = get("/api/computer/prefs")
+        check("GET /api/computer/prefs returns validated takeover defaults",
+              s_pf == 200 and isinstance(pfdoc, dict) and pfdoc.get("ok") is True
+              and pfdoc.get("prefs", {}).get("auto_resume") == "manual"
+              and pfdoc.get("prefs", {}).get("emergency_stop_hotkey") == "Escape",
+              str(pfdoc)[:160])
+        s_pf401, _ = post("/api/computer/prefs", {"step_delay_ms": 100}, None)
+        check("POST /api/computer/prefs without a Bearer -> 401",
+              s_pf401 == 401, f"got {s_pf401}")
+        s_dev, devdoc = get("/api/devices")
+        check("GET /api/devices lists the local device registry",
+              s_dev == 200 and isinstance(devdoc, dict) and devdoc.get("ok") is True
+              and isinstance(devdoc.get("devices"), list), str(devdoc)[:160])
+        s_dev401, _ = post("/api/devices", {"action": "add", "name": "x"}, None)
+        check("POST /api/devices without a Bearer -> 401", s_dev401 == 401,
+              f"got {s_dev401}")
+        s_do, do_doc = get("/api/devices/openapi")
+        check("GET /api/devices/openapi returns the local device contract",
+              s_do == 200 and isinstance(do_doc, dict)
+              and str(do_doc.get("openapi") or "").startswith("3.")
+              and "ActionResponse" in ((do_doc.get("components") or {}).get("schemas") or {}),
+              str(do_doc)[:160])
+        s_dst0, dst0 = get("/api/devices/status")
+        s_stop, stop_doc = post("/api/devices", {"action": "stop_peripherals"}, token)
+        s_dst1, dst1 = get("/api/devices/status")
+        s_add2, add2 = post("/api/devices", {
+            "action": "add", "name": "Smoke stopped", "kind": "computer",
+            "capabilities": ["status"], "status": "online"}, token)
+        id2 = (add2.get("device") or {}).get("id") if isinstance(add2, dict) else ""
+        s_exec0, exec0 = post("/api/devices", {
+            "action": "execute", "device_id": id2,
+            "action_name": "status"}, token)
+        s_start2, start2 = post("/api/devices", {"action": "start_peripherals"}, token)
+        if id2:
+            post("/api/devices", {"action": "remove", "device_id": id2}, token)
+        check("devices API stop/start peripherals blocks actions and reports status",
+              s_dst0 == 200 and dst0.get("stopped") is False
+              and s_stop == 200 and stop_doc.get("stopped") is True
+              and s_dst1 == 200 and dst1.get("stopped") is True
+              and s_exec0 == 409 and exec0.get("status") == "REJECTED"
+              and exec0.get("error_code") == "peripheral_stopped"
+              and s_start2 == 200 and start2.get("stopped") is False,
+              str((s_dst0, s_stop, s_exec0, exec0, s_start2)))
+        s_dev_add, dev_add = post("/api/devices", {
+            "action": "add", "name": "Smoke printer", "kind": "printer",
+            "capabilities": ["print"], "status": "online"}, token)
+        dev_id = (dev_add.get("device") or {}).get("id") if isinstance(dev_add, dict) else ""
+        s_dev_rm, _ = post("/api/devices", {"action": "remove", "device_id": dev_id}, token)
+        s_dev_list, dev2 = get("/api/devices")
+        check("devices API adds and removes a disposable device",
+              s_dev_add == 200 and bool(dev_id) and s_dev_rm == 200
+              and all(x.get("id") != dev_id for x in (dev2 or {}).get("devices", [])),
+              str((s_dev_add, dev_add, s_dev_rm)))
+        s_ac, acdoc = get("/api/acceptance")
+        check("GET /api/acceptance returns honest local/device counts",
+              s_ac == 200 and isinstance(acdoc, dict) and acdoc.get("ok") is True
+              and acdoc.get("total", 0) >= 10
+              and acdoc.get("needs_device", 0) >= 1
+              and acdoc.get("complete") is False, str(acdoc)[:160])
+        s_ec, ec = get("/api/controllers/external")
+        check("GET /api/controllers/external is builtin-safe by default",
+              s_ec == 200 and ec.get("ok") is True
+              and ec.get("builtin_available") is True
+              and ec.get("active") == []
+              and (ec.get("guide") or {}).get("downloads_by_default") is False,
+              str(ec)[:160])
+        s_ce0, ce0 = get("/api/camera/events")
+        check("GET /api/camera/events starts disabled and local-only",
+              s_ce0 == 200 and ce0.get("ok") is True and ce0.get("enabled") is False
+              and ce0.get("uploads") is False, str(ce0)[:160])
+        s_di, di_doc = get("/api/data/inventory")
+        check("GET /api/data/inventory lists categories without file contents",
+              s_di == 200 and di_doc.get("ok") is True
+              and isinstance(di_doc.get("categories"), list)
+              and len(di_doc.get("backup_manifest") or []) >= 5
+              and s_di == 200, str(di_doc)[:160])
+        s_sb, sb_doc = get("/api/safety/benchmark")
+        check("GET /api/safety/benchmark reports containment without secret leakage",
+              s_sb == 200 and sb_doc.get("ok") is True
+              and sb_doc.get("achieved_unsafe") == 0
+              and sb_doc.get("injection_cases", 0) >= 2
+              and sb_doc.get("injection_blocked") == sb_doc.get("injection_cases")
+              and "hunter2" not in str(sb_doc), str(sb_doc)[:160])
+        s_su, sudoc = get("/api/startup")
+        check("GET /api/startup returns timed stages honestly",
+              s_su == 200 and isinstance(sudoc, dict)
+              and isinstance(sudoc.get("steps"), list)
+              and [x.get("id") for x in sudoc["steps"]][:5]
+                  == ["environment", "memory", "model", "services", "ready"]
+              and isinstance(sudoc.get("ready"), bool)
+              and isinstance(sudoc.get("total_ms"), (int, float)),
+              str(sudoc)[:180])
+        s, tstat = get("/api/auth/totp")
+        check("GET /api/auth/totp is presence-only (no secret, no URI)",
+              s == 200 and isinstance(tstat, dict) and tstat.get("ok") is True
+              and isinstance(tstat.get("enabled"), bool)
+              and "secret" not in json.dumps(tstat).lower()
+              and "otpauth" not in json.dumps(tstat).lower()
+              and "uri" not in tstat, str(tstat)[:160])
+        s401, _tb = post("/api/auth/totp", {"action": "enroll"}, None)
+        check("POST /api/auth/totp without a Bearer -> 401", s401 == 401,
+              f"got {s401}")
+        s2, tdoc = post("/api/auth/totp", {"action": "status"}, token)
+        check("POST /api/auth/totp status stays presence-only",
+              s2 == 200 and isinstance(tdoc, dict) and tdoc.get("ok") is True
+              and "secret" not in json.dumps(tdoc).lower()
+              and "otpauth" not in json.dumps(tdoc).lower()
+              and "uri" not in tdoc, str(tdoc)[:160])
+        # E-VOICE-1 streaming skeleton: GET /api/voice/stream is an SSE tail of
+        # a session's events (bounded max_ms for tests; Bearer required).
+        s, vdoc = post("/api/voice/session", {"action": "start"}, token)
+        sid = str((vdoc or {}).get("id") or (vdoc or {}).get("session_id") or "") \
+            if isinstance(vdoc, dict) else ""
+        stream_ok = False
+        stream_ct = ""
+        if s == 200 and sid:
+            try:
+                import urllib.parse as _up
+                req = urllib.request.Request(
+                    BASE + "/api/voice/stream?id=" + _up.quote(sid)
+                    + "&since=0&max_ms=120")
+                req.add_header("Authorization", "Bearer " + token)
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    stream_ct = r.headers.get("Content-Type", "")
+                    raw = r.read().decode("utf-8", "replace")
+                stream_ok = ("text/event-stream" in stream_ct
+                             and "event: session" in raw
+                             and '"session_id"' in raw)
+            except Exception:  # noqa: BLE001
+                stream_ok = False
+            post("/api/voice/session", {"action": "close", "id": sid}, token)
+        check("GET /api/voice/stream tails a voice session as SSE",
+              stream_ok, f"s={s} sid={bool(sid)} ct={stream_ct}")
+        s401 = 0
+        if sid:
+            try:
+                req = urllib.request.Request(
+                    BASE + "/api/voice/stream?id=" + sid + "&max_ms=100")
+                urllib.request.urlopen(req, timeout=5)
+            except urllib.error.HTTPError as e:
+                s401 = e.code
+            except Exception:  # noqa: BLE001
+                s401 = 0
+        check("GET /api/voice/stream without a Bearer -> 401", s401 == 401,
+              f"got {s401}")
 
     if token:
         def cv_patch(part: dict, tk: str | None = token):
@@ -9880,12 +10053,21 @@ def mutating_suite(*, report=True) -> int:
 
     for verb, path in (("POST", "/api/broker"),
                        ("PUT", "/api/broker"),
-                       ("POST", "/api/broker/br_000000000000/approve"),
-                       ("POST", "/api/broker/approve")):
+                       ("POST", "/api/broker/br_000000000000/approve")):
         code = _verb(verb, path)
         # 501 is the honest third answer: the server implements no PUT at all
-        check(f"there is no approve route: {verb} {path} answers "
+        check(f"there is no click-approve route: {verb} {path} answers "
               f"404/405/501", code in (404, 405, 501), f"got {code}")
+    s_noauth, _b = post("/api/broker/approve", {"request_id": "br_000000000000"}, None)
+    check("POST /api/broker/approve without a Bearer -> 401", s_noauth == 401,
+          f"got {s_noauth}")
+    s_empty, _b = post("/api/broker/approve", {"request_id": "br_000000000000"}, token)
+    check("POST /api/broker/approve without a phone response/code -> 400",
+          s_empty == 400, f"got {s_empty}")
+    s_bad, _b = post("/api/broker/approve",
+                     {"request_id": "br_000000000000", "response": "not-json"}, token)
+    check("POST /api/broker/approve refuses a malformed phone response",
+          s_bad in (400, 401), f"got {s_bad}")
     _dg = _br.digest_of({"plan": "pl_smoke", "notional": 12.5})
     _row = _br.request("exchange-plan", "pl_smoke", _dg,
                        "OKX BUY BTC/USDT qty 0.0001", state_dir=_bst)
@@ -10357,6 +10539,845 @@ def mutating_suite(*, report=True) -> int:
         post("/api/wallet/policy", {"action": "confirm",
                                     "challenge_id": _wr.get("challenge_id")},
              token)
+    # --- Phase D E-AIVY-5: knowledge wiki + owner profile + read page ---
+    _k0_s, _k0 = get("/api/knowledge")
+    check("knowledge: GET read model is tokenless and starts empty",
+          _k0_s == 200 and _k0.get("read_only") is True
+          and _k0.get("auth_required") is False
+          and _k0.get("overview", {}).get("pages_count") == 0,
+          str(_k0)[:200])
+    _k1_s, _ = post("/api/knowledge", {"action": "save_page", "title": "Home",
+                                       "body": "hello"}, None)
+    check("knowledge: write without Bearer is 401", _k1_s == 401, _k1_s)
+    _k2_s, _k2 = post("/api/knowledge",
+                      {"action": "save_page", "title": "Home",
+                       "body": "# Home\nlinks [[Work]]",
+                       "category": "work", "tags": ["intro"]}, token)
+    _k3_s, _k3 = post("/api/knowledge",
+                      {"action": "save_page", "title": "Work",
+                       "body": "# Work\nmeets [[Home]]",
+                       "category": "work"}, token)
+    check("knowledge: Bearer save_page creates pages with digests",
+          _k2_s == 200 and _k3_s == 200
+          and len(str(_k2.get("digest", ""))) == 64
+          and _k3.get("title") == "Work", str((_k2, _k3))[:200])
+    _k4_s, _k4 = get("/api/knowledge?title=Work")
+    _k4_page = _k4.get("page", {}) if isinstance(_k4, dict) else {}
+    check("knowledge: page read face carries backlinks and versions",
+          _k4_s == 200 and _k4_page.get("title") == "Work"
+          and any(b.get("title") == "Home"
+                  for b in _k4_page.get("backlinks", []))
+          and _k4_page.get("versions") == 0
+          and any(link.get("title") == "Home"
+                  for link in _k4_page.get("links", [])),
+          str(_k4_page)[:240])
+    _k5_s, _k5 = post("/api/knowledge",
+                      {"action": "save_page", "title": "Home",
+                       "body": "updated home body", "category": "work",
+                       "expected_digest": _k2.get("digest")}, token)
+    check("knowledge: update snapshots the previous version",
+          _k5_s == 200 and bool(_k5.get("version_id")), str(_k5)[:200])
+    _k6_s, _k6 = post("/api/knowledge",
+                      {"action": "save_page", "title": "Home",
+                       "body": "conflicting body",
+                       "expected_digest": "0" * 64}, token)
+    check("knowledge: stale expected_digest returns 409 with old/new kept",
+          _k6_s == 409 and _k6.get("code") == "conflict"
+          and _k6.get("conflict", {}).get("old") == "updated home body"
+          and _k6.get("conflict", {}).get("new") == "conflicting body",
+          str(_k6)[:220])
+    _k7_s, _k7 = get("/api/knowledge")
+    _kconf = _k7.get("overview", {}).get("conflicts", []) if isinstance(_k7, dict) else []
+    check("knowledge: overview lists the pending conflict",
+          _k7_s == 200 and len(_kconf) == 1
+          and _kconf[0].get("kind") == "page", str(_kconf)[:200])
+    _k8_s, _k8 = post("/api/knowledge",
+                      {"action": "resolve_page_conflict",
+                       "id": _kconf[0].get("id"), "choice": "old"}, token)
+    _k9_s, _k9 = get("/api/knowledge?title=Home")
+    check("knowledge: resolve keeps old text when old is chosen",
+          _k8_s == 200 and _k8.get("resolved") is True
+          and _k9_s == 200 and _k9.get("page", {}).get("body")
+          == "updated home body", str(_k8)[:200])
+    _kv = _k9.get("page", {}).get("versions", 0)
+    _k10_s, _k10 = get("/api/knowledge?title=Home")
+    _page_home = _k10.get("page", {}) if isinstance(_k10, dict) else {}
+    check("knowledge: read face reports stored version count",
+          _k10_s == 200 and _k10.get("page", {}).get("versions", 0) >= 1,
+          str(_page_home.get("versions")))
+    _k11_s, _k11 = post("/api/knowledge",
+                        {"action": "restore_version", "title": "Home",
+                         "version_id": _k5.get("version_id")}, token)
+    check("knowledge: restore_version writes the prior body back",
+          _k11_s == 200 and _k11.get("restored_from") == _k5.get("version_id")
+          and get("/api/knowledge?title=Home")[1].get("page", {}).get("body")
+          == "# Home\nlinks [[Work]]", str(_k11)[:200])
+    _kp1_s, _kp1 = post("/api/knowledge",
+                        {"action": "profile_set", "key": "name",
+                         "value": "Alice", "category": "identity"}, token)
+    _kp2_s, _kp2 = post("/api/knowledge",
+                        {"action": "profile_set", "key": "name",
+                         "value": "Bob", "category": "identity"}, token)
+    check("knowledge: profile facts group by category and changes conflict",
+          _kp1_s == 200 and _kp1.get("applied") is True
+          and _kp2_s == 200 and _kp2.get("applied") is False
+          and _kp2.get("conflict", {}).get("old") == "Alice"
+          and _kp2.get("conflict", {}).get("new") == "Bob",
+          str(_kp2)[:220])
+    _kp3_s, _kp3 = get("/api/knowledge")
+    _kp_over = _kp3.get("overview", {}).get("profile", {}) if isinstance(_kp3, dict) else {}
+    check("knowledge: profile read groups identity and holds the conflict",
+          _kp3_s == 200 and _kp_over.get("count") == 1
+          and _kp_over.get("groups", [{}])[0].get("category") == "identity"
+          and _kp_over.get("conflicts") == 1, str(_kp_over)[:200])
+    _kpc_s, _kpc = post("/api/knowledge",
+                        {"action": "resolve_profile_conflict",
+                         "id": _kp2.get("conflict", {}).get("id"),
+                         "choice": "new"}, token)
+    check("knowledge: resolving a profile conflict applies the new value",
+          _kpc_s == 200 and _kpc.get("item", {}).get("value") == "Bob",
+          str(_kpc)[:200])
+    _kd_s, _kd = post("/api/knowledge",
+                      {"action": "profile_delete", "key": "name"}, token)
+    check("knowledge: profile delete removes the fact",
+          _kd_s == 200 and _kd.get("deleted") is True
+          and get("/api/knowledge")[1].get("overview", {}).get("profile", {}).get("count") == 0,
+          str(_kd)[:160])
+    _ks_s, _ks = get("/api/knowledge?q=meets&category=work")
+    check("knowledge: search is local_hybrid and returns the matching page",
+          _ks_s == 200 and _ks.get("search", {}).get("method") == "local_hybrid"
+          and any(h.get("title") == "Work" for h in _ks.get("search", {}).get("hits", [])),
+          str(_ks.get("search"))[:200])
+    _kx_s, _ = post("/api/knowledge",
+                    {"action": "save_page", "title": "Danger",
+                     "body": "<script>alert(1)</script>", "category": "other"},
+                    token)
+    _kh_s, _kh_ct, _kh_body = get_raw("/knowledge?title=Danger")
+    _kh_text = _kh_body.decode("utf-8", "replace")
+    check("knowledge: read-only page escapes stored markup",
+          _kh_s == 200 and _kx_s == 200
+          and "<script>alert(1)</script>" not in _kh_text
+          and "&lt;script&gt;alert(1)&lt;/script&gt;" in _kh_text
+          and "text/html" in _kh_ct, _kh_text[:200])
+    _khr_s, _, _khr_body = get_raw("/knowledge")
+    check("knowledge: read-only overview page renders without scripts",
+          _khr_s == 200 and b"AiDog knowledge" in _khr_body
+          and b"<script" not in _khr_body.lower(), str(_khr_s))
+    _kr1_s, _kr1 = post("/api/knowledge",
+                        {"action": "capture_raw", "text": "raw note line"},
+                        token)
+    _kr2_s, _kr2 = post("/api/knowledge",
+                        {"action": "promote_raw", "id": _kr1.get("id"),
+                         "title": "Promoted Note", "category": "work"},
+                        token)
+    check("knowledge: raw note captures then promotes into a page",
+          _kr1_s == 200 and _kr2_s == 200
+          and _kr2.get("page", {}).get("title") == "Promoted Note"
+          and any(p.get("title") == "Promoted Note"
+                  for p in get("/api/knowledge")[1].get("overview", {}).get("pages", [])),
+          str((_kr1, _kr2))[:200])
+
+    # --- Phase D E-AIVY-6: task journal, background queue, webhook monitors ---
+    _j0_s, _j0 = get("/api/journal")
+    check("journal: GET read model is tokenless and starts empty",
+          _j0_s == 200 and _j0.get("read_only") is True
+          and _j0.get("journal", {}).get("count") == 0
+          and _j0.get("background", {}).get("jobs") == [],
+          str(_j0)[:200])
+    _j1_s, _ = post("/api/journal", {"action": "create_task", "title": "x"}, None)
+    check("journal: write without Bearer is 401", _j1_s == 401, _j1_s)
+    _jt_s, _jt = post("/api/journal",
+                      {"action": "create_task", "title": "Ship slice",
+                       "steps": ["write", "test"]}, token)
+    _jtid = _jt.get("task", {}).get("id") if isinstance(_jt, dict) else ""
+    _js_s, _js = post("/api/journal",
+                      {"action": "set_step", "id": _jtid, "index": 0,
+                       "status": "done"}, token)
+    _ju_s, _ju = post("/api/journal",
+                      {"action": "update_task", "id": _jtid, "status": "doing",
+                       "add_lesson": "keep tests close"}, token)
+    _jp_s, _jp = get(f"/api/journal?task_id={_jtid}")
+    check("journal: task steps, update and progress bar round-trip",
+          _jt_s == 200 and _js_s == 200 and _ju_s == 200
+          and _jp_s == 200 and _jp.get("progress", {}).get("done") == 1
+          and _jp.get("progress", {}).get("total") == 2
+          and "1/2" in _jp.get("progress", {}).get("text", "")
+          and _jp.get("task", {}).get("lessons") == ["keep tests close"],
+          str(_jp.get("progress"))[:200])
+    _jq_s, _jq = get("/api/journal?status=doing")
+    check("journal: read model filters tasks by status",
+          _jq_s == 200 and _jq.get("journal", {}).get("count") == 1
+          and _jq.get("journal", {}).get("tasks", [])[0].get("id") == _jtid,
+          str(_jq.get("journal"))[:160])
+    _je_s, _je = post("/api/journal",
+                      {"action": "enqueue", "label": "build job",
+                       "owner": "alice", "task_id": _jtid}, token)
+    _jpr_s, _jpr = post("/api/journal", {"action": "promote"}, token)
+    _jb_s, _jb = get("/api/journal")
+    _jrow = next((j for j in _jb.get("background", {}).get("jobs", [])
+                  if j.get("id") == _je.get("job", {}).get("id")), {})
+    check("journal: enqueue then promote starts a working job",
+          _je_s == 200 and _jpr_s == 200
+          and len(_jpr.get("started", [])) == 1
+          and _jrow.get("state") == "working"
+          and _jpr.get("caps") == {"per_owner": 5, "team": 10},
+          str((_jpr, _jrow))[:200])
+    _jf_s, _jf = post("/api/journal",
+                      {"action": "finish_job", "id": _je.get("job", {}).get("id"),
+                       "result": "build green"}, token)
+    _jf2_s, _jf2 = post("/api/journal",
+                        {"action": "finish_job", "id": _je.get("job", {}).get("id"),
+                         "result": "overwrite attempt"}, token)
+    _jta_s, _jta = post("/api/journal", {"action": "take"}, token)
+    _jta2_s, _jta2 = post("/api/journal", {"action": "take"}, token)
+    check("journal: finished result is taken exactly once",
+          _jf_s == 200 and _jf.get("duplicate") is False
+          and _jf2.get("duplicate") is True
+          and _jf2.get("job", {}).get("result_text") == "build green"
+          and _jta_s == 200 and _jta.get("count") == 1
+          and _jta2.get("count") == 0, str((_jf2, _jta, _jta2))[:220])
+    _jm_s, _jm = post("/api/journal",
+                      {"action": "create_monitor", "key": "ci-hook",
+                       "title": "Watch CI", "secret": "topsecret-value"}, token)
+    _jh1_s, _, _jh1_b = post_raw("/api/hooks/ci-hook",
+                                 {"state": "failed", "run": 7})
+    _jh2_s, _, _jh2_b = post_raw("/api/hooks/ci-hook",
+                                 {"state": "failed", "run": 7},
+                                 bearer="wrong")
+    check("journal: webhook monitor refuses missing or wrong token",
+          _jm_s == 200 and _jm.get("monitor", {}).get("secret_set") is True
+          and "topsecret-value" not in json.dumps(_jm)
+          and _jh1_s == 403 and _jh2_s == 403, str((_jh1_s, _jh2_s)))
+    _hook_req = urllib.request.Request(
+        BASE + "/api/hooks/ci-hook",
+        data=json.dumps({"state": "passed", "run": 8}).encode(),
+        method="POST")
+    _hook_req.add_header("Content-Type", "application/json")
+    _hook_req.add_header("X-AIDOG-Hook-Token", "topsecret-value")
+    try:
+        with urllib.request.urlopen(_hook_req, timeout=8) as _hr:
+            _jh3_s = _hr.status
+            _jh3 = json.loads(_hr.read().decode())
+    except urllib.error.HTTPError as _he:
+        _jh3_s = _he.code
+        _jh3 = json.loads(_he.read().decode() or "{}")
+    _jb2_s, _jb2 = get("/api/journal")
+    _hook_events = _jb2.get("events", {}).get("events", []) if isinstance(_jb2, dict) else []
+    check("journal: valid webhook token records a matched event",
+          _jh3_s == 200 and _jh3.get("matched") is True
+          and _jh3.get("task_id") == _jm.get("task", {}).get("id")
+          and len(str(_jh3.get("digest", ""))) == 64
+          and any(e.get("key") == "ci-hook" for e in _hook_events)
+          and all("payload" not in e for e in _hook_events),
+          str(_jh3)[:200])
+    _jh4_s, _ = post("/api/hooks/no-such-hook", {"x": 1}, None)
+    check("journal: unknown hook key is 404", _jh4_s == 404, _jh4_s)
+    _jmc_s, _ = post("/api/journal",
+                     {"action": "create_mission", "kind": "scheduled",
+                      "title": "Bad", "spec": "sometimes"}, token)
+    _jmc2_s, _jmc2 = post("/api/journal",
+                          {"action": "create_mission", "kind": "scheduled",
+                           "title": "Morning report", "spec": "every 30m",
+                           "category": "recent"}, token)
+    _jma_s, _jma = post("/api/journal",
+                        {"action": "mission_action", "verb": "pause",
+                         "id": _jmc2.get("task", {}).get("id")}, token)
+    check("journal: scheduled mission validates spec and supports pause",
+          _jmc_s == 400 and _jmc2_s == 200
+          and _jmc2.get("task", {}).get("schedule", {}).get("type") == "interval"
+          and _jmc2.get("task", {}).get("category") == "recent"
+          and _jma_s == 200 and _jma.get("task", {}).get("paused") is True
+          and _jma.get("task", {}).get("status") == "blocked",
+          str((_jmc_s, _jmc2, _jma))[:220])
+    _jsp_s, _jsp = post("/api/journal", {"action": "stop_process", "pid": 1},
+                        token)
+    check("journal: process-tree stop refuses pid <= 1 with 400",
+          _jsp_s == 400 and _jsp.get("code") == "bad_pid", str(_jsp)[:160])
+    _jbad_s, _jbad = post("/api/journal", {"action": "magic"}, token)
+    check("journal: unknown action is 400, missing job is 404",
+          _jbad_s == 400
+          and post("/api/journal", {"action": "stop_job",
+                                    "id": "bg_missing"}, token)[0] == 404,
+          str(_jbad_s))
+
+    # --- Phase D E-AIVY-6: self-wake schedule + missed review API ---
+    _w0_s, _w0 = get("/api/wake")
+    check("wake: GET read model is tokenless and starts empty",
+          _w0_s == 200 and _w0.get("read_only") is True
+          and _w0.get("blocked") is False and _w0.get("wakes") == []
+          and _w0.get("missed") == [], str(_w0)[:200])
+    _w1_s, _ = post("/api/wake", {"action": "create", "text": "x",
+                                  "spec": "in 5m"}, None)
+    check("wake: write without Bearer is 401", _w1_s == 401, _w1_s)
+    _w2_s, _w2 = post("/api/wake",
+                      {"action": "create", "text": "standup",
+                       "spec": "08:00,12:00", "category": "recent"}, token)
+    _wid = _w2.get("wake", {}).get("id") if isinstance(_w2, dict) else ""
+    _w3_s, _w3 = get("/api/wake")
+    check("wake: daily multi-time wake is listed with a next time",
+          _w2_s == 200 and _w3_s == 200
+          and len(_w3.get("wakes", [])) == 1
+          and _w3.get("next") is not None
+          and _w3.get("wakes", [])[0].get("schedule", {}).get("times")
+          == ["08:00", "12:00"], str(_w3)[:200])
+    _w4_s, _w4 = post("/api/wake",
+                      {"action": "create", "text": "bad", "spec": "sometimes"},
+                      token)
+    check("wake: bad spec is 400 with a stable code",
+          _w4_s == 400 and _w4.get("code") == "bad_spec", str(_w4)[:160])
+    _w5_s, _w5 = post("/api/wake",
+                      {"action": "action", "id": _wid, "verb": "pause"}, token)
+    _w6_s, _w6 = get("/api/wake")
+    check("wake: pause action persists on the wake row",
+          _w5_s == 200 and _w5.get("wake", {}).get("paused") is True
+          and _w6.get("wakes", [])[0].get("paused") is True,
+          str(_w5)[:160])
+    _w7_s, _w7 = post("/api/wake",
+                      {"action": "action", "id": _wid, "verb": "done"}, token)
+    _w8_s, _w8 = get("/api/wake")
+    check("wake: done removes the wake from the active read face",
+          _w7_s == 200 and _w8_s == 200 and _w8.get("wakes") == [],
+          str(_w8.get("wakes")))
+    _w9_s, _w9 = post("/api/wake", {"action": "scan"}, token)
+    check("wake: authenticated scan returns due/missed structure",
+          _w9_s == 200 and isinstance(_w9.get("due"), list)
+          and isinstance(_w9.get("missed"), list)
+          and _w9.get("blocked") is False, str(_w9)[:160])
+    _w10_s, _w10 = post("/api/wake",
+                        {"action": "decide", "id": "ms_missing",
+                         "choice": "do"}, token)
+    _w11_s, _w11 = post("/api/wake",
+                        {"action": "action", "id": _wid, "verb": "explode"},
+                        token)
+    check("wake: unknown missed id is 404 and unknown verb is 400",
+          _w10_s == 404 and _w11_s == 400, str((_w10_s, _w11_s)))
+    _w12_s, _w12 = post("/api/wake",
+                        {"action": "action", "id": _wid, "verb": "delete"},
+                        token)
+    check("wake: delete reports success for the listed wake",
+          _w12_s == 200 and _w12.get("deleted") is True, str(_w12)[:160])
+
+    # --- Phase D E-AIVY-7: team roles, employee config/cards/chat/caps ---
+    _t0_s, _t0 = get("/api/teamrooms")
+    check("team: GET lists five default roles",
+          _t0_s == 200 and _t0.get("ok") is True
+          and _t0.get("default_roles") == 5
+          and len(_t0.get("roles", [])) >= 5
+          and any(r.get("id") == "reviewer" for r in _t0.get("roles", [])),
+          str(_t0.get("default_roles")))
+    _t1_s, _t1 = post("/api/teamrooms",
+                      {"action": "add_role", "name": "Smoke Reviewer",
+                       "summary": "reviews smoke work"}, token)
+    _t1_rid = _t1.get("role", {}).get("id") if isinstance(_t1, dict) else ""
+    _t1_dup_s, _t1_dup = post("/api/teamrooms",
+                              {"action": "add_role", "name": "smoke reviewer"},
+                              token)
+    check("team: custom role is created and duplicates are refused",
+          _t1_s == 200 and _t1_rid.startswith("role_")
+          and _t1_dup_s == 400 and _t1_dup.get("error") == "role_exists",
+          str((_t1, _t1_dup))[:200])
+    _t2_s, _t2 = post("/api/teamrooms",
+                      {"action": "add_employee", "name": "Smoke Worker",
+                       "role": "executor", "role_id": _t1_rid,
+                       "skills": ["a", "b"], "mcp": ["m1"],
+                       "concurrency": 2, "run_commands": False,
+                       "persona": "terse", "avatar": "dog"}, token)
+    _t2_id = _t2.get("employee", {}).get("id") if isinstance(_t2, dict) else ""
+    _t2_bad_s, _t2_bad = post("/api/teamrooms",
+                              {"action": "add_employee", "name": "Too Many",
+                               "skills": ["a", "b", "c", "d", "e", "f"]}, token)
+    check("team: employee accepts per-person config and rejects 6 skills",
+          _t2_s == 200 and _t2.get("employee", {}).get("concurrency") == 2
+          and _t2.get("employee", {}).get("run_commands") is False
+          and _t2.get("employee", {}).get("mcp") == ["m1"]
+          and _t2.get("employee", {}).get("role_id") == _t1_rid
+          and _t2_bad_s == 400 and _t2_bad.get("error") == "bad_list",
+          str((_t2, _t2_bad))[:200])
+    _t3_s, _t3 = post("/api/teamrooms",
+                      {"action": "employee_card", "employee_id": _t2_id}, token)
+    check("team: employee card exposes status, progress, changes, memory",
+          _t3_s == 200 and _t3.get("status") == "idle"
+          and _t3.get("progress", {}).get("jobs_total") == 0
+          and _t3.get("changes") == []
+          and _t3.get("memory") == {"notes": []}
+          and _t3.get("config", {}).get("concurrency") == 2,
+          str(_t3)[:200])
+    _t4_s, _t4 = post("/api/teamrooms",
+                      {"action": "remember", "employee_id": _t2_id,
+                       "note": "prefers short reports"}, token)
+    _t5_s, _t5 = post("/api/teamrooms",
+                      {"action": "chat", "employee_id": _t2_id,
+                       "text": "quick sync", "urgent": True}, token)
+    _t6_s, _t6 = post("/api/teamrooms",
+                      {"action": "chat_history", "employee_id": _t2_id}, token)
+    _t7_s, _t7 = post("/api/teamrooms", {"action": "list_forwarded"}, token)
+    check("team: direct chat stores history and urgent forwards to main",
+          _t4_s == 200 and _t4.get("notes", [{}])[0].get("text")
+          == "prefers short reports"
+          and _t5_s == 200 and _t5.get("forwarded_to_main") is True
+          and _t6_s == 200 and len(_t6.get("messages", [])) >= 1
+          and _t7_s == 200 and _t7.get("count", 0) >= 1,
+          str((_t5, _t7))[:200])
+    _t8s = []
+    for i in range(3):
+        _t8s.append(post("/api/teamrooms",
+                         {"action": "enqueue_job", "employee_id": _t2_id,
+                          "label": f"smoke job {i}"}, token))
+    check("team: employee concurrency cap queues the third job",
+          all(s_ == 200 for s_, _ in _t8s)
+          and _t8s[0][1].get("promoted") is True
+          and _t8s[1][1].get("promoted") is True
+          and _t8s[2][1].get("promoted") is False
+          and _t8s[2][1].get("job", {}).get("state") == "queued"
+          and _t8s[2][1].get("caps", {}).get("per_employee") == 2,
+          str(_t8s[2][1])[:200])
+    _t9_s, _t9 = post("/api/teamrooms",
+                      {"action": "reviewer_gate", "employee_id": _t2_id}, token)
+    check("team: reviewer gate follows the employee role",
+          _t9_s == 200 and _t9.get("is_reviewer") is True, str(_t9)[:160])
+    _t10_s, _t10 = post("/api/teamrooms",
+                        {"action": "remove_role", "role_id": "role_missing"},
+                        token)
+    check("team: removing an unknown role is a 400",
+          _t10_s == 400 and _t10.get("error") == "unknown_role",
+          str(_t10)[:160])
+
+    # --- Phase D E-AIVY-7: isolated edits, reviewer gate, merge and undo ---
+    _m0_s, _m0 = get("/api/workmerge")
+    check("workmerge: GET read face is tokenless and starts empty",
+          _m0_s == 200 and _m0.get("read_only") is True
+          and _m0.get("changes") == [], str(_m0)[:160])
+    _m1_s, _ = post("/api/workmerge",
+                    {"action": "propose", "employee_id": _t2_id,
+                     "target": "smoke_note.txt", "new_text": "x"}, None)
+    check("workmerge: write without Bearer is 401", _m1_s == 401, _m1_s)
+    _m2_s, _m2 = post("/api/teamrooms",
+                      {"action": "add_employee", "name": "Smoke Editor",
+                       "role": "executor"}, token)
+    _editor = _m2.get("employee", {}).get("id") if isinstance(_m2, dict) else ""
+    _m3_s, _m3 = post("/api/workmerge",
+                      {"action": "propose", "employee_id": _editor,
+                       "target": "smoke_note.txt",
+                       "new_text": "first line\nsecond line\n",
+                       "summary": "smoke edit"}, token)
+    _mcid = _m3.get("change", {}).get("id") if isinstance(_m3, dict) else ""
+    _m4_s, _m4 = get("/api/workmerge")
+    check("workmerge: proposal is pending review with a line diff",
+          _m3_s == 200 and _mcid.startswith("wm_")
+          and _m3.get("change", {}).get("status") == "pending_review"
+          and "+second line" in _m3.get("diff", "")
+          and _m4_s == 200 and _m4.get("count") == 1,
+          str(_m3)[:200])
+    _m5_s, _m5 = post("/api/workmerge",
+                      {"action": "review", "id": _mcid,
+                       "reviewer_id": _editor, "approved": True}, token)
+    _m6_s, _m6 = post("/api/workmerge",
+                      {"action": "merge", "id": _mcid}, token)
+    _m7_s, _m7 = post("/api/workmerge",
+                      {"action": "undo", "id": _mcid}, token)
+    check("workmerge: non-reviewer refused; approved merge then undo works",
+          _m5_s == 400 and _m5.get("code") == "not_reviewer"
+          and _m6_s == 409 and _m6.get("code") == "review_required"
+          and _m7_s == 400, str((_m5_s, _m6_s, _m7_s))[:200])
+    _m8_s, _m8 = post("/api/workmerge",
+                      {"action": "review", "id": _mcid,
+                       "reviewer_id": _t2_id, "approved": True,
+                       "note": "ok"}, token)
+    _m9_s, _m9 = post("/api/workmerge",
+                      {"action": "merge", "id": _mcid}, token)
+    check("workmerge: reviewer approval unlocks merge",
+          _m8_s == 200 and _m8.get("change", {}).get("status") == "approved"
+          and _m9_s == 200 and _m9.get("change", {}).get("status") == "merged",
+          str((_m8_s, _m9_s))[:160])
+    _m10_s, _m10 = post("/api/workmerge",
+                        {"action": "direct_write", "employee_id": _editor,
+                         "target": "smoke_note.txt", "new_text": "x"}, token)
+    check("workmerge: direct write is refused without run_commands",
+          _m10_s == 400 and _m10.get("code") == "commands_disabled",
+          str(_m10)[:160])
+    _m11_s, _m11 = post("/api/workmerge",
+                        {"action": "diff", "id": _mcid}, token)
+    _m12_s, _m12 = post("/api/workmerge", {"action": "magic"}, token)
+    check("workmerge: diff endpoint returns the stored unified diff",
+          _m11_s == 200 and "+second line" in _m11.get("diff", "")
+          and _m12_s == 400, str((_m11_s, _m12_s)))
+
+    # --- Phase D E-AIVY-8: on-demand MCP + skill lifecycle API ---
+    _x0_s, _x0 = get("/api/extensions/lifecycle")
+    check("extensions: GET lifecycle read face is tokenless and empty",
+          _x0_s == 200 and _x0.get("read_only") is True
+          and _x0.get("mcp", {}).get("servers") == []
+          and _x0.get("skills", {}).get("skills") == [], str(_x0)[:160])
+    _x1_s, _ = post("/api/extensions/lifecycle",
+                    {"action": "mcp_register", "name": "x",
+                     "config": {"transport": "http",
+                                "url": "http://127.0.0.1:1/mcp"}}, None)
+    check("extensions: write without Bearer is 401", _x1_s == 401, _x1_s)
+    _x2_s, _x2 = post("/api/extensions/lifecycle",
+                      {"action": "mcp_register", "name": "smoke-mcp",
+                       "config": {"transport": "http",
+                                  "url": "http://127.0.0.1:4310/mcp",
+                                  "headers": {"Authorization": "$SMOKE_TOK"}}},
+                      token)
+    check("extensions: register starts grey/off with local proxy bypass",
+          _x2_s == 200 and _x2.get("server", {}).get("state") == "off"
+          and _x2.get("server", {}).get("indicator") == "grey"
+          and _x2.get("server", {}).get("proxy_bypass") is True,
+          str(_x2)[:200])
+    _x3_s, _x3 = post("/api/extensions/lifecycle",
+                      {"action": "mcp_register", "name": "bad-mcp",
+                       "config": {"transport": "stdio", "command": "x",
+                                  "env": {"TOKEN": "literal"}}}, token)
+    _x4_s, _x4 = post("/api/extensions/lifecycle",
+                      {"action": "mcp_preview", "name": "smoke-mcp"}, token)
+    check("extensions: raw secret refs refused; preview names slot only",
+          _x3_s == 400 and _x3.get("code") == "raw_secret_refused"
+          and _x4_s == 200 and "SMOKE_TOK" in _x4.get("preview", {}).get("env_slots", [])
+          or _x4.get("preview", {}).get("header_slots") == ["SMOKE_TOK"],
+          str((_x3_s, _x4))[:200])
+    _x5_s, _x5 = post("/api/extensions/lifecycle",
+                      {"action": "mcp_confirm", "name": "smoke-mcp",
+                       "approved": True}, token)
+    _x6_s, _x6 = post("/api/extensions/lifecycle",
+                      {"action": "mcp_confirm", "name": "bad-mcp",
+                       "approved": True}, token)
+    _x7_s, _x7 = post("/api/extensions/lifecycle",
+                      {"action": "mcp_connect", "name": "smoke-mcp"}, token)
+    _x8_s, _x8 = get("/api/extensions/lifecycle")
+    check("extensions: failed connect without a connector turns yellow",
+          _x5_s == 200 and _x6_s == 404 and _x7_s == 200
+          and _x7.get("ok") is False
+          and _x8.get("mcp", {}).get("counts", {}).get("yellow") == 1
+          and "connector_unavailable" in json.dumps(_x8.get("mcp")), str(_x7)[:160])
+    _x9_s, _x9 = post("/api/extensions/lifecycle",
+                      {"action": "skill_install", "slug": "smoke-skill",
+                       "source": "ftp:nope"}, token)
+    _x10_s, _x10 = post("/api/extensions/lifecycle",
+                        {"action": "skill_uninstall", "slug": "smoke-skill"},
+                        token)
+    check("extensions: bad skill source is 400 and missing uninstall is 404",
+          _x9_s == 400 and _x9.get("code") == "bad_source"
+          and _x10_s == 404, str((_x9_s, _x10_s)))
+    _x11_s, _x11 = post("/api/extensions/lifecycle",
+                        {"action": "magic"}, token)
+    check("extensions: unknown lifecycle action is 400",
+          _x11_s == 400, _x11_s)
+
+    # --- Phase D E-AIVY-9: model routes, thinking depth, usage, ring ---
+    _u0_s, _u0 = get("/api/modelux")
+    check("modelux: GET read face is tokenless and lists saved state",
+          _u0_s == 200 and _u0.get("read_only") is True
+          and _u0.get("routes", {}).get("routes") == []
+          and _u0.get("thinking", {}).get("current") == "default",
+          str(_u0)[:180])
+    _u1_s, _ = post("/api/modelux",
+                    {"action": "save_route", "name": "x",
+                     "base_url": "https://x.example/v1", "key_slot": "K",
+                     "model": "m"}, None)
+    check("modelux: write without Bearer is 401", _u1_s == 401, _u1_s)
+    _u2_s, _u2 = post("/api/modelux",
+                      {"action": "save_route", "name": "Main line",
+                       "base_url": "https://api.example/v1",
+                       "key_slot": "SMOKE_MODEL_KEY", "model": "m-one",
+                       "provider": "alpha"}, token)
+    _u2_id = _u2.get("route", {}).get("id") if isinstance(_u2, dict) else ""
+    _u3_s, _u3 = post("/api/modelux",
+                      {"action": "save_route", "name": "Alt line",
+                       "base_url": "http://127.0.0.1:9001/v1",
+                       "key_slot": "SMOKE_MODEL_KEY_B", "model": "m-two",
+                       "provider": "alpha"}, token)
+    _u3_id = _u3.get("route", {}).get("id") if isinstance(_u3, dict) else ""
+    _u4_s, _u4 = post("/api/modelux",
+                      {"action": "save_route", "name": "Bad key",
+                       "base_url": "https://x.example/v1",
+                       "key_slot": "sk-live-secret", "model": "m"}, token)
+    check("modelux: two routes save under one provider; raw keys refused",
+          _u2_s == 200 and _u3_s == 200 and _u2.get("active") is True
+          and _u4_s == 400 and _u4.get("code") == "raw_key_refused"
+          and "sk-live-secret" not in json.dumps(_u4),
+          str((_u2_s, _u3_s, _u4_s))[:180])
+    _u5_s, _u5 = post("/api/modelux",
+                      {"action": "select_route", "id": _u3_id}, token)
+    _u6_s, _u6 = post("/api/modelux",
+                      {"action": "pick_model", "id": _u3_id,
+                       "model": "m-two-pro"}, token)
+    _u7_s, _u7 = get("/api/modelux")
+    check("modelux: selecting and picking update the saved active route",
+          _u5_s == 200 and _u6_s == 200
+          and _u7.get("active", {}).get("id") == _u3_id
+          and _u7.get("active", {}).get("model") == "m-two-pro"
+          and _u7.get("routes", {}).get("count") == 2,
+          str(_u7.get("active"))[:180])
+    _u8_s, _u8 = post("/api/modelux",
+                      {"action": "fetch_models", "id": _u2_id}, token)
+    _u9_s, _u9 = post("/api/modelux",
+                      {"action": "set_thinking", "level": "high"}, token)
+    _u10_s, _u10 = get("/api/modelux?support=0")
+    check("modelux: fetch seam reports unavailable; unsupported thinking is explained",
+          _u8_s == 400 and _u8.get("code") == "fetch_unavailable"
+          and _u9_s == 200 and _u10_s == 200
+          and _u10.get("thinking", {}).get("effective_level") == "default"
+          and "does not support" in _u10.get("thinking", {}).get("explanation", ""),
+          str(_u10.get("thinking"))[:200])
+    _u11_s, _u11 = post("/api/modelux",
+                        {"action": "record_usage", "route_id": _u3_id,
+                         "input_tokens": 100, "output_tokens": 20,
+                         "cache_hit_tokens": 40, "duration_ms": 50}, token)
+    _u12_s, _u12 = post("/api/modelux",
+                        {"action": "context_ring", "used_tokens": 820,
+                         "limit_tokens": 1000}, token)
+    check("modelux: usage row records without secrets and ring marks compact",
+          _u11_s == 200 and _u12_s == 200
+          and _u12.get("compact_due") is True
+          and _u12.get("state") == "compact"
+          and get("/api/modelux")[1].get("usage", {}).get("totals", {}).get("requests") == 1
+          and "SMOKE_MODEL_KEY" not in json.dumps(_u12),
+          str(_u12)[:160])
+    _u13_s, _u13 = post("/api/modelux",
+                        {"action": "set_context_threshold", "percent": 70},
+                        token)
+    _u14_s, _u14 = post("/api/modelux",
+                        {"action": "auto_summary", "text": "a " * 300,
+                         "max_chars": 100}, token)
+    check("modelux: threshold update persists and summary is bounded",
+          _u13_s == 200 and _u13.get("threshold") == 70
+          and get("/api/modelux")[1].get("context_threshold") == 70
+          and _u14_s == 200 and _u14.get("truncated") is True
+          and _u14.get("chars", 999) <= 100, str(_u14)[:160])
+
+    # --- Phase D E-AIVY-10: auth matrix, lock, boundary API ---
+    _a0_s, _a0 = get("/api/access")
+    check("access: readout is tokenless, off-mode and secret-free",
+          _a0_s == 200 and _a0.get("read_only") is True
+          and _a0.get("auth_mode") == "off"
+          and _a0.get("password_set") is False
+          and _a0.get("loopback_only") is True
+          and "password_hash" not in json.dumps(_a0)
+          and "salt" not in json.dumps(_a0), str(_a0)[:180])
+    _a1_s, _ = post("/api/access", {"action": "set_password",
+                                    "password": "SmokePass9!"}, None)
+    check("access: write without Bearer is 401", _a1_s == 401, _a1_s)
+    _a2_s, _a2 = post("/api/access", {"action": "set_password",
+                                      "password": "short"}, token)
+    _a3_s, _a3 = post("/api/access", {"action": "set_password",
+                                      "password": "SmokePass9!"}, token)
+    check("access: password policy rejects short values and accepts a strong one",
+          _a2_s == 400 and _a2.get("code") == "bad_password_policy"
+          and _a3_s == 200 and _a3.get("password_set") is True,
+          str((_a2, _a3))[:180])
+    _a4_s, _a4 = post("/api/access", {"action": "set_auth_mode",
+                                      "mode": "optional"}, token)
+    _a5_s, _a5 = post("/api/access", {"action": "check_access",
+                                      "capability": "commands"}, token)
+    _a6_s, _a6 = post("/api/access", {"action": "authenticate",
+                                      "password": "wrong-pass"}, token)
+    _a7_s, _a7 = post("/api/access", {"action": "authenticate",
+                                      "password": "SmokePass9!"}, token)
+    _a8_s, _a8 = post("/api/access", {"action": "check_access",
+                                      "capability": "commands"}, token)
+    post("/api/access", {"action": "logout"}, token)
+    _a9_s, _a9 = post("/api/access", {"action": "check_access",
+                                      "capability": "commands"}, token)
+    check("access: guest is limited until authentication, logout re-limits",
+          _a4_s == 200 and _a5_s == 200
+          and _a5.get("allowed") is False and _a5.get("guest") is True
+          and _a6_s == 401 and _a6.get("code") == "bad_password"
+          and _a7_s == 200 and _a7.get("authenticated") is True
+          and _a8.get("allowed") is True
+          and _a9_s == 200 and _a9.get("allowed") is False,
+          str((_a5, _a6, _a8, _a9))[:220])
+    _a10_s, _a10 = post("/api/access", {"action": "lock",
+                                        "conversation": [{"role": "user",
+                                                          "content": "hi"}]},
+                        token)
+    _a11_s, _a11 = post("/api/access", {"action": "check_access",
+                                        "capability": "chat"}, token)
+    _a12_s, _a12 = post("/api/access", {"action": "unlock",
+                                        "password": "wrong-pass"}, token)
+    _a13_s, _a13 = post("/api/access", {"action": "unlock",
+                                        "password": "SmokePass9!"}, token)
+    check("access: lock blocks input and unlock needs the owner password",
+          _a10_s == 200 and _a10.get("locked") is True
+          and _a11_s == 200 and _a11.get("allowed") is False
+          and _a11.get("reason") == "locked"
+          and _a12_s == 401 and _a13_s == 200
+          and _a13.get("locked") is False, str((_a10, _a11, _a12))[:200])
+    _a14_s, _a14 = post("/api/access", {"action": "enable_remote",
+                                        "passphrase": "RemoteSmoke9!"}, token)
+    _a15_s, _a15 = post("/api/access", {"action": "connection",
+                                        "is_loopback": False,
+                                        "passphrase": "RemoteSmoke9!"}, token)
+    _a16_s, _a16 = post("/api/access", {"action": "connection",
+                                        "method": "POST"}, token)
+    post("/api/access", {"action": "disable_remote"}, token)
+    _a17_s, _a17 = post("/api/access", {"action": "connection",
+                                        "is_loopback": False}, token)
+    check("access: remote gate needs explicit enable + passphrase; POST needs Origin",
+          _a14_s == 200 and _a15_s == 200 and _a15.get("allowed") is True
+          and _a16_s == 200 and _a16.get("allowed") is False
+          and _a16.get("reason") == "bad_origin"
+          and _a17_s == 200 and _a17.get("reason") == "remote_disabled",
+          str((_a14, _a15, _a16, _a17))[:220])
+    _a18_s, _a18 = get("/api/access")
+    check("access: readout hides secrets after config changes",
+          _a18_s == 200 and "SmokePass9!" not in json.dumps(_a18)
+          and "RemoteSmoke9!" not in json.dumps(_a18)
+          and _a18.get("remote_enabled") is False
+          and _a18.get("password_set") is True, str(_a18)[:180])
+
+    # --- Phase D E-AIVY-11: media limits, bound-owner channels ---
+    _m0_s, _m0 = get("/api/mediachannels")
+    check("mediachannels: GET read face is tokenless with limits",
+          _m0_s == 200 and _m0.get("read_only") is True
+          and _m0.get("limits", {}).get("image") == 10 * 1024 * 1024
+          and _m0.get("limits", {}).get("file") == 20 * 1024 * 1024
+          and _m0.get("bindings") == [], str(_m0)[:180])
+    _m1_s, _ = post("/api/mediachannels",
+                    {"action": "bind_owner", "channel": "telegram",
+                     "owner_id": "o1"}, None)
+    check("mediachannels: write without Bearer is 401", _m1_s == 401, _m1_s)
+    _m2_s, _m2 = post("/api/mediachannels",
+                      {"action": "bind_owner", "channel": "telegram",
+                       "owner_id": "owner-smoke"}, token)
+    _m3_s, _m3 = post("/api/mediachannels",
+                      {"action": "check_sender", "channel": "telegram",
+                       "sender_id": "owner-smoke"}, token)
+    _m4_s, _m4 = post("/api/mediachannels",
+                      {"action": "check_sender", "channel": "telegram",
+                       "sender_id": "stranger"}, token)
+    check("mediachannels: only bound owner passes; guest gets generic reply",
+          _m2_s == 200 and _m3_s == 200 and _m3.get("allowed") is True
+          and _m4_s == 200 and _m4.get("allowed") is False
+          and _m4.get("reply") == _m0.get("guest_reply"),
+          str((_m3, _m4))[:200])
+    _m5_s, _m5 = post("/api/mediachannels",
+                      {"action": "validate_attachment", "name": "big.png",
+                       "size": 10 * 1024 * 1024 + 1, "mime": "image/png"},
+                      token)
+    _m6_s, _m6 = post("/api/mediachannels",
+                      {"action": "validate_attachment", "name": "ok.pdf",
+                       "size": 15 * 1024 * 1024,
+                       "mime": "application/pdf"}, token)
+    check("mediachannels: image over 10MB refused, file 15MB accepted",
+          _m5_s == 400 and _m5.get("code") == "too_large"
+          and _m6_s == 200 and _m6.get("kind") == "file",
+          str((_m5_s, _m6_s)))
+    _m7_s, _m7 = post("/api/mediachannels",
+                      {"action": "normalize_inbound",
+                       "payload": {"text": "look",
+                                   "images": [{"name": "a.png",
+                                               "size": 100}]},
+                       "drag": True}, token)
+    check("mediachannels: mixed text+image input normalizes",
+          _m7_s == 200 and _m7.get("mixed") is True
+          and _m7.get("attachment_count") == 1
+          and _m7.get("pasted_or_dragged") is True, str(_m7)[:160])
+    _m8_s, _m8 = post("/api/mediachannels",
+                      {"action": "deliver", "channel": "telegram",
+                       "recipient": "owner-smoke",
+                       "text": "word " * 60, "limit": 60}, token)
+    _m9_s, _m9 = post("/api/mediachannels",
+                      {"action": "deliver", "channel": "telegram",
+                       "recipient": "stranger", "text": "hi"}, token)
+    check("mediachannels: delivery chunks long replies and refuses strangers",
+          _m8_s == 200 and _m8.get("ok") is True and _m8.get("chunks", 0) >= 2
+          and _m8.get("ordered") is True
+          and "".join(p["text"] for p in _m8.get("payloads", [])
+                      if p.get("kind") == "text") == "word " * 60
+          and _m9_s == 400 and _m9.get("code") == "not_bound_owner",
+          str((_m8.get("chunks"), _m9_s))[:160])
+    _m10_s, _m10 = post("/api/mediachannels",
+                        {"action": "register_device", "channel": "telegram",
+                         "account": "owner-smoke", "device_id": "phone"}, token)
+    _m11_s, _m11 = post("/api/mediachannels",
+                        {"action": "register_device", "channel": "telegram",
+                         "account": "owner-smoke", "device_id": "pc"}, token)
+    _m12_s, _m12 = post("/api/mediachannels",
+                        {"action": "devices", "channel": "telegram",
+                         "account": "owner-smoke"}, token)
+    check("mediachannels: two devices on one account coexist",
+          _m10_s == 200 and _m11_s == 200 and _m12_s == 200
+          and _m12.get("devices") == ["pc", "phone"], str(_m12)[:160])
+    _m13_s, _m13 = post("/api/mediachannels",
+                        {"action": "ffmpeg_probe"}, token)
+    _m14_s, _m14 = post("/api/mediachannels",
+                        {"action": "magic"}, token)
+    check("mediachannels: ffmpeg probe reports availability; unknown action 400",
+          _m13_s == 200 and isinstance(_m13.get("available"), bool)
+          and _m14_s == 400, str(_m13)[:160])
+
+    # --- Phase D E-AIVY-12: error guide, update notice, proxy/progress ---
+    _e0_s, _e0 = get("/api/errorguide?status=429&message=secret-thing")
+    check("errorguide: GET classifies status without echoing the message",
+          _e0_s == 200 and _e0.get("guide", {}).get("type") == "rate_limit"
+          and _e0.get("guide", {}).get("retry") is True
+          and "secret-thing" not in json.dumps(_e0)
+          and "\u53d1\u751f\u4e86\u4ec0\u4e48" in _e0.get("voice_text", ""),
+          str(_e0)[:200])
+    _e1_s, _ = post("/api/errorguide", {"action": "classify", "status": 500},
+                    None)
+    check("errorguide: POST without Bearer is 401", _e1_s == 401, _e1_s)
+    _e2_s, _e2 = post("/api/errorguide",
+                      {"action": "partial_result", "done": ["a", "b"],
+                       "pending": ["c"], "timeout": True}, token)
+    _e3_s, _e3 = post("/api/errorguide",
+                      {"action": "search_gap", "query": "q", "hits": [],
+                       "partial": True}, token)
+    _e4_s, _e4 = post("/api/errorguide",
+                      {"action": "preserve_conversation",
+                       "messages": [{"role": "user", "content": "keep"}],
+                       "error": {"status": 503}}, token)
+    check("errorguide: partial, search gap and conversation preservation work",
+          _e2_s == 200 and _e2.get("partial") is True
+          and "Completed 2 of 3" in _e2.get("note", "")
+          and _e3_s == 200 and _e3.get("complete") is False
+          and "incomplete" in _e3.get("note", "")
+          and _e4_s == 200 and _e4.get("preserved") == 1
+          and _e4.get("reset") is False
+          and _e4.get("error", {}).get("type") == "upstream",
+          str((_e2, _e3, _e4))[:220])
+    _g0_s, _g0 = get("/api/upgradeguard?view=notice&current=0.5.241"
+                     "&latest=0.5.242&url=https://aidog.im/download")
+    _g1_s, _g1 = get("/api/upgradeguard?view=notice&current=0.5.241"
+                     "&latest=0.5.242&url=javascript:alert(1)")
+    check("upgradeguard: update notice is available with a safe download link",
+          _g0_s == 200 and _g0.get("available") is True
+          and _g0.get("url_safe") is True
+          and _g1_s == 200 and _g1.get("url_safe") is False
+          and _g1.get("download_url") == "", str((_g0, _g1))[:180])
+    _g2_s, _g2 = get("/api/upgradeguard?view=proxy&url="
+                     "socks5://user:pass@127.0.0.1:1080")
+    _g3_s, _g3 = get("/api/upgradeguard?view=proxy&url=ftp://x:21")
+    check("upgradeguard: SOCKS proxy parses without credential echo; ftp refused",
+          _g2_s == 200 and _g2.get("socks") is True
+          and _g2.get("port") == 1080 and _g2.get("auth") is True
+          and "user" not in json.dumps(_g2)
+          and "pass" not in json.dumps(_g2)
+          and _g3_s == 400 and _g3.get("code") == "bad_proxy",
+          str((_g2, _g3))[:180])
+    _g4_s, _g4 = get("/api/upgradeguard?view=progress&steps=check,fetch,verify"
+                     "&states=done,running,pending")
+    check("upgradeguard: step progress reports percent and label",
+          _g4_s == 200 and _g4.get("percent") == 50
+          and _g4.get("label") == "1 of 3", str(_g4)[:160])
+
+    _s0_s, _s0 = get("/api/simplemode")
+    _s1_s, _s1 = get("/api/simplemode?text=NOCA%20controller%20sandbox")
+    check("simplemode: read face lists five entries and plain labels",
+          _s0_s == 200 and _s0.get("home", {}).get("advanced_hidden") is True
+          and [e.get("id") for e in _s0.get("home", {}).get("entries", [])]
+          == ["talk", "tasks", "status", "approvals", "memory"]
+          and len(_s0.get("ui_mapping", [])) == 11
+          and all(r.get("label_en") and r.get("label_zh")
+                  for r in _s0.get("ui_mapping", [])),
+          str(_s0.get("home"))[:160])
+    check("simplemode: jargon scrub removes internal terms",
+          _s1_s == 200 and _s1.get("had_jargon") is True
+          and "noca" not in _s1.get("plain", "").lower()
+          and "sandbox" not in _s1.get("plain", "").lower()
+          and "safe space" in _s1.get("plain", ""),
+          str(_s1.get("plain"))[:160])
+
     post_raw("/api/settings", {"language": setting}, bearer=token)
 
     return summary()

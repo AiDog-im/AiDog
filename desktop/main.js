@@ -37,6 +37,8 @@ const { ensureConsole, stopSpawned } = require('./supervisor');
 const { trayImage } = require('./trayimage.js');
 const { syncDoor, loginItem, DOOR_NAME } = require('./door.js');
 const trayhint = require('./trayhint.js');
+const traychoice = require('./traychoice.js');
+const traystate = require('./traystate.js');
 const { trayCopy } = require('./traycopy.js');
 const { ensureTray } = require('./trayonce.js');
 const datadir = require('./datadir.js');
@@ -82,6 +84,10 @@ const state = {
   mainWin: null,
   hudWin: null,
   guideWin: null,
+  takeoverGlow: null,
+  takeoverBar: null,
+  takeoverState: null,
+  cameraWin: null,
   guideReady: false,
   guideId: '',
   guidePending: null,
@@ -96,6 +102,10 @@ const state = {
   mainLoad: null, // settle-timing promises for selftest
   hudLoad: null,
   hudNeed: null, // Car HUB-21: the {width, height} the HUD page last asked for
+  hudAnchor: 'bottom', // 'bottom' (companion corner) or 'top' (assist compact bar)
+  assistMode: false,
+  assistFromMain: false,
+  assistPrevAnchor: 'bottom',
   selftestTimer: null,
   selftestDone: false,
   activateRequested: false,
@@ -319,6 +329,31 @@ function setupIpc() {
     openConsole();
     return true;
   });
+  ipcMain.handle('shell:open-camera', () => openCameraWindow());
+  ipcMain.on('startup:continue', (event) => {
+    try {
+      if (!isAlive(state.mainWin) || !state.base) return;
+      if (event.sender !== state.mainWin.webContents) return;
+      const cur = String(state.mainWin.webContents.getURL() || '');
+      if (!cur.startsWith(state.base + '/app/startup.html')) return;
+      state.mainWin.loadURL(state.base + '/app').catch((err) => log(err.message));
+    } catch { /* ignore */ }
+  });
+  ipcMain.handle('shell:takeover-state', (_event, payload) => {
+    applyTakeoverState(payload);
+    return { ok: true };
+  });
+  ipcMain.on('takeover:control', (_event, action) => {
+    if (isAlive(state.mainWin)) {
+      try { state.mainWin.webContents.send('shell:takeover-control', String(action || '')); } catch { /* ignore */ }
+    }
+  });
+  ipcMain.on('camera:qr', (_event, value) => {
+    const data = String(value == null ? '' : value).slice(0, 8192);
+    if (isAlive(state.mainWin)) {
+      try { state.mainWin.webContents.send('shell:camera-qr', data); } catch { /* ignore */ }
+    }
+  });
 
   // Window chrome -- every one of these acts on the window that owns the
   // calling preload, never on a different one (the HUD cannot close the
@@ -379,6 +414,7 @@ function setupIpc() {
       { label: copy.modeRest, type: 'radio', checked: cur.mode === 'rest', click: pick('mode:rest') },
       { label: copy.modeDot, type: 'radio', checked: cur.mode === 'dot', click: pick('mode:dot') },
       { type: 'separator' },
+      { label: copy.dockTop, type: 'checkbox', checked: cur.dockTop, click: pick('anchor:toggle') },
       { label: copy.autoHideLabel, type: 'checkbox', checked: cur.autoHide, click: pick('autoHide:toggle') },
       { type: 'separator' },
       { label: copy.openConsole, click: pick('open-console') },
@@ -391,6 +427,55 @@ function setupIpc() {
       log(`hud menu failed: ${err.message}`);
       return false;
     }
+  });
+
+  // SSOT Phase A (E-UX-5): when the dog operates this computer, show the
+  // compact bar at top center and hide the main window; restore it on exit.
+  ipcMain.handle('shell:assist-enter', () => {
+    if (!isAlive(state.mainWin)) return false;
+    if (state.assistMode) return true;
+    state.assistMode = true;
+    state.assistFromMain = !!(state.mainWin.isVisible && state.mainWin.isVisible());
+    state.assistPrevAnchor = state.hudAnchor === 'top' ? 'top' : 'bottom';
+    let mainBounds = null;
+    try { mainBounds = state.mainWin.getBounds(); } catch { /* ignore */ }
+    if (!isAlive(state.hudWin)) createHudWindow(`${state.base}/app/hud.html`);
+    const hud = state.hudWin;
+    if (!isAlive(hud)) return false;
+    try {
+      const disp = mainBounds ? screen.getDisplayMatching(mainBounds) : screen.getPrimaryDisplay();
+      const frame = hudFrame((disp && disp.workArea) || screen.getPrimaryDisplay().workArea,
+                             REST_NEED, 'top');
+      state.hudAnchor = 'top';
+      state.hudNeed = '';
+      hud.setBounds(frame);
+    } catch (err) { log('assist place failed: ' + err.message); }
+    try { hud.show(); } catch { /* ignore */ }
+    const tell = () => send(hud, 'shell:hud-command', 'anchor:top');
+    try {
+      if (hud.webContents.isLoading()) hud.webContents.once('did-finish-load', () => setTimeout(tell, 120));
+      else tell();
+    } catch { /* ignore */ }
+    if (state.assistFromMain) {
+      try { state.mainWin.hide(); } catch { /* ignore */ }
+    }
+    return true;
+  });
+  ipcMain.handle('shell:assist-exit', () => {
+    if (!state.assistMode) return false;
+    const fromMain = state.assistFromMain;
+    const prev = state.assistPrevAnchor === 'top' ? 'top' : 'bottom';
+    state.assistMode = false;
+    state.assistFromMain = false;
+    const hud = state.hudWin;
+    if (isAlive(hud)) {
+      send(hud, 'shell:hud-command', prev === 'top' ? 'anchor:top' : 'anchor:bottom');
+      if (fromMain) { try { hud.hide(); } catch { /* ignore */ } }
+    }
+    state.hudAnchor = prev;
+    state.hudNeed = '';
+    if (fromMain) openConsole();
+    return true;
   });
 
   // Car HUB-18: the page reports the size it actually needs and the shell moves
@@ -406,16 +491,18 @@ function setupIpc() {
       width: Math.round(Number(need && need.width) || REST_NEED.width),
       height: Math.round(Number(need && need.height) || REST_NEED.height),
     };
-    const key = want.width + 'x' + want.height;
+    const anchor = need && need.anchor === 'top' ? 'top' : 'bottom';
+    const key = want.width + 'x' + want.height + '@' + anchor;
     if (key === state.hudNeed) return win.getBounds();
-    const frame = hudApplyFrame(win, want);
+    state.hudAnchor = anchor;
+    const frame = hudApplyFrame(win, want, anchor);
     state.hudNeed = key;
     // Car HUB-22: the bar slides instead of jumping. A widget that loses 208px
     // in one frame reads as a glitch; the same widget moving over ~170ms reads
     // as something being put away. The arithmetic lives in hudframe.js (pure,
     // tested); this only applies frames and cancels the previous tween so two
     // clicks in quick succession cannot fight over the window.
-    tweenHud(win, frame);
+    tweenHud(win, frame, anchor);
     return frame;
   });
 
@@ -727,7 +814,7 @@ function createMainWindow(url) {
     // (Which platforms this chooses between is explained in chrome.js.)
     ...chromeOptions(process.platform),
     ...(appIcon() ? { icon: appIcon() } : {}),
-    webPreferences: commonWebPrefs(),
+    webPreferences: { ...commonWebPrefs(), backgroundThrottling: false },
   });
   win._aidogOpacity = 1.0;
   attachRendererDiagnostics(win, 'main');
@@ -737,6 +824,30 @@ function createMainWindow(url) {
     // disappear into a tray icon a beginner will never find.
     if (!state.quitting) {
       if (state.setupOpen) {
+        event.preventDefault();
+        quitApp();
+        return;
+      }
+      const cp = traychoice.choicePath(app.getPath('userData'));
+      let mode = traychoice.readChoice(fs, cp);
+      if (!mode) {
+        try {
+          const pick = dialog.showMessageBoxSync(win, {
+            type: 'question',
+            title: 'Close AiDog',
+            message: 'Keep AiDog running in the tray, or quit?',
+            detail: 'In the tray AiDog keeps listening for you and the HUD keeps working. You can quit any time from its tray menu.',
+            buttons: ['Keep in tray', 'Quit'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          mode = pick === 1 ? 'quit' : 'tray';
+        } catch { mode = 'tray'; }
+        traychoice.writeChoice(fs, cp, mode);
+      }
+      const act = traychoice.closeAction({ remembered: mode, setupOpen: state.setupOpen, quitting: state.quitting });
+      if (act === 'quit') {
         event.preventDefault();
         quitApp();
         return;
@@ -760,6 +871,40 @@ function createMainWindow(url) {
 // Car HUB-18: the HUD's geometry, in one function, so the bar and the note
 // cannot disagree about it. `stacked` is the height the page actually needs
 // (bar + note), which the page reports after it paints.
+function hudDisplayPrefPath() {
+  try { return path.join(app.getPath('userData'), 'hud-display.json'); }
+  catch { return ''; }
+}
+
+function readHudDisplayId() {
+  try {
+    const doc = JSON.parse(fs.readFileSync(hudDisplayPrefPath(), 'utf8'));
+    return doc && typeof doc.id === 'number' ? doc.id : null;
+  } catch { return null; }
+}
+
+function writeHudDisplayId(id) {
+  try {
+    if (typeof id !== 'number') return;
+    const file = hudDisplayPrefPath();
+    if (!file) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ id }));
+  } catch { /* display preference is best-effort */ }
+}
+
+function hudPreferredArea() {
+  const saved = readHudDisplayId();
+  if (saved !== null) {
+    try {
+      const hit = screen.getAllDisplays().find((d) => d && d.id === saved);
+      if (hit && hit.workArea) return hit.workArea;
+    } catch { /* fall through to the primary display */ }
+  }
+  try { return screen.getPrimaryDisplay().workArea; }
+  catch { return null; }
+}
+
 function hudDisplayFor(win) {
   try {
     if (win && win.getBounds) {
@@ -773,8 +918,8 @@ function hudDisplayFor(win) {
   return screen.getPrimaryDisplay().workArea;
 }
 
-function hudApplyFrame(win, need) {
-  return hudFrame(hudDisplayFor(win), need || REST_NEED);
+function hudApplyFrame(win, need, anchor) {
+  return hudFrame(hudDisplayFor(win), need || REST_NEED, anchor || state.hudAnchor);
 }
 
 /* Car HUB-22: apply a frame over time, anchored to the target's corner.
@@ -795,7 +940,7 @@ function prefersReducedMotion() {
   }
 }
 
-function tweenHud(win, frame) {
+function tweenHud(win, frame, anchor) {
   // `bad` also forgets the size we asked for: the dedupe key must not claim a
   // frame the window refused, or the next report would return early and leave
   // the bar at the wrong size for good.
@@ -807,6 +952,15 @@ function tweenHud(win, frame) {
   if (win._hudTween) halt(false);
   if (!isAlive(win)) return;
   const from = win.getBounds();
+  const anchorChanged = win._hudAnchor && win._hudAnchor !== anchor;
+  if (anchorChanged) {
+    // Changing which edge the bar docks to is a teleport, not a stretch across
+    // the desktop: put the window straight at the new edge.
+    win._hudAnchor = anchor;
+    try { win.setBounds(frame); } catch (err) { log('hud anchor failed: ' + err.message); }
+    return;
+  }
+  win._hudAnchor = anchor;
   const same = from.width === frame.width && from.height === frame.height
     && from.x === frame.x && from.y === frame.y;
   if (same) return;
@@ -832,7 +986,7 @@ function tweenHud(win, frame) {
   const step = () => {
     if (!isAlive(win)) { halt(false); return; }
     const elapsed = Date.now() - started;
-    if (!apply(hudTween(from, frame, ms, elapsed))) { halt(true); return; }
+    if (!apply(hudTween(from, frame, ms, elapsed, anchor))) { halt(true); return; }
     if (elapsed >= ms) halt(false);
   };
   if (ms === 0) {
@@ -847,7 +1001,7 @@ function createHudWindow(url) {
   // Car HUB-18: one place decides where this window sits (hudframe.js), because
   // the previous answer came from a 1280x860 design canvas and put the bar 26px
   // outside itself. `hudApplyFrame` is reused when a note arrives.
-  const frame = hudApplyFrame(null, REST_NEED);
+  const frame = hudFrame(hudPreferredArea(), REST_NEED, state.hudAnchor);
   const win = new BrowserWindow({
     width: frame.width,
     height: frame.height,
@@ -876,7 +1030,12 @@ function createHudWindow(url) {
   // The corner is wherever the person last left it: after the first frame the
   // display under the bar decides, not "the primary one".
   win.on('moved', () => {
-    state.hudCorner = win.getBounds();
+    const b = win.getBounds();
+    state.hudCorner = b;
+    try {
+      const d = screen.getDisplayMatching(b);
+      if (d && typeof d.id === 'number') writeHudDisplayId(d.id);
+    } catch { /* ignore */ }
   });
   win.on('close', (event) => {
     if (!state.quitting) {
@@ -886,11 +1045,129 @@ function createHudWindow(url) {
   });
   trackLoad(win, 'hud').catch((err) => log(err.message));
   state.hudWin = win;
-  if (url) win.loadURL(url);
+  if (url) {
+    let target = url;
+    if (state.assistMode && !/[?&]assist=1\b/.test(target)) {
+      target += (target.includes('?') ? '&' : '?') + 'assist=1';
+    }
+    win.loadURL(target);
+  }
   return win;
 }
 
 // ---------------------------------------------------------------------------
+// Camera window (SSOT Phase B E-VIS-1): on-demand local preview / stills
+// ---------------------------------------------------------------------------
+function openCameraWindow() {
+  if (!state.base) return false;
+  if (isAlive(state.cameraWin)) {
+    try { state.cameraWin.show(); state.cameraWin.focus(); } catch { /* ignore */ }
+    return true;
+  }
+  const win = new BrowserWindow({
+    width: 900,
+    height: 740,
+    minWidth: 420,
+    minHeight: 480,
+    show: false,
+    backgroundColor: '#fcfcfa',
+    title: 'AiDog Camera',
+    autoHideMenuBar: true,
+    webPreferences: commonWebPrefs(),
+  });
+  attachRendererDiagnostics(win, 'camera');
+  win.on('close', (event) => {
+    if (!state.quitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  win.on('closed', () => { state.cameraWin = null; });
+  win.once('ready-to-show', () => { try { win.show(); } catch { /* ignore */ } });
+  state.cameraWin = win;
+  win.loadURL(`${state.base}/app/camera.html`).catch((err) => log(err.message));
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Takeover overlay (SSOT Phase C E-SKY-3): golden edge glow + top bar
+// ---------------------------------------------------------------------------
+function hideTakeoverWindows() {
+  for (const key of ['takeoverGlow', 'takeoverBar']) {
+    const win = state[key];
+    if (isAlive(win)) { try { win.hide(); } catch { /* ignore */ } }
+  }
+}
+
+function ensureTakeoverWindows() {
+  if (!state.base) return;
+  const { screen } = require('electron');
+  const disp = screen.getPrimaryDisplay();
+  const b = disp.bounds;
+  if (!isAlive(state.takeoverGlow)) {
+    const glow = new BrowserWindow({
+      x: b.x, y: b.y, width: b.width, height: b.height,
+      frame: false, transparent: true, backgroundColor: '#00000000',
+      alwaysOnTop: true, skipTaskbar: true, focusable: false,
+      resizable: false, hasShadow: false, show: false, enableLargerThanScreen: true,
+      webPreferences: commonWebPrefs(),
+    });
+    try { glow.setIgnoreMouseEvents(true, { forward: true }); } catch { /* ignore */ }
+    glow.setAlwaysOnTop(true, 'screen-saver');
+    glow.on('closed', () => { state.takeoverGlow = null; });
+    glow.loadURL(`${state.base}/app/takeover.html?mode=glow`).catch(() => {});
+    state.takeoverGlow = glow;
+  }
+  if (!isAlive(state.takeoverBar)) {
+    const bw = 640, bh = 76;
+    const bar = new BrowserWindow({
+      x: Math.round(b.x + (b.width - bw) / 2), y: b.y + 16,
+      width: bw, height: bh, frame: false, transparent: true,
+      backgroundColor: '#00000000', alwaysOnTop: true, skipTaskbar: true,
+      resizable: false, hasShadow: false, show: false,
+      webPreferences: commonWebPrefs(),
+    });
+    bar.setAlwaysOnTop(true, 'screen-saver');
+    bar.on('closed', () => { state.takeoverBar = null; });
+    bar.loadURL(`${state.base}/app/takeover.html?mode=bar`).catch(() => {});
+    state.takeoverBar = bar;
+  }
+}
+
+function broadcastTakeoverState() {
+  const payload = state.takeoverState || {};
+  for (const key of ['takeoverGlow', 'takeoverBar']) {
+    const win = state[key];
+    if (isAlive(win)) {
+      try { win.webContents.send('takeover:state', payload); } catch { /* ignore */ }
+    }
+  }
+}
+
+function applyTakeoverState(payload) {
+  const s = (payload && typeof payload === 'object') ? payload : {};
+  state.takeoverState = s;
+  const active = s.active === true || s.status === 'running' || s.status === 'paused';
+  try {
+    if (state.tray) {
+      state.tray.setToolTip(traystate.labelFor(active ? s.status : 'idle'));
+      if (process.platform === 'darwin' && typeof state.tray.setTitle === 'function') {
+        state.tray.setTitle(traystate.titleFor(s.status, active));
+      }
+    }
+  } catch { /* tray status is best-effort */ }
+  if (!active) { hideTakeoverWindows(); return; }
+  ensureTakeoverWindows();
+  const show = (win) => {
+    if (!isAlive(win)) return;
+    try { win.showInactive(); } catch { /* ignore */ }
+  };
+  show(state.takeoverGlow);
+  show(state.takeoverBar);
+  setTimeout(broadcastTakeoverState, 180);
+}
+
 // Guide highlight overlay (mark without clicking)
 // ---------------------------------------------------------------------------
 
@@ -1730,7 +2007,7 @@ async function boot() {
   // served from the same loopback origin as the console (so the token, the
   // locale packs and every /api route are shared). The console keeps its own
   // URL and stays one click away from inside the app.
-  main.loadURL(state.base + '/app');
+  main.loadURL(SELFTEST ? state.base + '/app' : state.base + '/app/startup.html?boot=1');
   main.once('ready-to-show', () => main.show());
   if (state.activateRequested) {
     state.activateRequested = false;

@@ -34,6 +34,7 @@ MIN_TTL = 2.0
 MAX_TTL = 30.0
 MAX_LABEL = 80
 MAX_TEXT = 200
+MAX_ANNOTATIONS = 12
 
 
 class GuideError(Exception):
@@ -289,6 +290,29 @@ def show_point_px(x: object, y: object, *, label: object = "",
                            source=source, now=now, state_dir=state_dir)
 
 
+def annotate(items: object, *, ttl: object = DEFAULT_TTL,
+             source: str = "api", now: float | None = None,
+             state_dir: str | Path | None = None) -> dict:
+    """Write a numbered set of normalized boxes (up to 12) to the overlay."""
+    if not isinstance(items, list) or not (1 <= len(items) <= MAX_ANNOTATIONS):
+        raise GuideError(f"items must be a list of 1..{MAX_ANNOTATIONS} annotations")
+    clean = []
+    for i, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            raise GuideError("each annotation must be an object with box")
+        clean.append({"box": _norm_box(raw.get("box")),
+                      "label": _label(raw.get("label"))[:48],
+                      "number": i + 1})
+    stamp = time.time() if now is None else float(now)
+    ttl_v = _ttl(ttl)
+    event = {"id": f"g-{int(stamp * 1000)}-{uuid.uuid4().hex[:8]}",
+             "kind": "annotations", "items": clean,
+             "ttl": ttl_v, "created": round(stamp, 3),
+             "expires": round(stamp + ttl_v, 3),
+             "source": str(source or "api")[:24]}
+    return _write_event(event, state_dir=state_dir)
+
+
 def active(now: float | None = None,
            state_dir: str | Path | None = None) -> dict | None:
     """The current unexpired highlight event, or None."""
@@ -306,8 +330,12 @@ def active(now: float | None = None,
         return None
     if expires <= stamp:
         return None
-    if doc.get("kind") not in ("box", "point") or not doc.get("id"):
+    if doc.get("kind") not in ("box", "point", "annotations") or not doc.get("id"):
         return None
+    if doc.get("kind") == "annotations":
+        items = doc.get("items")
+        if not isinstance(items, list) or not items or len(items) > MAX_ANNOTATIONS:
+            return None
     return doc
 
 

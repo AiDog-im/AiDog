@@ -178,6 +178,14 @@
     <nav class="nav" aria-label="Console views">
 
       <div class="nav-group" data-i18n="nav.group.work">Work</div>
+      <button class="nav-item" type="button" data-view="home" title="Just tell me what you need" data-i18n-t="view.home.sub">
+        <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
+          stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2.4 7.2 8 2.6l5.6 4.6v5.3a1 1 0 0 1-1 1H3.4a1 1 0 0 1-1-1z"/>
+          <path d="M6.1 13.5V9.4h3.8v4.1"/></svg></span>
+        <span class="nav-label" data-i18n="view.home.title">Home</span>
+        <span class="nav-drop" aria-hidden="true"></span>
+      </button>
       <button class="nav-item is-active" type="button" data-view="overview" title="Services, usage and channel at a glance" data-i18n-t="view.overview.sub" aria-current="page">
         <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
@@ -292,6 +300,12 @@
 
     </nav>
 
+    <div class="simple-switch" id="simpleSwitch">
+      <button class="btn" type="button" id="simpleBtn" aria-pressed="false">
+        <span id="simpleBtnLabel">Advanced</span>
+      </button>
+    </div>
+
     <div class="tool-strip" id="toolStrip">
       <span class="tool" id="toolBj" title="Beijing time" data-i18n-t="tool.bjT">BJ --:--:--</span>
       <span class="tool" id="toolUtc">UTC --:--</span>
@@ -337,6 +351,130 @@
         </div>
       </div>
     </div>
+    <!-- SSOT Phase A (E-UX-1): simple, jargon-free home. Shown on a plain
+         visit; every explicit ?view= deep link keeps the full console. -->
+    <section class="view" id="view-home" data-view="home">
+      <div class="view-head home-vh">
+        <div class="view-titles">
+          <h2 data-i18n="view.home.title">Home</h2>
+          <p class="view-sub" data-i18n="view.home.sub">Just tell me what you need</p>
+        </div>
+      </div>
+      <div class="home-wrap">
+        <div class="home-greet">
+          <h2 class="home-title" data-i18n="home.title">What can I do for you?</h2>
+        </div>
+        <form class="home-ask" id="homeForm" autocomplete="off">
+          <input id="homeInput" class="home-input" maxlength="4000"
+                 placeholder="Say it in your own words…" data-i18n-ph="home.ph">
+          <button class="btn primary" id="homeSend" type="submit"
+                  data-i18n="home.send">Send</button>
+          <button class="btn home-mic" id="homeMic" type="button"
+                  title="Talk instead" data-i18n-t="home.micTip"
+                  data-i18n-aria="home.micTip" aria-label="Talk instead">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.9" y="1.7" width="4.2" height="7.1" rx="2.1"/><path d="M3.6 7.4a4.4 4.4 0 0 0 8.8 0M8 11.8v1.7M6.1 13.5h3.8"/></svg>
+          </button>
+        </form>
+        <p class="home-listen" id="homeVoiceBar" role="status" hidden
+           data-i18n="home.listening">Listening… on-device recognition, nothing saved · tap the mic again to stop</p>
+        <div class="home-chips" id="homeChips">
+          <button class="home-chip" type="button" data-home-fill="1" data-i18n="home.chip1">Organize my files</button>
+          <button class="home-chip" type="button" data-home-fill="2" data-i18n="home.chip2">Make a report</button>
+          <button class="home-chip" type="button" data-home-fill="3" data-i18n="home.chip3">Check my computer</button>
+        </div>
+        <div class="home-cards">
+          <article class="home-card" id="homeNowCard">
+            <span class="home-k" data-i18n="home.now">Working</span>
+            <p class="home-big" id="homeNowText" data-i18n="home.idle">Nothing right now</p>
+            <div class="home-mission" id="homeMission" hidden>
+              <p class="home-mission-goal" id="homeMissionGoal"></p>
+              <p class="home-mission-step" id="homeMissionStep"></p>
+              <div class="home-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+                   aria-valuenow="0" id="homeMissionBarWrap">
+                <i id="homeMissionBar"></i>
+              </div>
+              <p class="home-mission-pct" id="homeMissionPct"></p>
+              <button class="btn" type="button" id="homeTasksBtn"
+                      data-i18n="home.tasksOpen">Open</button>
+            </div>
+          </article>
+          <article class="home-card home-wait" id="homeWaitCard">
+            <span class="home-k" data-i18n="home.wait">Needs you</span>
+            <p class="home-big" id="homeWaitText" data-i18n="home.noWait">Nothing waiting</p>
+            <button class="btn" type="button" id="homeWaitBtn" data-i18n="home.confirm">Review</button>
+          </article>
+          <article class="home-card">
+            <span class="home-k" data-i18n="home.devices">Devices</span>
+            <p class="home-big" id="homeDevText" data-i18n="home.devNeeds">Some setup needed</p>
+            <button class="btn" type="button" id="homeDevBtn" data-i18n="home.check">Check</button>
+            <button class="home-link home-dev-toggle" type="button" id="homeDevToggle"
+                    data-i18n="home.devView">View</button>
+            <div class="home-dev-detail" id="homeDevDetail" hidden>
+              <p><span data-i18n="home.dev.computer">Computer</span>: <b id="homeDevComputer"></b></p>
+              <p><span data-i18n="home.dev.mic">Microphone</span>: <b id="homeDevMic"></b></p>
+              <p><span data-i18n="home.dev.camera">Camera</span>: <b id="homeDevCamera"></b></p>
+              <p class="home-dev-note" data-i18n="home.dev.camOff">Default off. Turns on only when asked; processed on this computer.</p>
+            </div>
+          </article>
+        </div>
+        <div class="home-foot">
+          <button class="home-link" type="button" id="homeGuide" data-i18n="onb.guide">Guide</button>
+          <button class="home-link" type="button" id="homeCamera" data-i18n="home.camera">Camera</button>
+          <button class="home-link" type="button" id="homeMemory" data-i18n="home.memory">Memory</button>
+        </div>
+      </div>
+      <div class="onboard-layer home-board-layer" id="homeTasksLayer" hidden>
+        <div class="onboard-card home-board" role="dialog" aria-modal="true"
+             aria-labelledby="homeTasksTitle">
+          <button class="onb-x" type="button" id="homeTasksClose" aria-label="Close"
+                  data-i18n-aria="home.tasksClose">×</button>
+          <h2 class="onb-title" id="homeTasksTitle" data-i18n="home.tasksTitle">What's in progress</h2>
+          <div class="home-board-cols">
+            <div class="home-board-col">
+              <h3 data-i18n="home.tasksColWorking">Working</h3>
+              <div id="homeTasksWorking"></div>
+            </div>
+            <div class="home-board-col">
+              <h3 data-i18n="home.tasksColWaiting">Waiting for you</h3>
+              <div id="homeTasksWaiting"></div>
+            </div>
+            <div class="home-board-col">
+              <h3 data-i18n="home.tasksColDone">Done</h3>
+              <div id="homeTasksDone"></div>
+            </div>
+          </div>
+          <div class="onb-actions">
+            <button class="btn primary" type="button" id="homeTasksDetails"
+                    data-i18n="home.taskOpenSettings">Open details</button>
+          </div>
+        </div>
+      </div>
+      <div class="onboard-layer" id="onboardLayer" hidden>
+        <div class="onboard-card" role="dialog" aria-modal="true" aria-labelledby="onbTitle">
+          <button class="onb-x" type="button" id="onbClose" data-i18n-aria="onb.later" aria-label="Later" data-i18n-t="onb.later" title="Later">×</button>
+          <div class="onb-dots" id="onbDots" aria-hidden="true"><i></i><i></i><i></i></div>
+          <h2 class="onb-title" id="onbTitle"></h2>
+          <p class="onb-body" id="onbBody"></p>
+          <p class="onb-status" id="onbStatus" role="status"></p>
+          <div class="onb-actions">
+            <button class="btn primary" type="button" id="onbPrimary">Next</button>
+            <button class="btn" type="button" id="onbSecond" hidden>Skip</button>
+          </div>
+        </div>
+      </div>
+      <div class="onboard-layer check-layer" id="checkLayer" hidden>
+        <div class="onboard-card check-card" role="dialog" aria-modal="true" aria-labelledby="chkTitle">
+          <button class="onb-x" type="button" id="chkClose" data-i18n-aria="chk.close" aria-label="Close" data-i18n-t="chk.close" title="Close">×</button>
+          <h2 class="onb-title" id="chkTitle" data-i18n="chk.title">Quick check</h2>
+          <p class="onb-body" data-i18n="chk.body">Three things to use AiDog.</p>
+          <div class="chk-rows" id="chkRows" role="status" aria-live="polite"></div>
+          <div class="onb-actions">
+            <button class="btn primary" type="button" id="chkAgain" data-i18n="chk.recheck">Check again</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- OVERVIEW: service cards + usage + memory + channel + advisory -->
     <section class="view is-active" id="view-overview" data-view="overview">
       <div class="view-head">
@@ -885,6 +1023,15 @@
                     data-i18n="voice.vs.micStart">MIC</button>
           </div>
           <div class="vs-state" id="vsState" data-i18n="voice.vs.idle">mic off — tap MIC to listen</div>
+          <div class="ctrl-row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0;">
+            <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;">
+              <input type="checkbox" id="vsBgListen">
+              <span data-i18n="voice.bg.label">Listen in background</span>
+            </label>
+            <span class="vs-live" id="vsBgBadge" role="status" hidden
+                  style="color:#a12812;font-weight:600;"
+                  data-i18n="voice.bg.on">Background listening on — mic is open</span>
+          </div>
           <div class="vs-live" id="vsLive" hidden></div>
           <!-- car VOICE-3: what the ears can tell about their OWN answer.
                A mis-hearing that arrives as a confident sentence is the
@@ -2288,6 +2435,26 @@
             </div>
           </div>
 
+          <div class="card" data-setgroup="general" id="dataCard">
+            <h2 data-i18n="sec.data">Data &amp; uninstall</h2>
+            <div class="stat-note" data-i18n="data.hint">What is stored locally (names and sizes only), clear temporary categories after confirmation, and uninstall steps.</div>
+            <div class="stat-note" id="dataInv" role="status">–</div>
+            <div class="ctl-row">
+              <label data-i18n="data.clearCat">Clear category</label>
+              <select id="dataClearCat" aria-label="clear category"></select>
+            </div>
+            <div class="ctl-row">
+              <label data-i18n="data.confirm">Type confirmation</label>
+              <input type="text" id="dataConfirm" maxlength="80" autocomplete="off"
+                     spellcheck="false" data-i18n-ph="data.confirmPh" placeholder="CLEAR cache">
+            </div>
+            <div class="ctl-actions">
+              <button class="btn" id="dataClearBtn" type="button" data-i18n="data.clear">CLEAR</button>
+              <span class="save-state" id="dataMsg" role="status"></span>
+            </div>
+            <div class="stat-note" id="dataUninstall" role="status"></div>
+          </div>
+
           <div class="card" data-setgroup="general" id="usageCard">
             <h2 data-i18n="sec.usage">Usage &amp; Cost</h2>
             <div class="ctl-row">
@@ -2787,6 +2954,25 @@
           <div class="card" data-setgroup="model">
             <h2 data-i18n="sec.media">Media</h2>
             <div class="stat-note" data-i18n="media.hint">voice and picture settings — how the dog hears you, answers out loud, and draws. The defaults work; change nothing here until you actually need to.</div>
+            <!-- SSOT Phase A / E-VOICE-2: one plain-language check for the whole
+                 voice chain. Microphone permission is a browser fact; STT/TTS are
+                 the real capability reads; playback is a real /api/say round-trip. -->
+            <div class="vc-card" id="voiceCheck">
+              <div class="vc-head">
+                <div>
+                  <b data-i18n="vc.title">Voice check</b>
+                  <span class="stat-note vc-hint" data-i18n="vc.hint">One tap checks the whole chain: microphone → speech recognition → speech synthesis → playback.</span>
+                </div>
+                <button class="btn primary" id="vcRun" type="button" data-i18n="vc.run">CHECK MY VOICE</button>
+              </div>
+              <div class="vc-rows" id="vcRows" role="status" aria-live="polite">
+                <div class="vc-row" data-vc="mic"><span class="vc-name" data-i18n="vc.mic">Microphone</span><span class="vc-state" id="vcMic">—</span></div>
+                <div class="vc-row" data-vc="stt"><span class="vc-name" data-i18n="vc.stt">Speech recognition</span><span class="vc-state" id="vcStt">—</span></div>
+                <div class="vc-row" data-vc="tts"><span class="vc-name" data-i18n="vc.tts">Speech synthesis</span><span class="vc-state" id="vcTts">—</span></div>
+                <div class="vc-row" data-vc="play"><span class="vc-name" data-i18n="vc.play">Playback</span><span class="vc-state" id="vcPlay">—</span></div>
+              </div>
+              <div class="stat-note vc-summary" id="vcSummary" aria-live="polite"></div>
+            </div>
             <!-- car VOICE-2: the ears. Three plain questions — which engine,
                  which whisper weight, which language — because the owner's
                  complaint was mis-heard speech, and "auto" hidden behind a
@@ -3278,6 +3464,73 @@
               <span class="save-state" id="secMsg" role="status"></span>
             </div>
             <div class="stat-note" id="secVerdict" hidden></div>
+            <div id="totpBlock" class="divider">
+              <div class="ctl-row token-row" style="margin-bottom:6px;">
+                <label data-i18n="totp.label">Phone code</label>
+                <span class="save-state" id="totpMsg" role="status"></span>
+              </div>
+              <div class="stat-note" data-i18n="totp.hint">Optional extra check for light approvals — scan with an authenticator app, then enter the 6-digit code.</div>
+              <div id="totpSetup" hidden>
+                <div id="totpQr" style="width:180px;height:180px;margin:8px 0;background:#fff;padding:6px;border:1px solid var(--line-solid);border-radius:8px;"></div>
+                <div class="cron-create" style="margin-top:6px;">
+                  <input type="text" id="totpCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code"
+                         spellcheck="false" aria-label="6-digit code" data-i18n-ph="totp.codePh"
+                         placeholder="6-digit code">
+                  <div class="ctl-actions">
+                    <button class="btn primary" id="totpConfirm" type="button" data-i18n="totp.confirm">Confirm code</button>
+                  </div>
+                </div>
+              </div>
+              <div class="ctl-actions" style="margin-top:8px;">
+                <button class="btn" id="totpToggle" type="button" data-i18n="totp.setup">Set up phone code</button>
+                <button class="btn" id="totpDisable" type="button" data-i18n="totp.disable" hidden>Turn off</button>
+              </div>
+            </div>
+            <div id="ckxkBlock" class="divider">
+              <div class="ctl-row token-row" style="margin-bottom:6px;">
+                <label data-i18n="ck.title">Phone key</label>
+                <span class="save-state" id="ckxkMsg" role="status"></span>
+              </div>
+              <div class="stat-note" data-i18n="ck.hint">Add a key that stays on your phone. High-risk actions ask you to scan and sign on the phone; there is no click-only fallback.</div>
+              <div id="ckxkPairBox" hidden>
+                <p class="stat-note" id="ckxkPairText"></p>
+                <div id="ckxkPairQr" style="width:180px;height:180px;margin:8px 0;background:#fff;padding:6px;border:1px solid var(--line-solid);border-radius:8px;"></div>
+                <button class="btn primary" id="ckxkEnrollBtn" type="button" data-i18n="ck.enroll">Phone paired — add key</button>
+              </div>
+              <div id="ckxkEnrollBox" hidden>
+                <p class="stat-note" id="ckxkEnrollText"></p>
+                <div id="ckxkEnrollQr" style="width:200px;height:200px;margin:8px 0;background:#fff;padding:6px;border:1px solid var(--line-solid);border-radius:8px;"></div>
+                <textarea id="ckxkResp" rows="2" style="width:100%;" spellcheck="false"
+                          data-i18n-ph="ck.respPh" placeholder="Phone response (paste text or upload file)"></textarea>
+                <div class="ctl-actions" style="margin-top:6px;">
+                  <button class="btn" id="ckxkScan" type="button" data-i18n="ck.scan">Scan with camera</button>
+                  <button class="btn" id="ckxkUploadBtn" type="button" data-i18n="ck.upload">Upload response file</button>
+                  <input type="file" id="ckxkFile" accept=".txt,.json,application/json,text/plain" hidden>
+                  <button class="btn primary" id="ckxkComplete" type="button" data-i18n="ck.complete">Finish adding</button>
+                </div>
+              </div>
+              <div id="ckxkApproveBox" hidden>
+                <p class="stat-note" id="ckxkApproveText"></p>
+                <div id="ckxkApproveQr" style="width:200px;height:200px;margin:8px 0;background:#fff;padding:6px;border:1px solid var(--line-solid);border-radius:8px;"></div>
+                <textarea id="ckxkApproveResp" rows="2" style="width:100%;" spellcheck="false"
+                          data-i18n-ph="ck.respPh" placeholder="Phone response (paste text or upload file)"></textarea>
+                <div class="ctl-actions" style="margin-top:6px;">
+                  <button class="btn" id="ckxkApproveScan" type="button" data-i18n="ck.scan">Scan with camera</button>
+                  <button class="btn primary" id="ckxkApproveFinish" type="button" data-i18n="ck.ok">Done.</button>
+                </div>
+              </div>
+              <pre id="ckxkCodes" class="stat-note" hidden style="white-space:pre-wrap;"></pre>
+              <div class="ctl-actions" style="margin-top:8px;">
+                <button class="btn" id="ckxkAdd" type="button" data-i18n="ck.add">Add phone key</button>
+                <button class="btn" id="ckxkRotate" type="button" data-i18n="ck.rotate" hidden>New recovery codes</button>
+              </div>
+              <div class="stat-note" data-i18n="ck.devices">Paired phones</div>
+              <div id="ckxkDevices"></div>
+              <div class="stat-note" data-i18n="ck.pending">Waiting for approval</div>
+              <div id="ckxkPending"></div>
+              <div class="stat-note" data-i18n="ck.audit">Recent checks</div>
+              <div id="ckxkAudit"></div>
+            </div>
           </div>
 
           <div class="card" data-setgroup="creds">
@@ -3818,6 +4071,11 @@
             </div>
             <div class="ctl-actions">
               <button class="btn" id="compGuide" type="button" data-i18n="comp.guide">HIGHLIGHT ON SCREEN</button>
+              <textarea id="compAnnotText" rows="2" maxlength="2000" spellcheck="false"
+                        style="min-width:260px;" data-i18n-ph="comp.annotPh"
+                        placeholder="boxes: x,y,w,h,label per line (0..1)"></textarea>
+              <button class="btn" id="compAnnotBtn" type="button" data-i18n="comp.annot">MARK BOXES</button>
+              <span class="save-state" id="compAnnotMsg" role="status"></span>
               <button class="btn" id="compClearGuide" type="button" data-i18n="comp.clearGuide">CLEAR HIGHLIGHT</button>
             </div>
             <div class="stat-note" data-i18n="comp.perfHint">Optional performance backend: if you installed DeskDive yourself, desktop capture can use it for faster screenshots. AiDog never downloads or updates it; it only uses a binary whose SHA256 you verified. Without it the built-in backend keeps working.</div>
@@ -3853,6 +4111,79 @@
             <div class="ladder-rows" id="routineRows"></div>
             <div class="stat-note" id="routineStatus" role="status">&ndash;</div>
             <div class="stat-note" data-i18n="rt.limit">This window can list a routine and copy the line that runs it. It can never run one: a page that can start a routine is a page that can press five buttons.</div>
+          </div>
+
+          <div class="card" data-setgroup="general" id="deviceCard">
+            <h2 data-i18n="dev.title">Devices</h2>
+            <div class="stat-note" data-i18n="dev.hint">Local devices AiDog may use. Offline or unknown devices refuse actions honestly.</div>
+            <div id="deviceList"></div>
+            <div class="cron-create" style="margin-top:6px;">
+              <input type="text" id="deviceName" maxlength="60" data-i18n-ph="dev.namePh" placeholder="Device name">
+              <select id="deviceKind" aria-label="device kind">
+                <option value="computer" data-i18n="dev.kind.computer">Computer</option>
+                <option value="printer" data-i18n="dev.kind.printer">Printer</option>
+                <option value="camera" data-i18n="dev.kind.camera">Camera</option>
+                <option value="home" data-i18n="dev.kind.home">Home</option>
+                <option value="robot" data-i18n="dev.kind.robot">Robot</option>
+                <option value="other" data-i18n="dev.kind.other">Other</option>
+              </select>
+              <button class="btn" id="deviceAddBtn" type="button" data-i18n="dev.add">Add device</button>
+            </div>
+            <span class="save-state" id="deviceMsg" role="status"></span>
+          </div>
+
+          <div class="card" data-setgroup="general" id="takeoverCard">
+            <h2 data-i18n="top.title">Takeover</h2>
+            <div class="stat-note" data-i18n="top.hint">Settings used while AiDog operates your desktop: emergency stop key, resume mode, overlay and pacing.</div>
+            <div class="ctl-row"><label data-i18n="top.autoResume">After you step in</label>
+              <select id="topAutoResume">
+                <option value="manual" data-i18n="top.resumeManual">Wait for me to press Continue</option>
+                <option value="auto" data-i18n="top.resumeAuto">Continue when I stop</option>
+              </select></div>
+            <div class="ctl-row"><label data-i18n="top.hotkey">Emergency stop key</label>
+              <select id="topHotkey">
+                <option value="Escape">Escape</option>
+                <option value="Ctrl+Shift+Escape">Ctrl+Shift+Escape</option>
+                <option value="F12">F12</option>
+                <option value="Ctrl+Alt+Escape">Ctrl+Alt+Escape</option>
+              </select></div>
+            <div class="ctl-row"><label data-i18n="top.showOverlay">Show golden overlay</label>
+              <input type="checkbox" id="topShowOverlay"></div>
+            <div class="ctl-row"><label data-i18n="top.restoreFocus">Return focus when done</label>
+              <input type="checkbox" id="topRestoreFocus"></div>
+            <div class="ctl-row"><label data-i18n="top.capture">Capture screen</label>
+              <input type="checkbox" id="topCapture"></div>
+            <div class="ctl-row"><label data-i18n="top.privacyPause">Pause on sensitive screens</label>
+              <input type="checkbox" id="topPrivacyPause"></div>
+            <div class="ctl-row"><label data-i18n="top.browserVisible">Show browser window</label>
+              <input type="checkbox" id="topBrowserVisible"></div>
+            <div class="ctl-row"><label data-i18n="top.stepDelay">Delay between steps (ms)</label>
+              <input type="number" id="topStepDelay" min="0" max="2000" step="10" style="width:90px;"></div>
+            <div class="ctl-row"><label data-i18n="top.maxSteps">Max steps</label>
+              <input type="number" id="topMaxSteps" min="1" max="100" step="1" style="width:90px;"></div>
+            <div class="ctl-actions" style="margin-top:8px;">
+              <button class="btn primary" id="topSaveBtn" type="button" data-i18n="top.save">SAVE</button>
+              <span class="save-state" id="topMsg" role="status"></span>
+            </div>
+          </div>
+
+          <div class="card" data-setgroup="general" id="teamCard">
+            <h2 data-i18n="team.title">Team rooms</h2>
+            <div class="stat-note" data-i18n="team.hint">Add helpers, open a room and work together. Each helper keeps its own temperature and thinking depth; the room closes only with a clear result.</div>
+            <div id="teamEmployees"></div>
+            <div class="cron-create" style="margin-top:6px;">
+              <input type="text" id="teamEmpName" maxlength="40" data-i18n-ph="team.empName" placeholder="Helper name">
+              <input type="text" id="teamEmpRole" maxlength="60" data-i18n-ph="team.empRole" placeholder="Role (optional)">
+              <button class="btn" id="teamAddEmp" type="button" data-i18n="team.addEmp">Add helper</button>
+            </div>
+            <div id="teamRooms"></div>
+            <div class="cron-create" style="margin-top:6px;">
+              <input type="text" id="teamRoomTitle" maxlength="80" data-i18n-ph="team.roomTitle" placeholder="Room title">
+              <input type="text" id="teamExtName" maxlength="40" data-i18n-ph="team.extName" placeholder="External agent name (optional)">
+              <button class="btn" id="teamNewRoom" type="button" data-i18n="team.newRoom">Open room</button>
+            </div>
+            <div id="teamRoomView"></div>
+            <span class="save-state" id="teamMsg" role="status"></span>
           </div>
 
           <div class="card" data-setgroup="general" id="brokerCard">

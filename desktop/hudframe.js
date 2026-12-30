@@ -51,6 +51,7 @@ const REST_WIDTH = 252; // resting: the ball, one line, one chevron
 const BAR_HEIGHT = 64;
 const GAP = 12; // between note and bar
 const EDGE = 1; // from the display edge (transparent, one pixel)
+const TOP_GAP = 12; // assist compact mode: clear of the menu bar / top edge
 
 /* Car HUB-22: the third size. The bar has three states now -- open (460), rest
    (252) and DOT, a 44px tab in the corner that is the way back in when the
@@ -67,7 +68,7 @@ const TWEEN_MS = 170;
 const REST_NEED = { width: REST_WIDTH, height: BAR_HEIGHT };
 const DOT_NEED = { width: DOT_WIDTH, height: DOT_HEIGHT };
 
-function hudFrame(area, need) {
+function hudFrame(area, need, anchor) {
   const a = area || { x: 0, y: 0, width: 1280, height: 800 };
   const want = need && typeof need === "object" ? need : {};
   // The floor is the dot, but never more than the display itself: a work area
@@ -77,10 +78,20 @@ function hudFrame(area, need) {
   const floorW = Math.min(DOT_WIDTH, roomW);
   const asked = Math.round(Number(want.width) || REST_WIDTH);
   const width = Math.round(Math.min(Math.max(asked, floorW), roomW));
-  const roomH = Math.max(1, a.height);
+  const top = anchor === 'top';
+  const gap = top ? Math.min(TOP_GAP, Math.max(0, Math.round(a.height) - 1)) : 0;
+  const roomH = Math.max(1, a.height - gap);
   const floorH = Math.min(DOT_HEIGHT, roomH);
   const askedH = Math.round(Number(want.height) || BAR_HEIGHT);
   const height = Math.round(Math.min(Math.max(askedH, floorH), roomH));
+  if (top) {
+    return {
+      x: Math.round(a.x + (a.width - width) / 2),
+      y: Math.round(a.y + gap),
+      width,
+      height,
+    };
+  }
   return {
     x: Math.round(a.x + a.width - width - EDGE),
     y: Math.round(a.y + a.height - height),
@@ -103,7 +114,7 @@ function hudFrame(area, need) {
      never drifts off the edge it is docked to;
    - `elapsed >= ms` is exactly the target, byte for byte, so a tween can never
      leave the window a pixel short of where the page thinks it is. */
-function hudTween(from, to, ms, elapsed) {
+function hudTween(from, to, ms, elapsed, anchor) {
   const b = to && typeof to === "object" ? to : REST_NEED;
   const a = from && typeof from === "object" ? from : b;
   const dur = Math.max(0, Math.round(Number(ms) || 0));
@@ -112,6 +123,14 @@ function hudTween(from, to, ms, elapsed) {
   const eased = 1 - Math.pow(1 - t, 3);
   const width = Math.round(a.width + (b.width - a.width) * eased);
   const height = Math.round(a.height + (b.height - a.height) * eased);
+  if (anchor === 'top') {
+    return {
+      x: Math.round(b.x + (b.width - width) / 2),
+      y: Math.round(b.y),
+      width,
+      height,
+    };
+  }
   return {
     x: Math.round(b.x + b.width - width),
     y: Math.round(b.y + b.height - height),
@@ -151,4 +170,5 @@ module.exports = {
   TWEEN_MS,
   GAP,
   EDGE,
+  TOP_GAP,
 };

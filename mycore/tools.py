@@ -3027,8 +3027,12 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                        {"type": "object", "properties": {}},
                        browser_mod.snapshot)
             r.register("browser_click",
-                       "Click the page element at an @eN ref from the latest browser_snapshot.",
-                       {"type": "object", "properties": {"ref": _STR},
+                       "Click/right-click/double-click/hover/scroll on an @eN ref or page coordinates @x,y from the latest browser_snapshot.",
+                       {"type": "object", "properties": {
+                           "ref": _STR,
+                           "button": {"type": "string", "enum": ["left", "right", "middle", "hover"]},
+                           "double": {"type": "boolean"},
+                           "scroll": {"type": "number"}},
                         "required": ["ref"]},
                        browser_mod.click)
             r.register("browser_type",

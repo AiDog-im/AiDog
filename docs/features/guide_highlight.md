@@ -63,9 +63,9 @@ desktop underneath stays fully usable while the mark is visible.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6280/6280** ·
-  `python3 tests/web_console_p3.py` → **1331/1331** ·
-  `python3 tests/frontend_touch4.py` → **1434/1434** · locale packs **3716**
+- **Standing gates**: `python3 -m mycore.tests.run` → **6685/6685** ·
+  `python3 tests/web_console_p3.py` → **1449/1449** ·
+  `python3 tests/frontend_touch4.py` → **1536/1536** · locale packs **4047**
   keys per pack.
 
 The lanes: core `guide:` (30 legs — PNG size, TSV locate incl. compact CJK,
@@ -75,3 +75,26 @@ Bearer-gated writes, empty-text refusal, clear); frontend GL-1..GL-7 (Eyes card
 controls, Bearer posts, results, zh labels); desktop +4 (overlay window
 contract, click-through/capture exclusion, poll/expiry clock, text-only
 renderer).
+
+
+## Numbered screen annotations (SSOT Phase C, E-SKY-10)
+
+`guide.annotate(items, ttl)` writes up to 12 normalized boxes as one
+`annotations` event (each item `{box:{x,y,w,h}, label}` gets a 1-based
+number); invalid boxes, empty lists and >12 items are refused. `active()`
+accepts the annotations kind and rejects malformed/expired events. The
+Guide overlay `renderGuide` now renders each box with a numbered label
+(`1. Save`), replaces previous annotations on re-render and clears on
+`clearGuide`. HTTP: Bearer `POST /api/computer/annotate {items, ttl?}`
+returns `{ok:true, ...event}`. Tests: core `test_screen_annotations` and
+frontend `test_annotations_overlay` AN-1/AN-2 (frontend gate 1536/1536).
+
+
+### Annotations UI trigger (SSOT Phase C, E-SKY-10)
+
+The Eyes card adds a small boxes textarea (`#compAnnotText`, one box per line
+`x,y,w,h,label` with 0..1 coordinates) and **MARK BOXES** button; valid lines
+post Bearer `{items}` to `/api/computer/annotate` and show "Marked N box(es)
+on screen." Malformed/out-of-range lines are refused locally without posting.
+Keys `comp.annot/annotPh/annotDone/annotBad` added (packs 4002). Frontend
+`test_annotations_ui` AU-1…AU-5 (frontend gate 1536/1536).

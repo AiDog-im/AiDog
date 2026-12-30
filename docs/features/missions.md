@@ -183,7 +183,7 @@ records the guard → the no-throttle final report goes out. After sealed,
 | `GET /api/mission` | loopback, no auth | `{reporting, active: null\|row, recent[≤10], count}`; corrupted/missing → empty structure, never 500; **no-id behavior keeps the old 4-key list shape** (frontend compatibility, E2E asserted) |
 | `GET /api/mission?id=<mid>` | loopback, no auth | `{mission: {row, plan, events[≤20 ascending], budget, budget_used}}`; the row carries train 3 fields `deadline/redlines/deliverable\|null` + `approvals:[{task, plans}]`, awaiting subtask rows carry `plans` (approval deep links); unknown id → 404; pre-train-2 legacy missions → `plan: null` (the board honestly shows "no plan yet", train 2) |
 | `POST /api/mission` | `Bearer WEB_TOKEN` | `{action: start\|stop\|pause\|resume, goal?, id?, reporting?, budget?, deadline?, redlines?, deliverable?}` → 200 row; 400 validation · 401 · 404 unknown id · 409 conflict (start while one is already active / history at 50 / illegal state-machine transition), 409 carries `mission_id` or the reason; pause accepts `running \| degraded` (train 2); **under `paused_approve`, pause/resume always return 409 and detail reports the allowed states** (train 3); the three constraints are validated by a single grammar in `mission.create`, an illegal 400 detail starts with the field name |
-| `POST /api/settings {"mission": {...}}` | `Bearer WEB_TOKEN` | `mission.reporting ∈ all\|milestones\|final` (default `milestones`) + train 3's two keys: `quiet_hours` (`""` or `HH:MM-HH:MM`, start ≠ end, may cross midnight) + `min_interval` (0..86400, 0 = tier default), unknown key / illegal value → 400 naming the key; validation shares the source with writes, `mission.validate_mission_settings` |
+| `POST /api/settings {"mission": {...}}` | `Bearer WEB_TOKEN` | `mission.reporting ∈ all\|milestones\|final` (default `milestones`) + train 3's two keys: `quiet_hours` (`""` or `HH:MM-HH:MM`, start ≠ end, may cross midnight) + `min_interval` (0..86432, 0 = tier default), unknown key / illegal value → 400 naming the key; validation shares the source with writes, `mission.validate_mission_settings` |
 | `GET /api/capabilities` → `mission` | no auth | `{active, running, total, reporting}` summary — goal text never appears on the unauthenticated catalog |
 
 - start semantics: `goal` is ≤4000 characters and non-empty; the
@@ -317,7 +317,7 @@ immediately (E2E L6 asserts the env captured from a real script key by key).
 midnight) — inside the window only decision/final are let through (they
 bypass and are sent **individually**, with the merge queue preserved);
 everything else enters the queue and is **merged** and sent at the first
-non-quiet point after the window; `mission.min_interval` (0..86400, 0 =
+non-quiet point after the window; `mission.min_interval` (0..86432, 0 =
 tier default 120/900/∞) and the window are both read live on every tick
 (save = effective); an illegal value → 400 detail naming the key, and a
 broken window is never silent (fail-soft falls back to off).
@@ -460,3 +460,118 @@ the development checkout, never part of a user install.*
 | `mycore/watchdog.py` | train 3 heartbeat alerts (`MISSION_STALE_SEC` / throttled re-report) |
 | `mycore/hooks.py` | event whitelist + `mission_tick` env (zero echo) |
 | `docs/design/autonomous_ops_design.md` | design doc (trains 1–5 phasing, full red-line table) |
+
+
+## Typed requirements and independent assessment (Phase C)
+
+Plan missions may declare typed `requirements` (file_exists, file_contains,
+text_state, url_state, device_state, manual). `mycore/assessor.py` validates
+them (max 32, unique ids, bounded target/expect), checks required entries
+against recorded evidence with fail-closed rules, and requires an explicit
+independent callback for manual requirements. `mission_plan.start_plan_mission`
+stores requirements; `run_mission_plan` assesses structured step evidence
+after a structurally done plan. Any unmet required requirement seals the
+mission with a `requirements_unverified` evidence pack instead of marking it
+done; a verified assessment completes the mission with requirement evidence.
+
+
+## Plan budget across resume and uncertain non-idempotent steps
+
+`plan_graph.execute_plan` accepts `max_runs` and persists `runs_total` in the
+0600 checkpoint, so a resumed plan cannot reset the run budget; reaching it
+returns `budget_exhausted` with pending steps. Step plans may mark
+`idempotent: false`; an `uncertain` result on such a step is recorded as
+`uncertain`, never retried, and blocks dependents (mission tasks become
+blocked/sealed instead of done). The checkpoint plan signature now round-trips
+through JSON correctly, so resume truly skips completed steps.
+
+
+## Dual-engine routing (live / background / monitor)
+
+`mycore/engine_router.py` deterministically classifies a task goal into
+`live` (desktop/browser control), `background` (research/files/code work) or
+`monitor` (scheduled/watch/notify), with an explicit override and bounded
+signals. Routes and switch events persist in `engine_routes.json` (0600,
+atomic). Plan missions start with a routed mode; `switch_mission_mode()` gives
+one-click mode changes before terminal state. Every plan run records a
+`run_finished` engine event.
+
+
+## Persistent task journal, background queue and webhook monitors (Phase D E-AIVY-6)
+
+`mycore/taskjournal.py` keeps one local journal store under
+`<state>/journal/` (0600 files, 0700 folders, atomic replace writes):
+
+- **Tasks**: `create_task`, `update_task`, `set_step`, `get_task`, `journal`
+  persist title, kind (`task|monitor|scheduled|project`), status
+  (`open|doing|done|blocked|stopped`), steps (each `todo|doing|done`), lessons
+  and timestamps across conversations and restarts. `todo_progress()` returns
+  `done/total`, percent, a 10-cell bar and `todo N/M` text for one task or all
+  active tasks; `render_injection(max_chars)` emits a bounded summary of
+  active tasks and live background jobs for the prompt.
+- **Background queue**: `enqueue` stores queued jobs; `promote_next` starts
+  queued jobs respecting the caps of 5 running per owner and 10 per team.
+  Jobs carry `queued|waiting|running|done|failed|stopped|interrupted` states,
+  a pid and a heartbeat (`touch_job`). `background_view`/`classify` surface
+  `working`, `waiting`, `stuck_warn` after 5 minutes without activity and
+  `stuck_check` after 20 minutes; `stuck_jobs` lists those needing attention.
+- **One-time result fusion**: `finish_job` stores result text with a sha256
+  digest and `delivered: false`; `pending_results`, `take_results`,
+  `fuse_into_messages` (appends one `[Background results]` note to the
+  message list) and `deliver_results(sender)` consume each completed result
+  exactly once; a failed send stays pending. `reconcile_after_restart` marks
+  running/waiting jobs `interrupted` (never re-runs them) and keeps completed
+  undelivered results pending for one-time delivery.
+- **Process-tree stop**: `stop_process_tree(pid)` refuses `pid <= 1`, detects
+  a process group leader via `os.getpgid`, sends SIGTERM then SIGKILL to the
+  group (single process otherwise), and reports `signaled`/`gone` plus the
+  signal names; the kill seam is injectable for tests.
+- **Webhook monitors**: `create_monitor(key, title, secret=...)` creates a
+  monitor task and stores only the sha256 digest of its secret (never the
+  value); `post_webhook(key, payload, token)` verifies the token in constant
+  time, bounds the JSON payload to 16 KiB, appends a bounded event with a
+  digest and adds a step to the monitor task; `webhook_events` and `monitors`
+  are the read faces.
+- **Missions**: `create_mission("scheduled", ...)` validates `spec` through
+  the shared scheduler grammar (`every`/`daily`/`weekly`/`once`) and stores a
+  wake category (`urgent|temporary|recent|long_term`);
+  `create_mission("project", ...)` requires a goal; `mission_action` supports
+  pause/resume/complete/stop; `missions(kind=, active_only=)` lists them.
+- **Console**: `GET /api/journal` (read model with `?task_id=`, `?status=`,
+  `?kind=`, `?limit=`), Bearer `POST /api/journal` (write actions above) and
+  `POST /api/hooks/<key>` (external webhook intake with optional
+  `X-AIDOG-Hook-Token`; 403/404/400 mapped honestly).
+
+
+## Self-wake schedules, categories and missed 7-day review (Phase D E-AIVY-6)
+
+`mycore/wake.py` stores persistent self-wake reminders under
+`<state>/wake/wakes.json` (0600 file, 0700 folder, atomic writes). Specs are
+parsed once by `parse_wake_spec`: `HH:MM` or `HH:MM,HH:MM,...` (up to 12
+daily times, optional `daily`/`everyday` prefix), `weekly mon,wed HH:MM`,
+`every Nm|Nh`, `hourly`, and `in Nm`/`+Nm`/`Nm` one-shots. Categories are
+closed: `urgent`, `temporary`, `recent`, `long_term`.
+
+- `create_wake`, `list_wakes` (category filter, include-done),
+  `update_wake` (`pause`/`resume`/`done`/`delete`) and `next_wake` manage
+  the registry; occurrence math uses Beijing fixed time (+08:00), and
+  interval windows anchor to the last fire time.
+- `scan(now, authenticated=)` classifies each open window: inside a 120 s
+  grace it is `due` (left unfired until `fire`); older than grace but within
+  7 days it becomes a pending missed row and consumes the window; older than
+  7 days it is dropped and counted. `fire(wake_id, sender=...)` consumes the
+  window only after the sender accepts the text; `push_due(sender)` scans
+  and pushes due wakes once, retrying failed sends.
+- `missed_list` returns pending rows; `decide(missed_id, "do"|"skip")` is the
+  explicit owner decision (`do` returns the text for execution, `skip` drops
+  it). Nothing is auto-executed after the grace window.
+- Owner auth: when `AIDOG_OWNER_AUTH` is truthy (`1/true/yes/on`) an
+  unauthenticated `scan`, `missed_list`, `fire` or `decide` is blocked
+  (`blocked: true` or `WakeError("auth_required")`); authenticated calls
+  pass `authenticated=True` (Bearer holders in the console API).
+- System-level timing: `system_timer_text("systemd"|"launchd")` renders the
+  unit/plist text invoking `python3 -m mycore.wake --due --json`; the CLI
+  prints a parseable scan report for an OS timer or scheduler.
+- Console: `GET /api/wake` (wakes, next, pending missed; 401 when owner auth
+  is on without Bearer) and Bearer `POST /api/wake` (`create`, `action`,
+  `scan`, `fire`, `decide`).

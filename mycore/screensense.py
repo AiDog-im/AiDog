@@ -111,10 +111,23 @@ def describe(path=None, *, question: str | None = None,
             pass
     if not p.is_file():
         raise di.InputError("screenshot not found")
-    raw = p.read_bytes()
-    if len(raw) > 8 * 1024 * 1024:
-        raise di.InputError("screenshot is too large to send")
-    q = str(question or "").strip()[:600] or SCREEN_Q
+    return describe_image(p.read_bytes(), question=question, client=client, cfg=cfg)
+
+
+def describe_image(raw: bytes, *, question: str | None = None,
+                   client=None, cfg=None) -> dict:
+    """One explicit vision turn over in-memory image bytes (no disk write)."""
+    from . import model as model_mod
+    raw = bytes(raw or b"")
+    if not raw:
+        raise ValueError("empty image")
+    if not (raw.startswith(b"\xff\xd8") or raw.startswith(b"\x89PNG\r\n\x1a\n")):
+        raise ValueError("only JPEG or PNG images are accepted")
+    if len(raw) > 4 * 1024 * 1024:
+        raise ValueError("image is too large to send")
+    q = str(question or "").strip()[:600] or (
+        "Describe what is in this photo in 2-4 short lines. Answer in the "
+        "same language the user writes in.")
     content = [{"type": "text", "text": q},
                {"type": "image_url", "image_url": {"url": _data_url(raw)}}]
     if client is None:
@@ -122,8 +135,7 @@ def describe(path=None, *, question: str | None = None,
         cfg = cfg or cli.resolve_model_config()
         client = model_mod.ChatClient(cfg, chat_key="console")
     try:
-        doc = client.chat([{"role": "user", "content": content}],
-                          tools=None)
+        doc = client.chat([{"role": "user", "content": content}], tools=None)
     except Exception as e:  # noqa: BLE001 — model errors are honest answers
         msg = str(e)
         code = getattr(e, "status", None) or getattr(e, "code", None)
@@ -133,6 +145,7 @@ def describe(path=None, *, question: str | None = None,
                     "question": q, "reason": "endpoint_rejected_image",
                     "note": "this model endpoint rejected the image "
                             "(no vision support)"}
+        from . import desktop_input as di
         raise di.InputError("vision call failed: " + msg[:120]) from None
     text = ""
     try:

@@ -179,3 +179,88 @@ No credential slot exists for this feature — local STT needs none
   speaking over it adopts the SAME live stream/recorder as the next listening
   turn and interrupts the running model turn (`barge_in`), closing the gap
   between speaking-stage barge and a true continuous conversation.
+
+
+## Local latency samples (SSOT Phase A, E-VOICE-3, 2026-12-29)
+
+`VoiceSession` now keeps compact, content-free timing samples exposed in
+`events_since()` / `snapshot()` under `metrics`:
+
+- `turns`: accepted transcripts in this session;
+- `barge_count`: number of barge-ins;
+- `last` / `samples` (newest 20): `first_delta_ms` (transcript to first
+  model delta), `first_sentence_ms` when a sentence event arrives,
+  `reply_ms` (transcript to reply), `total_ms` (transcript to reply/stop),
+  and `barge_after_output_ms` (last model output to barge call).
+
+No prompt text, audio, user words or credentials are stored in metrics;
+timings use the session's injected clock so tests are deterministic. The
+existing streaming voice test now also asserts the metric fields without
+adding a new check.
+
+## Compact approval bubble wording (SSOT Phase A, E-UX-5)
+
+The HUD note card uses shorter plain language: title `One thing needs your
+OK`, primary button `Review` (`去确认`), gate line `Waiting for your OK.`
+and budget line `Daily limit reached — waiting for you.` — one sentence, one
+clear next button, no internal gate wording.
+
+
+## SSE stream skeleton (SSOT Phase A, E-VOICE-1, 2026-12-29)
+
+`GET /api/voice/stream?id=<session>&since=<seq>&max_ms=<100..30000>` is the
+Bearer-gated streaming tail of a voice session:
+
+- starts with `event: session` carrying `{session_id, state, metrics}`, then
+  emits each stored session event (`progress`, `delta`, `sentence`, `reply`,
+  `speak`, `state`, `approval_*`, `interrupted`, `stopped`, `error`, `closed`)
+  as its own SSE frame with `{seq, ts, data}`;
+- keeps a 5-second `event: keepalive` comment frame while quiet, ends on a
+  terminal event (`reply`/`error`/`stopped`/`closed`) or when `max_ms`
+  expires; unknown session -> 404, missing Bearer -> 401, bad integers -> 400;
+- no new audio model or provider: input still uses the existing POST actions
+  and `/api/stt` + `/api/say` (the client streaming loop lands in Phase B).
+- Smoke coverage: `tests/web_console_p3.py` checks the SSE content type and
+  `session` frame for a real started session, and the no-Bearer 401
+  (smoke gate 1358/1358).
+
+
+## Full-duplex streaming voice client (Phase B, E-VOICE-1/2/3, 2026-12-29)
+
+The console MIC control now uses a streaming loop instead of the old
+wake-phrase capture:
+- `POST /api/voice/session {action:start}` opens a server session;
+  `GET /api/voice/stream?id=&since=&max_ms=` is consumed with `fetch` +
+  `ReadableStream` (Bearer header; no EventSource cookie limitation) and
+  reconnects while the mic is on, tracking the last event seq.
+- Short local MediaRecorder segments (about 1 s) go to `/api/stt` as partial
+  input; non-empty text is shown in `#vsLive`, appended to the current
+  utterance and sent as one final `transcript` after punctuation or a short
+  silence. While the model is thinking, new speech is sent as `steer`.
+- SSE `sentence` events (or the final `reply` when no sentences arrived) are
+  queued to `POST /api/say` and played in order; playback end sends
+  `reply_done`.
+- Speaking over playback pauses/clears the TTS queue, sends `barge_in` and
+  returns to listening. Tapping MIC again closes the session and stops the
+  recorder/stream/audio. Failures show short plain messages.
+
+Tests: `test_voice_streaming_loop` VF-1…VF-4 (session+SSE start, partial-to-
+final transcript + SSE reply TTS, barge-in while speaking, close + zero page
+errors; frontend gate 1536/1536).
+
+
+## Background listening toggle and privacy badge (SSOT Phase C, E-SKY-5)
+
+The voice card now has a **Listen in background** checkbox (`#vsBgListen`)
+persisted in localStorage `aidog_bg_listen`:
+- enabling it starts the streaming voice session and shows the red privacy
+  badge "Background listening on — mic is open" (`#vsBgBadge`);
+- the badge is visible only while the preference is on AND the mic session is
+  active;
+- tapping MIC while background listening is on stops the session, unchecks
+  the box, hides the badge and clears the stored preference (an explicit
+  mic-off always wins);
+- keyboard Space mute / Esc stop continue to work as before and re-sync the
+  badge.
+Keys `voice.bg.label/on` added (packs 4002). Frontend `test_bg_listen`
+BG-1…BG-3 passed (frontend gate 1536/1536).

@@ -51,7 +51,7 @@ page_hash != 'abc123' or price in [100, 110]
   ever executed — asserted by the core suite.
 
 Settings live under `mycore.sniff` (`enabled`, `pause`, `interval_s`
-10..86400, `quiet_hours`, `digest_cap`, `sources`, `rules`); the console
+10..86432, `quiet_hours`, `digest_cap`, `sources`, `rules`); the console
 write gate parses the whole partition first-error and refuses a credential
 **value** (slot grammar), a non-http url, an unknown field or a rule that
 names an unconfigured source.

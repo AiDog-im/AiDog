@@ -521,3 +521,32 @@ def png(symbol: dict, *, scale: int = 8, border: int = 4) -> bytes:
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(bytes(body), 9))
             + chunk(b"IEND", b""))
+
+
+def svg(text, *, scale: int = 6, border: int = 4) -> str:
+    """The same symbol as a self-contained inline SVG (console enrollment QR).
+
+    Only rect elements and numbers are emitted — no payload text, no script.
+    """
+    if not isinstance(scale, int) or isinstance(scale, bool) or scale < 1 \
+            or scale > 32:
+        raise QrError("bad_scale")
+    if not isinstance(border, int) or isinstance(border, bool) \
+            or border < 0 or border > 16:
+        raise QrError("bad_border")
+    symbol = encode(text)
+    grid = rows_to_grid(symbol.get("rows"))
+    size = len(grid)
+    span = size + 2 * border
+    rects = []
+    for r, row in enumerate(grid):
+        for c, bit in enumerate(row):
+            if bit:
+                rects.append(f'<rect x="{c + border}" y="{r + border}" width="1" height="1"/>')
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {span} {span}" '
+        f'role="img" aria-label="QR code" shape-rendering="crispEdges" '
+        f'width="{span * scale}" height="{span * scale}">'
+        f'<rect width="{span}" height="{span}" fill="#fff"/>'
+        f'<g fill="#001633">{"".join(rects)}</g></svg>'
+    )
