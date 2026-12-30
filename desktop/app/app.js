@@ -77,6 +77,7 @@ const state = {
   eyes: { enabled: false, available: false },
   sessions: [],
   cron: [],
+  shot: "",
   mode: "presence",
   busy: false,
   startedAt: 0,
@@ -4129,6 +4130,13 @@ function bind() {
   // block a scroll.
   $("dAnswer").addEventListener("scroll", markWords, { passive: true });
   $("dShot").addEventListener("click", screenshot);
+  const shotChip = $("dAttach");
+  if (shotChip) {
+    shotChip.addEventListener("click", clearShot);
+    shotChip.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); clearShot(); }
+    });
+  }
   $("dTodo").addEventListener("click", () => openPalette(""));
   $("dHist").addEventListener("click", () => {
     const peek = $("dPeek");
@@ -4189,6 +4197,30 @@ function bind() {
   document.addEventListener("keydown", onKey);
 }
 
+function paintShotChip() {
+  const el = $("dAttach");
+  if (!el) return;
+  if (state.shot) {
+    el.textContent = t("hub.d.attach", "screenshot 1") + " \u00d7";
+    el.title = t("hub.shot.remove", "Click to remove this screenshot");
+    el.classList.add("on");
+    el.setAttribute("role", "button");
+    el.setAttribute("tabindex", "0");
+  } else {
+    el.textContent = "";
+    el.title = "";
+    el.classList.remove("on");
+    el.removeAttribute("role");
+    el.removeAttribute("tabindex");
+  }
+}
+
+function clearShot() {
+  state.shot = "";
+  paintShotChip();
+  toast(t("hub.shot.removed", "Screenshot removed — take another one whenever you like."));
+}
+
 async function screenshot() {
   const shell = window.aidogShell || null;
   if (!shell || !shell.captureWindow) {
@@ -4197,8 +4229,8 @@ async function screenshot() {
   }
   const res = await shell.captureWindow();
   if (res && res.ok) {
-    $("dAttach").textContent = t("hub.d.attach", "screenshot 1");
-    $("dAttach").classList.add("on");
+    state.shot = String(res.path || "");
+    paintShotChip();
     toast(t("hub.shot.saved", "Saved: ") + res.path);
   } else {
     toast(t("hub.shot.failed", "The screenshot did not work."));

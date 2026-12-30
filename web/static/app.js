@@ -538,10 +538,76 @@ async function vfPost(body) {
   } catch (e) { return { ok: false, status: 0, doc: {} }; }
 }
 
+let vsAudioCtx = null, vsAudioSrc = null, vsAudioProc = null, vsAudioZero = null;
+let vsPcmChunks = [], vsPcmSamples = 0, vsPcmRate = 48000, vsPcmTimer = null;
+
+function vfDownsample16k(chunks, rate) {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const out = new Float32Array(Math.max(1, Math.round(total * 16000 / rate)));
+  const ratio = rate / 16000;
+  let pos = 0;
+  for (let i = 0; i < out.length; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(total, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0, n = 0;
+    for (let j = start; j < end && j < total; j++) {
+      let k = 0;
+      for (const c of chunks) {
+        if (j < k + c.length) { sum += c[j - k]; n++; break; }
+        k += c.length;
+      }
+    }
+    out[i] = n ? sum / n : 0;
+  }
+  return out;
+}
+
+function vfEncodeWav16k(samples) {
+  const n = samples.length;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const dv = new DataView(buf);
+  const wstr = (o, t) => { for (let i = 0; i < t.length; i++) dv.setUint8(o + i, t.charCodeAt(i)); };
+  wstr(0, "RIFF"); dv.setUint32(4, 36 + n * 2, true); wstr(8, "WAVE"); wstr(12, "fmt ");
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true);
+  dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); wstr(36, "data");
+  dv.setUint32(40, n * 2, true);
+  let off = 44;
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(-1, Math.min(1, samples[i] || 0));
+    dv.setInt16(off, v < 0 ? v * 32768 : v * 32767, true);
+    off += 2;
+  }
+  return new Uint8Array(buf);
+}
+
+function vfFlushPcm() {
+  if (!vsOn || !vsPcmChunks.length) return;
+  const chunks = vsPcmChunks;
+  const rate = vsPcmRate || 48000;
+  vsPcmChunks = []; vsPcmSamples = 0;
+  const pcm16 = vfDownsample16k(chunks, rate);
+  const wav = vfEncodeWav16k(pcm16);
+  const blob = new Blob([wav], { type: "audio/wav" });
+  void vfHear(blob);
+}
+
+function vfPcmStop() {
+  if (vsPcmTimer) { clearInterval(vsPcmTimer); vsPcmTimer = null; }
+  try { if (vsAudioProc) vsAudioProc.disconnect(); } catch (e) {}
+  try { if (vsAudioSrc) vsAudioSrc.disconnect(); } catch (e) {}
+  try { if (vsAudioZero) vsAudioZero.disconnect(); } catch (e) {}
+  try { if (vsAudioCtx) vsAudioCtx.close(); } catch (e) {}
+  vsAudioProc = vsAudioSrc = vsAudioZero = vsAudioCtx = null;
+  vsPcmChunks = []; vsPcmSamples = 0;
+}
+
 async function vfStart() {
   if (vsOn) return;
+  const _AC = window.AudioContext || window.webkitAudioContext;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia ||
-      typeof MediaRecorder === "undefined") {
+      (typeof MediaRecorder === "undefined" && !_AC)) {
     vsState(t("voice.vs.noSupport",
               "this browser cannot record audio (no MediaRecorder)"), true);
     return;
@@ -576,6 +642,46 @@ async function vfStart() {
   vfSince = 0;
   vfPartial = ""; vfHearing = false; vfThinking = false; vfSpeaking = false;
   vfTtsQ = []; vfAudio = null; vfHadSentence = false;
+  // Preferred: Web Audio PCM chunks encoded as WAV — decodable on every
+  // platform and avoids macOS Chromium's fragmented MediaRecorder blobs.
+  if (_AC) {
+    try {
+      const ctx = new _AC();
+      if (ctx.state === "suspended") { try { await ctx.resume(); } catch (e) {} }
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      const zero = ctx.createGain();
+      zero.gain.value = 0;
+      vsPcmChunks = []; vsPcmSamples = 0; vsPcmRate = ctx.sampleRate || 48000;
+      proc.onaudioprocess = (ev) => {
+        if (!vsOn) return;
+        const inp = ev.inputBuffer.getChannelData(0);
+        const copy = new Float32Array(inp.length);
+        copy.set(inp);
+        vsPcmChunks.push(copy);
+        vsPcmSamples += copy.length;
+        if (vsPcmSamples >= vsPcmRate * 1.2) vfFlushPcm();
+      };
+      src.connect(proc); proc.connect(zero); zero.connect(ctx.destination);
+      vsAudioCtx = ctx; vsAudioSrc = src; vsAudioProc = proc; vsAudioZero = zero;
+      vsStream = stream; vsRec = null; vsMime = "audio/wav";
+      vsSpaceMuted = false; vsOn = true; vsPhase = "listen";
+      try { paintBgBadge(); } catch (e) {}
+      vsUi(); vsLive(""); vsDoubt(null);
+      vsState(t("voice.vf.listening", "Listening — just speak."), false);
+      vsPcmTimer = setInterval(vfFlushPcm, 1500);
+      vfStreamLoop();
+      return;
+    } catch (e) {
+      try { vfPcmStop(); } catch (e2) {}
+    }
+  }
+  if (typeof MediaRecorder === "undefined") {
+    stream.getTracks().forEach(tr => { try { tr.stop(); } catch (e2) {} });
+    vsState(t("voice.vs.noSupport",
+              "this browser cannot record audio (no MediaRecorder)"), true);
+    return;
+  }
   const cands = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
   let mime = "";
   try {
@@ -602,6 +708,7 @@ async function vfStart() {
 
 function vfStop() {
   vsOn = false;
+  try { if (typeof vfPcmStop === "function") vfPcmStop(); } catch (e) {}
   clearTimeout(vfSegTimer); vfSegTimer = null;
   clearTimeout(vfFinalTimer); vfFinalTimer = null;
   if (vfRetryTimer) { clearTimeout(vfRetryTimer); vfRetryTimer = null; }
@@ -657,7 +764,7 @@ async function vfHear(blob) {
     try {
       res = await fetch("/api/stt", {
         method: "POST",
-        headers: { "Content-Type": (vsMime || blob.type || "audio/webm").split(";")[0] },
+        headers: { "Content-Type": (blob && blob.type && blob.type.startsWith("audio/wav") ? "audio/wav" : (vsMime || blob.type || "audio/webm")).split(";")[0] },
         body: blob,
       });
       body = await res.json().catch(() => ({}));
@@ -19886,8 +19993,12 @@ function simpleStored() {
   try { return localStorage.getItem(SIMPLE_KEY) !== "0"; }
   catch (e) { return true; }
 }
-let simpleMode = QS_VIEW ? (QS_VIEW === "home") : simpleStored();
+const SIMPLE_VIEW_NAMES = ["home", "simple-settings", "simple-voice", "simple-team"];
+let simpleMode = QS_VIEW
+  ? (SIMPLE_VIEW_NAMES.includes(QS_VIEW) ? true : (QS_VIEW === "settings" ? simpleStored() : false))
+  : simpleStored();
 let currentView = VIEWS.includes(QS_VIEW) ? QS_VIEW : (simpleMode ? "home" : "overview");
+if (simpleMode && QS_VIEW === "settings") currentView = "simple-settings";
 let simpleHomeData = null;
 let simpleHomeMission = null;
 let homeListening = false;
@@ -22528,6 +22639,7 @@ function setSimpleMode(on) {
 
 function openSimpleSettings() {
   simpleMode = true;
+  try { localStorage.setItem(SIMPLE_KEY, "1"); } catch (e) {}
   applySimpleMode();
   setView("simple-settings", true);
   void refreshSimpleHome();

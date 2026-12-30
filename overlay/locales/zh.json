@@ -4139,5 +4139,7 @@
   "onb.roleV": "语音",
   "onb.roleR": "完成",
   "onb.railTip": "可选步骤可以跳过，之后随时在设置里修改。",
-  "st.hideProcess": "收起过程"
+  "st.hideProcess": "收起过程",
+  "hub.shot.remove": "点击删除这张截图",
+  "hub.shot.removed": "截图已删除，可以重新截屏。"
 }

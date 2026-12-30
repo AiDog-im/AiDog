@@ -812,6 +812,43 @@ async function checkConsoleUpdate() {
   }
 }
 
+async function healStaleConsole() {
+  if (!state.repo || !state.base) return;
+  let expected = '';
+  try { expected = folderVersion(state.repo, fs) || ''; } catch (e) { expected = ''; }
+  if (!expected) return;
+  try {
+    const hres = await fetch(`${state.base}/api/health`, { cache: 'no-store' });
+    const h = hres.ok ? await hres.json() : {};
+    if (h && String(h.version || '') === expected) return;
+    log(`console version ${h && h.version ? h.version : '?'} != folder ${expected}; refreshing stale console`);
+    let token = '';
+    try { token = (require('./secretstore').inspectWebToken(state.repo, process.env) || {}).token || ''; } catch (e) { token = ''; }
+    if (token) {
+      try {
+        await fetch(`${state.base}/api/service/restart`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+          body: JSON.stringify({ target: 'console' }),
+        });
+      } catch (e) { /* console may die before answering */ }
+    }
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 700));
+      try {
+        const r = await fetch(`${state.base}/api/health`, { cache: 'no-store' });
+        if (r.ok) {
+          const d = await r.json();
+          if (String(d && d.version || '') === expected) return;
+        }
+      } catch (e) { /* restarting */ }
+    }
+  } catch (err) {
+    log(`stale console check failed: ${err.message}`);
+  }
+}
+
 function createMainWindow(url) {
   const win = new BrowserWindow({
     width: 1280,
@@ -1997,6 +2034,7 @@ async function boot() {
   }
   state.console = consoleState;
   state.base = consoleState.base;
+  if (!SELFTEST) { try { await healStaleConsole(); } catch (e) { log(`stale heal failed: ${e.message}`); } }
   startGuideWatch();
   diagLog(`boot version=${app.getVersion()} platform=${process.platform} electron=${process.versions.electron} softwareGL=${SOFTWARE_GL} base=${state.base}`);
   try {

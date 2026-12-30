@@ -2095,7 +2095,7 @@ both locale packs (4046 keys). Existing CV-1..CV-8 camera legs still pass.
 The team room view now leads with a plain summary (member count and message
 count) and one chip per member showing name, role and live status (idle /
 working / waiting / failed), while the message process stays folded to the
-recent few with Show all / Show less. Locale packs are now 4141 keys.
+recent few with Show all / Show less. Locale packs are now 4143 keys.
 
 
 ## Selected design pages closure audit (G2, G3, G4, G6, G8, G9, G10, G12)
@@ -2140,7 +2140,7 @@ The More settings button now opens the G9 plain settings page: four groups
 (Everyday, Access & safety, Privacy, Data) backed by live readiness facts,
 with the complete console one click away under Advanced settings. A shared
 `omni.css` layer applies the white-paper and droplet-blue visual language to
-the whole console and mobile layouts. Locale packs are now 4141 keys.
+the whole console and mobile layouts. Locale packs are now 4143 keys.
 
 
 ## v0.6.2 fixes: update loop, voice entry and simple views
@@ -2157,4 +2157,16 @@ recorder state. The voice view shows the centered orb, start/stop, voice
 settings and privacy note. The G11 team workroom lists rooms, member status
 chips and a folded process view backed by `/api/teamrooms`. The onboarding card
 shows a six-step progress rail with optional steps marked. Mobile simple mode
-uses three bottom tabs. Locale packs are now 4141 keys.
+uses three bottom tabs. Locale packs are now 4143 keys.
+
+
+## v0.6.3: Web Audio WAV voice, startup recovery, screenshot delete
+
+Voice capture now prefers Web Audio PCM chunks encoded as 16 kHz mono WAV,
+avoiding fragmented MediaRecorder blobs on macOS. The startup page treats a
+missing older `/api/startup` route as "continue to console" instead of hanging
+on boot. Desktop checks the attached console's health version against the
+folder version and requests a console restart when stale. The screenshot chip
+in the desktop window is clickable to remove a wrong capture before retaking.
+Simple-mode deep links keep simple mode active after reload. Locale packs are
+now 4143 keys.

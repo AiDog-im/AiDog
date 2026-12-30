@@ -107,10 +107,20 @@
     const q = state.skip.length ? ("?skip=" + encodeURIComponent(state.skip.join(","))) : "";
     try {
       const res = await fetch("/api/startup" + q, { cache: "no-store" });
-      const doc = await res.json();
+      const doc = await res.json().catch(() => null);
+      // Older consoles do not expose /api/startup (404) or answer a shape
+      // without steps. During boot that must never trap the window on the
+      // progress page -- continue straight to the console.
+      if (!res.ok || !doc || typeof doc !== "object" || Array.isArray(doc) ||
+          !Array.isArray(doc.steps) || !doc.steps.length) {
+        render({ ready: true, steps: [] });
+        if (state.boot) continueBoot();
+        return;
+      }
       render(doc);
     } catch (e) {
-      render({ ready: false, steps: [] });
+      if (state.boot) { render({ ready: true, steps: [] }); continueBoot(); }
+      else render({ ready: false, steps: [] });
     }
   }
   const retry = $("startupRetry");

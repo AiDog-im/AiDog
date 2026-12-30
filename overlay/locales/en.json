@@ -4139,5 +4139,7 @@
   "onb.roleV": "Voice",
   "onb.roleR": "Done",
   "onb.railTip": "Optional steps can be skipped and changed later in Settings.",
-  "st.hideProcess": "Hide process"
+  "st.hideProcess": "Hide process",
+  "hub.shot.remove": "Click to remove this screenshot",
+  "hub.shot.removed": "Screenshot removed — take another one whenever you like."
 }
