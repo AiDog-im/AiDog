@@ -852,16 +852,19 @@ async function healStaleConsole() {
     log(`console version ${h && h.version ? h.version : '?'} != folder ${expected}; refreshing stale console`);
     let token = '';
     try { token = (require('./secretstore').inspectWebToken(state.repo, process.env) || {}).token || ''; } catch (e) { token = ''; }
+    let restartAsked = false;
     if (token) {
       try {
-        await fetch(`${state.base}/api/service/restart`, {
+        const rr = await fetch(`${state.base}/api/service/restart`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
           body: JSON.stringify({ target: 'console' }),
         });
+        restartAsked = !!(rr && rr.ok);
       } catch (e) { /* console may die before answering */ }
     }
-    const deadline = Date.now() + 30000;
+    if (!restartAsked) return;
+    const deadline = Date.now() + 12000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 700));
       try {
@@ -2062,7 +2065,7 @@ async function boot() {
   }
   state.console = consoleState;
   state.base = consoleState.base;
-  if (!SELFTEST) { try { await healStaleConsole(); } catch (e) { log(`stale heal failed: ${e.message}`); } }
+  if (!SELFTEST) { void healStaleConsole().catch((e) => log(`stale heal failed: ${e.message}`)); }
   startGuideWatch();
   diagLog(`boot version=${app.getVersion()} platform=${process.platform} electron=${process.versions.electron} softwareGL=${SOFTWARE_GL} base=${state.base}`);
   try {

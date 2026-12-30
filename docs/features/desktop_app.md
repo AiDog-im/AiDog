@@ -2182,3 +2182,8 @@ user and assistant lines. The Windows self-update helper is launched by
 absolute PowerShell path, spawn success is awaited before quitting, failures
 keep the window open, and the swap script retries moves and logs outcomes.
 Locale packs are now 4145 keys.
+
+
+## v0.6.6: non-blocking startup
+
+Desktop now starts the stale-console heal check in the background so the main window appears immediately instead of waiting up to 30 seconds on a mismatched old server.
