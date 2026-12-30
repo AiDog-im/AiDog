@@ -143,7 +143,17 @@ if (-not $moved) {
   "move-new-failed" | Add-Content -LiteralPath $log
   exit 1
 }
-${writeVer}try { Start-Process -FilePath $target } catch { "start-failed" | Add-Content -LiteralPath $log }
+${writeVer}$launched = $false
+try {
+  Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -ErrorAction Stop
+  $launched = $true
+} catch {
+  try {
+    & cmd.exe /c start "" "$target"
+    $launched = $true
+  } catch {}
+}
+if ($launched) { "launched" | Add-Content -LiteralPath $log } else { "start-failed" | Add-Content -LiteralPath $log }
 "done" | Add-Content -LiteralPath $log
 Remove-Item -LiteralPath $backup -Force -Recurse
 Remove-Item -LiteralPath $PSCommandPath -Force
