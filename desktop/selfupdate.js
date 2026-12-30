@@ -117,22 +117,35 @@ function winHelperScript({ pid, target, newExe, versionFile, version }) {
     ? `Set-Content -LiteralPath ${q(versionFile)} -Value ${q(version)} -NoNewline -ErrorAction SilentlyContinue\n`
     : '';
   return `$ErrorActionPreference = 'SilentlyContinue'
+$log = "$env:TEMP\\aidog-shell-update.log"
+"started pid=${Number(pid) || 0} target=${q(target)}" | Add-Content -LiteralPath $log
 $oldPid = ${Number(pid) || 0}
 try { Wait-Process -Id $oldPid -Timeout 60 -ErrorAction SilentlyContinue } catch {}
-Start-Sleep -Milliseconds 700
+for ($i = 0; $i -lt 240; $i++) {
+  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 250
+}
+Start-Sleep -Milliseconds 900
 $target = ${q(target)}
 $new = ${q(newExe)}
 $backup = "$target.aidog-old"
-if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -Recurse }
-try { Move-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop } catch { exit 1 }
-try {
-  Move-Item -LiteralPath $new -Destination $target -Force -ErrorAction Stop
-} catch {
-  Move-Item -LiteralPath $backup -Destination $target -Force
+for ($i = 0; $i -lt 20; $i++) {
+  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -Recurse }
+  try { Move-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 300 }
+}
+if (-not (Test-Path -LiteralPath $backup)) { "move-old-failed" | Add-Content -LiteralPath $log; exit 1 }
+$moved = $false
+for ($i = 0; $i -lt 20; $i++) {
+  try { Move-Item -LiteralPath $new -Destination $target -Force -ErrorAction Stop; $moved = $true; break } catch { Start-Sleep -Milliseconds 300 }
+}
+if (-not $moved) {
+  try { Move-Item -LiteralPath $backup -Destination $target -Force } catch {}
+  "move-new-failed" | Add-Content -LiteralPath $log
   exit 1
 }
-try { Start-Process -FilePath $target } catch { exit 1 }
-${writeVer}Remove-Item -LiteralPath $backup -Force -Recurse
+${writeVer}try { Start-Process -FilePath $target } catch { "start-failed" | Add-Content -LiteralPath $log }
+"done" | Add-Content -LiteralPath $log
+Remove-Item -LiteralPath $backup -Force -Recurse
 Remove-Item -LiteralPath $PSCommandPath -Force
 exit 0
 `;

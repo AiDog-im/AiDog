@@ -565,6 +565,9 @@ function vfDownsample16k(chunks, rate) {
 
 function vfEncodeWav16k(samples) {
   const n = samples.length;
+  let peak = 0;
+  for (let i = 0; i < n; i++) { const a = Math.abs(samples[i] || 0); if (a > peak) peak = a; }
+  const gain = peak > 0.0005 ? Math.min(8, 0.85 / peak) : 0;
   const buf = new ArrayBuffer(44 + n * 2);
   const dv = new DataView(buf);
   const wstr = (o, t) => { for (let i = 0; i < t.length; i++) dv.setUint8(o + i, t.charCodeAt(i)); };
@@ -575,7 +578,7 @@ function vfEncodeWav16k(samples) {
   dv.setUint32(40, n * 2, true);
   let off = 44;
   for (let i = 0; i < n; i++) {
-    const v = Math.max(-1, Math.min(1, samples[i] || 0));
+    const v = Math.max(-1, Math.min(1, (samples[i] || 0) * gain));
     dv.setInt16(off, v < 0 ? v * 32768 : v * 32767, true);
     off += 2;
   }
@@ -588,6 +591,10 @@ function vfFlushPcm() {
   const rate = vsPcmRate || 48000;
   vsPcmChunks = []; vsPcmSamples = 0;
   const pcm16 = vfDownsample16k(chunks, rate);
+  let sum = 0;
+  for (let i = 0; i < pcm16.length; i++) sum += pcm16[i] * pcm16[i];
+  const rms = Math.sqrt(sum / Math.max(1, pcm16.length));
+  if (rms < 0.0008) return;
   const wav = vfEncodeWav16k(pcm16);
   const blob = new Blob([wav], { type: "audio/wav" });
   void vfHear(blob);
@@ -642,6 +649,8 @@ async function vfStart() {
   vfSince = 0;
   vfPartial = ""; vfHearing = false; vfThinking = false; vfSpeaking = false;
   vfTtsQ = []; vfAudio = null; vfHadSentence = false;
+  const _svTx = document.getElementById("svTranscript");
+  if (_svTx) { _svTx.innerHTML = ""; _svTx.hidden = true; }
   // Preferred: Web Audio PCM chunks encoded as WAV — decodable on every
   // platform and avoids macOS Chromium's fragmented MediaRecorder blobs.
   if (_AC) {
@@ -660,7 +669,7 @@ async function vfStart() {
         copy.set(inp);
         vsPcmChunks.push(copy);
         vsPcmSamples += copy.length;
-        if (vsPcmSamples >= vsPcmRate * 1.2) vfFlushPcm();
+        if (vsPcmSamples >= vsPcmRate * 2.6) vfFlushPcm();
       };
       src.connect(proc); proc.connect(zero); zero.connect(ctx.destination);
       vsAudioCtx = ctx; vsAudioSrc = src; vsAudioProc = proc; vsAudioZero = zero;
@@ -669,7 +678,7 @@ async function vfStart() {
       try { paintBgBadge(); } catch (e) {}
       vsUi(); vsLive(""); vsDoubt(null);
       vsState(t("voice.vf.listening", "Listening — just speak."), false);
-      vsPcmTimer = setInterval(vfFlushPcm, 1500);
+      vsPcmTimer = setInterval(vfFlushPcm, 2600);
       vfStreamLoop();
       return;
     } catch (e) {
@@ -810,6 +819,7 @@ async function vfSendTranscript() {
   if (!text || !vsSidReady()) return;
   vfPartial = "";
   vfHadSentence = false;
+  svAppendVoiceLine("you", text);
   const out = await vfPost({ action: "transcript", id: vfSid, text });
   if (out.ok && out.doc && out.doc.handled === "takeover") {
     vfThinking = false;
@@ -944,11 +954,14 @@ function vfHandleEvent(kind, doc) {
   const d = (doc.data && typeof doc.data === "object") ? doc.data : {};
   if (kind === "sentence") {
     vfHadSentence = true;
+    svAppendVoiceLine("ai", d.text);
     vfQueueSpeak(d.text);
   } else if (kind === "reply") {
     vfThinking = false;
-    if (!vfHadSentence) vfQueueSpeak(d.text);
-    else vfHadSentence = false;
+    if (!vfHadSentence) {
+      svAppendVoiceLine("ai", d.text);
+      vfQueueSpeak(d.text);
+    } else vfHadSentence = false;
   } else if (kind === "interrupted") {
     vfThinking = false;
     if (vfAudio) { try { vfAudio.pause(); } catch (e) {} vfAudio = null; }
@@ -997,6 +1010,18 @@ function vsLive(text) {
     sv.textContent = text || "";
     sv.hidden = !text;
   }
+}
+
+function svAppendVoiceLine(role, text) {
+  const box = document.getElementById("svTranscript");
+  if (!box || !text) return;
+  const row = document.createElement("div");
+  row.className = "sv-line sv-" + role;
+  const who = role === "you" ? t("sv.you", "You") : t("sv.assistant", "AiDog");
+  row.innerHTML = "<b>" + escapeHtml(who) + "</b><span>" + escapeHtml(String(text)) + "</span>";
+  box.appendChild(row);
+  box.hidden = false;
+  try { box.scrollTop = box.scrollHeight; } catch (e) {}
 }
 
 function paintSimpleVoiceUi() {
@@ -19988,7 +20013,7 @@ async function commSendReply(num) {
 const VIEWS = ["home", "simple-settings", "simple-voice", "simple-team", "overview", "chat", "skills", "pipeline", "exchange", "evolution",
                "stream", "community", "sniff", "help", "settings"];
 const QS_VIEW = (params.get("view") || "").toLowerCase();
-const SIMPLE_KEY = "aidog_simple_mode";
+const SIMPLE_KEY = "aidog_simple_mode_v2";
 function simpleStored() {
   try { return localStorage.getItem(SIMPLE_KEY) !== "0"; }
   catch (e) { return true; }

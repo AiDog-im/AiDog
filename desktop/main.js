@@ -671,10 +671,38 @@ function setupIpc() {
           pid: process.pid, target, newExe: file,
           versionFile, version: want,
         }), 'utf8');
-        const child = spawn('powershell.exe',
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+        const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+        const psAbs = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        const psExe = fs.existsSync(psAbs) ? psAbs : 'powershell.exe';
+        const child = spawn(psExe,
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script],
           { detached: true, stdio: 'ignore', cwd: tmp, windowsHide: true });
-        child.unref();
+        let spawned;
+        try {
+          spawned = await new Promise((resolve) => {
+            let settled = false;
+            const done = (ok, why) => {
+              if (settled) return;
+              settled = true;
+              if (!ok) log(`update helper spawn failed: ${why || 'unknown'}`);
+              resolve(ok);
+            };
+            child.once('spawn', () => done(true));
+            child.once('error', (err) => done(false, err.message));
+            setTimeout(() => done(!!child.pid, 'spawn timeout'), 2000);
+          });
+        } catch (err) {
+          spawned = false;
+          log(`update helper exception: ${err.message}`);
+        }
+        if (!spawned) {
+          state.shellUpdating = false;
+          try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
+          const why = 'update helper could not start';
+          progress({ phase: 'shell-error', error: why });
+          return { ok: false, error: why };
+        }
+        try { child.unref(); } catch { /* already unref */ }
       } else {
         state.shellUpdating = false;
         return { ok: false, skipped: true, reason: 'unsupported' };

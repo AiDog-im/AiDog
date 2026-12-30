@@ -245,3 +245,11 @@ input, select, textarea {
   .st-grid { grid-template-columns: 1fr; }
   .sv-orb { width: 138px; height: 138px; }
 }
+
+.sv-transcript { width:min(680px,100%); max-height:220px; overflow:auto; margin-top:6px;
+  display:flex; flex-direction:column; gap:8px; }
+.sv-transcript[hidden] { display:none; }
+.sv-line { display:flex; gap:8px; align-items:flex-start; font-size:12.5px; line-height:1.55;
+  border:1px solid var(--omni-line-soft); border-radius:10px; padding:7px 10px; background:#fff; }
+.sv-line b { flex:none; color:var(--omni-ink); font-weight:650; }
+.sv-line.sv-ai { background:#f2f8ff; border-color:rgba(40,146,255,.28); }

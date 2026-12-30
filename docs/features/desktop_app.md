@@ -2095,7 +2095,7 @@ both locale packs (4046 keys). Existing CV-1..CV-8 camera legs still pass.
 The team room view now leads with a plain summary (member count and message
 count) and one chip per member showing name, role and live status (idle /
 working / waiting / failed), while the message process stays folded to the
-recent few with Show all / Show less. Locale packs are now 4143 keys.
+recent few with Show all / Show less. Locale packs are now 4145 keys.
 
 
 ## Selected design pages closure audit (G2, G3, G4, G6, G8, G9, G10, G12)
@@ -2140,7 +2140,7 @@ The More settings button now opens the G9 plain settings page: four groups
 (Everyday, Access & safety, Privacy, Data) backed by live readiness facts,
 with the complete console one click away under Advanced settings. A shared
 `omni.css` layer applies the white-paper and droplet-blue visual language to
-the whole console and mobile layouts. Locale packs are now 4143 keys.
+the whole console and mobile layouts. Locale packs are now 4145 keys.
 
 
 ## v0.6.2 fixes: update loop, voice entry and simple views
@@ -2157,7 +2157,7 @@ recorder state. The voice view shows the centered orb, start/stop, voice
 settings and privacy note. The G11 team workroom lists rooms, member status
 chips and a folded process view backed by `/api/teamrooms`. The onboarding card
 shows a six-step progress rail with optional steps marked. Mobile simple mode
-uses three bottom tabs. Locale packs are now 4143 keys.
+uses three bottom tabs. Locale packs are now 4145 keys.
 
 
 ## v0.6.3: Web Audio WAV voice, startup recovery, screenshot delete
@@ -2169,4 +2169,16 @@ on boot. Desktop checks the attached console's health version against the
 folder version and requests a console restart when stale. The screenshot chip
 in the desktop window is clickable to remove a wrong capture before retaking.
 Simple-mode deep links keep simple mode active after reload. Locale packs are
-now 4143 keys.
+now 4145 keys.
+
+
+## v0.6.4: preference migration, voice quality, Windows helper
+
+Simple mode now uses a versioned preference key (`aidog_simple_mode_v2`) so old
+`"0"` values from earlier releases cannot hide the new simple pages after an
+upgrade. Voice capture flushes 2.6-second Web Audio WAV chunks with peak
+normalization, skips near-silent chunks, and the simple voice page records
+user and assistant lines. The Windows self-update helper is launched by
+absolute PowerShell path, spawn success is awaited before quitting, failures
+keep the window open, and the swap script retries moves and logs outcomes.
+Locale packs are now 4145 keys.
