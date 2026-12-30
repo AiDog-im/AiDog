@@ -6492,6 +6492,7 @@ function refreshTools() {
       verEl.textContent = t("tool.version", "v{v}").replace("{v}", String(v));
       verEl.title = t("tool.versionTip", "current version");
       verEl.hidden = false;
+      paintSimpleSettings();
     } else {
       verEl.hidden = true;
     }
@@ -6500,8 +6501,33 @@ function refreshTools() {
 
 /* --------------------------------------------------------------- version -- */
 let versionData = null;
+let shellVersion = "";
 let updApplying = false, updToastTimer = null;
 let updForceShow = false;          // explicit CHECK overrides a stored dismissal
+function verNewer(a, b) {
+  const x = String(a || "").replace(/^v/, "").split(".").map(n => parseInt(n, 10) || 0);
+  const y = String(b || "").replace(/^v/, "").split(".").map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  }
+  return false;
+}
+async function refreshShellVersion() {
+  const shell = window.aidogShell;
+  if (shell && typeof shell.getVersion === "function") {
+    try { shellVersion = String(await shell.getVersion() || ""); } catch (e) { /* keep old */ }
+  }
+  return shellVersion;
+}
+function shellOutdated() {
+  return !!(versionData && versionData.latest && shellVersion &&
+    verNewer(versionData.latest, shellVersion));
+}
+function updRestartOnly() {
+  return !!(versionData && versionData.restart_required === true &&
+    versionData.on_disk && versionData.on_disk === versionData.latest &&
+    !shellOutdated());
+}
 /* Car ANNOUNCE-1: "I read this release note" is a STORED fact, not a tab's
    memory. It lives in `settings.update.dismissed` (one version string), so
    closing the browser does not bring the same note back, and the next
@@ -6541,10 +6567,13 @@ function renderVersion() {
   // folder beside itself and activates it in place (car HUB-17 + UPD-1), a
   // git checkout fast-forwards with the same button.
   const busy = updApplying || updStaging;
+  const needProduct = !!(versionData && versionData.update_available === true);
+  const needShell = shellOutdated();
+  const restartOnly = updRestartOnly();
   if (applyBtn) {
-    applyBtn.hidden = busy || !(versionData &&
-      versionData.update_available === true);
-    applyBtn.textContent = t("upd.apply", "UPDATE NOW");
+    applyBtn.hidden = busy || restartOnly || !(needProduct || needShell);
+    applyBtn.textContent = restartOnly
+      ? t("upd.restartBtn", "RESTART NEEDED") : t("upd.apply", "UPDATE NOW");
   }
   const link = document.getElementById("updateFolderLink");
   if (link) link.hidden = true;
@@ -6553,7 +6582,7 @@ function renderVersion() {
   // Car ANNOUNCE-1: reading the note is offered wherever there IS one —
   // including nothing at all once this release has been dismissed, because
   // "do not show me this one" covers the banner AND its door.
-  const live = !!(versionData && versionData.update_available === true
+  const live = !!(versionData && (needProduct || needShell || restartOnly)
     && (!updDismissed(versionData.latest) || updForceShow));
   const notesBtn = document.getElementById("updateNotesBtn");
   if (notesBtn) notesBtn.hidden = !(live && updHasNotes());
@@ -6562,9 +6591,12 @@ function renderVersion() {
     banner.hidden = false;
     const headline = window.AidogNotes
       ? window.AidogNotes.headline(updPicked().text, 90) : "";
-    document.getElementById("updateText").textContent =
-      t("upd.text", "UPDATE v{v} AVAILABLE").replace("{v}", versionData.latest) +
-      (headline ? " — " + headline : "");
+    document.getElementById("updateText").textContent = restartOnly
+      ? t("upd.restartNeeded", "RESTART NEEDED — v{disk} is on disk; running v{run}")
+          .replace("{disk}", String(versionData.on_disk || versionData.latest || ""))
+          .replace("{run}", String(versionData.installed || ""))
+      : (t("upd.text", "UPDATE v{v} AVAILABLE").replace("{v}", versionData.latest) +
+         (headline ? " — " + headline : ""));
     banner.title = versionData.self_update === false
       ? t("upd.folderHint", "One-click upgrade downloads the new version, carries your memory, sessions, settings and keys across, swaps it into place, restarts the console and verifies it. Keep this page open until it finishes.")
       : t("upd.confirm", "Apply the update now? Services restart during the upgrade.");
@@ -6703,14 +6735,19 @@ async function updateCheck() {
   const btn = document.getElementById("updateCheckBtn");
   if (btn) btn.disabled = true;
   try {
+    await refreshShellVersion();
     const res = await fetch("/api/version?fresh=1");
     if (!res.ok) throw new Error("HTTP " + res.status);
     const d = await res.json();
     if (!d || typeof d !== "object") throw new Error("bad payload");
     versionData = d;
-    updForceShow = versionData.update_available === true;
+    updForceShow = versionData.update_available === true || shellOutdated() || updRestartOnly();
     renderVersion();
-    if (versionData.update_available === true) {
+    if (updRestartOnly()) {
+      updToast(t("upd.restartNeeded", "RESTART NEEDED — v{disk} is on disk; running v{run}")
+        .replace("{disk}", String(versionData.on_disk || ""))
+        .replace("{run}", String(versionData.installed || "")), true);
+    } else if (versionData.update_available === true || shellOutdated()) {
       updToast(t("upd.text", "UPDATE v{v} AVAILABLE")
         .replace("{v}", String(versionData.latest || "")), false);
     } else if (versionData.update_available === false) {
@@ -6866,29 +6903,30 @@ function scheduleWebAutoUpdate(ms) {
 async function webAutoUpdateCheck() {
   const u = (settings && settings.update) || {};
   const intervalMs = webAutoUpdateHours() * 3600000;
-  if (u.auto !== true) return;
   const token = localStorage.getItem(TOKEN_KEY) || "";
-  if (!token) { scheduleWebAutoUpdate(intervalMs); return; }
+  await refreshShellVersion();
   if (chatBusy || chatQPending || updStaging || updApplying) {
     scheduleWebAutoUpdate(10 * 60 * 1000);
     return;
   }
   try {
-    const res = await fetch("/api/version?fresh=1", {
-      headers: { "Authorization": "Bearer " + token },
-    });
+    const opts = token ? { headers: { "Authorization": "Bearer " + token } } : {};
+    const res = await fetch("/api/version?fresh=1", opts);
     if (!res.ok) throw new Error("HTTP " + res.status);
     const d = await res.json();
     if (!d || typeof d !== "object") throw new Error("bad payload");
     versionData = d;
     renderVersion();
-    if (d.update_available === true) {
+    const needProduct = d.update_available === true;
+    const needShell = shellOutdated();
+    if ((needProduct || needShell) && !updRestartOnly()) {
+      if (u.auto !== true || !token) { scheduleWebAutoUpdate(intervalMs); return; }
       webAutoUpdateBackoff = 0;
       await runWebUpdateFlow(true, false);
       return;
     }
     webAutoUpdateBackoff = 0;
-    scheduleWebAutoUpdate(intervalMs);
+    scheduleWebAutoUpdate(updRestartOnly() ? Math.min(intervalMs, 60000) : intervalMs);
   } catch (e) {
     const base = Math.min(intervalMs, 15 * 60 * 1000);
     webAutoUpdateBackoff = webAutoUpdateBackoff
@@ -6899,8 +6937,33 @@ async function webAutoUpdateCheck() {
 
 async function runWebUpdateFlow(auto, allowConfirm) {
   if (updStaging || updApplying) return;
-  if (!versionData || versionData.update_available !== true) return;
+  if (!versionData) return;
+  if (updRestartOnly()) {
+    updToast(t("upd.restartNeeded", "RESTART NEEDED — v{disk} is on disk; running v{run}")
+      .replace("{disk}", String(versionData.on_disk || ""))
+      .replace("{run}", String(versionData.installed || "")), true);
+    return;
+  }
+  const needProduct = versionData.update_available === true;
+  if (!needProduct && !shellOutdated()) return;
+  if (needProduct && versionData.restart_required === true
+      && versionData.on_disk === versionData.latest) {
+    updToast(t("upd.restartNeeded", "RESTART NEEDED — v{disk} is on disk; running v{run}")
+      .replace("{disk}", String(versionData.on_disk || ""))
+      .replace("{run}", String(versionData.installed || "")), true);
+    return;
+  }
   const folder = versionData.self_update === false;
+  if (!needProduct) {
+    // The product folder is already current; only the Desktop shell is older.
+    const wantShell = String(versionData.latest || "");
+    updStaging = false;
+    updApplying = true;
+    updToast(t("upd.shellStarting", "updating the Desktop app to v{v}…")
+      .replace("{v}", wantShell), false);
+    await finishWebProductUpdate(wantShell, auto);
+    return;
+  }
   if (!folder && allowConfirm && !auto && !window.confirm(t("upd.confirm",
       "Apply the update now? Services restart during the upgrade."))) return;
   const token = localStorage.getItem(TOKEN_KEY) || "";
@@ -19767,7 +19830,7 @@ async function commSendReply(num) {
 /* All ten views live in the same document; the inactive ones are hidden with
    CSS, so every poller keeps writing into real DOM and ids stay stable.
    ?view=<name> deep-links the active view (default: overview). */
-const VIEWS = ["home", "overview", "chat", "skills", "pipeline", "exchange", "evolution",
+const VIEWS = ["home", "simple-settings", "overview", "chat", "skills", "pipeline", "exchange", "evolution",
                "stream", "community", "sniff", "help", "settings"];
 const QS_VIEW = (params.get("view") || "").toLowerCase();
 const SIMPLE_KEY = "aidog_simple_mode";
@@ -22415,6 +22478,43 @@ function setSimpleMode(on) {
   setView(simpleMode ? "home" : "overview", true);
 }
 
+function openSimpleSettings() {
+  simpleMode = true;
+  applySimpleMode();
+  setView("simple-settings", true);
+  void refreshSimpleHome();
+  paintSimpleSettings();
+}
+
+function paintSimpleSettings() {
+  const d = simpleHomeData;
+  const checking = t("act.checking", "Checking…");
+  const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  setText("ssModelState", !d ? checking
+    : (d.modelReady ? t("ss.modelReady", "Current model is connected")
+                    : t("ss.modelNotReady", "Model is not set up yet")));
+  setText("ssVoiceState", !d ? checking
+    : (d.voiceReady ? t("ss.voiceReady", "Voice input is ready")
+                    : t("ss.voiceNotReady", "Voice input needs setup")));
+  setText("ssDevState", !d ? checking
+    : (d.devReady ? t("ss.devReady", "Permissions look ready")
+                  : t("ss.devNotReady", "Some permissions need attention")));
+  const v = (statusData && statusData.version) || (versionData && versionData.installed) || "";
+  const sv = document.getElementById("ssVersion");
+  if (sv) sv.textContent = v ? t("ss.running", "Local v{v}").replace("{v}", String(v)) : "";
+  const active = document.querySelector(".ss-tab.is-active");
+  document.querySelectorAll(".ss-panel").forEach(p => {
+    p.hidden = !active || p.dataset.ssPanel !== active.dataset.ssTab;
+  });
+}
+
+function openSimpleSettingsCard(cardId) {
+  simpleMode = false;
+  try { localStorage.setItem(SIMPLE_KEY, "0"); } catch (e) {}
+  applySimpleMode();
+  cmdkGotoSettings(cardId);
+}
+
 function plainTaskState(state) {
   const map = {
     planned: ["home.taskQueued", "Queued"],
@@ -22549,7 +22649,7 @@ function paintSimpleHome() {
 }
 
 async function refreshSimpleHome() {
-  if (currentView !== "home") return;
+  if (currentView !== "home" && currentView !== "simple-settings") return;
   let ctl = null, voice = null, cap = null, setup = null, mission = null;
   try {
     const [r1, r2, r3, r4, r5] = await Promise.all([
@@ -22573,6 +22673,7 @@ async function refreshSimpleHome() {
     ? setup.model.reachable : null;
   simpleHomeData = { pending, running, devReady, modelReady, voiceReady, capReady };
   paintSimpleHome();
+  paintSimpleSettings();
   maybeAutoOpenOnboard();
   const cl = document.getElementById("checkLayer");
   if (cl && !cl.hidden) renderCheckRows();
@@ -23253,7 +23354,10 @@ if (backWinEl && window.aidogShell && window.aidogShell.isElectron) {
   });
 }
 document.querySelectorAll(".nav-item").forEach(btn => {
-  btn.addEventListener("click", () => setView(btn.dataset.view, true));
+  btn.addEventListener("click", () => {
+    if (simpleMode && btn.dataset.view === "settings") { openSimpleSettings(); return; }
+    setView(btn.dataset.view, true);
+  });
 });
 /* delta4: community panel — manual refresh busts the server's 600s cache,
    the category select just re-filters the payload already in memory. */
@@ -23867,6 +23971,15 @@ const deskAutoStartEl = document.getElementById("deskAutoStart");
 if (deskAutoStartEl) deskAutoStartEl.addEventListener("change", () => deskAutoStartWrite(deskAutoStartEl.checked));
 if (window.aidogShell && typeof window.aidogShell.onUpdateProgress === "function") {
   window.aidogShell.onUpdateProgress(webShellUpdateProgress);
+}
+if (window.aidogShell && typeof window.aidogShell.onUpdateAvailable === "function") {
+  window.aidogShell.onUpdateAvailable((d) => {
+    if (d && typeof d === "object") {
+      versionData = Object.assign({}, versionData || {}, d);
+      renderVersion();
+    }
+    void webAutoUpdateCheck();
+  });
 }
 loadDeskAutoStart();
 /* P-A2 PROACTIVE card: the switch, the five fields and the tag board. The
@@ -26373,7 +26486,7 @@ runBoot();
 applySimpleMode();
 setView(currentView, false);      // deep link applied before the first paint
 loadLang(startLang);
-loadSettings().then(() => { scheduleRefresh(); renderVoice(); initSettingsPanels(); renderExtensions(); associateSettingsLabels(); scheduleWebAutoUpdate(1500); });
+loadSettings().then(() => { scheduleRefresh(); renderVoice(); initSettingsPanels(); renderExtensions(); associateSettingsLabels(); refreshShellVersion().then(() => renderVersion()); scheduleWebAutoUpdate(1500); });
 refreshStatus(); refreshUsage(); refreshSelf(); refreshEvents(); refreshVersion(); refreshSkills();
 wireSkillsActions();        // car H: chips / install / switch / remove (once)
 refreshControl();      // car 7 (D11): tail row + guardrails status at boot
@@ -27136,7 +27249,46 @@ document.addEventListener("DOMContentLoaded", () => {
   const openChat = document.getElementById("homeOpenChat");
   if (openChat) openChat.addEventListener("click", () => setView("chat", true));
   const toggle = document.getElementById("simpleBtn");
-  if (toggle) toggle.addEventListener("click", () => setSimpleMode(!simpleMode));
+  if (toggle) toggle.addEventListener("click", () => {
+    if (simpleMode) openSimpleSettings();
+    else setSimpleMode(true);
+  });
+  const ssRoot = document.getElementById("view-simple-settings");
+  if (ssRoot) {
+    ssRoot.addEventListener("click", (ev) => {
+      const tab = ev.target.closest("[data-ss-tab]");
+      if (tab) {
+        document.querySelectorAll(".ss-tab").forEach(b => {
+          const on = b === tab;
+          b.classList.toggle("is-active", on);
+          b.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        paintSimpleSettings();
+        return;
+      }
+      const act = ev.target.closest("[data-ss-action]");
+      if (!act) return;
+      const what = act.dataset.ssAction;
+      if (what === "home") { setView("home", true); return; }
+      if (what === "advanced") {
+        setSimpleMode(false);
+        setView("settings", true);
+        return;
+      }
+      if (what === "camera") {
+        const sh = window.aidogShell;
+        if (sh && typeof sh.openCamera === "function") sh.openCamera();
+        else window.open("/app/camera.html", "_blank", "noopener");
+        return;
+      }
+      if (what === "dev") { void refreshSimpleHome(); return; }
+      if (what === "model" || what === "voice") { openSimpleSettingsCard("modelCard"); return; }
+      if (what === "security") { openSimpleSettingsCard("securityCard"); return; }
+      if (what === "devcard") { openSimpleSettingsCard("consoleCard"); return; }
+      if (what === "backup") { openSimpleSettingsCard("backupCard"); return; }
+      if (what === "reset") { openSimpleSettingsCard("dataCard"); return; }
+    });
+  }
 })();
 
 

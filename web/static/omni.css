@@ -1,0 +1,140 @@
+/* AiDog 0.6 omnibus visual language: white paper + droplet blue.
+   Overrides the legacy console chrome so every view shares the final design
+   tokens while keeping the existing functional DOM and tests intact. */
+:root {
+  --omni-paper: #fcfcfa;
+  --omni-panel: #ffffff;
+  --omni-line: rgba(165, 183, 202, .5);
+  --omni-line-soft: #e4ebf2;
+  --omni-blue: #1668d8;
+  --omni-ink: #1c519a;
+  --omni-navy: #001633;
+  --omni-muted: #4c6684;
+  --omni-wash: rgba(40, 146, 255, .09);
+  --omni-radius: 14px;
+}
+body {
+  background:
+    radial-gradient(1100px 560px at 50% -12%, #f5f9fc, transparent 72%),
+    var(--omni-paper);
+  color: #133659;
+  font-family: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.sidebar {
+  background: rgba(252, 252, 250, .94);
+  border-right: 1px solid var(--omni-line-soft);
+  box-shadow: none;
+}
+.brand h1 { letter-spacing: .12em; color: var(--omni-navy); }
+.brand .sub { letter-spacing: .08em; color: var(--omni-muted); }
+.nav-item {
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #274766;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.nav-item:hover { background: var(--omni-wash); border-color: rgba(40,146,255,.22); color: var(--omni-ink); }
+.nav-item.is-active {
+  background: var(--omni-wash);
+  border-color: rgba(40,146,255,.38);
+  color: var(--omni-ink);
+  box-shadow: inset 3px 0 0 #2892ff;
+}
+.topbar, .head {
+  background: rgba(252,252,250,.9);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--omni-line-soft);
+}
+.page-head h1, #pageTitle { color: var(--omni-navy); letter-spacing: .01em; }
+.card, .simple-card, .home-card, .bento-card, .glass {
+  border-radius: var(--omni-radius);
+  border: 1px solid var(--omni-line);
+  box-shadow: 0 10px 26px rgba(0,22,51,.07);
+}
+.card { background: var(--omni-panel); }
+.card:hover { border-color: rgba(40,146,255,.45); box-shadow: 0 12px 28px rgba(0,22,51,.08); }
+.card h2 {
+  text-transform: none;
+  letter-spacing: .02em;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--omni-navy);
+}
+.btn {
+  border-radius: 9px;
+  border: 1px solid var(--omni-line-soft);
+  background: #fff;
+  color: #133659;
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
+}
+.btn:hover { border-color: #2892ff; color: var(--omni-ink); box-shadow: none; }
+.btn.primary { background: var(--omni-blue); border-color: var(--omni-blue); color: #fff; }
+.btn.primary:hover { background: #1257bb; border-color: #1257bb; color: #fff; }
+input, select, textarea {
+  border-radius: 9px;
+  border-color: #6f8296;
+  background: #fff;
+  color: #133659;
+}
+.chip, .pill { border-radius: 999px; border: 1px solid var(--omni-line); background: #fff; }
+.chip.on, .pill.on { background: var(--omni-wash); border-color: #2892ff; color: var(--omni-ink); }
+.update-banner {
+  border-radius: 12px;
+  border: 1px solid rgba(40,146,255,.45);
+  background: #f2f8ff;
+  box-shadow: 0 8px 22px rgba(0,22,51,.07);
+}
+/* Simple home (G1) refinement */
+.home-wrap, .simple-home { background: transparent; }
+.home-input, #homeForm {
+  border-radius: 16px;
+  border: 1px solid var(--omni-line);
+  background: #fff;
+  box-shadow: 0 10px 26px rgba(0,22,51,.07);
+}
+.home-chip { border-radius: 999px; border: 1px solid var(--omni-line); background: #fff; color: #274766; }
+.home-chip:hover { border-color: #2892ff; color: var(--omni-ink); background: var(--omni-wash); }
+.home-card { background: #fff; }
+.home-card .home-k { color: var(--omni-muted); letter-spacing: .09em; text-transform: uppercase; font-size: 11px; }
+.home-card .home-big { color: var(--omni-navy); }
+.home-foot .home-link { color: var(--omni-ink); }
+/* G9 simple settings */
+.ss-wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 22px 24px 54px;
+  color: #133659;
+}
+.ss-top { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:18px; }
+.ss-drop { width:14px; height:14px; border-radius:0 50% 50% 50%; transform:rotate(45deg);
+  background: linear-gradient(135deg, #70e4fd, #2892ff); flex:none; }
+.ss-top h2 { font-size:22px; font-weight:650; color:var(--omni-navy); margin:0; }
+.ss-top .ss-sub { color: var(--omni-muted); font-size:12.5px; margin:0; }
+.ss-top .ss-ver { margin-left:auto; font-size:11.5px; color:var(--omni-muted);
+  border:1px solid var(--omni-line); border-radius:999px; padding:3px 10px; background:#fff; }
+.ss-tabs { display:flex; gap:8px; flex-wrap:wrap; margin: 12px 0 18px; }
+.ss-tab { height:34px; padding:0 14px; border-radius:999px; border:1px solid var(--omni-line);
+  background:#fff; color:#274766; font:inherit; font-size:12.5px; cursor:pointer; }
+.ss-tab.is-active { background: var(--omni-wash); border-color:#2892ff; color:var(--omni-ink); font-weight:600; }
+.ss-panel[hidden] { display:none !important; }
+.ss-lead { color:var(--omni-muted); font-size:13px; margin:0 0 14px; }
+.ss-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.ss-card { background:#fff; border:1px solid var(--omni-line); border-radius:14px;
+  padding:16px 18px; box-shadow:0 10px 26px rgba(0,22,51,.07); display:flex; flex-direction:column; gap:8px; }
+.ss-card h3 { margin:0; font-size:15px; color:var(--omni-navy); font-weight:650; }
+.ss-card p { margin:0; color:var(--omni-muted); font-size:12.5px; line-height:1.65; }
+.ss-state { font-size:12px; color:var(--omni-ink); background:var(--omni-wash);
+  border-radius:8px; padding:6px 10px; }
+.ss-card .ss-actions { margin-top:auto; padding-top:6px; display:flex; gap:8px; flex-wrap:wrap; }
+.ss-list { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+.ss-list li { background:#f8fbfd; border:1px solid var(--omni-line-soft); border-radius:10px;
+  padding:9px 12px; font-size:12.5px; color:#33506d; }
+.ss-footer { margin-top:20px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  border-top:1px solid var(--omni-line-soft); padding-top:16px; }
+.ss-footer .ss-hint { color:var(--omni-muted); font-size:12px; margin-right:auto; }
+@media (max-width: 760px) {
+  .ss-wrap { padding: 14px 12px 96px; }
+  .ss-grid { grid-template-columns: 1fr; }
+  .ss-top h2 { font-size: 19px; }
+}

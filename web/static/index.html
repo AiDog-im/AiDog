@@ -17,6 +17,7 @@
      manifest). Still no service worker — see the car G note above. -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/omni.css">
 <script>
   (function () {
     var s = window.aidogShell;
@@ -471,6 +472,114 @@
           <div class="onb-actions">
             <button class="btn primary" type="button" id="chkAgain" data-i18n="chk.recheck">Check again</button>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- G9 simple settings (final design): plain four groups; the full
+         feature wall stays one click away under Advanced settings. -->
+    <section class="view" id="view-simple-settings" data-view="simple-settings">
+      <div class="ss-wrap">
+        <div class="ss-top">
+          <span class="ss-drop" aria-hidden="true"></span>
+          <div>
+            <h2 data-i18n="ss.title">Settings</h2>
+            <p class="ss-sub" data-i18n="ss.sub">Everything in plain words.</p>
+          </div>
+          <span class="ss-ver" id="ssVersion">v—</span>
+        </div>
+        <div class="ss-tabs" role="tablist">
+          <button class="ss-tab is-active" type="button" role="tab" aria-selected="true" data-ss-tab="common" data-i18n="ss.tab.common">Everyday</button>
+          <button class="ss-tab" type="button" role="tab" aria-selected="false" data-ss-tab="security" data-i18n="ss.tab.security">Access &amp; safety</button>
+          <button class="ss-tab" type="button" role="tab" aria-selected="false" data-ss-tab="privacy" data-i18n="ss.tab.privacy">Privacy</button>
+          <button class="ss-tab" type="button" role="tab" aria-selected="false" data-ss-tab="data" data-i18n="ss.tab.data">Data</button>
+        </div>
+        <div class="ss-panel" data-ss-panel="common">
+          <p class="ss-lead" data-i18n="ss.commonLead">The everyday things — model, voice and computer permissions.</p>
+          <div class="ss-grid">
+            <article class="ss-card">
+              <h3 data-i18n="ss.modelT">Model &amp; voice</h3>
+              <p data-i18n="ss.modelD">How I think and how I speak; keys stay on this computer.</p>
+              <div class="ss-state" id="ssModelState"></div>
+              <div class="ss-actions"><button class="btn primary" type="button" data-ss-action="model" data-i18n="ss.modelBtn">Change model</button></div>
+            </article>
+            <article class="ss-card">
+              <h3 data-i18n="ss.voiceT">Voice</h3>
+              <p data-i18n="ss.voiceD">Local speech recognition; raw audio is never saved.</p>
+              <div class="ss-state" id="ssVoiceState"></div>
+              <div class="ss-actions"><button class="btn" type="button" data-ss-action="voice" data-i18n="ss.voiceBtn">Open voice check</button></div>
+            </article>
+            <article class="ss-card">
+              <h3 data-i18n="ss.devT">This computer</h3>
+              <p data-i18n="ss.devD">Screen, accessibility, camera and microphone permissions.</p>
+              <div class="ss-state" id="ssDevState"></div>
+              <div class="ss-actions">
+                <button class="btn" type="button" data-ss-action="dev" data-i18n="ss.devBtn">Recheck</button>
+                <button class="btn" type="button" data-ss-action="devcard" data-i18n="ss.devMore">Open computer settings</button>
+              </div>
+            </article>
+          </div>
+        </div>
+        <div class="ss-panel" data-ss-panel="security" hidden>
+          <p class="ss-lead" data-i18n="ss.secLead">Risk decides how hard the proof is — higher risk is never downgraded.</p>
+          <div class="ss-grid">
+            <article class="ss-card">
+              <h3 data-i18n="ss.riskLowT">Low risk — one click</h3>
+              <p data-i18n="ss.riskLowD">Organize files or read documents; you see the change list first.</p>
+            </article>
+            <article class="ss-card">
+              <h3 data-i18n="ss.riskMidT">Medium risk — 6-digit code</h3>
+              <p data-i18n="ss.riskMidD">Send a message or change shared settings; one code per step.</p>
+            </article>
+            <article class="ss-card">
+              <h3 data-i18n="ss.riskHighT">High risk — phone signature</h3>
+              <p data-i18n="ss.riskHighD">Payments, locks and critical settings need the phone QR signature and camera scan.</p>
+            </article>
+          </div>
+          <div class="ss-footer">
+            <span class="ss-hint" data-i18n="ss.secHint">Detailed policies, TOTP and im-CryptoKey devices live under advanced settings.</span>
+            <button class="btn" type="button" data-ss-action="security" data-i18n="ss.secBtn">Open access &amp; security settings</button>
+          </div>
+        </div>
+        <div class="ss-panel" data-ss-panel="privacy" hidden>
+          <p class="ss-lead" data-i18n="ss.privLead">Camera and microphone stay off until you ask; processing stays on this computer.</p>
+          <div class="ss-grid">
+            <article class="ss-card">
+              <h3 data-i18n="ss.privCamT">Camera</h3>
+              <p data-i18n="ss.privCamD">Off by default, lit while working, frames discarded after processing.</p>
+              <div class="ss-state" data-i18n="ss.privCamState">Default off · lit when active · nothing saved</div>
+              <div class="ss-actions"><button class="btn primary" type="button" data-ss-action="camera" data-i18n="ss.privCamBtn">Open camera tasks</button></div>
+            </article>
+            <article class="ss-card">
+              <h3 data-i18n="ss.privVoiceT">Voice privacy</h3>
+              <p data-i18n="ss.privVoiceD">Microphone opens only for voice conversation; recognition runs locally.</p>
+              <div class="ss-state" data-i18n="ss.privVoiceState">Local recognition · no background listening</div>
+            </article>
+            <article class="ss-card">
+              <h3 data-i18n="ss.privRecordT">Raw recordings</h3>
+              <p data-i18n="ss.privRecordD">Always off — no recording files are kept.</p>
+            </article>
+          </div>
+        </div>
+        <div class="ss-panel" data-ss-panel="data" hidden>
+          <p class="ss-lead" data-i18n="ss.dataLead">Your data stays in this folder. Back up or move it anytime.</p>
+          <div class="ss-grid">
+            <article class="ss-card">
+              <h3 data-i18n="ss.dataBackupT">Backup &amp; restore</h3>
+              <p data-i18n="ss.dataBackupD">Save a portable backup or restore from one.</p>
+              <div class="ss-actions"><button class="btn" type="button" data-ss-action="backup" data-i18n="ss.dataBackupBtn">Open backup settings</button></div>
+            </article>
+            <article class="ss-card">
+              <h3 data-i18n="ss.dataResetT">Clear local data</h3>
+              <p data-i18n="ss.dataResetD">Ask twice before anything is removed.</p>
+              <div class="ss-actions"><button class="btn" type="button" data-ss-action="reset" data-i18n="ss.dataResetBtn">Open data controls</button></div>
+            </article>
+          </div>
+        </div>
+        <div class="ss-footer">
+          <span class="ss-hint" data-i18n="ss.advHint">The complete console is still here for power users.</span>
+          <button class="btn" type="button" data-ss-action="home" data-i18n="ss.home">Back to Home</button>
+          <button class="btn primary" type="button" data-ss-action="advanced" data-i18n="ss.advBtn">Advanced settings</button>
         </div>
       </div>
     </section>

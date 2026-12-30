@@ -794,6 +794,24 @@ function protectFromCapture(win) {
   try { win.setContentProtection(true); } catch (err) { log('content protection unavailable'); }
 }
 
+async function checkConsoleUpdate() {
+  if (!state.base || state.shellUpdating) return null;
+  try {
+    const res = await fetch(`${state.base}/api/version?fresh=1`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const d = await res.json();
+    if (!d || typeof d !== 'object') return null;
+    const shellOld = !!(d.latest && selfupdate.needsShellUpdate(app.getVersion(), d.latest));
+    if (d.update_available === true || d.restart_required === true || shellOld) {
+      send(state.mainWin, 'shell:update-available', d);
+    }
+    return d;
+  } catch (err) {
+    log(`update probe failed: ${err.message}`);
+    return null;
+  }
+}
+
 function createMainWindow(url) {
   const win = new BrowserWindow({
     width: 1280,
@@ -2008,6 +2026,7 @@ async function boot() {
   // locale packs and every /api route are shared). The console keeps its own
   // URL and stays one click away from inside the app.
   main.loadURL(SELFTEST ? state.base + '/app' : state.base + '/app/startup.html?boot=1');
+  setTimeout(() => { void checkConsoleUpdate(); }, 2500);
   main.once('ready-to-show', () => main.show());
   if (state.activateRequested) {
     state.activateRequested = false;

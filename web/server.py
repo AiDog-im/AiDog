@@ -713,9 +713,21 @@ _WEB_PORT = _resolve_web_port()     # resolved ONCE: one log line, one truth
 HOST, PORT = "127.0.0.1", _WEB_PORT[0]
 PORT_SOURCE = _WEB_PORT[1]
 try:
-    VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()  # single source of truth
+    VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()  # running-process truth
 except OSError:
     VERSION = "0.0.0"
+
+
+def _on_disk_version() -> str:
+    """The VERSION file as it exists right now (may differ after a hot pull).
+
+    Kept separate from VERSION: a long-running console must never mistake a
+    new file on disk for the code it is actually executing.
+    """
+    try:
+        return (REPO / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return VERSION
 # Car F (§13.1): per-profile path seams — AIDOG_PROFILE unset = these resolve
 # to the exact pre-car-F paths (byte-identical legacy behavior). Every read
 # point below (load_settings, POST /api/settings, _slot_value, voice/image
@@ -8188,6 +8200,16 @@ def _staged() -> dict | None:
 def _with_stage_state(doc: dict) -> dict:
     """Attach the two live facts a cached version read must never freeze."""
     out = dict(doc)
+    out["installed"] = VERSION
+    disk = _on_disk_version()
+    out["on_disk"] = disk
+    out["restart_required"] = bool(disk != VERSION)
+    latest = out.get("latest")
+    if isinstance(latest, str) and latest and latest != "0.0.0":
+        try:
+            out["update_available"] = bool(_load_update_mod().newer(latest, VERSION))
+        except Exception:  # noqa: BLE001 — keep the module's honest answer
+            pass
     out["staged"] = _staged()
     out["staging"] = _staging()
     return out
@@ -8283,7 +8305,7 @@ def _collect_version(fresh: bool = False, *, privileged: bool = False) -> dict:
         self_update = None
         try:
             mod = _load_update_mod()
-            installed = mod.installed_version()
+            installed = VERSION
             try:
                 self_update = bool(mod.has_git())
             except Exception:  # noqa: BLE001

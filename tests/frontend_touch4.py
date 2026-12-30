@@ -18887,15 +18887,24 @@ def test_simple_home(browser) -> list[str]:
         page.click('.nav-item[data-view="home"]')
         page.wait_for_timeout(150)
         page.click("#simpleBtn")
-        page.wait_for_timeout(200)
+        page.wait_for_timeout(250)
+        mid = page.evaluate("""() => ({
+          simple: document.body.classList.contains('simple-mode'),
+          view: (document.querySelector('.view.is-active') || {}).id,
+          tabs: document.querySelectorAll('#view-simple-settings .ss-tab').length,
+        })""")
+        page.click('#view-simple-settings [data-ss-action="advanced"]')
+        page.wait_for_timeout(250)
         advanced = page.evaluate("""() => ({
           simple: document.body.classList.contains('simple-mode'),
           view: (document.querySelector('.view.is-active') || {}).id,
           label: (document.getElementById('simpleBtnLabel')?.textContent || '').trim(),
         })""")
-        check("SH-6 More settings exits to the full console and back label says Simple mode",
-              advanced["simple"] is False and advanced["view"] == "view-overview"
-              and advanced["label"] == en["home.simple"], str(advanced))
+        check("SH-6 More settings opens the plain settings page, and Advanced enters the full console",
+              mid["simple"] is True and mid["view"] == "view-simple-settings"
+              and mid["tabs"] == 4
+              and advanced["simple"] is False and advanced["view"] == "view-settings"
+              and advanced["label"] == en["home.simple"], str(mid) + " / " + str(advanced))
     finally:
         page.close()
 

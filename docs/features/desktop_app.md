@@ -2095,7 +2095,7 @@ both locale packs (4046 keys). Existing CV-1..CV-8 camera legs still pass.
 The team room view now leads with a plain summary (member count and message
 count) and one chip per member showing name, role and live status (idle /
 working / waiting / failed), while the message process stays folded to the
-recent few with Show all / Show less. Locale packs are now 4047 keys.
+recent few with Show all / Show less. Locale packs are now 4103 keys.
 
 
 ## Selected design pages closure audit (G2, G3, G4, G6, G8, G9, G10, G12)
@@ -2121,3 +2121,23 @@ recent few with Show all / Show less. Locale packs are now 4047 keys.
 - **G12 startup**: `desktop/app/startup.html` shows timed startup stages with
   retry / skip, while tray residency and space-to-mute live in the desktop
   shell and voice controls.
+
+
+## Update truth and plain settings (v0.6.1)
+
+The console now distinguishes the running process version from the VERSION file
+on disk. `/api/version` reports `installed` as the running version, plus
+`on_disk` and `restart_required`; a stale process shows an explicit
+restart-needed notice instead of claiming the new disk version is current.
+
+Desktop probes both the product folder and its own shell at launch and on the
+update schedule. A newer folder stages and activates while carrying state and
+keys, then Desktop updates its shell and verifies the running version. When the
+product folder is already current but the Desktop shell is older, the same
+banner updates only the shell.
+
+The More settings button now opens the G9 plain settings page: four groups
+(Everyday, Access & safety, Privacy, Data) backed by live readiness facts,
+with the complete console one click away under Advanced settings. A shared
+`omni.css` layer applies the white-paper and droplet-blue visual language to
+the whole console and mobile layouts. Locale packs are now 4103 keys.

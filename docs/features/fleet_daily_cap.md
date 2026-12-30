@@ -108,7 +108,7 @@ excerpt, the report and the raw failure text never reach the board — see
   - a torn (unterminated) tail consumes one slot and stays a separate row;
   - a legacy file over the size ceiling is refused.
 - **Standing gates**: `python3 -m mycore.tests.run` → **6685/6685** ·
-  `python3 tests/web_console_p3.py` → **1449/1449** · locale packs **4047**
+  `python3 tests/web_console_p3.py` → **1449/1449** · locale packs **4103**
   keys per pack.
 
 ## Honest limits

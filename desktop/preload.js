@@ -102,6 +102,7 @@ contextBridge.exposeInMainWorld('aidogShell', {
   // Car VOICE-5: full self-update of the Desktop shell + auto-start switch.
   selfUpdate: (payload) => ipcRenderer.invoke('shell:self-update', payload || {}),
   onUpdateProgress: subscribe('shell:update-progress'),
+  onUpdateAvailable: subscribe('shell:update-available'),
   getAutoStart: () => ipcRenderer.invoke('shell:get-auto-start'),
   setAutoStart: (flag) => ipcRenderer.invoke('shell:set-auto-start', !!flag),
   // Car HUB-28: the page resolves the tray labels from its locale pack and
