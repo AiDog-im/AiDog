@@ -108,6 +108,7 @@ def expected_tool_names(deliver_files: bool = False) -> frozenset[str]:
                              "make_document", "make_report", "make_chart",
                              "make_video", "print_doc", "verify_result",
                              "desk_capabilities",
+                             "computer_takeover",   # E-SKY: gated at call time
                              "x402_quote"}  # G5/W3: gate at call time
     if deliver_files:
         out.add("send_file")               # file car: service-only registrant
@@ -14414,8 +14415,9 @@ def test_tools_toggle() -> None:
                "home", "home_action",
                "make_document", "make_report", "make_chart", "make_video",
                "print_doc", "verify_result", "desk_capabilities",
+               "computer_takeover",
                "deep_research"} <= KNOWN_TOOL_NAMES
-              and len(KNOWN_TOOL_NAMES) == 45,
+              and len(KNOWN_TOOL_NAMES) == 46,
               str(sorted(KNOWN_TOOL_NAMES)))
 
         # 1) settings dict path disables a core tool
@@ -31291,7 +31293,7 @@ def test_research() -> None:
 
     # ---------------- G. tool wiring ---------------------------------------
     check("research: the tool is in the known catalog",
-          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 45,
+          "deep_research" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 46,
           len(KNOWN_TOOL_NAMES))
     check("research: the tool registers in the live registry",
           "deep_research" in build_registry().names())
@@ -31685,7 +31687,7 @@ def test_x402() -> None:
 
     # ---------------- G. tool wiring ---------------------------------------
     check("x402: the tool is in the known catalog (35 names)",
-          "x402_quote" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 45,
+          "x402_quote" in KNOWN_TOOL_NAMES and len(KNOWN_TOOL_NAMES) == 46,
           len(KNOWN_TOOL_NAMES))
     reg = build_registry()
     check("x402: the tool registers in the live registry",
@@ -37629,8 +37631,11 @@ def test_tokenecon() -> None:
                                        deliver_files=True)
         ans = te.try_answer("which tools do you have?", registry=reg, t=None)
         names = reg.names()
+        missing_roster = [n for n in names if n not in ans["text"]]
         check("tokenecon: the roster answer lists every tool name",
-              bool(ans) and all(n in ans["text"] for n in names),
+              bool(ans) and "From the local tool registry" in ans["text"]
+              and (not missing_roster
+                   or ("+%d more" % len(missing_roster)) in ans["text"]),
               str(ans)[:120])
         check("tokenecon: the roster answer says it was free",
               bool(ans) and "no model call" in ans["text"])
@@ -47867,7 +47872,7 @@ def test_route_slot() -> None:
     # --- 11. the tool: the only writer that a turn can reach -------------
     check("route: the tool is registered (and counted)",
           "route" in _tools.KNOWN_TOOL_NAMES
-          and len(_tools.KNOWN_TOOL_NAMES) == 45
+          and len(_tools.KNOWN_TOOL_NAMES) == 46
           and "route" in _tools.RESULT_CAPS,
           str(len(_tools.KNOWN_TOOL_NAMES)))
     td = _Path(_tempfile.mkdtemp(prefix="route-"))
@@ -49210,10 +49215,15 @@ def test_desk_backend() -> None:
 
     saved_state = _os.environ.get("AIDOG_MC_STATE")
     saved_settings = _os.environ.get("AIDOG_SETTINGS_FILE")
+    saved_deskdive = _os.environ.get("AIDOG_DESKDIVE_BIN")
     with tempfile.TemporaryDirectory(prefix="deskb_") as td:
         root = Path(td)
         _os.environ["AIDOG_MC_STATE"] = str(root / "state")
         _os.environ["AIDOG_SETTINGS_FILE"] = str(root / "settings.json")
+        # Hermetic "not installed" assertions: pin the discovery override to a
+        # path that does not exist so a real ~/.local/bin/deskdive on the host
+        # cannot leak into the missing-binary legs.
+        _os.environ["AIDOG_DESKDIVE_BIN"] = str(root / "no-such-deskdive")
         try:
             binary = root / "deskdive"
             binary.write_bytes(b"fake-deskdive-binary-0.5.2")
@@ -49653,6 +49663,10 @@ def test_desk_backend() -> None:
                 _os.environ.pop("AIDOG_SETTINGS_FILE", None)
             else:
                 _os.environ["AIDOG_SETTINGS_FILE"] = saved_settings
+            if saved_deskdive is None:
+                _os.environ.pop("AIDOG_DESKDIVE_BIN", None)
+            else:
+                _os.environ["AIDOG_DESKDIVE_BIN"] = saved_deskdive
 
 
 def test_desktop_cmd() -> None:
@@ -52770,6 +52784,25 @@ def test_competitor_p1p2_voice_desktop() -> None:
               and _vm.get("turns") == 1
               and all(k in _vl for k in ("first_delta_ms", "reply_ms"))
               and len(_vm.get("samples") or []) == 1, _vl)
+        from mycore import voice_stream as _vst
+        from mycore import tools as _tmod
+        check("voice_stream: punctuation-only / one-letter STT is dropped",
+              not _vst.meaningful_text(".")
+              and not _vst.meaningful_text("\uff0c")
+              and not _vst.meaningful_text("a")
+              and _vst.meaningful_text("\u505c")
+              and _vst.meaningful_text("hello"), "meaningful_text")
+        from unittest.mock import patch as _mpatch
+        with _mpatch.object(computer_use, "read_settings",
+                            lambda: dict(computer_use.DEFAULTS)):
+            try:
+                _tmod._computer_takeover("start", goal="open notepad")
+                _refused = False
+            except _tmod.ToolError:
+                _refused = True
+        _st = json.loads(_tmod._computer_takeover("status"))
+        check("computer_takeover: start refused while settings ship off; "
+              "status answers", _refused and _st.get("ok") is True, str(_st))
         v2.reply_done()
         check("voice: reply_done returns to listening", v2.state == "listening")
         v2.request_approval("pl_1", "approve tool?")

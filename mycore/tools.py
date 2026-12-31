@@ -85,6 +85,8 @@ RESULT_CAPS: dict[str, int] = {
     # Car V-7a: a screenful of controls, one line each (already bounded by
     # MAX_ELEMENTS, so the cap only trims a very long tail)
     "eyes": 4000,
+    # Desktop takeover: short status/start/control confirmations
+    "computer_takeover": 4000,
     # Car V-3: one routing decision + its shape, or one recorded turn
     "route": 4000,
     "browser_open": 4000, "browser_click": 4000, "browser_type": 4000,
@@ -156,6 +158,10 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset({
     # click, keystroke or screenshot anywhere in mycore/eyes.py, and the core
     # suite pins that absence against the source.
     "eyes",
+    # SSOT E-SKY-1/4: desktop takeover control (start/status/pause/resume/
+    # cancel/steer). Owner authorization lives in settings computer_use.enabled
+    # + input_enabled (both ship OFF); the handler refuses honestly when off.
+    "computer_takeover",
     # Car V-3 (routing slots): which of the three model slots should answer a
     # question, and the per-shape ledger behind that answer. Always
     # registered; the settings block and the missing cheap model resolve at
@@ -2129,6 +2135,57 @@ def _eyes(limit: object = None, roles: object = None,
     return eyes_mod.render(facts)
 
 
+def _computer_takeover(action: object = "status", goal: object = None,
+                       text: object = None, max_steps: object = None) -> str:
+    """The `computer_takeover` tool: let the dog operate this desktop.
+
+    Ships gated behind the owner's Settings switch (computer_use.enabled AND
+    computer_use.input_enabled, both OFF by default). The model can start one
+    bounded takeover job and pause/resume/cancel/steer it; the job itself runs
+    through the safety gate, yields on human input, and every high-risk step
+    still needs an owner approval plan. Voice transcripts during an active job
+    are routed to the same service by the console."""
+    from . import computer_use as cu
+    from . import takeover_service as ts
+    act = str(action or "status").strip().lower()
+    svc = ts.get_service()
+    if act == "status":
+        st = svc.status()
+        out = {
+            "ok": True,
+            "active": bool(st.get("active")),
+            "status": str(st.get("status") or ""),
+            "goal": str(st.get("goal") or "")[:200],
+            "steps": len(st.get("steps") or []),
+            "paused": bool(st.get("paused")),
+        }
+        return json.dumps(out, ensure_ascii=False)
+    if act == "start":
+        cfg = cu.read_settings()
+        if not cfg.get("enabled"):
+            raise ToolError("desktop control is switched off — ask the owner "
+                            "to enable it in Settings > Computer use first")
+        if not cfg.get("input_enabled"):
+            raise ToolError("desktop input is switched off — ask the owner to "
+                            "enable screenshots/mouse/keyboard in Settings > "
+                            "Computer use first")
+        ms = max_steps if (isinstance(max_steps, int)
+                           and not isinstance(max_steps, bool)) else None
+        res = svc.start(str(goal or ""), max_steps=ms)
+        if not res.get("ok"):
+            raise ToolError(str(res.get("error") or "takeover start failed"))
+        return json.dumps({"ok": True, "status": str(res.get("status") or ""),
+                           "goal": str(goal or "")[:200]}, ensure_ascii=False)
+    if act in ("pause", "yield", "resume", "cancel", "steer"):
+        res = svc.control(act, text=str(text or ""))
+        if not res.get("ok"):
+            raise ToolError(str(res.get("error") or "takeover control failed"))
+        return json.dumps({"ok": True, "action": act,
+                           "status": str(res.get("status") or "")},
+                          ensure_ascii=False)
+    raise ToolError("action must be status|start|pause|resume|cancel|steer")
+
+
 def _home(limit: object = None, match: object = None) -> str:
     """The `home` tool body (car HOME-2): read the house, never touch it.
 
@@ -2788,6 +2845,30 @@ def build_registry(allowed_roots: tuple[str, ...] | list[str] | None = None,
                 "required": []},
                lambda limit=None, roles=None, cursor=None:
                    _eyes(limit, roles, cursor))
+    # SSOT E-SKY-1/4: desktop takeover control. Always registered; the owner's
+    # settings switch (computer_use.enabled + input_enabled, both OFF) is the
+    # authorization gate, checked at CALL time with an honest ERROR when off.
+    r.register("computer_takeover",
+               "Operate this computer: start/status/pause/resume/cancel/"
+               "steer a desktop takeover job. Requires the owner to enable "
+               "Computer use in Settings first; high-risk steps still need "
+               "owner approval.",
+               {"type": "object", "properties": {
+                   "action": {"type": "string",
+                              "enum": ["status", "start", "pause", "resume",
+                                       "cancel", "steer"]},
+                   "goal": {"type": "string",
+                            "description": "Required for action=start: what "
+                                           "to accomplish on this computer "
+                                           "(1..500 characters)."},
+                   "text": {"type": "string",
+                            "description": "For action=steer: the new "
+                                           "instruction or changed goal."},
+                   "max_steps": {"type": "integer", "minimum": 1,
+                                 "maximum": 20}},
+                "required": ["action"]},
+               lambda action="status", goal=None, text=None, max_steps=None:
+                   _computer_takeover(action, goal, text, max_steps))
     # Car HOME-2 (the house): ALWAYS registered — the switch and the slot
     # resolve at CALL time as honest refusals, so a switched-off house is an
     # ERROR line a person can act on, never a silently absent capability.

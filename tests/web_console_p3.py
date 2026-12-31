@@ -553,15 +553,34 @@ def mutating_suite(*, report=True) -> int:
                 _log.write_text(
                     f"{_utc_ago(30)} START pid=1 dry_run=0 once=0 allow=1 mode=tg\n"
                     f"{_utc_ago(30)} LOOP_START mode=poll\n"
+                    f"{_utc_ago(25)} POLL_OK updates=0\n"
                     f"{_utc_ago(20)} POLL_ERR n=1 err=transport failure: URLError\n"
                     f"{_utc_ago(18)} POLL_ERR n=2 err=transport failure: URLError\n",
+                    encoding="utf-8")
+                _ft = _srv.mycore_service_facts()
+                _tpt = _srv._telegram_panel(_ft)
+                check("post-swap poll: a 1-2 error retry blip stays up (no urgent flap)",
+                      _ft["poll"]["state"] == "ok"
+                      and _ft["poll"].get("retrying") is True
+                      and _ft["poll"]["errors"] == 2
+                      and _srv.tg_polling(_ft) is True
+                      and _tpt["state"] == "up"
+                      and "retrying" in str(_tpt.get("detail", "")),
+                      f"facts={_ft} tg={_tpt}")
+                _log.write_text(
+                    f"{_utc_ago(30)} START pid=1 dry_run=0 once=0 allow=1 mode=tg\n"
+                    f"{_utc_ago(30)} LOOP_START mode=poll\n"
+                    f"{_utc_ago(25)} POLL_OK updates=0\n"
+                    f"{_utc_ago(20)} POLL_ERR n=1 err=transport failure: URLError\n"
+                    f"{_utc_ago(18)} POLL_ERR n=2 err=transport failure: URLError\n"
+                    f"{_utc_ago(16)} POLL_ERR n=3 err=transport failure: URLError\n",
                     encoding="utf-8")
                 _f = _srv.mycore_service_facts()
                 _tp = _srv._telegram_panel(_f)
                 check("post-swap poll: running service with failing poll is DOWN (kernel stays up)",
                       _f["state"] == "running"
                       and _f["poll"]["state"] == "failing"
-                      and _f["poll"]["errors"] == 2
+                      and _f["poll"]["errors"] == 3
                       and _srv.tg_polling(_f) is False
                       and _srv._kernel_panel(_f)["state"] == "up"
                       and _tp["state"] == "down"
@@ -7948,11 +7967,12 @@ def mutating_suite(*, report=True) -> int:
     _kt = (caps2.get("mycore") or {}).get("known_tools") \
         if isinstance(caps2, dict) else None
     from mycore.tools import KNOWN_TOOL_NAMES as _KTN
-    check("GET capabilities mycore.known_tools == 45 sorted names",
-          isinstance(_kt, list) and len(_kt) == 45
+    check("GET capabilities mycore.known_tools == 46 sorted names",
+          isinstance(_kt, list) and len(_kt) == 46
           and "home" in _kt and "home_action" in _kt
           and "make_document" in _kt and "print_doc" in _kt
-          and _kt == sorted(_KTN) and len(set(_kt)) == 45,
+          and "computer_takeover" in _kt
+          and _kt == sorted(_KTN) and len(set(_kt)) == 46,
           f"n={len(_kt) if isinstance(_kt, list) else _kt}")
 
     # --- 1.4 GET /api/cron: read-only sanitized job list ---

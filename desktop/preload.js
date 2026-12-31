@@ -63,6 +63,9 @@ contextBridge.exposeInMainWorld('aidogShell', {
   takeoverControl: (action) => ipcRenderer.send('takeover:control', String(action || '')),
   onTakeoverState: subscribe('takeover:state'),
   onTakeoverControl: subscribe('shell:takeover-control'),
+  // Global wake hotkey (Ctrl+Shift+Space / Cmd+Shift+Space): toggles the
+  // console's full-duplex voice session.
+  onToggleVoice: subscribe('shell:toggle-voice'),
   startupContinue: () => ipcRenderer.send('startup:continue'),
 
   hideWindow: () => ipcRenderer.invoke('shell:hide-window'),

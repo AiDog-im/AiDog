@@ -324,3 +324,29 @@ BG-1…BG-3 passed (frontend gate 1536/1536).
 - Stopping voice capture with a non-empty partial now saves the half sentence to `localStorage["aidog_voice_resume"]`, keeps one visible transcript line (no duplicate), and clears on consumption.
 - Restarting and saying a continue phrase (`继续` / `接着写` / `continue`; source uses unicode escapes) sends the preserved half sentence to the new voice session without duplicating the transcript row. Other new speech clears the stale resume text.
 - Verified in browser fixture: stop saved `明天上午十点`, one line; `接着写` posted `明天上午十点`, line count stayed 1, resume key cleared.
+
+## Full-duplex lifecycle, echo/noise filtering and stop phrase (2026-12-31)
+
+- Leaving the voice view now stops the microphone unless background listening
+  (`#vsBgListen`) is explicitly enabled; the home mic button toggles
+  start/stop instead of only navigating. When the mic stays on outside the
+  voice page, a fixed Stop pill (`#vsFloatStop`) is always visible.
+- Saying a stop phrase (`停止/停/别说了/关闭语音/stop/...`) ends the voice
+  session (when no takeover job is active; during a takeover the existing
+  voice-command router handles cancel/pause/resume/steer).
+- Streaming PCM finals/partials that contain only punctuation or a single
+  Latin letter are dropped (`mycore.voice_stream.meaningful_text`), and the
+  console suppresses TTS-echo-like fragments while speaking and does not
+  barge on raw `speech_start` energy — it waits for partial/final text.
+- Server voice turns now emit `sentence` events as model deltas complete a
+  sentence (plus a final tail), so TTS starts before the full reply finishes.
+  Barge-in settles the pending playback promise immediately (generation
+  counter) so a cancelled clip cannot clobber the next reply's audio state.
+- Voice turns share the console transcript (`data/mycore_service/sessions/web.jsonl`);
+  the Chat view now live-appends voice user/assistant rows when open and
+  reloads stale history when entered, so voice exchanges are visible in Chat.
+- Voice check playback timeout is 15 s (the test sentence clip is ~4.6 s;
+  the old 4 s timeout reported a false playback failure).
+- Desktop shell registers the global wake/toggle shortcut
+  `CommandOrControl+Shift+Space` (Cmd+Shift+Space on macOS) and forwards
+  `shell:toggle-voice` to the console full-duplex session.

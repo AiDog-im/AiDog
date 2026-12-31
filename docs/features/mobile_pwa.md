@@ -95,8 +95,8 @@ Let `<host>` be the machine running AiDog, `<user>` your login there.
 
 ## 5. Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6685/6685** ·
-  `python3 tests/web_console_p3.py` → **1449/1449** · `python3
+- **Standing gates**: `python3 -m mycore.tests.run` → **6687/6687** ·
+  `python3 tests/web_console_p3.py` → **1450/1450** · `python3
   tests/frontend_touch4.py` → **250/250** (legs M1–M8: installability head +
   first paint at 390/320 in both packs; legs SA1–SA7: safe-area insets on
   every edge-anchored surface, emulated 24px insets add no sideways scroll on

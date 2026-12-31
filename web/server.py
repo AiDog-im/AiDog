@@ -904,6 +904,12 @@ SERVICE_EVENT_LEVEL = {"ABORT": "urgent", "ERROR": "urgent", "CRITICAL": "urgent
 # getUpdates loop keeps failing/aborting is not a working Telegram channel.
 # A long poll returns every ~30s, so 120s without a logged success is stale.
 MYCORE_POLL_STALE_SEC = 120
+# A single transient getUpdates error (POLL_ERR n=1) recovers on the next
+# retry within ~30s; only a SUSTAINED failure (3 consecutive errors) should
+# flip the connector panel down and raise an urgent takeover alert. Without
+# this floor a flaky network made the console flash an urgent alert every
+# time one poll blipped.
+MYCORE_POLL_FAIL_MIN = 3
 SERVICE_POLL_OK = ("POLL_OK", "POLL_RECOVER")
 
 # Console defaults are deployment-neutral on purpose: personal data-source paths
@@ -2577,17 +2583,20 @@ def _mycore_poll_facts(lines: list[str], running: bool,
     """Derive Telegram poll health from the service's own event log.
 
     Closed states: ok | failing | starting | n/a | unknown.
-      - failing: the latest poll event is POLL_ERR, or the last success is
+      - failing: the latest poll event is POLL_ERR AND the failure is
+        sustained (>= MYCORE_POLL_FAIL_MIN consecutive errors or the last
+        success is older than MYCORE_POLL_STALE_SEC), or the last success is
         older than MYCORE_POLL_STALE_SEC (process alive but channel dead).
-      - ok: the current run logged a poll success within the stale window.
+      - ok: the current run logged a poll success within the stale window
+        (a 1-2 error retry blip stays ok with `retrying: true`).
       - n/a: service is not running, or the run is channel-only.
       - starting: a fresh run has not completed its first fetch yet.
     No error text or URL is returned, only timestamps/counts/state.
     """
     now = time.time() if now is None else now
-    poll = {"state": "unknown", "errors": 0, "last_ok_at": None,
-            "last_ok_age_sec": None, "last_err_at": None,
-            "last_event_at": None}
+    poll = {"state": "unknown", "errors": 0, "retrying": False,
+            "last_ok_at": None, "last_ok_age_sec": None,
+            "last_err_at": None, "last_event_at": None}
     run_start = None
     mode = ""
     latest_kind = None          # "ok" | "err" | None within the current run
@@ -2648,8 +2657,16 @@ def _mycore_poll_facts(lines: list[str], running: bool,
         poll["state"] = "n/a"
         return poll
     if latest_kind == "err":
-        poll["state"] = "failing"
         poll["errors"] = run_errors
+        stale_ok = (last_ok_ts is None
+                    or now - last_ok_ts > MYCORE_POLL_STALE_SEC)
+        if run_errors >= MYCORE_POLL_FAIL_MIN or stale_ok:
+            poll["state"] = "failing"
+        else:
+            # Transient retry: the loop is alive and recovering; do not
+            # raise the connector alarm for a single blip.
+            poll["state"] = "ok"
+            poll["retrying"] = True
     elif latest_kind == "ok" and run_ok_ts is not None:
         # A single-threaded loop spends long turns off the poll call: service
         # log activity after the last successful fetch proves it is working, so
@@ -2728,7 +2745,11 @@ def mycore_service_detail(facts: dict) -> str:
     ps = poll.get("state")
     age = poll.get("last_ok_age_sec")
     if ps == "ok":
-        bits.append("poll ok" + (f", last success {age}s ago" if age is not None else ""))
+        retry = (f" (retrying after {poll.get('errors')} error"
+                 + ("s)" if (poll.get("errors") or 0) != 1 else ")")) \
+            if poll.get("retrying") else ""
+        bits.append("poll ok" + retry
+                    + (f", last success {age}s ago" if age is not None else ""))
     elif ps == "failing":
         errs = poll.get("errors") or 0
         bits.append(f"poll failing ({errs} consecutive errors)" if errs
@@ -2767,7 +2788,10 @@ def _telegram_panel(svc: dict) -> dict:
     age = poll.get("last_ok_age_sec")
     if ps == "ok":
         state = "up"
-        detail = ("mycore service: running, poll ok"
+        retry = (f" (retrying after {poll.get('errors')} error"
+                 + ("s)" if (poll.get("errors") or 0) != 1 else ")")) \
+            if poll.get("retrying") else ""
+        detail = ("mycore service: running, poll ok" + retry
                   + (f", last success {age}s ago" if age is not None else ""))
     elif ps == "failing":
         state = "down"
@@ -7704,7 +7728,8 @@ def _tts_engine_name() -> str | None:
         if tts.edge_command():
             return "edge-tts"
         if tts.local_say_available():
-            return "say"
+            import sys as _sys
+            return "sapi" if _sys.platform == "win32" else "say"
     except Exception:  # noqa: BLE001 — a probe must never raise
         pass
     return None
@@ -18869,17 +18894,47 @@ class Handler(BaseHTTPRequestHandler):
                     pre_ids = {id(m) for m in messages}
                     registry = build_registry(
                         disabled=resolve_disabled_tools())
+                    sent_buf = []
+
+                    def _on_delta(piece):
+                        emit("delta", {"text": piece})
+                        sent_buf.append(piece)
+                        joined = "".join(sent_buf)
+                        while True:
+                            m = re.search(r"[。！？!?；;\n]|\.(?=\s|$)", joined)
+                            if not m:
+                                if len(joined) >= 220:
+                                    cut = max(joined.rfind(" ", 0, 200),
+                                              joined.rfind("，", 0, 200),
+                                              joined.rfind(",", 0, 200))
+                                    cut = cut + 1 if cut > 0 else 200
+                                    seg, joined = joined[:cut], joined[cut:]
+                                    sent_buf[:] = [joined]
+                                    if seg.strip():
+                                        emit("sentence", {"text": seg.strip()[:4000]})
+                                    continue
+                                break
+                            end = m.end()
+                            seg, joined = joined[:end], joined[end:]
+                            sent_buf[:] = [joined]
+                            if seg.strip():
+                                emit("sentence", {"text": seg.strip()[:4000]})
+
                     res = run_turn(
                         messages, ChatClient(cfg, chat_key=f"voice:{session_id}").chat,
                         registry, budget_chars=chat_budget(),
                         should_stop=should_stop, steer=steer,
-                        on_delta=lambda piece: emit("delta", {"text": piece}),
+                        on_delta=_on_delta,
                         on_event=lambda k, d: (emit("progress", {"stage": k,
                                                                   "name": d.get("name", "")})
                                                if k in ("model_call", "tool_call",
                                                         "compact", "compact_preflight")
                                                else None),
                         state_key=f"voice-{session_id}")
+                    tail = "".join(sent_buf).strip()
+                    sent_buf[:] = []
+                    if tail:
+                        emit("sentence", {"text": tail[:4000]})
                     if res.stop == "final":
                         delta = [m for m in messages
                                  if id(m) not in pre_ids

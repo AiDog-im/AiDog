@@ -4887,6 +4887,11 @@
   </div>
 </dialog>
 
+<!-- Full-duplex mic is ON while the user is on another view (only possible
+     when background listening was explicitly enabled): one always-reachable
+     stop control so the microphone can never feel unclosable. -->
+<button class="vs-float-stop" id="vsFloatStop" type="button" hidden
+        data-i18n="sv.stop">Stop</button>
 <script src="/static/notes.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/ops.js"></script>

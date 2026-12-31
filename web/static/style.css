@@ -4092,3 +4092,19 @@ body.simple-mode #advChip { display: none; }
 @media (max-width: 760px) {
   .home-board-cols { grid-template-columns: 1fr; }
 }
+
+/* SSOT security card: the QR svg is 222x222 while its boxes are 180/200 --
+   without scaling the svg spills over the code input and the buttons below.
+   Fit the svg into its box so nothing is covered. */
+#totpQr, #ckxkPairQr, #ckxkEnrollQr, #ckxkApproveQr { box-sizing: border-box; overflow: hidden; }
+#totpQr svg, #ckxkPairQr svg, #ckxkEnrollQr svg, #ckxkApproveQr svg {
+  width: 100%; height: 100%; display: block;
+}
+
+/* Full-duplex voice: always-visible stop pill when the mic stays on outside
+   the voice page (background listening). */
+.vs-float-stop { position: fixed; right: 18px; bottom: 18px; z-index: 80;
+  border: 0; border-radius: 999px; padding: 10px 16px; font-size: 13px;
+  font-weight: 700; color: #fff; background: #a12812; cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0,0,0,.22); }
+.vs-float-stop[hidden] { display: none; }

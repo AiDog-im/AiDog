@@ -86,10 +86,20 @@ def edge_command() -> list[str] | None:
     return None
 
 
-def local_say_available() -> bool:
-    """macOS built-in `say` as the offline fallback for speech output."""
+def _win_sapi_command() -> str | None:
+    """PowerShell binary for Windows System.Speech (SAPI) offline output."""
     import sys
-    return sys.platform == "darwin" and bool(shutil.which("say"))
+    if sys.platform != "win32":
+        return None
+    return shutil.which("powershell") or shutil.which("pwsh")
+
+
+def local_say_available() -> bool:
+    """Offline speech fallback: macOS built-in `say`, Windows SAPI."""
+    import sys
+    if sys.platform == "darwin" and shutil.which("say"):
+        return True
+    return bool(_win_sapi_command())
 
 
 def engine_available() -> bool:
@@ -206,6 +216,8 @@ def synth_local_say(text: str, lang: str, spec: dict | None = None,
     import sys
     if not isinstance(text, str) or not text.strip():
         raise TtsError("text is required")
+    if sys.platform == "win32":
+        return _synth_local_sapi(text, lang, spec, cache_dir)
     if not local_say_available():
         raise TtsError("local speech engine unavailable")
     spec = spec if isinstance(spec, dict) else {}
@@ -254,6 +266,76 @@ def synth_local_say(text: str, lang: str, spec: dict | None = None,
         raise TtsError(f"local say timed out after {SYNTH_TIMEOUT}s") from None
     except OSError as e:
         raise TtsError(f"local say unavailable: {type(e).__name__}") from None
+    finally:
+        txt.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+
+
+_SAPI_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+  $lang = [string]$env:AIDOG_TTS_LANG
+  if ($lang) {
+    $prefix = $lang.Substring(0, [Math]::Min(2, $lang.Length)).ToLower()
+    $voices = @($s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo })
+    $pick = $voices | Where-Object { $_.Culture.Name.ToLower().StartsWith($prefix) } | Select-Object -First 1
+    if ($pick) { $s.SelectVoice($pick.Name) }
+  }
+} catch { }
+$text = [IO.File]::ReadAllText([string]$env:AIDOG_TTS_TXT, [Text.Encoding]::UTF8)
+$s.SetOutputToWaveFile([string]$env:AIDOG_TTS_WAV)
+try { $s.Speak($text) } finally { $s.Dispose() }
+"""
+
+
+def _synth_local_sapi(text: str, lang: str, spec: dict | None = None,
+                      cache_dir: str | Path | None = None) -> bytes:
+    """Windows built-in System.Speech (SAPI) offline synthesis -> WAV bytes.
+
+    The text goes through a temp file and env vars, never argv. Used by the
+    console when edge-tts is absent or unreachable (network blocked / 403).
+    """
+    import base64
+    ps = _win_sapi_command()
+    if not ps:
+        raise TtsError("local speech engine unavailable")
+    key = hashlib.sha256(f"sapi|{lang}|{text}".encode()).hexdigest()[:32]
+    cache = (Path(cache_dir) if cache_dir is not None else CACHE_DIR)
+    clip = cache / f"{key}.wav"
+    try:
+        if clip.is_file() and clip.stat().st_size > 0:
+            return clip.read_bytes()
+    except OSError:
+        pass
+    cache.mkdir(parents=True, exist_ok=True)
+    txt = cache / f"{key}.sapi.txt"
+    tmp = cache / f"{key}.part.wav"
+    txt.write_text(text, encoding="utf-8")
+    env = dict(os.environ)
+    env["AIDOG_TTS_TXT"] = str(txt)
+    env["AIDOG_TTS_WAV"] = str(tmp)
+    env["AIDOG_TTS_LANG"] = str(lang or "en")
+    enc = base64.b64encode(_SAPI_SCRIPT.encode("utf-16-le")).decode("ascii")
+    cmd = [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+           "Bypass", "-EncodedCommand", enc]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=SYNTH_TIMEOUT, env=env)
+        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+            tmp.unlink(missing_ok=True)
+            detail = (proc.stderr or "").strip().splitlines()[-1:] or ["no output"]
+            raise TtsError(f"local sapi failed: {detail[0][:160]}")
+        data = tmp.read_bytes()
+        if data[:4] != b"RIFF":
+            raise TtsError("local sapi returned no wav audio")
+        os.replace(tmp, clip)
+        return data
+    except subprocess.TimeoutExpired:
+        raise TtsError(f"local sapi timed out after {SYNTH_TIMEOUT}s") from None
+    except OSError as e:
+        raise TtsError(f"local sapi unavailable: {type(e).__name__}") from None
     finally:
         txt.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)

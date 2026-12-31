@@ -16,8 +16,8 @@
 <p align="center">
   <a href="https://github.com/AiDog-im/AiDog/releases"><img src="https://img.shields.io/github/v/tag/AiDog-im/AiDog?sort=semver&style=flat-square" alt="latest release"></a>
   <a href="https://aidog.im"><img src="https://img.shields.io/badge/website-aidog.im-2892ff?style=flat-square" alt="website"></a>
-  <img src="https://img.shields.io/badge/core_tests-6685%2F6685-brightgreen?style=flat-square" alt="core tests 6685/6685">
-  <img src="https://img.shields.io/badge/console_smoke-1449%2F1449-brightgreen?style=flat-square" alt="console smoke 1449/1449">
+  <img src="https://img.shields.io/badge/core_tests-6687%2F6687-brightgreen?style=flat-square" alt="core tests 6687/6687">
+  <img src="https://img.shields.io/badge/console_smoke-1450%2F1450-brightgreen?style=flat-square" alt="console smoke 1450/1450">
   <img src="https://img.shields.io/badge/permanently-free-ff6f00?style=flat-square" alt="permanently free">
 </p>
 
@@ -58,7 +58,7 @@ run locally, and its console listens on `127.0.0.1` only.) It is built around th
   No vector store you cannot read or audit.
 - **A self-developed core.** The runtime kernel (`mycore`) is written from
   scratch in this repository — an honest function-calling loop with explicit
-  stop reasons, **162 modules ≈ 89.8k LOC, 6,685 tests**, and zero upstream
+  stop reasons, **162 modules ≈ 90.0k LOC, 6,687 tests**, and zero upstream
   dependencies after the core swap. Swap the kernel, never swap "me".
 
 It talks to you over **Telegram**, a **loopback web console**, a
@@ -120,7 +120,7 @@ model key (or use the zero-key trial path) and the whole product activates.
 
 |  | Capability | What it provides |
 |---|---|---|
-| 🧬 | **Self-developed core** | `mycore`: FC loop with honest stop reasons, fail-closed service, watchdog, doctor health gate — 162 modules, 6,685 tests, zero upstream |
+| 🧬 | **Self-developed core** | `mycore`: FC loop with honest stop reasons, fail-closed service, watchdog, doctor health gate — 162 modules, 6,687 tests, zero upstream |
 | 🎭 | **Constitution persona** | `SOUL.md` first in the system stack; red lines and tone enforced every reply, not sampled from a persona prompt |
 | 🧠 | **Curated memory** | Bounded Markdown budgets + archive tiers + digital-memory protocol; `memory` suite 58/58 |
 | 🧩 | **Skills + deterministic router** | `SKILL.md` frontmatter (industry-standard fields), route pre-filter picks TOP3 *before* any body loads — 38/38 |
@@ -258,8 +258,8 @@ Every release is cut only after these run green on a clean tree:
 
 | Suite | Result |
 |---|---|
-| `mycore` core suite | **6685/6685** |
-| Console smoke (live HTTP) | **1449/1449** (disposable offline console with local model and speech fixtures) |
+| `mycore` core suite | **6687/6687** |
+| Console smoke (live HTTP) | **1450/1450** (disposable offline console with local model and speech fixtures) |
 | Skill router | **37/37** |
 | Memory persistence | **58/58** |
 | Setup wizard | **130/130** |

@@ -522,6 +522,9 @@ let vfResumeText = "", vfResumeLineShown = false;
 const VF_RESUME_KEY = "aidog_voice_resume";
 let vsSpaceMuted = false;
 let vfTtsQ = [], vfAudio = null, vfHadSentence = false, vfRetryTimer = null;
+let vfPumpSeq = 0, vfAudioStop = null;
+let vfSpeakingText = "", vfTtsEndedAt = 0;
+let chatStale = false;
 
 function vfToken() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
 const VOICE_METRICS_KEY = "aidog_voice_metrics_v1";
@@ -546,6 +549,52 @@ function vfVoiceMetrics() {
 }
 window.vfVoiceMetrics = vfVoiceMetrics;
 function vfSleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function vfNormSpeech(s) {
+  return String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+function vfIsStopPhrase(text) {
+  const n = vfNormSpeech(text);
+  if (!n) return false;
+  return ["\u505c\u6b62", "\u505c\u4e0b", "\u505c", "\u522b\u8bf4\u4e86",
+          "\u522b\u8bb2\u4e86", "\u4e0d\u8981\u8bf4\u4e86",
+          "\u505c\u6b62\u8bed\u97f3", "\u5173\u95ed\u8bed\u97f3",
+          "\u5173\u6389\u8bed\u97f3", "\u5173\u95ed\u9ea6\u514b\u98ce",
+          "\u505c\u6b62\u8046\u542c", "\u5b89\u9759",
+          "stop", "stoplistening", "shutup", "quiet"].includes(n);
+}
+function vfMeaningfulText(text) {
+  const n = vfNormSpeech(text);
+  if (!n) return false;
+  if (/[\u3400-\u9fff]/.test(n)) return true;
+  return n.length >= 2;
+}
+function vfIsEchoOfSpeech(text) {
+  const n = vfNormSpeech(text);
+  if (!n) return true;
+  const cur = vfNormSpeech(vfSpeakingText);
+  if (!cur) return false;
+  if (cur.includes(n) || n.includes(cur)) return true;
+  if (n.length >= 2 && n.length <= 8) {
+    let hit = 0;
+    for (const ch of n) if (cur.includes(ch)) hit++;
+    if (hit / n.length >= 0.75) return true;
+  }
+  return false;
+}
+function vfIgnoreHeard(text) {
+  if (!vfMeaningfulText(text)) return true;
+  if (vfSpeaking || vfAudio) {
+    if (vfIsStopPhrase(text)) return false;
+    if (vfIsEchoOfSpeech(text)) return true;
+    const n = vfNormSpeech(text);
+    if (n.length < 3 && !/[\u3400-\u9fff]{2,}/.test(n)) return true;
+  }
+  if (vfTtsEndedAt && performance.now() - vfTtsEndedAt < 350) {
+    if (vfIsStopPhrase(text)) return false;
+    if (vfIsEchoOfSpeech(text)) return true;
+  }
+  return false;
+}
 function vfIsContinuePhrase(text) {
   const n = vsNormalize(text || "").replace(/\s+/g, "");
   return ["\u7ee7\u7eed", "\u7ee7\u7eed\u5199", "\u63a5\u7740", "\u63a5\u7740\u5199", "continue", "goon"].includes(n);
@@ -635,13 +684,17 @@ async function vfStartStreaming(stream, ctx) {
       }
       if (kind === "speech_start") {
         vfWsSpeechAt = performance.now(); vfWsFirstPartial = 0;
-        if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
-        vsState(t("voice.vf.hearing", "Hearing you…"), false);
+        // Do not barge on raw energy alone: TTS echo and room noise raise
+        // speech_start too. Wait for the partial/final text and check it.
+        if (!(vfSpeaking || vfAudio || vfThinking)) {
+          vsState(t("voice.vf.hearing", "Hearing you…"), false);
+        }
         return;
       }
       if (kind === "partial") {
         const text = String(d.text || "").trim();
         if (text) {
+          if (vfIgnoreHeard(text)) return;
           if (!vfWsFirstPartial) vfWsFirstPartial = performance.now();
           if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
           vfPartial = text;
@@ -653,7 +706,7 @@ async function vfStartStreaming(stream, ctx) {
       if (kind === "final") {
         const text = String(d.text || "").trim();
         vfHearing = false;
-        if (!text) return;
+        if (!text || vfIgnoreHeard(text)) return;
         const dd = (d.data && typeof d.data === "object") ? d.data : {};
         vfMetricPush({
           event: "final", endpoint_ms: dd.endpoint_ms,
@@ -889,6 +942,9 @@ function vfStop() {
   clearTimeout(vfSegTimer); vfSegTimer = null;
   clearTimeout(vfFinalTimer); vfFinalTimer = null;
   if (vfRetryTimer) { clearTimeout(vfRetryTimer); vfRetryTimer = null; }
+  vfPumpSeq++;
+  try { if (vfAudioStop) vfAudioStop(); } catch (e) {}
+  vfAudioStop = null;
   if (vfAudio) { try { vfAudio.pause(); } catch (e) {} vfAudio = null; }
   vfTtsQ = []; vfSpeaking = false;
   if (vsRec) {
@@ -967,6 +1023,7 @@ async function vfHear(blob) {
     const q = body && body.quality;
     if (q && q.noise) return;
     const text = String((body && body.text) || "").trim();
+    if (text && vfIgnoreHeard(text)) return;
     if (!text) {
       if (vfPartial && !vfThinking) {
         clearTimeout(vfFinalTimer);
@@ -993,6 +1050,14 @@ async function vfSendTranscript() {
   clearTimeout(vfFinalTimer); vfFinalTimer = null;
   const rawText = vfPartial.trim();
   if (!rawText || !vsSidReady()) return;
+  if (!vfMeaningfulText(rawText)) { vfPartial = ""; vsLive(""); return; }
+  const takeoverOn = (typeof takeoverActive !== "undefined") && takeoverActive;
+  if (vfIsStopPhrase(rawText) && !takeoverOn) {
+    vfPartial = ""; vsLive("");
+    vfStop();
+    vsState(t("voice.vs.idle", "mic off — tap MIC to listen"), false);
+    return;
+  }
   const resumed = vfResumeConsume(rawText);
   const text = resumed.text;
   if (!text) return;
@@ -1000,6 +1065,7 @@ async function vfSendTranscript() {
   vfHadSentence = false;
   if (!resumed.used || !vfResumeLineShown) svAppendVoiceLine("you", text);
   vfResumeLineShown = false;
+  if (currentView === "chat") chatBubble("user", text);
   const out = await vfPost({ action: "transcript", id: vfSid, text });
   if (out.ok && out.doc && out.doc.handled === "takeover") {
     vfThinking = false;
@@ -1023,6 +1089,9 @@ function vsSidReady() { return !!vfSid && vsOn; }
 
 function vfBargeIn() {
   const t0 = performance.now();
+  vfPumpSeq++;
+  try { if (vfAudioStop) vfAudioStop(); } catch (e) {}
+  vfAudioStop = null;
   if (vfAudio) { try { vfAudio.pause(); } catch (e) {} vfAudio = null; }
   vfTtsQ = []; vfSpeaking = false; vfThinking = false;
   vsPhase = "listen"; try { vsUi(); } catch (e) {}
@@ -1047,7 +1116,9 @@ function vfQueueSpeak(text) {
 async function vfPumpTts() {
   if (vfSpeaking || !vfTtsQ.length || !vsOn) return;
   vfSpeaking = true;
+  const seq = ++vfPumpSeq;
   const text = vfTtsQ.shift();
+  vfSpeakingText = text;
   vfTtsStartAt = performance.now(); vfTtsFirstAudioAt = 0;
   vsPhase = "speaking"; vsUi();
   vsState(t("voice.vf.speaking", "Speaking — speak to interrupt."), false);
@@ -1061,12 +1132,20 @@ async function vfPumpTts() {
     });
     if (!res.ok) { await res.text().catch(() => ""); return; }
     const blob = await res.blob();
+    if (seq !== vfPumpSeq || !vsOn) return;
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
     vfAudio = audio;
     await new Promise((resolve) => {
       let done = false;
-      const fin = () => { if (!done) { done = true; resolve(); } };
+      const fin = () => {
+        if (done) return;
+        done = true;
+        vfTtsEndedAt = performance.now();
+        if (vfAudioStop === fin) vfAudioStop = null;
+        resolve();
+      };
+      vfAudioStop = fin;
       audio.onended = fin; audio.onerror = fin;
       try {
         const p = audio.play();
@@ -1081,13 +1160,15 @@ async function vfPumpTts() {
     try { URL.revokeObjectURL(url); } catch (e) {}
   } catch (e) {}
   finally {
-    vfAudio = null;
-    vfSpeaking = false;
-    if (vsOn && vfTtsQ.length) vfPumpTts();
-    else if (vsOn && vsPhase === "speaking") {
-      vfPost({ action: "reply_done", id: vfSid }).catch(() => {});
-      vsPhase = "listen"; vsUi();
-      vsState(t("voice.vf.listening", "Listening — just speak."), false);
+    if (seq === vfPumpSeq) {
+      vfAudio = null;
+      vfSpeaking = false;
+      if (vsOn && vfTtsQ.length) vfPumpTts();
+      else if (vsOn && vsPhase === "speaking") {
+        vfPost({ action: "reply_done", id: vfSid }).catch(() => {});
+        vsPhase = "listen"; vsUi();
+        vsState(t("voice.vf.listening", "Listening — just speak."), false);
+      }
     }
   }
 }
@@ -1148,10 +1229,13 @@ function vfHandleEvent(kind, doc) {
   const d = (doc.data && typeof doc.data === "object") ? doc.data : {};
   if (kind === "sentence") {
     vfHadSentence = true;
+    chatStale = true;
     svAppendVoiceLine("ai", d.text);
     vfQueueSpeak(d.text);
   } else if (kind === "reply") {
     vfThinking = false;
+    chatStale = true;
+    if (currentView === "chat") chatBubble("assistant", d.text);
     if (!vfHadSentence) {
       svAppendVoiceLine("ai", d.text);
       vfQueueSpeak(d.text);
@@ -1168,6 +1252,7 @@ function vfHandleEvent(kind, doc) {
     if (st === "listening") { vsPhase = "listen"; vsUi(); }
   } else if (kind === "error") {
     vfThinking = false;
+    chatStale = true;
     vsState(t("voice.vf.err", "That did not work — try again."), true);
     vsPhase = "listen"; vsUi();
   }
@@ -1245,7 +1330,13 @@ function paintMicStateForVoice() {
   if (bar) bar.hidden = !vsOn;
 }
 
+function paintFloatStop() {
+  const el = document.getElementById("vsFloatStop");
+  if (!el) return;
+  el.hidden = !(vsOn && currentView !== "simple-voice");
+}
 function vsUi() {
+  try { paintFloatStop(); } catch (e) {}
   const btn = document.getElementById("micBtn");
   if (btn) {
     btn.setAttribute("aria-pressed", String(vsOn));
@@ -23241,7 +23332,13 @@ function setView(name, fromUser) {
       return;
     }
   }
+  const prevView = currentView;
   currentView = name;
+  if (prevView === "simple-voice" && name !== "simple-voice" &&
+      vsOn && !bgListenOn()) {
+    try { vfStop(); } catch (e) {}
+  }
+  try { paintFloatStop(); } catch (e) {}
   document.querySelectorAll(".view").forEach(v =>
     v.classList.toggle("is-active", v.dataset.view === name));
   document.querySelectorAll(".nav-item").forEach(b => {
@@ -23276,6 +23373,10 @@ function setView(name, fromUser) {
   if (name === "stream" && (fromUser || !fleetData)) refreshFleet();
   if (name === "chat") chatModelOptions();   // picker follows the live model list
   if (name === "chat") requestAnimationFrame(chatScrollTail);
+  if (name === "chat" && chatStale) {
+    chatStale = false;
+    try { chatReload(); } catch (e) {}
+  }
   if (name === "chat" && (fromUser || !sessData)) refreshSessions("");
   // delta4: the community panel fetches on first open, then only on a user
   // nav click (the server cache keeps the upstream read rate sane anyway).
@@ -27648,7 +27749,10 @@ async function vcCheckTtsAndPlay() {
         try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
         if (ok) resolve(); else reject(err || new Error("play failed"));
       };
-      const timer = setTimeout(() => finish(false, new Error("timeout")), 4000);
+      // The check clip is a full spoken sentence (~4-5 s at default rate);
+      // 4 s timed out before `ended`, reporting a playback failure on a
+      // perfectly working speaker. Allow enough room for the whole clip.
+      const timer = setTimeout(() => finish(false, new Error("timeout")), 15000);
       audio.addEventListener("ended", () => finish(true), { once: true });
       audio.addEventListener("error", () => finish(false, new Error("audio error")), { once: true });
       const p = audio.play();
@@ -27743,10 +27847,16 @@ document.addEventListener("DOMContentLoaded", () => {
     if (bar) bar.hidden = !homeListening;
   };
   if (mic) mic.addEventListener("click", async () => {
+    if (vsOn) {
+      try { vfStop(); } catch (e) {}
+      homeListening = false;
+      paintMic();
+      paintSimpleVoiceUi();
+      return;
+    }
     homeListening = true;
     paintMic();
     setView("simple-voice", true);
-    if (vsOn) { paintSimpleVoiceUi(); return; }
     try { if (typeof armVoice === "function") await armVoice(); } catch (e) { /* no-op */ }
     try {
       if (typeof vfStart === "function") await vfStart();
@@ -28372,6 +28482,27 @@ async function setBgListen(on) {
   }
   paintBgBadge();
 }
+(function wireFloatStopAndHotkey() {
+  const stop = document.getElementById("vsFloatStop");
+  if (stop) stop.addEventListener("click", () => {
+    try { vfStop(); } catch (e) {}
+    try { paintSimpleVoiceUi(); } catch (e) {}
+  });
+  const sh = window.aidogShell;
+  if (sh && typeof sh.onToggleVoice === "function") {
+    sh.onToggleVoice(async () => {
+      if (vsOn) {
+        try { vfStop(); } catch (e) {}
+        try { paintSimpleVoiceUi(); } catch (e) {}
+        return;
+      }
+      try { setView("simple-voice", true); } catch (e) {}
+      try { if (typeof armVoice === "function") await armVoice(); } catch (e) {}
+      try { if (typeof vfStart === "function") await vfStart(); } catch (e) {}
+      try { paintSimpleVoiceUi(); } catch (e) {}
+    });
+  }
+})();
 (function wireBgListen() {
   const cb = document.getElementById("vsBgListen");
   if (cb) {

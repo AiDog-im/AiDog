@@ -131,3 +131,15 @@ fallback to `/usr/bin/say`; its WAV output is sent with `Content-Type:
 audio/wav` and the player follows the response MIME type. The same
 `deploy/portable/voice_runtime.py` step also bundles `sherpa-onnx`, `numpy`
 and `av`; see `speech_to_text.md` §9.
+
+## Windows offline SAPI fallback and edge-tts pin (2026-12-31)
+
+- `mycore.tts.local_say_available()` now also reports Windows PowerShell
+  System.Speech (SAPI) as an offline fallback, and `synth_local_say()` returns
+  a RIFF WAV from SAPI (text passed via temp file + env vars, never argv).
+  `/api/say` therefore still answers audio on Windows when edge-tts is
+  blocked or answers 403 from the online endpoint.
+- Portable runtime pin updated to `edge-tts==7.4.3` (7.2.7 returned a 403
+  WebSocket handshake error from the Bing endpoint on Windows; 7.4.3 was
+  verified on both Windows and WSL).
+- Voice capability names the local Windows engine `sapi` (macOS stays `say`).

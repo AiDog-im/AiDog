@@ -18440,6 +18440,8 @@ def test_voice_streaming_loop(browser) -> list[str]:
         page.wait_for_function(
             "() => { const s = document.getElementById('vsState'); return s && s.textContent === %s; }"
             % json.dumps(en["voice.vf.speaking"]), timeout=12000)
+        page.wait_for_function(
+            "() => (window.__audios || []).length >= 1", timeout=5000)
         got = page.evaluate("""() => ({
           state: (document.getElementById('vsState')?.textContent || '').trim(),
           audios: (window.__audios || []).length,
@@ -18920,7 +18922,10 @@ def test_simple_home(browser) -> list[str]:
               view == "view-chat", str(view))
         page.click('.nav-item[data-view="home"]')
         page.wait_for_timeout(150)
-        page.click("#simpleBtn")
+        # The sidebar Settings item opens the plain simple-settings page in
+        # simple mode; "More settings" (simpleBtn) is the door to the full
+        # advanced console since v0.7.0.
+        page.click('.nav-item[data-view="settings"]')
         page.wait_for_timeout(250)
         mid = page.evaluate("""() => ({
           simple: document.body.classList.contains('simple-mode'),

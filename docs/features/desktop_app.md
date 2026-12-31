@@ -2387,7 +2387,7 @@ Desktop now starts the stale-console heal check in the background so the main wi
 ## SSOT P6/P5 incremental: commerce adapter and acceptance-matrix tasks (2026-12-31)
 
 - Added `mycore/commerce.py` (E-COMM-1): default-disabled official-platform commerce adapter interface; read/report/list-orders/draft; publish/price/refund require explicit approval; refund requires order id; no fund movement; injected transport honest offline; bounded local audit.
-- Updated matrix: E-COMM-1, E-DOC-1, E-QA-1, E-QA-2 local_verified; module count 162 / LOC 89.8k synced. Local and Mac runtime checks passed.
+- Updated matrix: E-COMM-1, E-DOC-1, E-QA-1, E-QA-2 local_verified; module count 162 / LOC 90.0k synced. Local and Mac runtime checks passed.
 
 ## v0.7.0: SSOT v3 new UX + desktop fixes
 
@@ -2397,3 +2397,24 @@ Desktop now starts the stale-console heal check in the background so the main wi
 - Top bar corners: outer box-shadow removed in top/assist states (a window-sized shadow can only paint inside the window rect) and the HUD window sets `hasShadow: false`; the HUD page now reports alpha 0 at the corners.
 - "More settings" in simple mode now opens the full console settings (advanced view) instead of the same simple settings page as the sidebar item; the sidebar switch and the advanced settings header button return to the simple home.
 - Verified on Windows (installed 0.7.0 exe) and macOS (0.7.0 arm64 zip): home, onboarding, voice, camera, settings, team room, startup progress, assist pill 420x64, takeover bar states (working/paused), advanced settings back to simple. Captures under `docs/acceptance/win_shots/` and `docs/acceptance/mac_shots/`.
+
+## Full-duplex voice in the everyday window + takeover authorization (2026-12-31)
+
+- The desktop main window loads the console's simple home (`/`); its mic
+  button and the voice page start the same full-duplex streaming session
+  (AudioWorklet → `/api/voice/ws` → SSE → sentence TTS). Leaving the voice
+  page stops the mic unless background listening is enabled; a floating Stop
+  pill appears whenever the mic remains on outside the voice page.
+- Global wake/toggle shortcut: `CommandOrControl+Shift+Space`
+  (Cmd+Shift+Space on macOS) shows/focuses the window and toggles the
+  full-duplex voice session (`shell:toggle-voice` via preload).
+- Desktop takeover (`computer_takeover` tool + `/api/computer/takeover`):
+  the model can start/status/pause/resume/cancel/steer one bounded takeover
+  job only after the owner enables Computer use in Settings
+  (`computer_use.enabled` + `input_enabled`, both ship OFF). High-risk steps
+  still require an owner approval plan; voice transcripts during an active
+  job route to `takeover_service.voice_command` (cancel/pause/resume/steer).
+- Console alert hysteresis: a Telegram poll `POLL_ERR` blip (1–2 consecutive
+  errors) stays `ok` with `retrying: true` instead of flipping the connector
+  panel down and flashing an urgent takeover alert; only a sustained failure
+  (`MYCORE_POLL_FAIL_MIN = 3` or stale success > 120 s) raises the alarm.

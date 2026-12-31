@@ -22,6 +22,25 @@ FRAME_MS = 20
 FRAME_BYTES = SAMPLE_RATE * FRAME_MS // 1000 * 2  # 640 bytes (320 int16 samples)
 
 
+def meaningful_text(text: str) -> bool:
+    """True when STT produced a usable utterance, not just punctuation/noise.
+
+    The streaming loop can emit "." / punctuation / a single stray letter
+    from a cough or TTS tail; sending those to the model made it answer
+    nonsense. One CJK character can be a real command (stop/draw), but Latin
+    needs at least two letters/digits.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    letters = [c for c in raw if c.isalnum()]
+    if not letters:
+        return False
+    if any("\u3400" <= c <= "\u9fff" for c in letters):
+        return True
+    return len(letters) >= 2
+
+
 class PcmStream:
     """Endpointing + partial/final transcript producer for one voice socket."""
 
@@ -164,7 +183,7 @@ class PcmStream:
                 and self._partial_ms >= self.partial_interval_ms):
             self._partial_ms = 0
             text = self._transcribe(self._segment)
-            if text and text != self._last_partial:
+            if text and meaningful_text(text) and text != self._last_partial:
                 self._last_partial = text
                 pdata = {"speech_ms": self._speech_ms}
                 if self._first_partial_ms is None and self._speech_started_ts:
@@ -190,7 +209,7 @@ class PcmStream:
         final_ms = round(max(0.0, (t1 - t0) * 1000.0), 1)
         first_partial_ms = self._first_partial_ms
         self._reset_segment()
-        if not text:
+        if not text or not meaningful_text(text):
             return []
         data = {"source": "stream", "endpoint_ms": endpoint_ms,
                 "stt_ms": final_ms}

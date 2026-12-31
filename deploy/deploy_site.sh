@@ -548,7 +548,7 @@ if grep -q "## Product" "$verify_dir/llms.txt" \
    && grep -q "nine venues" "$verify_dir/llms.txt" \
    && grep -q "prepare → human console approval → execute" "$verify_dir/llms.txt" \
    && grep -q "ACTIVATION card" "$verify_dir/llms.txt" \
-   && grep -q "6685/6685" "$verify_dir/llms.txt" \
+   && grep -q "6687/6687" "$verify_dir/llms.txt" \
    && grep -q "aidog.im/#capabilities" "$verify_dir/llms.txt"; then
   echo "DEPLOY_SITE: VERIFY OK /llms.txt facts (capabilities, web3 gate, activation, gates)"
 else
@@ -593,7 +593,7 @@ done
 if [ "$code" = "200" ] && [ -z "$dl_bad" ] && [ -z "$win_bad" ]; then
   echo "DEPLOY_SITE: VERIFY OK /download (200, all four portable assets linked)"
 else
-  echo "DEPLOY_SITE: VERIFY FAIL /download (http $code, missing:$dl_bad, window names:$_win_bad)" >&2
+  echo "DEPLOY_SITE: VERIFY FAIL /download (http $code, missing:$dl_bad, window names:$win_bad)" >&2
   fail=1
 fi
 if [ -n "$win_bad" ]; then

@@ -23,12 +23,13 @@ import sys
 from pathlib import Path
 
 # Pinned versions tested together on macOS arm64 (0.5.190):
-#   edge-tts 7.2.8      online speech synthesis fallback via `python -m edge_tts`
+#   edge-tts 7.4.3      online speech synthesis fallback via `python -m edge_tts`
+#                       (7.2.7 answered 403 from the Bing endpoint on Windows)
 #   sherpa-onnx 2.0.4   local SenseVoice inference
 #   numpy 2.2.6         audio tensors
 #   av 14.1.0           audio decode/resample for /api/stt (PyAV)
 PACKAGES = (
-    "edge-tts==7.2.8",
+    "edge-tts==7.4.3",
     "sherpa-onnx==2.0.4",
     "numpy==2.2.6",
     "av==14.1.0",

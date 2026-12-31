@@ -27,6 +27,7 @@ const {
   Notification,
   shell,
   nativeImage,
+  globalShortcut,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -2128,6 +2129,7 @@ async function boot() {
     void hud;
   }
   createTray();
+  registerVoiceHotkey();
 
   if (SELFTEST) {
     try {
@@ -2160,6 +2162,33 @@ async function boot() {
   }
 }
 
+
+// One-key wake: a system-wide shortcut toggles the full-duplex voice session
+// from anywhere (works while the window is hidden in the tray). The renderer
+// owns the mic/session; the shell only shows/focuses the window and forwards
+// the toggle. Default: Ctrl+Shift+Space (Cmd+Shift+Space on macOS).
+function registerVoiceHotkey() {
+  if (SELFTEST) return;
+  const acc = process.platform === 'darwin'
+    ? 'Command+Shift+Space' : 'CommandOrControl+Shift+Space';
+  try {
+    const ok = globalShortcut.register(acc, () => {
+      try {
+        if (isAlive(state.mainWin)) {
+          if (state.mainWin.isMinimized()) state.mainWin.restore();
+          state.mainWin.show();
+          state.mainWin.focus();
+          state.mainWin.webContents.send('shell:toggle-voice');
+        } else {
+          openConsole();
+        }
+      } catch { /* ignore */ }
+    });
+    log(ok ? `voice hotkey registered: ${acc}` : `voice hotkey refused: ${acc}`);
+  } catch (err) {
+    log(`voice hotkey failed: ${err.message}`);
+  }
+}
 
 if (SINGLE_INSTANCE_LOCK) {
   app.on('second-instance', () => {
@@ -2206,6 +2235,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
   if (state.guideTimer) clearInterval(state.guideTimer);
   state.guideTimer = null;
   if (state.guideHideTimer) clearTimeout(state.guideHideTimer);
