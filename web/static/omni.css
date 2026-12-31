@@ -253,3 +253,29 @@ input, select, textarea {
   border:1px solid var(--omni-line-soft); border-radius:10px; padding:7px 10px; background:#fff; }
 .sv-line b { flex:none; color:var(--omni-ink); font-weight:650; }
 .sv-line.sv-ai { background:#f2f8ff; border-color:rgba(40,146,255,.28); }
+
+/* SSOT G4 assist compact pill + G8 TOTP large code field */
+body.assist-pill .d-hud {
+  background: rgba(252,252,250,.96);
+  border-radius: 22px;
+  box-shadow: 0 8px 26px rgba(0,22,51,.14), 0 0 0 1px rgba(40,146,255,.16) inset;
+}
+body.assist-pill .d-hudtext span { display:none; }
+#totpCode {
+  height: 48px; width: 220px; font-size: 22px; letter-spacing: .38em;
+  text-align: center; border-radius: 12px;
+}
+
+/* G6 guided approval ceremony */
+.auth-ceremony { width:min(560px,100%); text-align:center; }
+.auth-qr-box { width:280px; height:280px; margin:12px auto; padding:10px; background:#fff;
+  border:1px solid var(--omni-line); border-radius:16px; display:grid; place-items:center; }
+.auth-qr-box svg { width:100%; height:100%; }
+.auth-ceremony textarea { width:100%; box-sizing:border-box; min-height:76px; padding:10px;
+  border:1px solid var(--omni-line); border-radius:10px; font-family:ui-monospace,monospace; font-size:11px; }
+.auth-detail { margin-top:10px; font-size:11px; color:var(--omni-muted); }
+
+.tk-record-list { display:flex; flex-direction:column; gap:6px; max-height:320px; overflow:auto; margin:10px 0; }
+.tk-record-row { display:flex; gap:8px; align-items:flex-start; font-size:12px; color:#33506d;
+  background:#f8fbfd; border:1px solid var(--omni-line-soft); border-radius:8px; padding:7px 9px; }
+.tk-record-row b { flex:none; color:var(--omni-ink); }

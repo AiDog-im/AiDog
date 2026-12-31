@@ -25,6 +25,7 @@ DEFAULTS = {
     "capture_enabled": True,
     "max_steps": 20,
     "browser_visible": False,
+    "assist_compact": "auto",
 }
 
 
@@ -69,6 +70,10 @@ def _validate(patch: dict, base: dict) -> dict:
         elif key == "auto_resume":
             if val not in ("manual", "auto"):
                 raise ConfigError("auto_resume must be manual|auto")
+            out[key] = val
+        elif key == "assist_compact":
+            if val not in ("auto", "manual", "off"):
+                raise ConfigError("assist_compact must be auto|manual|off")
             out[key] = val
         elif key == "step_delay_ms":
             if isinstance(val, bool) or not isinstance(val, int) \

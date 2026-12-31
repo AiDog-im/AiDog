@@ -2095,7 +2095,7 @@ both locale packs (4046 keys). Existing CV-1..CV-8 camera legs still pass.
 The team room view now leads with a plain summary (member count and message
 count) and one chip per member showing name, role and live status (idle /
 working / waiting / failed), while the message process stays folded to the
-recent few with Show all / Show less. Locale packs are now 4145 keys.
+recent few with Show all / Show less. Locale packs are now 4214 keys.
 
 
 ## Selected design pages closure audit (G2, G3, G4, G6, G8, G9, G10, G12)
@@ -2140,7 +2140,7 @@ The More settings button now opens the G9 plain settings page: four groups
 (Everyday, Access & safety, Privacy, Data) backed by live readiness facts,
 with the complete console one click away under Advanced settings. A shared
 `omni.css` layer applies the white-paper and droplet-blue visual language to
-the whole console and mobile layouts. Locale packs are now 4145 keys.
+the whole console and mobile layouts. Locale packs are now 4214 keys.
 
 
 ## v0.6.2 fixes: update loop, voice entry and simple views
@@ -2157,7 +2157,7 @@ recorder state. The voice view shows the centered orb, start/stop, voice
 settings and privacy note. The G11 team workroom lists rooms, member status
 chips and a folded process view backed by `/api/teamrooms`. The onboarding card
 shows a six-step progress rail with optional steps marked. Mobile simple mode
-uses three bottom tabs. Locale packs are now 4145 keys.
+uses three bottom tabs. Locale packs are now 4214 keys.
 
 
 ## v0.6.3: Web Audio WAV voice, startup recovery, screenshot delete
@@ -2169,7 +2169,7 @@ on boot. Desktop checks the attached console's health version against the
 folder version and requests a console restart when stale. The screenshot chip
 in the desktop window is clickable to remove a wrong capture before retaking.
 Simple-mode deep links keep simple mode active after reload. Locale packs are
-now 4145 keys.
+now 4214 keys.
 
 
 ## v0.6.4: preference migration, voice quality, Windows helper
@@ -2181,9 +2181,219 @@ normalization, skips near-silent chunks, and the simple voice page records
 user and assistant lines. The Windows self-update helper is launched by
 absolute PowerShell path, spawn success is awaited before quitting, failures
 keep the window open, and the swap script retries moves and logs outcomes.
-Locale packs are now 4145 keys.
+Locale packs are now 4214 keys.
 
 
 ## v0.6.6: non-blocking startup
 
 Desktop now starts the stale-console heal check in the background so the main window appears immediately instead of waiting up to 30 seconds on a mismatched old server.
+
+## SSOT P1 incremental: six-step guide, browser QR return, new console shell (2026-12-31)
+
+- Onboarding now walks six real steps: meet, model, voice, access, phone, done. Optional voice/phone steps can be skipped, each step can go back through Skip/Next, and the progress rail reflects the actual step instead of mapping three legacy steps onto six labels.
+- Camera QR results now return to the console in browser mode through a same-origin `BroadcastChannel("aidog-camera")`; Electron IPC remains the primary path.
+- The desktop shell continues from startup into the new console root (`/`) rather than the legacy `/app` page, and the web console now triggers the top compact assist bar through `shell.assistEnter` / `shell.assistExit` when desktop assist runs.
+
+## SSOT P1 incremental 2: assist compact preference, pill state, yield/Esc overlay (2026-12-31)
+
+- `takeover_config` now stores `assist_compact` (`auto` default, `manual`, `off`).
+- The desktop shell receives the preference in takeover state; automatic assist enter is only allowed in `auto` mode.
+- The HUD enters an explicit `assist-pill` presentation while assisting (white rounded pill at top center) and leaves it on exit.
+- The takeover execution bar exposes a paused amber state and a visible Esc stop hint.
+
+## SSOT P1 incremental 3: guided high-risk approval ceremony (2026-12-31)
+
+- High-risk `keyqr` approvals now open a dedicated modal ceremony instead of an inline settings box: challenge QR and plain summary first, then camera scan or paste/upload response, then a single Done state.
+- Browser camera QR results fill the ceremony response field through the same-origin broadcast channel; Electron IPC continues to work.
+- The ceremony has no click-only approval path: keyqr still requires a phone response, and the response is verified by the broker.
+- Updated phone-key UI tests and separated advanced-settings test init from the new default simple mode.
+
+## SSOT P1 incremental 4: assist pill width and G8 decision (2026-12-31)
+
+- Assist compact mode now reports a 420x64 top-center frame and hides legacy HUD affordances (cost line, screenshot, collapse, more) while the pill is active.
+- Mobile PWA standalone design (G8) is cancelled by owner decision: loopback-only default, high-risk QR must be scanned on the computer camera, and Telegram/WeCom channels cover phone notifications/chat. Existing responsive console CSS stays as a baseline only.
+
+## SSOT P1 incremental 5: multi-display glow and capture exclusion (2026-12-31)
+
+- The takeover glow window now spans the union of all displays via `guideBounds()`.
+- Both takeover glow and execution bar windows request capture exclusion and visible-on-all-workspaces behavior; best-effort failures are ignored on older platforms.
+
+## SSOT P1 incremental 6: takeover record drawer (2026-12-31)
+
+- Console home now shows a takeover record button when the takeover service reports goal, evidence, audit or yield data.
+- The drawer lists the goal, yield count, uncertain flag, recent evidence entries and recent audit entries; it opens from home and closes without leaving the page.
+
+## SSOT P1 local acceptance: assist pill fills its 420px window (2026-12-31)
+
+- `body.hud.assist-pill` now sets the HUD page width to 420px, matching the shell's assist frame.
+- Assist pill shows only the microphone plus ask/expand controls; legacy cost/screenshot/collapse/more controls stay hidden.
+- Internal P1 acceptance record: `docs/acceptance/P1_ACCEPTANCE_2026-12-31.md` (kept internal).
+
+## SSOT P3 incremental: QR scanning attempts inverted frames (2026-12-31)
+
+- Camera QR scanner now calls jsQR with `inversionAttempts: "attemptBoth"`, improving recognition for inverted/reflected-on-screen QR codes while keeping local decoding only.
+- Existing camera page tests CV-1..CV-8 pass with the change.
+
+## SSOT P3 incremental: camera device enumeration and switching (2026-12-31)
+
+- After camera permission is granted, the camera page enumerates `videoinput` devices and shows a local selector when available; choosing another device releases the current stream and reopens with that deviceId.
+- Device labels fall back to the localized Camera label plus index; the selector hides on Stop/Close and on permission failure.
+- Camera tests CV-1..CV-8 remain green.
+
+## SSOT P3 incremental: QR scan guidance and found feedback (2026-12-31)
+
+- Starting a local QR scan now shows the point-at-code guidance in the camera hint area; a successful decode switches the hint to the localized QR-found text.
+- Camera regressions CV-1..CV-8 remain green.
+
+## SSOT P3 fix + simulated phone E2E (2026-12-31)
+
+- Fixed `/api/auth/ckxk` `broker/challenge` calling `_broker_ckxk_tx` without `self` (HTTP 400 `ckxk action failed`).
+- Ran isolated real-server simulated-phone E2E: pair payload/fingerprint, RP envelope signature, enroll complete with 8 recovery codes and 0600 state, L4 broker challenge with QR summary, signed phone response → keyqr approval, replay refusal, tampered transaction refusal, device revoke and revoked-device challenge refusal.
+
+## SSOT P3 verification: TOTP L3 and UI ceremony simulated E2E (2026-12-31)
+
+- Isolated real server TOTP E2E: enroll URI/secret, confirm current code, wait for next 30 s step, L3 broker approval with fresh TOTP code returned `assurance=totp`; replay of same code refused; L4 rejected a TOTP-only attempt.
+- Browser + real server UI ceremony E2E: simulated phone enrollment then L4 pending request, open auth ceremony, capture live challenge, render challenge QR, paste signed Ed25519 response, verify, reach Done, close; broker request no longer pending; zero page errors.
+
+## SSOT P3 incremental: QR payload validation (2026-12-31)
+
+- Camera QR decode now trims and rejects empty or overlong (>4096 chars) payloads, continuing to scan instead of surfacing an invalid code.
+- CV-1..CV-8 camera regressions remain green.
+
+## SSOT P4 incremental: mid-task abandon phrases cancel (2026-12-31)
+
+- Takeover voice command classifier now recognizes mid-task abandon phrases such as “别写了” and “不要发给他” as `cancel`, while “换首歌” remains a `steer` goal change.
+- Existing takeover service tests remain green; local phrase matrix verified cancel/pause/resume/steer.
+
+## SSOT P4 verification: Mac runtime module tests (2026-12-31)
+
+- Ran `test_computer_loop`, `test_desktop_takeover`, `test_takeover_service`, `test_app_recipes` on the Mac runtime Python 3.12.8 snapshot: all pass.
+- A remote SSH `DesktopAdapter.observe()` attempt reported an honest `InputError`: Screen Recording permission is not granted to this SSH process, so live screen observation remains a device-permission item until granted in System Settings.
+
+## SSOT P4 incremental: music recipe follows mid-song steer (2026-12-31)
+
+- `build_music_recipe` planner now detects a steered song title (for example `换成《天空之城》`), creates uniquely tagged steps for the new query, and re-runs launch/search/type/enter without repeating completed steps.
+- Existing app recipe tests remain green; local steer planner check verified new-query steps and done state.
+
+## SSOT P4 verification: simulated music steer through TakeoverService (2026-12-31)
+
+- Built `build_music_recipe(Music, 久石让)` with a fake desktop adapter through the real `TakeoverService` in background mode; mid-run `steer` to `换成《天空之城》` completed with the new query typed and 12 total fake actions, status `done`. This validates the N11 steering path at the service/recipe layer (real music app remains device acceptance).
+
+## SSOT P5 incremental: workbench HTTP surface (2026-12-31)
+
+- Wired `mycore/workbench.py` into the loopback console: Bearer-gated `GET /api/workbench?mode=preview|history|current` and `POST /api/workbench` actions `preview`, `edit`, `undo`, `history`, `register_project`, `switch_project`, `journal`, `current`.
+- Isolated-server E2E verified preview, edit, undo back to original content, project registration with standard dirs, journal entry, and GET current project.
+
+## SSOT P5 incremental: workbench console UI (2026-12-31)
+
+- Added a Workbench card in advanced Settings: file path preview, editable text area, save edit, undo, project folder registration, and journal note entry, backed by `/api/workbench`.
+- Added bilingual `wbk.*` locale keys; locale packs are now 4214; synced pinned pack/module/LOC figures (160 modules, 89.6k LOC).
+- Browser check against isolated live server: preview displayed file text with `saved ✓` status; workbench card present in settings.
+
+## SSOT P5 incremental: knowledge wiki quick UI (2026-12-31)
+
+- Added a Knowledge card in advanced Settings backed by `/api/knowledge`: keyword search (shows matching page titles), page title/body fields, and Save page action.
+- Added bilingual `kn.*` locale keys (packs now 4214); synced pinned pack counts.
+- Live isolated-server browser check: saved `Test Note` with `saved ✓`, then searched and displayed `Test Note`; zero page errors.
+
+## SSOT P5 incremental: task journal and wake quick UI (2026-12-31)
+
+- Added a Tasks & background card in advanced Settings: creates journal tasks via `/api/journal`, refreshes journal list, and scans self-wakes via `/api/wake` (`action=scan`).
+- Added bilingual `tj.*` keys (packs now 4214); synced counts. Live isolated-server browser check: task creation returned `saved ✓`, wake scan returned due/missed/dropped shape, zero page errors.
+
+## SSOT P5 incremental: model routes and thinking quick UI (2026-12-31)
+
+- Added Model routes & thinking card in advanced Settings: reads `/api/modelux` active route/thinking/usage/threshold and route list, and changes thinking depth through `set_thinking`.
+- Added bilingual `mx.*` keys (packs now 4214); synced count surfaces. Live isolated-server check: setting thinking to `high` returned `saved ✓`, refreshed `current: high`, zero page errors.
+
+## SSOT P5 incremental: access boundary quick UI (2026-12-31)
+
+- Added Access & session card in advanced Settings: reads `/api/access` boundary/auth/lock readout and offers a Lock session button (`action=lock` with current conversation).
+- Added bilingual `ac.*` keys (packs now 4214); synced counts. Live isolated-server browser check loaded access state (`auth_mode: off`) with zero page errors.
+
+## SSOT P5 incremental: MCP and Skills quick UI (2026-12-31)
+
+- Added MCP & Skills card in advanced Settings: reads `/api/extensions/lifecycle`, lists MCP server states/counts and installed skill names with refresh.
+- Added bilingual `ex.*` keys (packs now 4214); synced counts. Live isolated-server check loaded empty MCP/skills state with zero page errors.
+
+## SSOT P5 incremental: media channels quick UI (2026-12-31)
+
+- Added Media & channels card in advanced Settings: reads `/api/mediachannels` bindings/limits/FFmpeg probe and binds an owner ID through `bind_owner`.
+- Added bilingual `mc.*` keys (packs now 4214); synced counts. Live isolated-server check bound `telegram` owner and refreshed state with zero page errors.
+
+## SSOT P5 incremental: error guide and update notice quick UI (2026-12-31)
+
+- Added Errors & updates card in advanced Settings: classifies an error via `/api/errorguide` and previews update notices via `/api/upgradeguard?view=notice`.
+- Added bilingual `eu.*` keys (packs now 4214); synced counts. Live isolated-server browser check classified `401 unauthorized` with zero page errors.
+
+## SSOT P5 incremental: workspace changes review UI (2026-12-31)
+
+- Added Workspace changes card in advanced Settings: propose employee file changes, list isolated changes, and trigger review/merge/undo actions via `/api/workmerge`.
+- Added bilingual `wm.*` keys (packs now 4214); synced counts. Live isolated-server check loaded empty proposal state with zero page errors.
+
+## SSOT P5 incremental: simplemode labels drive task board (2026-12-31)
+
+- `refreshSimpleHome` now also reads `/api/simplemode` and stores its `ui_mapping`; `plainTaskState` maps mission states through server-provided bilingual labels before falling back to local keys, so the task board consumes the unified backend state labels.
+- Simple home regressions SH-1..SH-7 remain green.
+
+## SSOT P5 acceptance: integration UI regression script (2026-12-31)
+
+- Added `tests/p5_ui_regression.py`: starts an isolated console, drives Playwright through all P5 cards, and verifies workbench preview/edit/undo, knowledge save/search, journal task creation, model thinking level, access/extensions/media/error guide reads, and workmerge propose→approve→merge→undo on a real temp target.
+- Result: `P5 UI REGRESSION: OK` (14/14 checks, zero page errors).
+
+## SSOT P5 incremental: extension actions and access auth mode controls (2026-12-31)
+
+- MCP & Skills card now renders per-server Connect/Disconnect buttons and per-skill Uninstall buttons calling `/api/extensions/lifecycle` actions.
+- Access & session card now offers auth mode select (`off|optional|required`) and Apply mode via `/api/access` `set_auth_mode`.
+- Added `ex.connect`, `ex.disconnect`, `ex.uninstall`, `ac.mode`, `ac.apply` keys (packs now 4214); synced counts. P5 UI regression still passes.
+
+## SSOT P6 incremental: H-14 isolated backup restore drill (2026-12-31)
+
+- Two isolated console instances (19970/19971) with separate secrets/settings/state; exported `aidog.backup.v1` settings envelope from A and restored into clean B via `/api/backup/restore` (`apply.settings=true`). B reported `sound=true, refresh_sec=15`; drill passed. SSOT extended backup sections (tasks/device/policy/approval/audit/extensions) remain a tracked gap.
+
+## SSOT P6 incremental: robot adapter interface (2026-12-31)
+
+- Added `mycore/robot_adapter.py` (E-ROBOT-1): validated high-level robot command interface with status/limits, injected transport (offline honest by default), approval required for move/patrol/return/capture, speed/patrol-radius/battery limits, emergency stop latch, and no model-specific hardware code.
+- Local check verified offline status, approval gate, speed limit, transport-unavailable response and emergency-stop latch; core modules updated to 161 / LOC 89.7k, synced across surfaces.
+
+## SSOT P6 incremental: extended state backup section (2026-12-31)
+
+- Expanded backup includes with `state`: whitelisted JSON snapshot of state directories for devices, broker, audit, missions/checkpoints, teamrooms, taskjournal, computer/takeover prefs, access, modelux, extensions, workmerge, knowledge, policies and wake (bounded 200 files / 2 MB).
+- Restore writes only validated relative `.json` paths under those top-level state folders atomically (0600); traversal/outside paths are refused.
+- Isolated two-instance test: export `devices/devices.json`, restore into clean B (`ok: true`, written 1), verify device record; traversal payload returns 503 with failed path. Updated backup include assertion in smoke test.
+
+## SSOT P6 incremental: state section in encrypted backup UI (2026-12-31)
+
+- Backup scope now includes a checked-by-default `tasks & devices` (`bkState`) section; `bkScope`/`bkCounts` include `state` so the browser requests and previews the new whitelisted state snapshot alongside secrets/settings/memory/skills.
+- Added bilingual `bk.state` key (packs now 4214); synced counts.
+
+## SSOT P6 fix: backup create/restore actually include state (2026-12-31)
+
+- `bkCreate` include list and `bkApply` apply map now include `state` when the tasks & devices box is checked; restore result counts/failed list include state files.
+
+## SSOT P6 verification: data inventory and confirmed clear UI (2026-12-31)
+
+- Isolated console browser check loaded `/api/data/inventory` (9 categories, 16 B), confirmed clearable list only `audit/cache/desktop_shots`, and `dataClear()` with category `cache` + `CLEAR cache` removed the temp file and reported `Cleared 1 file(s).` with zero page errors.
+
+## SSOT P6 verification: device/home/camera/data module suites (2026-12-31)
+
+- Ran P6 module tests locally: device_registry (registry, policy, gateway, drivers, idempotency, UNKNOWN, OpenAPI, emergency stop), home read-only, homeact whitelist/approval/read-back, camera_events retention, data_lifecycle inventory/clear/uninstall, audit_schema redaction — all pass.
+- Matrix updated: E-DEVICE-1/E-CAM-1/E-ROBOT-1 local_verified; E-HOME-1/E-BACKUP-1 partial.
+
+## SSOT P6 status: software-side acceptance summary (2026-12-31)
+
+- Updated matrix: E-BACKUP-1 local_verified (H-14 isolated settings/state restore, extended state snapshot with traversal-safe restore, backup UI state section, data inventory/clear UI). Software/simulated P0–P6 progress recorded; real-device/manual items remain open in `docs/acceptance/SSOT_FINAL_STATUS_2026-12-31.md`.
+
+## SSOT P6/P5 incremental: commerce adapter and acceptance-matrix tasks (2026-12-31)
+
+- Added `mycore/commerce.py` (E-COMM-1): default-disabled official-platform commerce adapter interface; read/report/list-orders/draft; publish/price/refund require explicit approval; refund requires order id; no fund movement; injected transport honest offline; bounded local audit.
+- Updated matrix: E-COMM-1, E-DOC-1, E-QA-1, E-QA-2 local_verified; module count 162 / LOC 89.8k synced. Local and Mac runtime checks passed.
+
+## v0.7.0: SSOT v3 new UX + desktop fixes
+
+- Console: the new simple home, six-step onboarding, voice orb page, camera task window, approval ceremony, mission board, simple settings and team room ship as one release; advanced settings now carries a visible "Simple mode" button and the sidebar switch is shown in advanced mode too, so `setSimpleMode(true)` is reachable from every view.
+- Assist pill: the HUD window is created with `backgroundColor: '#00000000'` and no macOS `vibrancy`, so the rounded pill has transparent corners (no square remnant behind the corners).
+- Assist pill in dot preference: `syncWidth()` no longer keeps the dot state while the assist pill is active (`!state.assistPill`); the pill shows the full 420x64 bar instead of a 44px ball inside a 420px window.
+- Top bar corners: outer box-shadow removed in top/assist states (a window-sized shadow can only paint inside the window rect) and the HUD window sets `hasShadow: false`; the HUD page now reports alpha 0 at the corners.
+- "More settings" in simple mode now opens the full console settings (advanced view) instead of the same simple settings page as the sidebar item; the sidebar switch and the advanced settings header button return to the simple home.
+- Verified on Windows (installed 0.7.0 exe) and macOS (0.7.0 arm64 zip): home, onboarding, voice, camera, settings, team room, startup progress, assist pill 420x64, takeover bar states (working/paused), advanced settings back to simple. Captures under `docs/acceptance/win_shots/` and `docs/acceptance/mac_shots/`.

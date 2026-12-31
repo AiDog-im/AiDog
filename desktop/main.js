@@ -103,6 +103,7 @@ const state = {
   hudLoad: null,
   hudNeed: null, // Car HUB-21: the {width, height} the HUD page last asked for
   hudAnchor: 'bottom', // 'bottom' (companion corner) or 'top' (assist compact bar)
+  assistCompact: 'auto', // SSOT §4.2: auto | manual | off
   assistMode: false,
   assistFromMain: false,
   assistPrevAnchor: 'bottom',
@@ -336,7 +337,7 @@ function setupIpc() {
       if (event.sender !== state.mainWin.webContents) return;
       const cur = String(state.mainWin.webContents.getURL() || '');
       if (!cur.startsWith(state.base + '/app/startup.html')) return;
-      state.mainWin.loadURL(state.base + '/app').catch((err) => log(err.message));
+      state.mainWin.loadURL(state.base + '/').catch((err) => log(err.message));
     } catch { /* ignore */ }
   });
   ipcMain.handle('shell:takeover-state', (_event, payload) => {
@@ -433,6 +434,7 @@ function setupIpc() {
   // compact bar at top center and hide the main window; restore it on exit.
   ipcMain.handle('shell:assist-enter', () => {
     if (!isAlive(state.mainWin)) return false;
+    if (state.assistCompact !== 'auto') return false;
     if (state.assistMode) return true;
     state.assistMode = true;
     state.assistFromMain = !!(state.mainWin.isVisible && state.mainWin.isVisible());
@@ -451,7 +453,10 @@ function setupIpc() {
       hud.setBounds(frame);
     } catch (err) { log('assist place failed: ' + err.message); }
     try { hud.show(); } catch { /* ignore */ }
-    const tell = () => send(hud, 'shell:hud-command', 'anchor:top');
+    const tell = () => {
+      send(hud, 'shell:hud-command', 'anchor:top');
+      send(hud, 'shell:hud-command', 'assist:on');
+    };
     try {
       if (hud.webContents.isLoading()) hud.webContents.once('did-finish-load', () => setTimeout(tell, 120));
       else tell();
@@ -470,6 +475,7 @@ function setupIpc() {
     const hud = state.hudWin;
     if (isAlive(hud)) {
       send(hud, 'shell:hud-command', prev === 'top' ? 'anchor:top' : 'anchor:bottom');
+      send(hud, 'shell:hud-command', 'assist:off');
       if (fromMain) { try { hud.hide(); } catch { /* ignore */ } }
     }
     state.hudAnchor = prev;
@@ -1093,6 +1099,14 @@ function createHudWindow(url) {
     height: frame.height,
     frame: false,
     transparent: true,
+    // Explicit fully-transparent background: without it Windows paints the
+    // window rect (default #FFF) behind the rounded pill, leaving square
+    // corner remnants, and macOS `vibrancy` paints a square vibrant panel
+    // behind the rounded corners. The page draws the pill surface itself.
+    backgroundColor: '#00000000',
+    // No native window shadow: with a window the size of the pill, any OS
+    // shadow paints a square block behind the rounded corners.
+    hasShadow: false,
     resizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -1101,9 +1115,6 @@ function createHudWindow(url) {
     alwaysOnTop: true,
     ...(appIcon() ? { icon: appIcon() } : {}),
     webPreferences: commonWebPrefs(),
-    // vibrancy only affects macOS; every other platform falls back to plain
-    // alpha transparency from `transparent: true` (honest, no fake claim).
-    ...(process.platform === 'darwin' ? { vibrancy: 'ultra-dark' } : {}),
   });
   win._aidogOpacity = 1.0;
   attachRendererDiagnostics(win, 'hud');
@@ -1191,15 +1202,17 @@ function ensureTakeoverWindows() {
   const { screen } = require('electron');
   const disp = screen.getPrimaryDisplay();
   const b = disp.bounds;
+  const gb = guideBounds();
   if (!isAlive(state.takeoverGlow)) {
     const glow = new BrowserWindow({
-      x: b.x, y: b.y, width: b.width, height: b.height,
+      x: gb.x, y: gb.y, width: gb.width, height: gb.height,
       frame: false, transparent: true, backgroundColor: '#00000000',
       alwaysOnTop: true, skipTaskbar: true, focusable: false,
       resizable: false, hasShadow: false, show: false, enableLargerThanScreen: true,
       webPreferences: commonWebPrefs(),
     });
     try { glow.setIgnoreMouseEvents(true, { forward: true }); } catch { /* ignore */ }
+    try { protectFromCapture(glow); } catch { /* privacy capture exclusion is best-effort */ }
     glow.setAlwaysOnTop(true, 'screen-saver');
     glow.on('closed', () => { state.takeoverGlow = null; });
     glow.loadURL(`${state.base}/app/takeover.html?mode=glow`).catch(() => {});
@@ -1215,6 +1228,8 @@ function ensureTakeoverWindows() {
       webPreferences: commonWebPrefs(),
     });
     bar.setAlwaysOnTop(true, 'screen-saver');
+    try { protectFromCapture(bar); } catch { /* privacy capture exclusion is best-effort */ }
+    try { bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* older Electron */ }
     bar.on('closed', () => { state.takeoverBar = null; });
     bar.loadURL(`${state.base}/app/takeover.html?mode=bar`).catch(() => {});
     state.takeoverBar = bar;
@@ -1234,6 +1249,10 @@ function broadcastTakeoverState() {
 function applyTakeoverState(payload) {
   const s = (payload && typeof payload === 'object') ? payload : {};
   state.takeoverState = s;
+  if (typeof s.assist_compact === 'string' &&
+      ['auto', 'manual', 'off'].includes(s.assist_compact)) {
+    state.assistCompact = s.assist_compact;
+  }
   const active = s.active === true || s.status === 'running' || s.status === 'paused';
   try {
     if (state.tray) {

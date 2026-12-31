@@ -7546,7 +7546,7 @@ def mutating_suite(*, report=True) -> int:
     # leg. Skills are machine-level user data (data/skills), so they ride the
     # SAME envelope the browser card writes — one format, two faces. ---
     check("BACKUP_INCLUDES carries the skills section",
-          _srv.BACKUP_INCLUDES == ("secrets", "settings", "memory", "skills"),
+          _srv.BACKUP_INCLUDES == ("secrets", "settings", "memory", "skills", "state"),
           str(_srv.BACKUP_INCLUDES))
     _sk_root = _srv.backup_skills_root()
     _sk_skill = _sk_root / "p3-portable"

@@ -1093,7 +1093,10 @@ body.hud.is-open .d-hudtext span{animation:d-hudin .18s ease-out both}
    card follows it below the bar instead of hanging above it. */
 body.hud.is-top{justify-content:flex-start;align-items:center}
 body.hud.is-top .d-hud{border-radius:999px;border:1px solid rgba(165,183,202,.6);
-  box-shadow:0 6px 22px rgba(0,22,51,.12),0 1px 0 #fff inset}
+  /* The top bar window is exactly the bar's size: an outer drop shadow can
+     only paint inside the window rectangle, which shows as square corner
+     remnants behind the rounded corners. Keep the inset highlight only. */
+  box-shadow:0 1px 0 #fff inset}
 body.hud.is-top .d-note{order:1;border-radius:14px;border:1px solid rgba(165,183,202,.6);
   box-shadow:0 10px 24px rgba(0,22,51,.10)}
 body.hud.is-top .d-dot{border-radius:12px;border-right:1px solid rgba(165,183,202,.6);border-bottom:1px solid rgba(165,183,202,.6)}
@@ -1173,3 +1176,23 @@ body.hud.is-top.is-open.is-asking .d-hudask{border-radius:14px}
 body.hud.is-listening .d-ballv{box-shadow:0 0 0 5px rgba(40,146,255,.22),0 4px 12px rgba(22,104,216,.4);
   animation:d-breathe 1.1s ease-in-out infinite}
 body.hud.is-listening .d-hud{border-color:rgba(40,146,255,.65)}
+
+/* SSOT G4: assist compact pill state (top-center window, white/droplet style). */
+body.assist-pill .d-hud {
+  background: rgba(252,252,250,.96);
+  border-radius: 22px;
+  box-shadow: 0 0 0 1px rgba(40,146,255,.16) inset;
+}
+body.assist-pill .d-hudtext span { display:none; }
+body.assist-pill .d-hud {
+  border: 1px solid rgba(165,183,202,.55);
+}
+
+body.assist-pill #dHudShot, body.assist-pill #dHudHide,
+body.assist-pill #dHudMore { display: none !important; }
+body.assist-pill .d-hud { padding: 0 14px; }
+body.hud.assist-pill { width: 420px; }
+body.hud.assist-pill .d-hudacts .d-ib { display: none; }
+body.hud.assist-pill .d-hudacts #dHudAskBtn,
+body.hud.assist-pill .d-hudacts #dHudExpand { display: inline-grid; }
+body.hud.assist-pill .d-hudtext { flex: 1; }

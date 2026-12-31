@@ -66,11 +66,33 @@ ITEMS = (
 )
 
 
+def _matrix_summary() -> dict:
+    """Honest roll-up of the SSOT engineering/acceptance matrix when present."""
+    import json
+    from pathlib import Path
+    path = Path(__file__).resolve().parent.parent / "docs" / "acceptance" / "ssot_matrix.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"present": False}
+    eng = doc.get("engineering") if isinstance(doc.get("engineering"), list) else []
+    acc = (doc.get("acceptance") if isinstance(doc.get("acceptance"), list) else []) + \
+          (doc.get("matrix_t") if isinstance(doc.get("matrix_t"), list) else [])
+    eng_open = [x for x in eng if str(x.get("status")) != "real_verified"]
+    acc_open = [x for x in acc if str(x.get("status")) != "real_verified"]
+    return {"present": True, "engineering_total": len(eng),
+            "engineering_open": len(eng_open),
+            "acceptance_total": len(acc), "acceptance_open": len(acc_open),
+            "complete": not eng_open and not acc_open}
+
+
 def report() -> dict:
     rows = [dict(x, evidence=list(x["evidence"])) for x in ITEMS]
     local = sum(1 for x in rows if x["status"] == "local_verified")
     real = sum(1 for x in rows if x["status"] == "real_verified")
     device = sum(1 for x in rows if x["status"] == "needs_device")
+    matrix = _matrix_summary()
     return {"ok": True, "items": rows, "total": len(rows),
             "local_verified": local, "real_verified": real,
-            "needs_device": device, "complete": device == 0}
+            "needs_device": device, "complete": device == 0,
+            "matrix": matrix}

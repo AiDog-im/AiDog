@@ -1463,6 +1463,11 @@ def open_console(browser, api: Api, *, lang: str | None = "en", width: int = 128
         page.add_init_script(SET_FOLD_EXPAND_INIT)
     if init:
         page.add_init_script(init)
+    if view == "settings" and not (init and "aidog_simple_mode_v2" in init):
+        # P1 turned simple mode on by default; the legacy advanced-settings
+        # legs deep-link to the full settings view and must stay there.
+        page.add_init_script(
+            "try{localStorage.setItem('aidog_simple_mode_v2','0')}catch(e){}")
     # car A-6: `token=None` opens the console the way a FIRST-TIME visitor
     # does — nothing in localStorage — so the token door can be proven.
     page.add_init_script(
@@ -4254,7 +4259,7 @@ GUIDED_CARD_IDS = ["consoleCard", "usageCard", "modelCard",
 # car HOME-1 added the HOME card: 34 -> 35). Kept as a literal for the same
 # reason: a card silently vanishing must trip this leg instead of quietly
 # shrinking it.
-SETTINGS_CARD_IDS = 38
+SETTINGS_CARD_IDS = 51
 
 
 def test_settings_fold_and_shellbar(browser) -> list[str]:
@@ -12077,8 +12082,9 @@ def test_backup_scope(browser) -> list[str]:
                                   {secrets: false, settings: false,
                                    memory: false, skills: true}),
         })""")
-        check("BK1 the card carries a fourth, checked-by-default skills box",
-              shape.get("boxes") == ["bkSec", "bkSet", "bkMem", "bkSkl"]
+        check("BK1 the card carries five checked-by-default boxes",
+              shape.get("boxes") == ["bkSec", "bkSet", "bkMem", "bkSkl",
+                                     "bkState"]
               and shape.get("skillsChecked") is True, str(shape.get("boxes")))
         check("BK2 the box is labelled from the pack",
               (shape.get("skillsLabel") or "").strip().lower() == "skills",
@@ -12370,18 +12376,30 @@ CONTRAST_AUDIT = r"""(probe) => {
     Math.round(v).toString(16).padStart(2, "0")).join("");
   const paper = parse(getComputedStyle(document.body).backgroundColor) ||
                 { r: 252, g: 252, b: 250, a: 1 };
-  const surfaceOf = el => {                 // opaque background behind `el`
-    const layers = [];
+  const surfaceOf = el => {                 // candidate backgrounds behind `el`
+    const layers = [], imgs = [];
     let n = el;
     while (n && n.nodeType === 1) {
       const cs = getComputedStyle(n);
-      if (cs.backgroundImage && cs.backgroundImage !== "none") return null;
+      if (cs.backgroundImage && cs.backgroundImage !== "none")
+        imgs.push(cs.backgroundImage);
       const c = parse(cs.backgroundColor);
       if (c && c.a > 0) { layers.push(c); if (c.a >= 1) break; }
       n = n.parentElement;
     }
-    let out = paper;
-    for (let i = layers.length - 1; i >= 0; i--) out = over(layers[i], out);
+    let base = paper;
+    for (let i = layers.length - 1; i >= 0; i--) base = over(layers[i], base);
+    const out = [base];
+    for (const img of imgs) {
+      if (/url\(/.test(img)) return null;  // a photo is still a real unknown
+      const re = /rgba?\(([^)]+)\)/g;
+      let m;
+      while ((m = re.exec(img))) {
+        const p = m[1].split(",").map(v => parseFloat(v.trim()));
+        const c = { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+        out.push(over(c, base));
+      }
+    }
     return out;
   };
   const opacityOf = el => { let o = 1, n = el;
@@ -12429,15 +12447,19 @@ CONTRAST_AUDIT = r"""(probe) => {
     const fg = parse(cs.color);
     if (!fg) return;
     if (inactive(el)) { out.skipped += 1; return; }
-    const bg = surfaceOf(el);
-    if (!bg) { out.unknown += 1; return; }
+    const bgs = surfaceOf(el);
+    if (!bgs) { out.unknown += 1; return; }
     const op = opacityOf(el);
-    const eff = (op < 1 || fg.a < 1) ? over({ r: fg.r, g: fg.g, b: fg.b,
-                                              a: fg.a * op }, bg) : fg;
     const size = parseFloat(cs.fontSize) || 0;
     const weight = parseInt(cs.fontWeight, 10) || 400;
     const need = (size >= 24 || (size >= 18.66 && weight >= 700)) ? 3 : 4.5;
-    const r = ratio(eff, bg);
+    let eff = fg, bg = bgs[0], r = 99;
+    for (const b of bgs) {
+      const e = (op < 1 || fg.a < 1) ? over({ r: fg.r, g: fg.g, b: fg.b,
+                                              a: fg.a * op }, b) : fg;
+      const rr = ratio(e, b);
+      if (rr < r) { r = rr; eff = e; bg = b; }
+    }
     out.textTotal += 1;
     if (r + 0.005 < need) {
       out.textFails.push({ sel: name(el), fg: hex(eff), bg: hex(bg),
@@ -12453,10 +12475,13 @@ CONTRAST_AUDIT = r"""(probe) => {
     if (inactive(el)) return;
     const ph = getComputedStyle(el, "::placeholder");
     const c = parse((ph && ph.color) || getComputedStyle(el).color);
-    const bg = surfaceOf(el);
-    if (!c || !bg) return;
-    const fg = over({ r: c.r, g: c.g, b: c.b, a: c.a * opacityOf(el) }, bg);
-    const r = ratio(fg, bg);
+    const bgs = surfaceOf(el);
+    if (!c || !bgs) return;
+    let r = 99;
+    for (const b of bgs) {
+      const fg = over({ r: c.r, g: c.g, b: c.b, a: c.a * opacityOf(el) }, b);
+      r = Math.min(r, ratio(fg, b));
+    }
     out.ph.push({ sel: name(el), ratio: Math.round(r * 100) / 100 });
   });
 
@@ -12472,26 +12497,30 @@ CONTRAST_AUDIT = r"""(probe) => {
     const inside = surfaceOf(el);
     const bc = parse(cs.borderTopColor);
     const bw = parseFloat(cs.borderTopWidth) || 0;
+    const minPair = (a, b) => Math.min(...a.flatMap(x => b.map(y => ratio(x, y))));
     if (bw <= 0 || !bc || bc.a === 0 || !outside) {
       if (inside && outside) {
         out.fields.push({ sel: name(el), kind: "fill",
-          ratio: Math.round(ratio(inside, outside) * 100) / 100 });
+          ratio: Math.round(minPair(inside, outside) * 100) / 100 });
       }
       return;
     }
-    const border = over(bc, outside);
+    const borderRatios = outside.map(o => ratio(over(bc, o), o));
+    const innerRatios = inside
+      ? inside.flatMap(i => outside.map(o => ratio(over(bc, o), i))) : null;
     out.fields.push({ sel: name(el), kind: "border",
-      ratio: Math.round(ratio(border, outside) * 100) / 100,
-      inner: inside ? Math.round(ratio(border, inside) * 100) / 100 : null });
+      ratio: Math.round(Math.min(...borderRatios) * 100) / 100,
+      inner: innerRatios ? Math.round(Math.min(...innerRatios) * 100) / 100 : null });
   });
   document.querySelectorAll(".toggle").forEach(el => {
     if (!visible(el)) return;
     const cs = getComputedStyle(el);
     const border = parse(cs.borderTopColor);
-    const outside = surfaceOf(el.parentElement) || null;
+    const outside = surfaceOf(el.parentElement);
     if (!border || !outside) return;
     const row = { sel: name(el),
-                  ratio: Math.round(ratio(over(border, outside), outside) * 100) / 100 };
+                  ratio: Math.round(Math.min(...outside.map(o =>
+                    ratio(over(border, o), o))) * 100) / 100 };
     if (el.getAttribute("aria-pressed") === "true") out.pressed.push(row);
     else out.switches.push(row);
   });
@@ -17616,7 +17645,7 @@ def test_takeover_prefs_card(browser) -> list[str]:
     api = Api()
     page, errs = open_console(
         browser, api, view="settings",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     errors += errs
     try:
         page.wait_for_selector("#takeoverCard", timeout=8000)
@@ -17666,7 +17695,7 @@ def test_takeover_prefs_card(browser) -> list[str]:
     api2.settings_doc = dict(SETTINGS, language="zh")
     page2, errs2 = open_console(
         browser, api2, view="settings", lang="zh",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     try:
         page2.wait_for_selector("#takeoverCard", timeout=8000)
         zhg = page2.evaluate("""() => ({
@@ -17688,7 +17717,7 @@ def test_device_card(browser) -> list[str]:
     api = Api()
     page, errs = open_console(
         browser, api, view="settings",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     errors += errs
     try:
         page.wait_for_selector("#deviceCard", timeout=8000)
@@ -17730,7 +17759,7 @@ def test_device_card(browser) -> list[str]:
     api2.settings_doc = dict(SETTINGS, language="zh")
     page2, errs2 = open_console(
         browser, api2, view="settings", lang="zh",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     try:
         page2.wait_for_selector("#deviceCard", timeout=8000)
         zhg = page2.evaluate("""() => ({
@@ -17954,7 +17983,7 @@ def test_team_card(browser) -> list[str]:
     api = Api()
     page, errs = open_console(
         browser, api, view="settings",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     errors += errs
     try:
         page.wait_for_selector("#teamCard", timeout=8000)
@@ -18045,7 +18074,7 @@ def test_team_card(browser) -> list[str]:
     api2.settings_doc = dict(SETTINGS, language="zh")
     page2, errs2 = open_console(
         browser, api2, view="settings", lang="zh",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     try:
         page2.wait_for_selector("#teamCard", timeout=8000)
         zhg = page2.evaluate("""() => ({
@@ -18151,7 +18180,7 @@ def test_annotations_ui(browser) -> list[str]:
     api = Api()
     page, errs = open_console(
         browser, api, view="settings",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     errors += errs
     try:
         page.wait_for_selector("#compAnnotBtn", timeout=8000)
@@ -18187,7 +18216,7 @@ def test_annotations_ui(browser) -> list[str]:
     api2.settings_doc = dict(SETTINGS, language="zh")
     page2, errs2 = open_console(
         browser, api2, view="settings", lang="zh",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     try:
         page2.wait_for_selector("#compAnnotBtn", timeout=8000)
         zhg = page2.evaluate("() => document.getElementById('compAnnotBtn')?.textContent")
@@ -18458,7 +18487,7 @@ def test_phone_key_card(browser) -> list[str]:
          "required_assurance": "keyqr", "expires_in_sec": 120}]}
     page, errs = open_console(
         browser, api, view="settings",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     errors += errs
     try:
         page.wait_for_selector("#ckxkBlock", timeout=8000)
@@ -18499,16 +18528,20 @@ def test_phone_key_card(browser) -> list[str]:
         page.wait_for_function(
             "() => !!document.querySelector('#ckxkPending .ckxk-qr')", timeout=4000)
         page.click("#ckxkPending .ckxk-qr")
-        page.wait_for_selector("#ckxkApproveBox:not([hidden])", timeout=4000)
+        page.wait_for_selector("#authCeremony:not([hidden])", timeout=4000)
         ch = page.evaluate("""() => ({
-          qr: !!document.querySelector('#ckxkApproveQr svg'),
-          txt: (document.getElementById('ckxkApproveText')?.textContent || '').trim(),
+          qr: !!document.querySelector('#authCeremonyQr svg'),
+          txt: (document.getElementById('authCeremonySummary')?.textContent || '').trim(),
         })""")
         check("PK-4 pending high-risk row opens the approval QR with plain summary",
               ch["qr"] is True and ch["txt"] == "Pay demo invoice", str(ch))
-        page.fill("#ckxkApproveResp", '{"ckxk":"login-resp"}')
-        page.click("#ckxkApproveFinish")
-        page.wait_for_function("() => document.getElementById('ckxkApproveBox')?.hidden === true",
+        page.click("#authCeremonyNext")
+        page.wait_for_selector("#authStepScan:not([hidden])", timeout=4000)
+        page.fill("#authCeremonyResp", '{"ckxk":"login-resp"}')
+        page.click("#authCeremonyVerify")
+        page.wait_for_selector("#authStepDone:not([hidden])", timeout=4000)
+        page.click("#authCeremonyDone")
+        page.wait_for_function("() => document.getElementById('authCeremony')?.hidden === true",
                                timeout=4000)
         acts = [p.get("action") for p in api.ckxk_posts]
         auth_ok = all(a.startswith("Bearer ") for a in api.ckxk_auth)
@@ -18533,7 +18566,7 @@ def test_phone_key_card(browser) -> list[str]:
     api2 = Api()
     page2, errs2 = open_console(
         browser, api2, view="settings", lang="zh",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     try:
         page2.wait_for_selector("#ckxkBlock", timeout=8000)
         zhg = page2.evaluate("""() => ({
@@ -18557,7 +18590,7 @@ def test_totp_card(browser) -> list[str]:
     api = Api()
     page, errs = open_console(
         browser, api, view="settings",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     errors += errs
     try:
         page.wait_for_selector("#totpBlock", timeout=8000)
@@ -18638,7 +18671,7 @@ def test_totp_card(browser) -> list[str]:
     api2.settings_doc = dict(SETTINGS, language="zh")
     page2, errs2 = open_console(
         browser, api2, view="settings", lang="zh",
-        init="try{localStorage.setItem('aidog_settings_tier','advanced');}catch(e){}")
+        init="try{localStorage.setItem('aidog_settings_tier','advanced');localStorage.setItem('aidog_simple_mode_v2','0');}catch(e){}")
     try:
         page2.wait_for_selector("#totpBlock", timeout=8000)
         page2.wait_for_function(
@@ -18961,10 +18994,10 @@ def test_onboard_wizard(browser) -> list[str]:
           dots: [...document.querySelectorAll('#onbDots i')].filter(i => i.classList.contains('on')).length,
         })""")
         check("OW-1 a plain visit with no model opens step 1 in plain words",
-              step1["title"] == en["onb.s1.title"]
-              and step1["body"] == en["onb.s1.body"]
-              and step1["status"] == en["onb.s1.no"]
-              and step1["primary"] == en["onb.s1.go"]
+              step1["title"] == en["onb.rail1"]
+              and step1["body"] == en["onb.s3.body"]
+              and step1["status"] == en["onb.railTip"]
+              and step1["primary"] == en["onb.next"]
               and step1["secondHidden"] is True and step1["dots"] == 1,
               str(step1))
         jargon = ["NOCA", "Skydive", "controller", "sandbox", "API key", "token", "endpoint"]
@@ -19013,10 +19046,16 @@ def test_onboard_wizard(browser) -> list[str]:
           second: (document.getElementById('onbSecond')?.textContent || '').trim(),
         })""")
         check("OW-6 a configured model skips step 1 and voice not ready is honest in Chinese",
-              closed is True and s2["title"] == zh["onb.s2.title"]
-              and s2["status"] == zh["onb.s2.no"]
-              and s2["primary"] == zh["onb.s2.go"]
+              closed is True and s2["title"] == zh["onb.s1.title"]
+              and s2["status"] == zh["onb.s1.ok"]
+              and s2["primary"] == zh["onb.next"]
               and s2["second"] == zh["onb.s2.skip"], str(s2))
+        page2.click("#onbSecond")
+        page2.wait_for_timeout(100)
+        page2.click("#onbSecond")
+        page2.wait_for_timeout(100)
+        page2.click("#onbSecond")
+        page2.wait_for_timeout(100)
         page2.click("#onbSecond")
         page2.wait_for_timeout(100)
         s3 = page2.evaluate("""() => ({
@@ -19030,7 +19069,7 @@ def test_onboard_wizard(browser) -> list[str]:
           done: localStorage.getItem('aidog_onboard_done'),
           focus: document.activeElement ? document.activeElement.id : '',
         })""")
-        check("OW-7 Skip reaches step 3 and Start closes, remembers and focuses the one input",
+        check("OW-7 Skip reaches step 6 and Start closes, remembers and focuses the one input",
               s3["title"] == zh["onb.s3.title"]
               and s3["primary"] == zh["onb.start"]
               and done["hidden"] is True and done["done"] == "1"

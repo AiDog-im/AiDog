@@ -370,7 +370,11 @@ class TakeoverService:
 
 
 _CANCEL_WORDS = ("\u505c\u6b62", "\u522b\u505a\u4e86", "\u4e0d\u8981\u505a\u4e86",
-                 "\u53d6\u6d88", "stop", "cancel", "abort")
+                 "\u522b\u5199\u4e86", "\u4e0d\u8981\u5199\u4e86",
+                 "\u522b\u53d1\u4e86", "\u4e0d\u8981\u53d1\u4e86",
+                 "\u522b\u53d1", "\u4e0d\u8981\u53d1",
+                 "\u522b\u5f04\u4e86", "\u53d6\u6d88",
+                 "stop", "cancel", "abort")
 _PAUSE_WORDS = ("\u6682\u505c", "\u7b49\u4e00\u4e0b", "\u5148\u505c",
                 "pause", "hold on")
 _RESUME_WORDS = ("\u7ee7\u7eed", "\u63a5\u7740\u505a", "continue", "resume")

@@ -56,6 +56,48 @@
   </span>
 </div>
 
+<!-- SSOT G6: guided high-risk approval ceremony (challenge -> camera/scan -> done). -->
+<div class="onboard-layer" id="authCeremony" hidden>
+  <div class="onboard-card auth-ceremony" role="dialog" aria-modal="true"
+       aria-labelledby="authCeremonyTitle">
+    <button class="onb-x" type="button" id="authCeremonyClose" aria-label="Close">×</button>
+    <h2 class="onb-title" id="authCeremonyTitle" data-i18n="ck.title">Phone key</h2>
+    <p class="onb-body" id="authCeremonySummary"></p>
+    <div id="authStepChallenge">
+      <div class="auth-qr-box" id="authCeremonyQr"></div>
+      <div class="onb-actions">
+        <button class="btn primary" id="authCeremonyNext" type="button"
+                data-i18n="ck.scan">Scan with camera</button>
+      </div>
+    </div>
+    <div id="authStepScan" hidden>
+      <p class="onb-status" id="authCeremonyStatus" role="status"></p>
+      <textarea id="authCeremonyResp" rows="3" spellcheck="false"
+                data-i18n-ph="ck.respPh"
+                placeholder="Phone response (paste text or upload file)"></textarea>
+      <div class="onb-actions">
+        <button class="btn" id="authCeremonyScan" type="button"
+                data-i18n="ck.scan">Scan with camera</button>
+        <button class="btn" id="authCeremonyUploadBtn" type="button"
+                data-i18n="ck.upload">Upload response file</button>
+        <input type="file" id="authCeremonyFile" accept=".txt,.json,application/json,text/plain" hidden>
+        <button class="btn primary" id="authCeremonyVerify" type="button"
+                data-i18n="ck.complete">Finish</button>
+      </div>
+      <details class="auth-detail"><summary>Details</summary>
+        <p class="stat-note" id="authCeremonyDigest"></p>
+      </details>
+    </div>
+    <div id="authStepDone" hidden>
+      <p class="onb-status ok" data-i18n="ck.ok">Done.</p>
+      <div class="onb-actions">
+        <button class="btn primary" id="authCeremonyDone" type="button"
+                data-i18n="ck.ok">Done.</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- cinematic boot sequence (skippable; auto-skipped for reduced motion) -->
 <div class="boot" id="boot" aria-hidden="true">
   <div class="boot-inner">
@@ -447,6 +489,18 @@
           <div class="onb-actions">
             <button class="btn primary" type="button" id="homeTasksDetails"
                     data-i18n="home.taskOpenSettings">Open details</button>
+          </div>
+        </div>
+      </div>
+      <button class="home-link" type="button" id="tkRecordBtn" hidden data-i18n="home.tasksOpen">Open</button>
+      <div class="onboard-layer" id="tkRecordLayer" hidden>
+        <div class="onboard-card" role="dialog" aria-modal="true" aria-labelledby="tkRecordTitle">
+          <button class="onb-x" type="button" id="tkRecordClose" aria-label="Close" data-i18n-aria="onb.later">×</button>
+          <h2 class="onb-title" id="tkRecordTitle" data-i18n="home.tasksTitle">What's in progress</h2>
+          <p class="onb-body" id="tkRecordSummary"></p>
+          <div id="tkRecordList" class="tk-record-list"></div>
+          <div class="onb-actions">
+            <button class="btn primary" type="button" id="tkRecordDone" data-i18n="ck.ok">Done.</button>
           </div>
         </div>
       </div>
@@ -1205,7 +1259,7 @@
           </div>
           <div class="vs-state" id="vsState" data-i18n="voice.vs.idle">mic off — tap MIC to listen</div>
           <div class="ctrl-row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0;">
-            <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;">
+            <label style="display:flex;gap:6px;align-items:center;font-size:12.5px;min-height:24px;">
               <input type="checkbox" id="vsBgListen">
               <span data-i18n="voice.bg.label">Listen in background</span>
             </label>
@@ -2290,6 +2344,7 @@
           <h2 data-i18n="view.settings.title">Settings</h2>
           <p class="view-sub" data-i18n="view.settings.sub">Console, usage, model and access</p>
         </div>
+        <button class="btn" type="button" id="advSimpleBtn" data-i18n="home.simple">Simple mode</button>
       </div>
       <!-- restyle car (0.5.56): group chips + search filter over the cards
            below. PURE FILTER — the default state (All, empty search) renders
@@ -2535,6 +2590,7 @@
                    feature doc, not hidden.
               -->
               <label class="bk-box"><input type="checkbox" id="bkSkl" checked><span data-i18n="bk.skills">skills</span></label>
+              <label class="bk-box"><input type="checkbox" id="bkState" checked><span data-i18n="bk.state">tasks &amp; devices</span></label>
             </fieldset>
             <div class="ctl-row">
               <label data-i18n="bk.pass">Passphrase</label>
@@ -4346,6 +4402,119 @@
               <button class="btn primary" id="topSaveBtn" type="button" data-i18n="top.save">SAVE</button>
               <span class="save-state" id="topMsg" role="status"></span>
             </div>
+          </div>
+
+          <div class="card" data-setgroup="general" id="workmergeCard">
+            <h2 data-i18n="wm.title">Workspace changes</h2>
+            <p class="stat-note" data-i18n="wm.hint">Staff edits stay isolated until reviewed and merged; undo is available within 7 days.</p>
+            <div class="cron-create"><input type="text" id="wmEmp" maxlength="60" data-i18n-ph="wm.empPh" placeholder="Employee id">
+              <input type="text" id="wmTarget" maxlength="500" data-i18n-ph="wm.targetPh" placeholder="Target file path"></div>
+            <textarea id="wmText" rows="3" style="width:100%;" spellcheck="false" data-i18n-ph="wm.textPh" placeholder="Proposed new text"></textarea>
+            <div class="cron-create"><button class="btn primary" id="wmPropose" type="button" data-i18n="wm.propose">Propose change</button>
+              <input type="text" id="wmReviewer" maxlength="60" data-i18n-ph="wm.reviewerPh" placeholder="Reviewer id">
+              <button class="btn" id="wmRefresh" type="button" data-i18n="wm.refresh">Refresh</button></div>
+            <div id="wmList"></div>
+            <span class="save-state" id="wmMsg" role="status"></span>
+          </div>
+
+          <div class="card" data-setgroup="general" id="errorUpdatesCard">
+            <h2 data-i18n="eu.title">Errors &amp; updates</h2>
+            <p class="stat-note" data-i18n="eu.hint">Classify an error into plain steps and preview update notices.</p>
+            <div class="cron-create"><input type="text" id="euMessage" maxlength="300" data-i18n-ph="eu.messagePh" placeholder="Error message or status">
+              <button class="btn" id="euClassify" type="button" data-i18n="eu.classify">Check error</button></div>
+            <div class="cron-create"><input type="text" id="euCurrent" maxlength="40" data-i18n-ph="eu.currentPh" placeholder="Current version">
+              <input type="text" id="euLatest" maxlength="40" data-i18n-ph="eu.latestPh" placeholder="Latest version">
+              <button class="btn" id="euCheck" type="button" data-i18n="eu.check">Check update</button></div>
+            <pre id="euOut" class="stat-note" style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
+            <span class="save-state" id="euMsg" role="status"></span>
+          </div>
+
+          <div class="card" data-setgroup="general" id="mediaChannelsCard">
+            <h2 data-i18n="mc.title">Media &amp; channels</h2>
+            <p class="stat-note" data-i18n="mc.hint">Channel bindings, limits, FFmpeg probe and owner binding.</p>
+            <div class="cron-create"><input type="text" id="mcChannel" maxlength="40" data-i18n-ph="mc.channelPh" placeholder="Channel">
+              <input type="text" id="mcOwner" maxlength="120" data-i18n-ph="mc.ownerPh" placeholder="Owner id">
+              <button class="btn primary" id="mcBind" type="button" data-i18n="mc.bind">Bind owner</button>
+              <button class="btn" id="mcRefresh" type="button" data-i18n="mc.refresh">Refresh</button></div>
+            <pre id="mcInfo" class="stat-note" style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
+            <span class="save-state" id="mcMsg" role="status"></span>
+          </div>
+
+          <div class="card" data-setgroup="general" id="extensionsCard">
+            <h2 data-i18n="ex.title">MCP &amp; Skills</h2>
+            <p class="stat-note" data-i18n="ex.hint">MCP servers on demand and installed skills: status, connect and uninstall.</p>
+            <div class="ctl-actions"><button class="btn" id="exRefresh" type="button" data-i18n="ex.refresh">Refresh</button></div>
+            <pre id="exInfo" class="stat-note" style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
+            <div id="exList"></div>
+            <span class="save-state" id="exMsg" role="status"></span>
+          </div>
+
+          <div class="card" data-setgroup="general" id="accessBoundaryCard">
+            <h2 data-i18n="ac.title">Access &amp; session</h2>
+            <p class="stat-note" data-i18n="ac.hint">Auth mode, session lock, visitor policy and remote boundary.</p>
+            <div class="ctl-row"><label data-i18n="ac.mode">Auth mode</label>
+              <select id="acMode"><option value="off">off</option><option value="optional">optional</option><option value="required">required</option></select>
+              <button class="btn" id="acApply" type="button" data-i18n="ac.apply">Apply mode</button></div>
+            <div class="ctl-actions"><button class="btn" id="acRefresh" type="button" data-i18n="ac.refresh">Refresh</button>
+              <button class="btn" id="acLock" type="button" data-i18n="ac.lock">Lock session</button></div>
+            <pre id="acInfo" class="stat-note" style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
+            <span class="save-state" id="acMsg" role="status"></span>
+          </div>
+
+          <div class="card" data-setgroup="general" id="modelUxCard">
+            <h2 data-i18n="mx.title">Model routes &amp; thinking</h2>
+            <p class="stat-note" data-i18n="mx.hint">Saved model routes, active route, thinking depth, usage and context threshold.</p>
+            <div class="ctl-row"><label data-i18n="mx.thinking">Thinking depth</label>
+              <select id="mxThinking">
+                <option value="default">default</option><option value="off">off</option>
+                <option value="low">low</option><option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+              <button class="btn" id="mxRefresh" type="button" data-i18n="mx.refresh">Refresh</button></div>
+            <pre id="mxInfo" class="stat-note" style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
+            <span class="save-state" id="mxMsg" role="status"></span>
+          </div>
+
+          <div class="card" data-setgroup="general" id="taskJournalCard">
+            <h2 data-i18n="tj.title">Tasks &amp; background</h2>
+            <p class="stat-note" data-i18n="tj.hint">Task journal and wake-ups: add a task, refresh background jobs, or scan self-wakes.</p>
+            <div class="cron-create"><input type="text" id="tjTitle" maxlength="200" data-i18n-ph="tj.titlePh" placeholder="Task title">
+              <button class="btn primary" id="tjAdd" type="button" data-i18n="tj.add">Add task</button>
+              <button class="btn" id="tjScan" type="button" data-i18n="tj.scan">Scan wake-ups</button></div>
+            <pre id="tjList" class="stat-note" style="white-space:pre-wrap;max-height:180px;overflow:auto;"></pre>
+            <span class="save-state" id="tjMsg" role="status"></span>
+          </div>
+
+          <div class="card" data-setgroup="general" id="knowledgeCard">
+            <h2 data-i18n="kn.title">Knowledge</h2>
+            <p class="stat-note" data-i18n="kn.hint">Local wiki and owner profile notes. Search existing pages or save a new page.</p>
+            <div class="cron-create"><input type="text" id="knQuery" maxlength="200" data-i18n-ph="kn.qPh" placeholder="Search knowledge">
+              <button class="btn" id="knSearch" type="button" data-i18n="kn.search">Search</button></div>
+            <pre id="knResults" class="stat-note" style="white-space:pre-wrap;max-height:160px;overflow:auto;"></pre>
+            <div class="ctl-row"><label data-i18n="kn.titlePh">Page title</label>
+              <input type="text" id="knTitle" maxlength="120" autocomplete="off"></div>
+            <textarea id="knBody" rows="4" style="width:100%;" spellcheck="false" data-i18n-ph="kn.bodyPh" placeholder="Page content"></textarea>
+            <div class="ctl-actions"><button class="btn primary" id="knSave" type="button" data-i18n="kn.save">Save page</button>
+              <span class="save-state" id="knMsg" role="status"></span></div>
+          </div>
+
+          <div class="card" data-setgroup="general" id="workbenchCard">
+            <h2 data-i18n="wbk.title">Workbench</h2>
+            <p class="stat-note" data-i18n="wbk.hint">Preview a file, edit text with undo, and keep a project folder plus journal notes.</p>
+            <div class="ctl-row"><label data-i18n="wbk.pathPh">File path</label>
+              <input type="text" id="wbkPath" maxlength="500" autocomplete="off"></div>
+            <div class="ctl-actions"><button class="btn" id="wbkPreview" type="button" data-i18n="wbk.preview">Preview</button>
+              <button class="btn" id="wbkUndo" type="button" data-i18n="wbk.undo">Undo</button></div>
+            <pre id="wbkPreviewBox" class="stat-note" style="white-space:pre-wrap;max-height:160px;overflow:auto;"></pre>
+            <textarea id="wbkText" rows="4" style="width:100%;" spellcheck="false"></textarea>
+            <div class="ctl-actions"><button class="btn primary" id="wbkSave" type="button" data-i18n="wbk.save">Save edit</button></div>
+            <div class="ctl-row"><label data-i18n="wbk.projectPh">Project folder path</label>
+              <input type="text" id="wbkProject" maxlength="500" autocomplete="off">
+              <button class="btn" id="wbkRegister" type="button" data-i18n="wbk.register">Register project</button></div>
+            <div class="ctl-row"><label data-i18n="wbk.notePh">Journal note</label>
+              <input type="text" id="wbkNote" maxlength="500" autocomplete="off">
+              <button class="btn" id="wbkNoteAdd" type="button" data-i18n="wbk.note">Add note</button></div>
+            <span class="save-state" id="wbkMsg" role="status"></span>
           </div>
 
           <div class="card" data-setgroup="general" id="teamCard">

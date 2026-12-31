@@ -71,6 +71,8 @@
     }
     const off = $("camOff");
     if (off) off.hidden = false;
+    const dw = $("camDeviceWrap");
+    if (dw) dw.hidden = true;
     const privacy = $("camPrivacy");
     if (privacy) privacy.hidden = true;
     for (const id of ["camStop", "camShoot", "camSave", "camAgain"]) {
@@ -124,6 +126,7 @@
     if (again) again.hidden = true;
     const ov = $("camScan");
     if (ov) ov.classList.add("on");
+    setHint(t("cam.task.qrD", "Point at your phone's response code. Verification happens here."));
     const tick = () => {
       if (!state.scanning || !state.active) return;
       const video = $("camVideo"), canvas = $("camCanvas");
@@ -138,24 +141,35 @@
           if (ctx) {
             ctx.drawImage(video, 0, 0, sw, sh);
             const img = ctx.getImageData(0, 0, sw, sh);
-            const found = window.jsQR(img.data, sw, sh, { inversionAttempts: "dontInvert" });
+            const found = window.jsQR(img.data, sw, sh, { inversionAttempts: "attemptBoth" });
             if (found && found.data) {
-              state.scanning = false;
-              state.scanFound = true;
-              if (ov) ov.classList.remove("on");
-              if (qr) {
-                qr.dataset.value = found.data;
-                qr.textContent = t("cam.qrOk", "QR found");
-                qr.hidden = false;
-                qr.classList.add("on");
-              }
-              if (again) again.hidden = false;
-              try {
-                if (window.aidogShell && typeof window.aidogShell.cameraQr === "function") {
-                  window.aidogShell.cameraQr(found.data);
+              const data = String(found.data || "").trim();
+              if (data && data.length <= 4096) {
+                state.scanning = false;
+                state.scanFound = true;
+                if (ov) ov.classList.remove("on");
+                setHint(t("cam.qrOk", "QR found"));
+                if (qr) {
+                  qr.dataset.value = data;
+                  qr.textContent = t("cam.qrOk", "QR found");
+                  qr.hidden = false;
+                  qr.classList.add("on");
                 }
-              } catch (e) { /* optional desktop bridge */ }
-              return;
+                if (again) again.hidden = false;
+                try {
+                  if (window.aidogShell && typeof window.aidogShell.cameraQr === "function") {
+                    window.aidogShell.cameraQr(data);
+                  }
+                  try {
+                    if (typeof BroadcastChannel !== "undefined") {
+                      const bc = new BroadcastChannel("aidog-camera");
+                      bc.postMessage({ type: "qr", value: data });
+                      bc.close();
+                    }
+                  } catch (e) { /* browser without BroadcastChannel uses paste */ }
+                } catch (e) { /* optional desktop bridge */ }
+                return;
+              }
             }
           }
         } catch (e) { /* keep scanning; frame decode is best-effort */ }
@@ -163,6 +177,39 @@
       state.scanTimer = setTimeout(tick, 220);
     };
     state.scanTimer = setTimeout(tick, 260);
+  }
+
+  async function listCameras() {
+    const wrap = $("camDeviceWrap"), sel = $("camDevice");
+    if (!wrap || !sel || !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.enumerateDevices !== "function") return;
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const cams = (all || []).filter((d) => d && d.kind === "videoinput");
+      if (!cams.length) { wrap.hidden = true; return; }
+      const current = sel.value;
+      sel.innerHTML = "";
+      cams.forEach((d, i) => {
+        const opt = document.createElement("option");
+        opt.value = String(d.deviceId || "");
+        opt.textContent = String(d.label || "") || (t("cam.title", "Camera") + " " + (i + 1));
+        sel.appendChild(opt);
+      });
+      if (current && cams.some((d) => String(d.deviceId || "") === current)) sel.value = current;
+      wrap.hidden = false;
+    } catch (e) { wrap.hidden = true; }
+  }
+
+  async function restartForDevice(deviceId) {
+    const stream = state.stream;
+    try { if (stream) stream.getTracks().forEach((tr) => { try { tr.stop(); } catch (e) {} }); } catch (e) {}
+    state.stream = null; state.active = false;
+    const video = $("camVideo");
+    if (video) { try { video.pause(); } catch (e) {} video.srcObject = null; }
+    stopScan();
+    const sel = $("camDevice");
+    await startCamera();
+    if (sel && deviceId) sel.value = deviceId;
   }
 
   async function startCamera() {
@@ -174,8 +221,12 @@
     const start = $("camStart");
     if (start) start.disabled = true;
     try {
+      const sel = $("camDevice");
+      const wantId = sel ? String(sel.value || "") : "";
+      const videoConstraints = { width: { ideal: 1280 }, height: { ideal: 720 } };
+      if (wantId) videoConstraints.deviceId = { exact: wantId };
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        video: videoConstraints, audio: false });
       state.stream = stream;
       const video = $("camVideo");
       video.srcObject = stream;
@@ -195,6 +246,7 @@
       const shot = $("camShot");
       if (shot) shot.hidden = true;
       setState("cam.on", "Camera is on — closes when you're done");
+      void listCameras();
       setTimeout(qualityHint, 500);
       startScan();
       if (start) start.disabled = false;
@@ -310,6 +362,10 @@
     if (start) start.addEventListener("click", startCamera);
     const stop = $("camStop");
     if (stop) stop.addEventListener("click", stopCamera);
+    const dev = $("camDevice");
+    if (dev) dev.addEventListener("change", () => {
+      if (state.active) void restartForDevice(dev.value);
+    });
     const shootBtn = $("camShoot");
     if (shootBtn) shootBtn.addEventListener("click", shoot);
     const again = $("camAgain");

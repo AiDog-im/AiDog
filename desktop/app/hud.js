@@ -16,6 +16,7 @@ const state = {
   // remembered per browser. A pending ask still wins over a hidden mode.
   pref: "rest", autoOpen: false,
   anchor: "bottom", asking: false, chatBusy: false, assistSeen: false,
+  assistPill: false,
   recording: false, rec: null, chunks: [], stream: null,
 };
 
@@ -175,7 +176,7 @@ function measure() {
    that this car is fixing. */
 function reportSize() {
   const need = {
-    width: state.open ? OPEN_WIDTH : (state.dot ? DOT_SIZE : REST_WIDTH),
+    width: state.assistPill ? 420 : (state.open ? OPEN_WIDTH : (state.dot ? DOT_SIZE : REST_WIDTH)),
     height: measure(),
   };
   // The shell already defaults to the bottom dock; only the top-center mode
@@ -190,8 +191,10 @@ function reportSize() {
    points down; in the open bar it says "less" and points up. */
 function syncWidth() {
   // The dot is only ever a substitute for the bar: an open bar, or anything
-  // waiting for a nod, always wins (a hidden bar cannot hold an ask).
-  const dot = state.dot && !state.open && !state.pending;
+  // waiting for a nod, always wins (a hidden bar cannot hold an ask). The
+  // assist pill (SSOT G4) needs the bar too — a collapsed dot there drew a
+  // 44px ball inside a 420px window instead of the top pill.
+  const dot = state.dot && !state.open && !state.pending && !state.assistPill;
   state.dot = dot;
   document.body.classList.toggle("is-open", state.open);
   document.body.classList.toggle("is-dot", dot);
@@ -464,6 +467,8 @@ function applyHudCommand(command) {
   else if (cmd === "anchor:toggle") writeAnchor(state.anchor === "top" ? "bottom" : "top");
   else if (cmd === "anchor:top") writeAnchor("top");
   else if (cmd === "anchor:bottom") writeAnchor("bottom");
+  else if (cmd === "assist:on") { state.assistPill = true; document.body.classList.add("assist-pill"); syncWidth(); }
+  else if (cmd === "assist:off") { state.assistPill = false; document.body.classList.remove("assist-pill"); syncWidth(); }
   else if (cmd === "open-console") window.aidogShell?.openConsole?.();
   else if (cmd === "hide-hud") window.aidogShell?.hideWindow?.();
 }

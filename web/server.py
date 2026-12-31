@@ -636,6 +636,7 @@ from mycore import failurecopy  # noqa: E402  (car U-1: what a model failure MEA
 from mycore import away as away_mod  # noqa: E402  (car V-4: nobody is watching)
 from mycore import ladder as ladder_mod  # noqa: E402  (car V-1: the action ladder)
 from mycore import broker as broker_mod  # noqa: E402  (car V-2: the approval broker)
+from mycore import workbench as workbench_mod  # noqa: E402  (Phase D workbench)
 from mycore.broker import decide_keyqr as broker_decide_keyqr, decide_totp as broker_decide_totp  # noqa: E402
 from mycore import route as route_mod  # noqa: E402  (car V-3: the router)
 from mycore import eyes as eyes_mod  # noqa: E402  (car V-7a: eyes, no hands)
@@ -1483,7 +1484,7 @@ def _ckxk_status_doc() -> dict:
 # never into a log line, an exception or a status string.
 BACKUP_SCHEMA = "aidog.backup.v1"         # envelope marker (the CKX meta id)
 BACKUP_SCHEMA_VERSION = "1"
-BACKUP_INCLUDES = ("secrets", "settings", "memory", "skills")
+BACKUP_INCLUDES = ("secrets", "settings", "memory", "skills", "state")
 # Fixed memory slot names — a restore can NEVER address an arbitrary path.
 BACKUP_MEMORY_FILES = ("MEMORY_curated.md", "USER_curated.md",
                        "EVOLUTION_learned.md")
@@ -1914,6 +1915,8 @@ def backup_payload(include) -> dict:
         # byte shape for a machine with no unusual skill.
         if skipped:
             payload["skills_skipped"] = skipped
+    if "state" in include:
+        payload["state"] = backup_state_payload()
     return payload
 
 
@@ -1950,6 +1953,78 @@ def _backup_secret_reason(name: str, value: str) -> str:
     if value and fmt_pat and not re.match(fmt_pat, value):
         return _slot_format_reason(name)
     return ""
+
+
+BACKUP_STATE_DIRS = ("devices", "broker", "audit", "mission", "missions",
+                     "checkpoint", "checkpoints", "teamrooms", "taskjournal",
+                     "computer", "access", "modelux", "extensions",
+                     "workmerge", "knowledge", "policies", "policy", "wake")
+BACKUP_STATE_MAX_FILES = 200
+BACKUP_STATE_MAX_BYTES = 2 * 1024 * 1024
+
+
+def backup_state_payload() -> dict:
+    """Whitelisted JSON state snapshot (tasks/devices/policies/audit/etc)."""
+    root = Path(MYCORE_STATE_DIR)
+    out: dict = {}
+    total = 0
+    count = 0
+    for top in BACKUP_STATE_DIRS:
+        base = root / top
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*.json")):
+            try:
+                if not p.is_file() or p.is_symlink():
+                    continue
+                rel = p.relative_to(root).as_posix()
+                if ".." in rel.split("/"):
+                    continue
+                sz = p.stat().st_size
+                if sz > 512 * 1024 or total + sz > BACKUP_STATE_MAX_BYTES or count >= BACKUP_STATE_MAX_FILES:
+                    continue
+                out[rel] = p.read_text(encoding="utf-8")
+                total += sz
+                count += 1
+            except (OSError, UnicodeDecodeError):
+                continue
+    return out
+
+
+def backup_apply_state(doc: dict) -> dict:
+    """Restore whitelisted state JSON files atomically; never escapes state."""
+    root = Path(MYCORE_STATE_DIR)
+    written = 0
+    failed: list[dict] = []
+    for rel, text in doc.items():
+        name = str(rel or "")
+        parts = name.split("/")
+        if (not name or name.startswith("/") or ".." in parts or
+                len(parts) < 2 or parts[0] not in BACKUP_STATE_DIRS or
+                not name.endswith(".json") or not isinstance(text, str) or
+                len(text.encode("utf-8")) > 512 * 1024):
+            failed.append({"path": name[:80], "reason": "invalid state path"})
+            continue
+        target = (root / name).resolve()
+        try:
+            target.relative_to(root.resolve())
+        except ValueError:
+            failed.append({"path": name[:80], "reason": "outside state"})
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".restore.tmp")
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, text.encode("utf-8"))
+            finally:
+                os.close(fd)
+            os.replace(tmp, target)
+            written += 1
+        except OSError as e:
+            failed.append({"path": name[:80], "reason": f"write failed: {type(e).__name__}"})
+    sys.stderr.write(f"backup restore state written={written} failed={len(failed)}\n")
+    return {"written": written, "failed": failed}
 
 
 def backup_apply_secrets(doc: dict) -> dict:
@@ -13588,6 +13663,52 @@ MIME = {
 }
 
 
+def _ws_send_frame(wfile, opcode: int, payload: bytes = b"") -> None:
+    import struct
+    n = len(payload)
+    head = bytes([0x80 | (opcode & 0x0f)])
+    if n < 126:
+        head += bytes([n])
+    elif n < 65536:
+        head += bytes([126]) + struct.pack(">H", n)
+    else:
+        head += bytes([127]) + struct.pack(">Q", n)
+    wfile.write(head + payload)
+    wfile.flush()
+
+
+def _ws_read_frame(rfile):
+    import struct
+    hdr = rfile.read(2)
+    if len(hdr) < 2:
+        return None
+    b1, b2 = hdr[0], hdr[1]
+    opcode = b1 & 0x0f
+    masked = bool(b2 & 0x80)
+    ln = b2 & 0x7f
+    if ln == 126:
+        ext = rfile.read(2)
+        if len(ext) < 2:
+            return None
+        ln = struct.unpack(">H", ext)[0]
+    elif ln == 127:
+        ext = rfile.read(8)
+        if len(ext) < 8:
+            return None
+        ln = struct.unpack(">Q", ext)[0]
+    if ln > 1_048_576:
+        return None
+    mask = rfile.read(4) if masked else b""
+    if masked and len(mask) < 4:
+        return None
+    payload = rfile.read(ln)
+    if len(payload) < ln:
+        return None
+    if masked:
+        payload = bytes(payload[i] ^ mask[i % 4] for i in range(ln))
+    return opcode, payload
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "AiDogConsole/0.3"
 
@@ -13636,6 +13757,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._json({"error": "forbidden host"}, 403)
         path = self.path.split("?", 1)[0]
+        if path == "/api/voice/ws":
+            return self._handle_voice_ws()
         if path in ("/", "/index.html"):
             return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/api/health":
@@ -14224,6 +14347,27 @@ class Handler(BaseHTTPRequestHandler):
                                                self._has_valid_token())
             return self._send(code, body.encode("utf-8"),
                               "text/html; charset=utf-8")
+        if path == "/api/workbench":
+            if not self._require_token():
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            mode = (qs.get("mode") or ["current"])[0]
+            try:
+                if mode == "preview":
+                    pth = (qs.get("path") or [""])[0]
+                    if not pth:
+                        return self._json({"ok": False, "error": "path required"}, 400)
+                    return self._json(workbench_mod.preview(pth))
+                if mode == "history":
+                    pth = (qs.get("path") or [""])[0]
+                    if not pth:
+                        return self._json({"ok": False, "error": "path required"}, 400)
+                    return self._json({"ok": True, "entries": workbench_mod.history(pth)})
+                if mode == "current":
+                    return self._json({"ok": True, "current": workbench_mod.current_project()})
+                return self._json({"ok": False, "error": "mode must be preview|history|current"}, 400)
+            except Exception as e:  # noqa: BLE001
+                return self._json({"ok": False, "error": type(e).__name__}, 400)
         if path == "/api/knowledge":
             params = (urllib.parse.parse_qs(self.path.split("?", 1)[1])
                       if "?" in self.path else {})
@@ -14387,6 +14531,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_access()
         if path == "/api/mediachannels":
             return self._handle_mediachannels()
+        if path == "/api/workbench":
+            if not self._require_token():
+                return
+            doc = self._read_json_body(256 * 1024)
+            if doc is None:
+                return
+            action = str(doc.get("action") or "")
+            try:
+                if action == "preview":
+                    return self._json(workbench_mod.preview(str(doc.get("path") or ""), max_chars=doc.get("max_chars") or 4000))
+                if action == "edit":
+                    res = workbench_mod.apply_edit(str(doc.get("path") or ""), doc.get("text") if isinstance(doc.get("text"), str) else "", action="console")
+                    return self._json(res)
+                if action == "undo":
+                    return self._json(workbench_mod.undo_last(str(doc.get("path") or "")))
+                if action == "history":
+                    return self._json({"ok": True, "entries": workbench_mod.history(str(doc.get("path") or ""))})
+                if action == "register_project":
+                    return self._json(workbench_mod.register_project(str(doc.get("name") or ""), str(doc.get("root") or "")))
+                if action == "switch_project":
+                    return self._json(workbench_mod.switch_project(str(doc.get("project_id") or "")))
+                if action == "journal":
+                    return self._json(workbench_mod.journal_entry(str(doc.get("note") or "")))
+                if action == "current":
+                    return self._json({"ok": True, "current": workbench_mod.current_project()})
+                return self._json({"ok": False, "error": "action must be preview|edit|undo|history|register_project|switch_project|journal|current"}, 400)
+            except workbench_mod.WorkbenchError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+            except Exception as e:  # noqa: BLE001
+                return self._json({"ok": False, "error": type(e).__name__}, 400)
         if path == "/api/errorguide":
             return self._handle_errorguide()
         if path == "/api/knowledge":
@@ -15110,6 +15284,8 @@ class Handler(BaseHTTPRequestHandler):
                                                  payload.get("tombstones"))
         if apply.get("skills") is True:
             out["skills"] = backup_apply_skills(payload.get("skills") or {})
+        if apply.get("state") is True:
+            out["state"] = backup_apply_state(payload.get("state") or {})
         ok = True
         if "secrets" in out:
             ok = ok and not out["secrets"]["failed"]
@@ -15119,6 +15295,8 @@ class Handler(BaseHTTPRequestHandler):
             ok = ok and not out["memory"]["failed"]
         if "skills" in out:
             ok = ok and not out["skills"]["failed"]
+        if "state" in out:
+            ok = ok and not out["state"]["failed"]
         return self._json({"ok": ok, **out}, 200 if ok else 503)
 
     # ---------------------- agent backup control (CKX-P2, car 8) ----------
@@ -18549,6 +18727,103 @@ class Handler(BaseHTTPRequestHandler):
             if data.get("decision") == "timeout" and data.get("plan_id"):
                 self._reject_voice_plan(str(data["plan_id"]))
 
+    def _handle_voice_ws(self) -> None:
+        """Minimal RFC6455 streaming PCM input for the voice loop (E-VOICE-1).
+
+        The first text frame must authenticate with WEB_TOKEN. After that,
+        binary frames carry 16 kHz mono s16le PCM; the server emits partial
+        and final transcript events from mycore.voice_stream.PcmStream.
+        No raw audio is written anywhere and no token is logged.
+        """
+        import base64
+        import hashlib
+        origin = self.headers.get("Origin")
+        if origin:
+            try:
+                host = urllib.parse.urlparse(origin).hostname or ""
+            except ValueError:
+                host = ""
+            if host.lower() not in ("127.0.0.1", "localhost", "::1"):
+                return self._json({"error": "forbidden origin"}, 403)
+        if str(self.headers.get("Upgrade") or "").lower() != "websocket":
+            return self._json({"error": "websocket upgrade required"}, 400)
+        key = str(self.headers.get("Sec-WebSocket-Key") or "").strip()
+        if not key:
+            return self._json({"error": "missing websocket key"}, 400)
+        accept = base64.b64encode(hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+        ).digest()).decode("ascii")
+        self.wfile.write((
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
+        ).encode("ascii"))
+        self.wfile.flush()
+        self.close_connection = True
+        try:
+            first = _ws_read_frame(self.rfile)
+            if not first or first[0] != 1:
+                _ws_send_frame(self.wfile, 8, b"\x03\xe8")
+                return
+            try:
+                hello = json.loads(first[1].decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                hello = {}
+            want = read_env_slot("WEB_TOKEN")
+            got = str((hello or {}).get("token") or "")
+            if not want or not got or not hmac.compare_digest(got.encode(), want.encode()):
+                _ws_send_frame(self.wfile, 1, json.dumps(
+                    {"type": "error", "error": "unauthorized"}).encode("utf-8"))
+                _ws_send_frame(self.wfile, 8, b"\x03\xf0")
+                return
+            from mycore import voice_stream as _vstream
+            from mycore import stt as _stt
+
+            def _transcribe(wav: bytes):
+                return _stt.transcribe(wav)
+
+            stream = _vstream.PcmStream(transcribe_fn=_transcribe)
+            def _send(ev: dict) -> None:
+                _ws_send_frame(self.wfile, 1, json.dumps(ev, ensure_ascii=False).encode("utf-8"))
+            _send({"type": "ready", "sample_rate": _vstream.SAMPLE_RATE,
+                   "format": "pcm_s16le", "frame_ms": _vstream.FRAME_MS})
+            while True:
+                frame = _ws_read_frame(self.rfile)
+                if not frame:
+                    break
+                opcode, payload = frame
+                if opcode == 8:
+                    try:
+                        _ws_send_frame(self.wfile, 8, payload[:2])
+                    except Exception:
+                        pass
+                    break
+                if opcode == 9:
+                    _ws_send_frame(self.wfile, 10, payload)
+                    continue
+                if opcode == 10:
+                    continue
+                if opcode == 2:
+                    for ev in stream.feed(payload):
+                        _send(ev)
+                    continue
+                if opcode == 1:
+                    try:
+                        cmd = json.loads(payload.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        cmd = {}
+                    kind = str((cmd or {}).get("type") or "")
+                    if kind == "flush":
+                        for ev in stream.flush():
+                            _send(ev)
+                    elif kind == "reset":
+                        stream = _vstream.PcmStream(transcribe_fn=_transcribe)
+                    elif kind == "close":
+                        break
+        except Exception:
+            pass
+
     def _handle_voice_session(self) -> None:
         """POST /api/voice/session — half-duplex realtime voice control.
 
@@ -20548,7 +20823,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = broker_mod.waiting_row(rid)
                 if row is None:
                     return self._json({"ok": False, "error": "no such pending request"}, 404)
-                tx = _broker_ckxk_tx(row)
+                tx = self._broker_ckxk_tx(row)
                 res = auth.approval_challenge(tx, approval_id=rid,
                                               ttl_sec=doc.get("ttl_sec", 180))
                 out = _with_qr(res)

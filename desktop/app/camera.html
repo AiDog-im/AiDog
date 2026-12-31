@@ -28,6 +28,10 @@ body{background:radial-gradient(900px 520px at 50% -10%,#fff,transparent 70%),va
 .cam-off{padding:28px 16px;text-align:center;color:#dbe9f5}
 .cam-off p{margin:0 0 12px}
 .cam-off[hidden]{display:none}
+.cam-device{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--muted)}
+.cam-device[hidden]{display:none}
+.cam-device select{max-width:240px;border:1px solid var(--line);border-radius:8px;padding:4px 8px;
+  font:inherit;font-size:12px;color:var(--text);background:var(--panel)}
 .cam-hint{min-height:1.5em;margin:0;font-size:12.5px;color:var(--muted)}
 .cam-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
 .btn{display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 14px;
@@ -99,6 +103,10 @@ body{background:radial-gradient(900px 520px at 50% -10%,#fff,transparent 70%),va
     <div class="cam-off" id="camOff">
       <p data-i18n="cam.hint">Open it only when you need it.</p>
       <button class="btn primary" id="camStart" type="button" data-i18n="cam.start">Start camera</button>
+      <label class="cam-device" id="camDeviceWrap" hidden>
+        <span data-i18n="cam.title">Camera</span>
+        <select id="camDevice"></select>
+      </label>
     </div>
     <canvas id="camCanvas" hidden></canvas>
     <img id="camShot" alt="" hidden>

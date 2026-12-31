@@ -518,11 +518,61 @@ async function refreshCaps() {
    reply stops audio and sends barge_in, then listens again. */
 let vfSid = "", vfSince = 0, vfSegTimer = null, vfFinalTimer = null;
 let vfPartial = "", vfHearing = false, vfThinking = false, vfSpeaking = false;
+let vfResumeText = "", vfResumeLineShown = false;
+const VF_RESUME_KEY = "aidog_voice_resume";
 let vsSpaceMuted = false;
 let vfTtsQ = [], vfAudio = null, vfHadSentence = false, vfRetryTimer = null;
 
 function vfToken() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
+const VOICE_METRICS_KEY = "aidog_voice_metrics_v1";
+let vfWsSpeechAt = 0, vfWsFirstPartial = 0, vfWsLastBarge = 0;
+let vfTtsStartAt = 0, vfTtsFirstAudioAt = 0;
+function vfMetricPush(sample) {
+  try {
+    const k = VOICE_METRICS_KEY;
+    let arr = [];
+    try { arr = JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { arr = []; }
+    if (!Array.isArray(arr)) arr = [];
+    arr.push(Object.assign({ ts: Date.now() }, sample || {}));
+    if (arr.length > 20) arr = arr.slice(-20);
+    localStorage.setItem(k, JSON.stringify(arr));
+  } catch (e) {}
+}
+function vfVoiceMetrics() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(VOICE_METRICS_KEY) || "[]");
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+window.vfVoiceMetrics = vfVoiceMetrics;
 function vfSleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function vfIsContinuePhrase(text) {
+  const n = vsNormalize(text || "").replace(/\s+/g, "");
+  return ["\u7ee7\u7eed", "\u7ee7\u7eed\u5199", "\u63a5\u7740", "\u63a5\u7740\u5199", "continue", "goon"].includes(n);
+}
+function vfResumeRemember(text) {
+  const t = String(text || "").trim();
+  if (!t) return;
+  vfResumeText = t;
+  try { localStorage.setItem(VF_RESUME_KEY, t); } catch (e) {}
+}
+function vfResumeLoad() {
+  if (vfResumeText) return;
+  try { vfResumeText = localStorage.getItem(VF_RESUME_KEY) || ""; } catch (e) { vfResumeText = ""; }
+}
+function vfResumeConsume(text) {
+  const raw = String(text || "").trim();
+  if (!vfResumeText) return { text: raw, used: false };
+  if (vfIsContinuePhrase(raw)) {
+    const out = { text: vfResumeText, used: true };
+    vfResumeText = "";
+    try { localStorage.removeItem(VF_RESUME_KEY); } catch (e) {}
+    return out;
+  }
+  vfResumeText = "";
+  try { localStorage.removeItem(VF_RESUME_KEY); } catch (e) {}
+  return { text: raw, used: false };
+}
 
 async function vfPost(body) {
   const tok = vfToken();
@@ -540,6 +590,108 @@ async function vfPost(body) {
 
 let vsAudioCtx = null, vsAudioSrc = null, vsAudioProc = null, vsAudioZero = null;
 let vsPcmChunks = [], vsPcmSamples = 0, vsPcmRate = 48000, vsPcmTimer = null;
+let vsWs = null, vsWorkletNode = null, vsWsChunks = [], vsWsTimer = null;
+
+function vfWsStop() {
+  if (vsWsTimer) { clearInterval(vsWsTimer); vsWsTimer = null; }
+  try { if (vsWorkletNode) vsWorkletNode.port.postMessage({ type: "stop" }); } catch (e) {}
+  try { if (vsWorkletNode) vsWorkletNode.disconnect(); } catch (e) {}
+  try { if (vsWs && vsWs.readyState === 1) vsWs.send(JSON.stringify({ type: "close" })); } catch (e) {}
+  try { if (vsWs) vsWs.close(); } catch (e) {}
+  vsWs = null; vsWorkletNode = null; vsWsChunks = [];
+}
+
+function vfWsFlush() {
+  if (!vsOn || !vsWs || vsWs.readyState !== 1 || !vsWsChunks.length) return;
+  const chunks = vsWsChunks; vsWsChunks = [];
+  const rate = (vsAudioCtx && vsAudioCtx.sampleRate) || 48000;
+  const f32 = vsPcmRate === 16000 && chunks.length === 1 ? chunks[0] : vfDownsample16k(chunks, rate);
+  const out = new Int16Array(f32.length);
+  for (let i = 0; i < f32.length; i++) {
+    const v = Math.max(-1, Math.min(1, f32[i] || 0));
+    out[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  try { vsWs.send(out.buffer); } catch (e) {}
+}
+
+async function vfStartStreaming(stream, ctx) {
+  const tok = vfToken();
+  if (!tok || typeof WebSocket === "undefined" || !ctx.audioWorklet ||
+      typeof AudioWorkletNode === "undefined") return false;
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(proto + "//" + location.host + "/api/voice/ws");
+  ws.binaryType = "arraybuffer";
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("ws_timeout")), 2600);
+    ws.onopen = () => { try { ws.send(JSON.stringify({ type: "auth", token: tok })); } catch (e) {} };
+    ws.onmessage = (ev) => {
+      let d = {};
+      try { d = JSON.parse(ev.data); } catch (e) { return; }
+      const kind = String((d && d.type) || "");
+      if (kind === "ready") { clearTimeout(timer); resolve(); return; }
+      if (kind === "error") {
+        if (d.error === "unauthorized") { clearTimeout(timer); reject(new Error("unauthorized")); return; }
+        return;
+      }
+      if (kind === "speech_start") {
+        vfWsSpeechAt = performance.now(); vfWsFirstPartial = 0;
+        if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
+        vsState(t("voice.vf.hearing", "Hearing you…"), false);
+        return;
+      }
+      if (kind === "partial") {
+        const text = String(d.text || "").trim();
+        if (text) {
+          if (!vfWsFirstPartial) vfWsFirstPartial = performance.now();
+          if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
+          vfPartial = text;
+          vsLive(text);
+          vsState(t("voice.vf.hearing", "Hearing you…"), false);
+        }
+        return;
+      }
+      if (kind === "final") {
+        const text = String(d.text || "").trim();
+        vfHearing = false;
+        if (!text) return;
+        const dd = (d.data && typeof d.data === "object") ? d.data : {};
+        vfMetricPush({
+          event: "final", endpoint_ms: dd.endpoint_ms,
+          first_partial_ms: dd.first_partial_ms, stt_ms: dd.stt_ms,
+          partial_to_final_ms: vfWsFirstPartial
+            ? Math.round(performance.now() - vfWsFirstPartial) : null,
+        });
+        if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
+        vfPartial = text;
+        vsLive(text);
+        vsState(t("voice.vf.hearing", "Hearing you…"), false);
+        vfSendTranscript();
+      }
+    };
+    ws.onerror = () => { clearTimeout(timer); reject(new Error("ws_error")); };
+  });
+  await ctx.audioWorklet.addModule("/static/voice-worklet.js");
+  const node = new AudioWorkletNode(ctx, "aidog-pcm-capture");
+  const src = ctx.createMediaStreamSource(stream);
+  const zero = ctx.createGain();
+  zero.gain.value = 0;
+  node.port.onmessage = (ev) => {
+    if (!vsOn || !vsWs) return;
+    const f = ev && ev.data;
+    if (f && f.length) vsWsChunks.push(new Float32Array(f));
+  };
+  src.connect(node); node.connect(zero); zero.connect(ctx.destination);
+  vsWs = ws; vsWorkletNode = node; vsWsChunks = [];
+  vsWsTimer = setInterval(vfWsFlush, 40);
+  vsAudioCtx = ctx; vsAudioSrc = src; vsAudioProc = null; vsAudioZero = zero;
+  vsStream = stream; vsRec = null; vsMime = "audio/pcm";
+  vsSpaceMuted = false; vsOn = true; vsPhase = "listen";
+  try { paintBgBadge(); } catch (e) {}
+  vsUi(); vsLive(""); vsDoubt(null);
+  vsState(t("voice.vf.listening", "Listening — just speak."), false);
+  vfStreamLoop();
+  return true;
+}
 
 function vfDownsample16k(chunks, rate) {
   let total = 0;
@@ -601,6 +753,7 @@ function vfFlushPcm() {
 }
 
 function vfPcmStop() {
+  vfWsStop();
   if (vsPcmTimer) { clearInterval(vsPcmTimer); vsPcmTimer = null; }
   try { if (vsAudioProc) vsAudioProc.disconnect(); } catch (e) {}
   try { if (vsAudioSrc) vsAudioSrc.disconnect(); } catch (e) {}
@@ -632,7 +785,9 @@ async function vfStart() {
   }
   let stream = null;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
   } catch (e) {
     vsState(t("voice.vs.noMic",
               "microphone access denied — allow it in the browser and retry"), true);
@@ -649,6 +804,10 @@ async function vfStart() {
   vfSince = 0;
   vfPartial = ""; vfHearing = false; vfThinking = false; vfSpeaking = false;
   vfTtsQ = []; vfAudio = null; vfHadSentence = false;
+  vfWsSpeechAt = 0; vfWsFirstPartial = 0; vfWsLastBarge = 0;
+  vfTtsStartAt = 0; vfTtsFirstAudioAt = 0;
+  vfResumeLineShown = false;
+  vfResumeLoad();
   const _svTx = document.getElementById("svTranscript");
   if (_svTx) { _svTx.innerHTML = ""; _svTx.hidden = true; }
   // Preferred: Web Audio PCM chunks encoded as WAV — decodable on every
@@ -657,11 +816,20 @@ async function vfStart() {
     try {
       const ctx = new _AC();
       if (ctx.state === "suspended") { try { await ctx.resume(); } catch (e) {} }
-      const src = ctx.createMediaStreamSource(stream);
-      const proc = ctx.createScriptProcessor(4096, 1, 1);
-      const zero = ctx.createGain();
+      try {
+        if (await vfStartStreaming(stream, ctx)) return;
+      } catch (e) {
+        try { vfWsStop(); } catch (e2) {}
+        try { ctx.close(); } catch (e2) {}
+        vsOn = false; vsStream = null;
+      }
+      const ctx2 = new _AC();
+      if (ctx2.state === "suspended") { try { await ctx2.resume(); } catch (e) {} }
+      const src = ctx2.createMediaStreamSource(stream);
+      const proc = ctx2.createScriptProcessor(4096, 1, 1);
+      const zero = ctx2.createGain();
       zero.gain.value = 0;
-      vsPcmChunks = []; vsPcmSamples = 0; vsPcmRate = ctx.sampleRate || 48000;
+      vsPcmChunks = []; vsPcmSamples = 0; vsPcmRate = ctx2.sampleRate || 48000;
       proc.onaudioprocess = (ev) => {
         if (!vsOn) return;
         const inp = ev.inputBuffer.getChannelData(0);
@@ -671,8 +839,8 @@ async function vfStart() {
         vsPcmSamples += copy.length;
         if (vsPcmSamples >= vsPcmRate * 2.6) vfFlushPcm();
       };
-      src.connect(proc); proc.connect(zero); zero.connect(ctx.destination);
-      vsAudioCtx = ctx; vsAudioSrc = src; vsAudioProc = proc; vsAudioZero = zero;
+      src.connect(proc); proc.connect(zero); zero.connect(ctx2.destination);
+      vsAudioCtx = ctx2; vsAudioSrc = src; vsAudioProc = proc; vsAudioZero = zero;
       vsStream = stream; vsRec = null; vsMime = "audio/wav";
       vsSpaceMuted = false; vsOn = true; vsPhase = "listen";
       try { paintBgBadge(); } catch (e) {}
@@ -735,6 +903,14 @@ function vfStop() {
   const sid = vfSid;
   vfSid = "";
   if (sid) vfPost({ action: "close", id: sid }).catch(() => {});
+  const pendingHalf = String(vfPartial || "").trim();
+  if (pendingHalf) {
+    vfResumeRemember(pendingHalf);
+    if (!vfResumeLineShown) {
+      svAppendVoiceLine("you", pendingHalf);
+      vfResumeLineShown = true;
+    }
+  }
   vfPartial = ""; vfHearing = false; vfThinking = false;
   vsPhase = "wake";
   vsUi(); vsLive(""); vsDoubt(null);
@@ -798,7 +974,7 @@ async function vfHear(blob) {
       }
       return;
     }
-    if (vfSpeaking || vfAudio) vfBargeIn();
+    if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
     clearTimeout(vfFinalTimer);
     vfPartial = vfPartial ? (vfPartial + " " + text) : text;
     vsLive(vfPartial);
@@ -815,11 +991,15 @@ async function vfHear(blob) {
 
 async function vfSendTranscript() {
   clearTimeout(vfFinalTimer); vfFinalTimer = null;
-  const text = vfPartial.trim();
-  if (!text || !vsSidReady()) return;
+  const rawText = vfPartial.trim();
+  if (!rawText || !vsSidReady()) return;
+  const resumed = vfResumeConsume(rawText);
+  const text = resumed.text;
+  if (!text) return;
   vfPartial = "";
   vfHadSentence = false;
-  svAppendVoiceLine("you", text);
+  if (!resumed.used || !vfResumeLineShown) svAppendVoiceLine("you", text);
+  vfResumeLineShown = false;
   const out = await vfPost({ action: "transcript", id: vfSid, text });
   if (out.ok && out.doc && out.doc.handled === "takeover") {
     vfThinking = false;
@@ -842,8 +1022,17 @@ async function vfSendTranscript() {
 function vsSidReady() { return !!vfSid && vsOn; }
 
 function vfBargeIn() {
+  const t0 = performance.now();
   if (vfAudio) { try { vfAudio.pause(); } catch (e) {} vfAudio = null; }
-  vfTtsQ = []; vfSpeaking = false;
+  vfTtsQ = []; vfSpeaking = false; vfThinking = false;
+  vsPhase = "listen"; try { vsUi(); } catch (e) {}
+  if (t0 - vfWsLastBarge > 350) {
+    vfWsLastBarge = t0;
+    vfMetricPush({
+      event: "barge_in",
+      interrupt_ms: vfWsSpeechAt ? Math.round(Math.max(0, t0 - vfWsSpeechAt)) : null,
+    });
+  }
   vsState(t("voice.vf.barge", "I'm listening — go ahead."), false);
   if (vfSid) vfPost({ action: "barge_in", id: vfSid }).catch(() => {});
 }
@@ -859,6 +1048,7 @@ async function vfPumpTts() {
   if (vfSpeaking || !vfTtsQ.length || !vsOn) return;
   vfSpeaking = true;
   const text = vfTtsQ.shift();
+  vfTtsStartAt = performance.now(); vfTtsFirstAudioAt = 0;
   vsPhase = "speaking"; vsUi();
   vsState(t("voice.vf.speaking", "Speaking — speak to interrupt."), false);
   try {
@@ -880,6 +1070,10 @@ async function vfPumpTts() {
       audio.onended = fin; audio.onerror = fin;
       try {
         const p = audio.play();
+        if (!vfTtsFirstAudioAt) {
+          vfTtsFirstAudioAt = performance.now();
+          vfMetricPush({ event: "tts_audio", first_audio_ms: Math.round(vfTtsFirstAudioAt - vfTtsStartAt) });
+        }
         if (p && p.then) p.then(() => {}).catch(fin);
       } catch (e) { fin(); }
       setTimeout(fin, 60000);
@@ -14517,6 +14711,7 @@ async function totpDisable() {
 let ckxkState = null;
 let ckxkEnrollStage = "idle";
 let ckxkScanTarget = null;
+let ckxkScanBC = null;
 let ckxkApproveId = null;
 
 async function ckxkPost(body) {
@@ -14616,18 +14811,7 @@ async function ckxkRenderPending() {
   }).join("");
   box.querySelectorAll(".ckxk-qr").forEach(btn => {
     btn.addEventListener("click", async () => {
-      const out = await ckxkPost({ action: "broker/challenge",
-                                   request_id: btn.dataset.id });
-      if (!out || !out.res.ok || !out.doc.ok) { ckxkSay("badResp", true); return; }
-      ckxkApproveId = btn.dataset.id;
-      ckxkSay("ok");
-      const txt = document.getElementById("ckxkApproveText");
-      if (txt) txt.textContent = String(out.doc.summary || "");
-      ckxkSvg("ckxkApproveQr", out.doc.qr_svg);
-      const resp = document.getElementById("ckxkApproveResp");
-      if (resp) resp.value = "";
-      const ab = document.getElementById("ckxkApproveBox");
-      if (ab) ab.hidden = false;
+      openAuthCeremony(btn.dataset.id);
     });
   });
   box.querySelectorAll(".ckxk-totp").forEach(btn => {
@@ -14674,6 +14858,10 @@ function ckxkFillResponse(text) {
   const id = ckxkEnrollStage === "approval" ? "ckxkApproveResp" : "ckxkResp";
   const el = document.getElementById(id);
   if (el) { el.value = String(text || ""); el.focus(); }
+  if (ckxkEnrollStage === "approval") {
+    const ce = document.getElementById("authCeremonyResp");
+    if (ce) ce.value = String(text || "");
+  }
 }
 async function ckxkStartPair() {
   const out = await ckxkPost({ action: "pair" });
@@ -14747,6 +14935,133 @@ async function ckxkFinishApprove() {
     } else ckxkSay("badResp", true);
   } catch (e) { ckxkSay("badResp", true); }
 }
+function authCeremonyStep(which) {
+  const a = document.getElementById("authStepChallenge");
+  const b = document.getElementById("authStepScan");
+  const c = document.getElementById("authStepDone");
+  if (a) a.hidden = which !== "challenge";
+  if (b) b.hidden = which !== "scan";
+  if (c) c.hidden = which !== "done";
+}
+function authCeremonyShowPending() {
+  const status = document.getElementById("authCeremonyStatus");
+  if (status) {
+    status.className = "onb-status";
+    status.textContent = t("ck.pending", "Waiting for approval");
+  }
+}
+async function openAuthCeremony(requestId) {
+  const layer = document.getElementById("authCeremony");
+  if (!layer) return;
+  ckxkEnrollStage = "approval";
+  ckxkApproveId = String(requestId || "");
+  const out = await ckxkPost({ action: "broker/challenge", request_id: ckxkApproveId });
+  if (!out || !out.res.ok || !out.doc.ok) { ckxkSay("badResp", true); return; }
+  const summary = document.getElementById("authCeremonySummary");
+  if (summary) summary.textContent = String(out.doc.summary || "");
+  const digest = document.getElementById("authCeremonyDigest");
+  if (digest) digest.textContent = String(out.doc.digest || out.doc.request_id || "");
+  ckxkSvg("authCeremonyQr", out.doc.qr_svg);
+  const resp = document.getElementById("authCeremonyResp");
+  if (resp) resp.value = "";
+  authCeremonyShowPending();
+  authCeremonyStep("challenge");
+  layer.hidden = false;
+  const next = document.getElementById("authCeremonyNext");
+  if (next) next.focus();
+}
+function closeAuthCeremony() {
+  const layer = document.getElementById("authCeremony");
+  if (layer) layer.hidden = true;
+  ckxkApproveId = null;
+}
+async function finishAuthCeremony() {
+  const el = document.getElementById("authCeremonyResp");
+  const raw = el ? String(el.value || "").trim() : "";
+  const status = document.getElementById("authCeremonyStatus");
+  if (!raw || !ckxkApproveId) {
+    if (status) { status.className = "onb-status err";
+      status.textContent = t("ck.scan", "Scan with camera"); }
+    return;
+  }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  try {
+    const res = await fetch("/api/broker/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                "Authorization": "Bearer " + token },
+      body: JSON.stringify({ request_id: ckxkApproveId, response: raw }) });
+    const doc = await res.json().catch(() => ({}));
+    if (!res.ok || !doc.ok) {
+      if (status) { status.className = "onb-status err";
+        status.textContent = t("ck.badResp", "That response was not accepted — try again."); }
+      return;
+    }
+    authCeremonyStep("done");
+    ckxkSay("ok");
+    loadCkxk();
+    loadBrokerStatus();
+  } catch (e) {
+    if (status) { status.className = "onb-status err";
+      status.textContent = t("ck.badResp", "That response was not accepted — try again."); }
+  }
+}
+(function wireAuthCeremony() {
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
+  on("authCeremonyClose", closeAuthCeremony);
+  on("authCeremonyNext", () => {
+    authCeremonyStep("scan");
+    const scan = document.getElementById("authCeremonyScan");
+    if (scan) scan.click();
+  });
+  on("authCeremonyScan", () => {
+    ckxkEnrollStage = "approval";
+    ckxkScanTarget = "approval";
+    if (ckxkScanBC) { ckxkScanBC.close(); ckxkScanBC = null; }
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        ckxkScanBC = new BroadcastChannel("aidog-camera");
+        ckxkScanBC.onmessage = (ev) => {
+          const d = ev && ev.data;
+          const v = d && d.type === "qr" ? String(d.value || "") : "";
+          const r = document.getElementById("authCeremonyResp");
+          if (v && r) { r.value = v; authCeremonyShowPending(); }
+        };
+      }
+    } catch (e) {}
+    if (window.aidogShell && typeof window.aidogShell.openCamera === "function") {
+      window.aidogShell.openCamera();
+    } else {
+      window.open("/app/camera.html", "_blank", "noopener");
+    }
+  });
+  on("authCeremonyUploadBtn", () => {
+    const f = document.getElementById("authCeremonyFile");
+    if (f) f.click();
+  });
+  const file = document.getElementById("authCeremonyFile");
+  if (file) file.addEventListener("change", () => {
+    const f = file.files && file.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const r = document.getElementById("authCeremonyResp");
+      if (r) r.value = String(reader.result || "").slice(0, 65536);
+      authCeremonyShowPending();
+    };
+    reader.readAsText(f);
+  });
+  on("authCeremonyVerify", finishAuthCeremony);
+  on("authCeremonyDone", closeAuthCeremony);
+  const layer = document.getElementById("authCeremony");
+  if (layer) layer.addEventListener("click", (ev) => {
+    if (ev.target === layer) closeAuthCeremony();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && layer && !layer.hidden) closeAuthCeremony();
+  });
+})();
+
 (function wireCkxk() {
   const on = (id, fn) => { const el = document.getElementById(id);
     if (el) el.addEventListener("click", fn); };
@@ -14760,6 +15075,20 @@ async function ckxkFinishApprove() {
   const scan = async (target) => {
     ckxkEnrollStage = target === "approval" ? "approval" : "enroll";
     ckxkScanTarget = target;
+    try {
+      if (ckxkScanBC) { ckxkScanBC.close(); ckxkScanBC = null; }
+      if (typeof BroadcastChannel !== "undefined") {
+        ckxkScanBC = new BroadcastChannel("aidog-camera");
+        ckxkScanBC.onmessage = (ev) => {
+          const d = ev && ev.data;
+          const v = d && d.type === "qr" ? String(d.value || "") : "";
+          if (v && ckxkScanTarget) {
+            ckxkFillResponse(v);
+            if (ckxkScanBC) { ckxkScanBC.close(); ckxkScanBC = null; }
+          }
+        };
+      }
+    } catch (e) { /* fall back to paste */ }
     if (window.aidogShell && typeof window.aidogShell.openCamera === "function") {
       window.aidogShell.openCamera();
     } else {
@@ -20026,6 +20355,7 @@ let currentView = VIEWS.includes(QS_VIEW) ? QS_VIEW : (simpleMode ? "home" : "ov
 if (simpleMode && QS_VIEW === "settings") currentView = "simple-settings";
 let simpleHomeData = null;
 let simpleHomeMission = null;
+let simpleModeUi = {};
 let homeListening = false;
 
 /* ============================ Wave 6 delta2: X12/X13/X15/X16/X17 ==========
@@ -22701,6 +23031,22 @@ function openSimpleSettingsCard(cardId) {
 }
 
 function plainTaskState(state) {
+  const zh = /^zh\b/i.test(String(document.documentElement.lang || ""));
+  const raw = String(state || "");
+  const aliases = {
+    scheduled: "PLANNED", planned: "PLANNED", running: "RUNNING",
+    paused_user: "PAUSED", paused_approve: "WAITING_APPROVAL",
+    waiting_approval: "WAITING_APPROVAL", done: "SUCCEEDED",
+    sealed: "SUCCEEDED", partial: "PARTIAL", failed: "FAILED",
+    rejected: "REJECTED", cancelled: "CANCELLED", expired: "EXPIRED",
+    draft: "DRAFT", degraded: "FAILED",
+  };
+  const key = aliases[raw.toLowerCase()] || raw.toUpperCase();
+  if (simpleModeUi[key]) {
+    const row = simpleModeUi[key];
+    if (zh && row.label_zh) return String(row.label_zh);
+    if (row.label_en) return String(row.label_en);
+  }
   const map = {
     planned: ["home.taskQueued", "Queued"],
     running: ["home.taskWorking", "Working"],
@@ -22837,14 +23183,19 @@ async function refreshSimpleHome() {
   if (currentView !== "home" && currentView !== "simple-settings") return;
   let ctl = null, voice = null, cap = null, setup = null, mission = null;
   try {
-    const [r1, r2, r3, r4, r5] = await Promise.all([
+    const [r1, r2, r3, r4, r5, r6] = await Promise.all([
       fetch("/api/control").then(r => r.ok ? r.json() : null).catch(() => null),
       fetch("/api/voice").then(r => r.ok ? r.json() : null).catch(() => null),
       fetch("/api/computer/capability").then(r => r.ok ? r.json() : null).catch(() => null),
       fetch("/api/setup").then(r => r.ok ? r.json() : null).catch(() => null),
       fetch("/api/mission").then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch("/api/simplemode").then(r => r.ok ? r.json() : null).catch(() => null),
     ]);
     ctl = r1; voice = r2; cap = r3; setup = r4; mission = r5;
+    if (r6 && Array.isArray(r6.ui_mapping)) {
+      simpleModeUi = {};
+      for (const row of r6.ui_mapping) if (row && row.state) simpleModeUi[String(row.state).toUpperCase()] = row;
+    }
   } catch (e) { /* honest fallback below */ }
   simpleHomeMission = (mission && typeof mission === "object") ? mission : null;
   const pending = !!(ctl && ((ctl.gate && ctl.gate.allowed === false)
@@ -25103,8 +25454,8 @@ function bkScope() {
     return !!(el && el.checked);
   };
   const scope = { secrets: on("bkSec"), settings: on("bkSet"), memory: on("bkMem"),
-                  skills: on("bkSkl") };
-  scope.any = scope.secrets || scope.settings || scope.memory || scope.skills;
+                  skills: on("bkSkl"), state: on("bkState") };
+  scope.any = scope.secrets || scope.settings || scope.memory || scope.skills || scope.state;
   return scope;
 }
 
@@ -25135,6 +25486,10 @@ function bkCounts(payload, scope) {
       (n, v) => n + bkBytes((v && v.skill) || ""), 0);
     bits.push(`${Object.keys(skl).length} ${t("bk.nSkills", "installed skills")}` +
               ` · ${bytes} ${t("bk.nBytes", "bytes")}`);
+  }
+  if (scope.state) {
+    const st = payload.state || {};
+    bits.push(`${Object.keys(st).length} ${t("bk.state", "tasks & devices")}`);
   }
   return bits;
 }
@@ -25181,7 +25536,7 @@ async function bkCreate() {
     return bkSet(msg, t("bk.shortPass", "passphrase must be at least 8 characters"), "err");
   }
   if (pass !== pass2) return bkSet(msg, t("bk.mismatch", "the two passphrases differ"), "err");
-  const include = ["secrets", "settings", "memory", "skills"].filter(k => scope[k]).join(",");
+  const include = ["secrets", "settings", "memory", "skills", "state"].filter(k => scope[k]).join(",");
   const btn = document.getElementById("bkCreate");
   if (btn) btn.disabled = true;
   try {
@@ -25248,7 +25603,7 @@ async function bkApply(doc, scope, token, msg, preview) {
     schemaVersion: doc.schemaVersion,
     payload: doc.payload,
     apply: { secrets: scope.secrets, settings: scope.settings, memory: scope.memory,
-             skills: scope.skills },
+             skills: scope.skills, state: scope.state },
   };
   let res, out;
   try {
@@ -25278,12 +25633,15 @@ async function bkApply(doc, scope, token, msg, preview) {
     bits.push(`${w} ${t("bk.nSkillsNew", "skills added")}` +
               (p ? ` · ${p} ${t("bk.nSkillsHere", "already here")}` : ""));
   }
+  if (out.state) bits.push(`${out.state.written || 0} ${t("bk.state", "tasks & devices")}`);
   const failed = [].concat(
     ((out.secrets && out.secrets.failed) || []).map(f => `${f.name}: ${f.reason}`),
     (out.settings && out.settings.errors) || [],
     ((out.memory && out.memory.failed) || []).map(f => `${f.name}: ${f.reason}`),
     ((out.skills && out.skills.failed) || []).map(
-      f => `${f.slug}: ${f.reason}`));
+      f => `${f.slug}: ${f.reason}`),
+    ((out.state && out.state.failed) || []).map(
+      f => `${f.path}: ${f.reason}`));
   const head = out.ok ? t("bk.done", "restored")
                       : t("bk.partial", "restored — some parts refused");
   const text = head + ": " + (bits.join(" · ") || "—") +
@@ -27447,9 +27805,17 @@ document.addEventListener("DOMContentLoaded", () => {
   if (openChat) openChat.addEventListener("click", () => setView("chat", true));
   const toggle = document.getElementById("simpleBtn");
   if (toggle) toggle.addEventListener("click", () => {
-    if (simpleMode) openSimpleSettings();
-    else setSimpleMode(true);
+    if (simpleMode) {
+      // "More settings" is the door to the FULL console settings, not the
+      // same simple settings page the sidebar "Settings" item already opens.
+      setSimpleMode(false);
+      setView("settings", true);
+    } else {
+      setSimpleMode(true);
+    }
   });
+  const advSimple = document.getElementById("advSimpleBtn");
+  if (advSimple) advSimple.addEventListener("click", () => setSimpleMode(true));
   const ssRoot = document.getElementById("view-simple-settings");
   if (ssRoot) {
     ssRoot.addEventListener("click", (ev) => {
@@ -27659,9 +28025,8 @@ function renderOnboard() {
   const primary = document.getElementById("onbPrimary");
   const second = document.getElementById("onbSecond");
   const dots = document.querySelectorAll("#onbDots i");
-  dots.forEach((el, i) => el.classList.toggle("on", i === onbStep - 1));
-  // Final design G2: six-step rail inside the plain card (visual progress;
-  // the three actionable checks stay as written above so nothing regresses).
+  dots.forEach((el, i) => el.classList.toggle("on", i === (onbStep - 1) % 3));
+  // G2: real six-step flow (meet, model, voice, access, phone, done).
   let rail = document.getElementById("onbRail");
   if (!rail) {
     rail = document.createElement("div");
@@ -27671,13 +28036,12 @@ function renderOnboard() {
     const anchor = document.getElementById("onbDots");
     if (card) card.insertBefore(rail, anchor || card.firstChild);
   }
-  const stepMap = onbStep === 1 ? 2 : (onbStep === 2 ? 3 : 6);
   const lbls = [t("onb.rail1", "Meet"), t("onb.rail2", "Model"), t("onb.rail3", "Voice"),
                 t("onb.rail4", "Access"), t("onb.rail5", "Phone"), t("onb.rail6", "Done")];
   rail.innerHTML = lbls.map((lb, i) => {
     const n = i + 1;
-    const cls = n < stepMap ? "is-done" : (n === stepMap ? "is-active" : "");
-    const opt = (n === 3 || n === 4 || n === 5) ? ' is-opt' : '';
+    const cls = n < onbStep ? "is-done" : (n === onbStep ? "is-active" : "");
+    const opt = (n === 3 || n === 5) ? ' is-opt' : '';
     return '<span class="onb-rail-item ' + cls + opt + '"><b>' + n + '</b>' + escapeHtml(lb) + '</span>';
   }).join("");
   let note = document.getElementById("onbStepNote");
@@ -27687,11 +28051,18 @@ function renderOnboard() {
     note.className = "onb-stepnote";
     if (rail.parentNode) rail.parentNode.insertBefore(note, rail.nextSibling);
   }
-  note.textContent = t("onb.stepOf", "Step {n} of 6").replace("{n}", String(stepMap));
+  note.textContent = t("onb.stepOf", "Step {n} of 6").replace("{n}", String(onbStep));
   status.className = "onb-status";
   second.hidden = true;
   second.onclick = null;
   if (onbStep === 1) {
+    title.textContent = t("onb.rail1", "Meet");
+    body.textContent = t("onb.s3.body", "Say what you need. I'll handle the rest.");
+    status.textContent = t("onb.railTip", "Optional steps can be skipped and changed later in Settings.");
+    status.classList.add("ok");
+    primary.textContent = t("onb.next", "Next");
+    primary.onclick = () => { onbStep = 2; renderOnboard(); };
+  } else if (onbStep === 2) {
     title.textContent = t("onb.s1.title", "First, give AiDog a brain");
     body.textContent = t("onb.s1.body", "Pick an AI service. About one minute.");
     const ok = d.modelReady === true;
@@ -27700,12 +28071,15 @@ function renderOnboard() {
     status.classList.add(ok ? "ok" : "no");
     primary.textContent = ok ? t("onb.next", "Next") : t("onb.s1.go", "Connect");
     primary.onclick = () => {
-      if (ok) { onbStep = 2; renderOnboard(); return; }
+      if (ok) { onbStep = 3; renderOnboard(); return; }
       closeOnboard(false);
       if (typeof actFix === "function") actFix("model_endpoint");
       else setView("settings", true);
     };
-  } else if (onbStep === 2) {
+    second.hidden = false;
+    second.textContent = t("onb.s2.skip", "Skip");
+    second.onclick = () => { onbStep = 3; renderOnboard(); };
+  } else if (onbStep === 3) {
     title.textContent = t("onb.s2.title", "Let me hear you");
     body.textContent = t("onb.s2.body", "Voice is optional. You can type too.");
     const ok = d.voiceReady === true;
@@ -27714,12 +28088,37 @@ function renderOnboard() {
     status.classList.add(ok ? "ok" : "no");
     primary.textContent = ok ? t("onb.next", "Next") : t("onb.s2.go", "Check voice");
     primary.onclick = () => {
-      if (ok) { onbStep = 3; renderOnboard(); return; }
+      if (ok) { onbStep = 4; renderOnboard(); return; }
       onboardVoiceSettings();
     };
     second.hidden = false;
     second.textContent = t("onb.s2.skip", "Skip");
-    second.onclick = () => { onbStep = 3; renderOnboard(); };
+    second.onclick = () => { onbStep = 4; renderOnboard(); };
+  } else if (onbStep === 4) {
+    title.textContent = t("ss.devT", "This computer");
+    body.textContent = t("ss.devD", "Screen, accessibility, camera and microphone permissions.");
+    const ok = d.capReady === true;
+    status.textContent = ok ? t("ss.devReady", "Permissions look ready")
+                            : t("ss.devNotReady", "Some permissions need attention");
+    status.classList.add(ok ? "ok" : "no");
+    primary.textContent = ok ? t("onb.next", "Next") : t("ss.devBtn", "Recheck");
+    primary.onclick = () => {
+      if (ok) { onbStep = 5; renderOnboard(); return; }
+      closeOnboard(false);
+      openCheckPanelGo("computer");
+    };
+    second.hidden = false;
+    second.textContent = t("onb.s2.skip", "Skip");
+    second.onclick = () => { onbStep = 5; renderOnboard(); };
+  } else if (onbStep === 5) {
+    title.textContent = t("onb.rail5", "Phone");
+    body.textContent = t("onb.railTip", "Optional steps can be skipped and changed later in Settings.");
+    status.textContent = "";
+    primary.textContent = t("onb.next", "Next");
+    primary.onclick = () => { onbStep = 6; renderOnboard(); };
+    second.hidden = false;
+    second.textContent = t("onb.s2.skip", "Skip");
+    second.onclick = () => { onbStep = 6; renderOnboard(); };
   } else {
     title.textContent = t("onb.s3.title", "Ready");
     body.textContent = t("onb.s3.body", "Say what you need. I'll handle the rest.");
@@ -27737,7 +28136,7 @@ function renderOnboard() {
 function showOnboard(step) {
   const layer = document.getElementById("onboardLayer");
   if (!layer) return;
-  onbStep = Math.min(3, Math.max(1, Number(step) || 1));
+  onbStep = Math.min(6, Math.max(1, Number(step) || 1));
   layer.hidden = false;
   renderOnboard();
   const primary = document.getElementById("onbPrimary");
@@ -27888,13 +28287,51 @@ async function refreshTakeoverOverlay() {
       status: String(d.status || ""),
       hideStop: d.status === "done",
     };
+    paintTakeoverRecord({
+      active, paused, status: d.status || "", goal: String(d.goal || ""),
+      steps: steps, evidence: Array.isArray(d.evidence) ? d.evidence : [],
+      audit: Array.isArray(d.audit) ? d.audit : [],
+      yield_count: Number(d.yield_count || 0), uncertain: d.uncertain === true,
+    });
     window.aidogShell.takeoverState({
       active: active && overlayOn, paused, status: d.status || "",
+      assist_compact: String(takeoverPrefs.assist_compact || "auto"),
       action: cur ? String(cur.kind || "") : "",
       goal: String(d.goal || ""), labels,
     });
   } catch (e) { /* status poll is best-effort */ }
 }
+function paintTakeoverRecord(d) {
+  const btn = document.getElementById("tkRecordBtn");
+  const list = document.getElementById("tkRecordList");
+  const sum = document.getElementById("tkRecordSummary");
+  if (!btn || !list) return;
+  const rows = [];
+  const ev = (d && Array.isArray(d.evidence)) ? d.evidence : [];
+  const au = (d && Array.isArray(d.audit)) ? d.audit : [];
+  if (d && d.goal) rows.push({ k: t("home.now", "Working"), v: d.goal });
+  if (d && d.yield_count) rows.push({ k: t("tout.paused", "Paused — letting you work"), v: String(d.yield_count) });
+  if (d && d.uncertain) rows.push({ k: "UNKNOWN", v: t("home.tasksTitle", "Check details") });
+  for (const e of ev.slice(-8)) rows.push({ k: "evidence", v: typeof e === "string" ? e : JSON.stringify(e) });
+  for (const a of au.slice(-12)) rows.push({ k: "audit", v: typeof a === "string" ? a : JSON.stringify(a) });
+  if (!rows.length) { btn.hidden = true; return; }
+  btn.hidden = false;
+  btn.textContent = t("home.tasksOpen", "Open") + " · " + String(rows.length);
+  list.innerHTML = rows.map(r => '<div class="tk-record-row"><b>' + escapeHtml(String(r.k)) +
+    '</b><span>' + escapeHtml(String(r.v).slice(0, 300)) + '</span></div>').join("");
+  if (sum) sum.textContent = String(d.status || "") +
+    (d.paused ? " · " + t("tout.paused", "Paused — letting you work") : "");
+}
+(function wireTakeoverRecord() {
+  const layer = document.getElementById("tkRecordLayer");
+  const btn = document.getElementById("tkRecordBtn");
+  const open = () => { if (layer) layer.hidden = false; };
+  const close = () => { if (layer) layer.hidden = true; };
+  if (btn) btn.addEventListener("click", open);
+  const c = document.getElementById("tkRecordClose"); if (c) c.addEventListener("click", close);
+  const d = document.getElementById("tkRecordDone"); if (d) d.addEventListener("click", close);
+  if (layer) layer.addEventListener("click", (ev) => { if (ev.target === layer) close(); });
+})();
 async function takeoverControl(action) {
   const tok = localStorage.getItem(TOKEN_KEY) || "";
   try {
@@ -28167,6 +28604,406 @@ async function loadTeam() { await teamReload(teamOpenRoom && teamOpenRoom.id); }
   });
 })();
 
+/* SSOT Phase D E-AIVY-7: workmerge review/merge/undo quick UI. */
+(function wireWorkmerge() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => { const el = document.getElementById("wmMsg"); if (!el) return;
+    el.className = "save-state" + (err ? " err" : ""); el.textContent = text || ""; };
+  const btn = document.getElementById("wmRefresh"); if (!btn) return;
+  async function post(body) {
+    const r = await fetch("/api/workmerge", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() }, body: JSON.stringify(body) });
+    const doc = await r.json().catch(() => ({}));
+    return { ok: r.ok && doc.ok !== false, doc };
+  }
+  async function refresh() {
+    const r = await fetch("/api/workmerge", { headers: { "Authorization": "Bearer " + tok() } });
+    const doc = await r.json().catch(() => ({}));
+    const box = document.getElementById("wmList"); if (!box) return;
+    if (!r.ok || doc.error) { msg(String(doc.error || "failed"), true); return; }
+    const rows = doc.changes || doc.items || [];
+    if (!rows.length) { box.innerHTML = '<div class="ladder-row"><span class="what">' + escapeHtml(t("wm.empty", "No proposed changes yet.")) + '</span></div>'; return; }
+    box.innerHTML = rows.slice(0, 10).map(c => '<div class="ladder-row" data-wm-id="' + escapeHtml(String(c.id || "")) + '"><span>' +
+      escapeHtml(String(c.target || c.summary || c.id || "")) + '</span><span class="chip">' + escapeHtml(String(c.status || "")) + '</span>' +
+      '<button class="btn" data-wm-act="review" type="button">' + escapeHtml(t("wm.approve", "Approve")) + '</button>' +
+      '<button class="btn" data-wm-act="merge" type="button">' + escapeHtml(t("wm.merge", "Merge")) + '</button>' +
+      '<button class="btn" data-wm-act="undo" type="button">' + escapeHtml(t("wm.undo", "Undo")) + '</button></div>').join("");
+    box.querySelectorAll("[data-wm-act]").forEach(b => b.addEventListener("click", async () => {
+      const row = b.closest("[data-wm-id]"); const id = row ? row.dataset.wmId : "";
+      const act = b.dataset.wmAct; const reviewer = String((document.getElementById("wmReviewer") || {}).value || "").trim() || "reviewer";
+      let by = { action: act, id };
+      if (act === "review") by = { action: "review", id, reviewer_id: reviewer, approved: true };
+      if (act === "merge") by = { action: "merge", id, reviewer_id: reviewer };
+      const out = await post(by);
+      msg(out.ok ? t("save.ok", "saved ✓") : String(out.doc.error || "failed"), !out.ok);
+      if (out.ok) void refresh();
+    }));
+  }
+  btn.addEventListener("click", () => { void refresh(); });
+  document.getElementById("wmPropose").addEventListener("click", async () => {
+    const emp = String((document.getElementById("wmEmp") || {}).value || "").trim();
+    const target = String((document.getElementById("wmTarget") || {}).value || "").trim();
+    const text = String((document.getElementById("wmText") || {}).value || "");
+    if (!emp || !target) return;
+    const out = await post({ action: "propose", employee_id: emp, target, new_text: text });
+    msg(out.ok ? t("save.ok", "saved ✓") : String(out.doc.error || "failed"), !out.ok);
+    if (out.ok) void refresh();
+  });
+  void refresh();
+})();
+
+/* SSOT Phase D E-AIVY-12: error guide and update notice quick UI. */
+(function wireErrorUpdates() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => { const el = document.getElementById("euMsg"); if (!el) return;
+    el.className = "save-state" + (err ? " err" : ""); el.textContent = text || ""; };
+  const btn = document.getElementById("euClassify"); if (!btn) return;
+  btn.addEventListener("click", async () => {
+    const message = String((document.getElementById("euMessage") || {}).value || "").trim();
+    const r = await fetch("/api/errorguide", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+      body: JSON.stringify({ action: "classify", message }) });
+    const doc = await r.json().catch(() => ({}));
+    const box = document.getElementById("euOut"); if (box) box.textContent = JSON.stringify(doc, null, 2).slice(0, 3000);
+    msg(r.ok && doc.ok !== false ? t("save.ok", "saved ✓") : String(doc.error || "failed"), !(r.ok && doc.ok !== false));
+  });
+  document.getElementById("euCheck").addEventListener("click", async () => {
+    const cur = String((document.getElementById("euCurrent") || {}).value || "").trim();
+    const latest = String((document.getElementById("euLatest") || {}).value || "").trim();
+    const qs = "view=notice&current=" + encodeURIComponent(cur) + "&latest=" + encodeURIComponent(latest);
+    const r = await fetch("/api/upgradeguard?" + qs, { headers: { "Authorization": "Bearer " + tok() } });
+    const doc = await r.json().catch(() => ({}));
+    const box = document.getElementById("euOut"); if (box) box.textContent = JSON.stringify(doc, null, 2).slice(0, 3000);
+    msg(r.ok && doc.ok !== false ? t("save.ok", "saved ✓") : String(doc.error || "failed"), !(r.ok && doc.ok !== false));
+  });
+})();
+
+/* SSOT Phase D E-AIVY-11: media channels quick UI. */
+(function wireMediaChannels() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => { const el = document.getElementById("mcMsg"); if (!el) return;
+    el.className = "save-state" + (err ? " err" : ""); el.textContent = text || ""; };
+  const btn = document.getElementById("mcRefresh"); if (!btn) return;
+  async function refresh() {
+    const r = await fetch("/api/mediachannels", { headers: { "Authorization": "Bearer " + tok() } });
+    const doc = await r.json().catch(() => ({}));
+    const box = document.getElementById("mcInfo"); if (!box) return;
+    if (!r.ok || doc.error) { box.textContent = String(doc.error || "failed"); msg(String(doc.error || "failed"), true); return; }
+    const binds = doc.bindings && (doc.bindings.items || doc.bindings) || [];
+    const arr = Array.isArray(binds) ? binds : Object.values(binds || {});
+    const lines = [];
+    if (!arr.length) lines.push(t("mc.empty", "No channel bindings yet."));
+    arr.slice(0, 8).forEach(x => lines.push((x.channel || "") + " → " + (x.owner_id || x.owner || "")));
+    lines.push("limits: " + JSON.stringify(doc.limits || {}).slice(0, 300));
+    lines.push("ffmpeg: " + JSON.stringify(doc.ffmpeg || {}));
+    box.textContent = lines.join("\n");
+    msg(t("save.ok", "saved ✓"));
+  }
+  btn.addEventListener("click", () => { void refresh(); });
+  document.getElementById("mcBind").addEventListener("click", async () => {
+    const channel = String((document.getElementById("mcChannel") || {}).value || "").trim();
+    const owner = String((document.getElementById("mcOwner") || {}).value || "").trim();
+    if (!channel || !owner) return;
+    const r = await fetch("/api/mediachannels", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+      body: JSON.stringify({ action: "bind_owner", channel, owner_id: owner }) });
+    const doc = await r.json().catch(() => ({}));
+    const ok = r.ok && doc.ok !== false;
+    msg(ok ? t("save.ok", "saved ✓") : String(doc.error || "failed"), !ok);
+    if (ok) void refresh();
+  });
+  void refresh();
+})();
+
+/* SSOT Phase D E-AIVY-8: MCP & skills lifecycle quick UI. */
+(function wireExtensions() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => { const el = document.getElementById("exMsg"); if (!el) return;
+    el.className = "save-state" + (err ? " err" : ""); el.textContent = text || ""; };
+  const btn = document.getElementById("exRefresh"); if (!btn) return;
+  async function refresh() {
+    const r = await fetch("/api/extensions/lifecycle", { headers: { "Authorization": "Bearer " + tok() } });
+    const doc = await r.json().catch(() => ({}));
+    const box = document.getElementById("exInfo"); if (!box) return;
+    if (!r.ok || doc.error) { box.textContent = String(doc.error || "failed"); msg(String(doc.error || "failed"), true); return; }
+    const mcp = doc.mcp || {}; const skills = doc.skills || {};
+    const servers = Array.isArray(mcp.servers) ? mcp.servers : [];
+    const list = Array.isArray(skills.skills) ? skills.skills : [];
+    const listBox = document.getElementById("exList");
+    if (!servers.length && !list.length) { box.textContent = t("ex.empty", "No MCP servers or skills yet."); }
+    else {
+      const lines = [];
+      lines.push("MCP: " + JSON.stringify(mcp.counts || {}));
+      lines.push("Skills: " + String(skills.count || list.length));
+      box.textContent = lines.join("\n");
+    }
+    if (listBox) {
+      const rowHtml = [];
+      servers.slice(0, 12).forEach(s => {
+        const name = String(s.name || s.id || "");
+        const st = String(s.state || s.status || "");
+        rowHtml.push('<div class="ladder-row"><span>' + escapeHtml(name) + '</span><span class="chip">' + escapeHtml(st) +
+          '</span><button class="btn" data-ex-mcp="connect" data-name="' + escapeHtml(name) + '" type="button">' + escapeHtml(t("ex.connect", "Connect")) +
+          '</button><button class="btn" data-ex-mcp="disconnect" data-name="' + escapeHtml(name) + '" type="button">' + escapeHtml(t("ex.disconnect", "Disconnect")) + '</button></div>');
+      });
+      list.slice(0, 12).forEach(s => {
+        const slug = String(s.slug || s.name || s.id || "");
+        rowHtml.push('<div class="ladder-row"><span>' + escapeHtml(slug) + '</span><button class="btn" data-ex-skill="uninstall" data-slug="' + escapeHtml(slug) + '" type="button">' + escapeHtml(t("ex.uninstall", "Uninstall")) + '</button></div>');
+      });
+      listBox.innerHTML = rowHtml.join("");
+      listBox.querySelectorAll("[data-ex-mcp]").forEach(b => b.addEventListener("click", async () => {
+        const act = b.dataset.exMcp === "connect" ? "mcp_connect" : "mcp_disconnect";
+        const r = await fetch("/api/extensions/lifecycle", { method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+          body: JSON.stringify({ action: act, name: b.dataset.name }) });
+        const d = await r.json().catch(() => ({}));
+        const ok = r.ok && d.ok !== false;
+        msg(ok ? t("save.ok", "saved ✓") : String(d.error || "failed"), !ok);
+        if (ok) void refresh();
+      }));
+      listBox.querySelectorAll("[data-ex-skill]").forEach(b => b.addEventListener("click", async () => {
+        const r = await fetch("/api/extensions/lifecycle", { method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+          body: JSON.stringify({ action: "skill_uninstall", slug: b.dataset.slug }) });
+        const d = await r.json().catch(() => ({}));
+        const ok = r.ok && d.ok !== false;
+        msg(ok ? t("save.ok", "saved ✓") : String(d.error || "failed"), !ok);
+        if (ok) void refresh();
+      }));
+    }
+    msg(t("save.ok", "saved ✓"));
+  }
+  btn.addEventListener("click", () => { void refresh(); });
+  void refresh();
+})();
+
+/* SSOT Phase D E-AIVY-10: access boundary quick UI. */
+(function wireAccessBoundary() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => { const el = document.getElementById("acMsg"); if (!el) return;
+    el.className = "save-state" + (err ? " err" : ""); el.textContent = text || ""; };
+  const btn = document.getElementById("acRefresh"); if (!btn) return;
+  async function refresh() {
+    const r = await fetch("/api/access", { headers: { "Authorization": "Bearer " + tok() } });
+    const doc = await r.json().catch(() => ({}));
+    const box = document.getElementById("acInfo"); if (!box) return;
+    if (!r.ok || doc.error) { box.textContent = String(doc.error || "failed"); msg(String(doc.error || "failed"), true); return; }
+    box.textContent = JSON.stringify(doc, null, 2).slice(0, 4000);
+    const sel = document.getElementById("acMode");
+    if (sel && doc.auth_mode) sel.value = String(doc.auth_mode);
+    msg(t("save.ok", "saved ✓"));
+  }
+  btn.addEventListener("click", () => { void refresh(); });
+  document.getElementById("acApply").addEventListener("click", async () => {
+    const mode = String((document.getElementById("acMode") || {}).value || "off");
+    const r = await fetch("/api/access", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+      body: JSON.stringify({ action: "set_auth_mode", mode }) });
+    const doc = await r.json().catch(() => ({}));
+    const ok = r.ok && doc.ok !== false;
+    msg(ok ? t("save.ok", "saved ✓") : String(doc.error || "failed"), !ok);
+    if (ok) void refresh();
+  });
+  document.getElementById("acLock").addEventListener("click", async () => {
+    const r = await fetch("/api/access", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+      body: JSON.stringify({ action: "lock", conversation: "web", reason: "owner" }) });
+    const doc = await r.json().catch(() => ({}));
+    const ok = r.ok && doc.ok !== false;
+    msg(ok ? t("save.ok", "saved ✓") : String(doc.error || "failed"), !ok);
+    if (ok) void refresh();
+  });
+  void refresh();
+})();
+
+/* SSOT Phase D E-AIVY-9: model routes / thinking quick UI. */
+(function wireModelUx() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => { const el = document.getElementById("mxMsg"); if (!el) return;
+    el.className = "save-state" + (err ? " err" : ""); el.textContent = text || ""; };
+  const sel = document.getElementById("mxThinking"); if (!sel) return;
+  async function refresh() {
+    const r = await fetch("/api/modelux", { headers: { "Authorization": "Bearer " + tok() } });
+    const doc = await r.json().catch(() => ({}));
+    const box = document.getElementById("mxInfo"); if (!box) return;
+    if (!r.ok || doc.error) { box.textContent = String(doc.error || "failed"); msg(String(doc.error || "failed"), true); return; }
+    if (doc.thinking && doc.thinking.level) sel.value = String(doc.thinking.level);
+    const routes = doc.routes && (doc.routes.routes || doc.routes) || [];
+    const lines = [];
+    lines.push("active: " + JSON.stringify(doc.active || null));
+    lines.push("thinking: " + JSON.stringify(doc.thinking || null));
+    lines.push("context_threshold: " + String(doc.context_threshold));
+    const arr = Array.isArray(routes) ? routes : Object.values(routes || {});
+    if (!arr.length) lines.push(t("mx.empty", "No saved routes yet."));
+    arr.slice(0, 8).forEach(x => lines.push((x.name || x.id || "") + " · " + (x.model || "") + " · " + (x.base_url || "")));
+    box.textContent = lines.join("\n");
+  }
+  document.getElementById("mxRefresh").addEventListener("click", () => { void refresh(); });
+  sel.addEventListener("change", async () => {
+    const r = await fetch("/api/modelux", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+      body: JSON.stringify({ action: "set_thinking", level: sel.value }) });
+    const doc = await r.json().catch(() => ({}));
+    const ok = r.ok && doc.ok !== false;
+    msg(ok ? t("save.ok", "saved ✓") : String(doc.error || "failed"), !ok);
+    if (ok) void refresh();
+  });
+  void refresh();
+})();
+
+/* SSOT Phase D E-AIVY-6: task journal / wake quick UI. */
+(function wireTaskJournal() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => { const el = document.getElementById("tjMsg"); if (!el) return;
+    el.className = "save-state" + (err ? " err" : ""); el.textContent = text || ""; };
+  const btn = document.getElementById("tjAdd");
+  if (!btn) return;
+  async function refresh() {
+    const r = await fetch("/api/journal", { headers: { "Authorization": "Bearer " + tok() } });
+    const doc = await r.json().catch(() => ({}));
+    const box = document.getElementById("tjList"); if (!box) return;
+    if (!r.ok || doc.error) { box.textContent = String(doc.error || "failed"); return; }
+    const rows = (doc.journal && (doc.journal.tasks || doc.journal.items || doc.journal)) || [];
+    const tasks = Array.isArray(rows) ? rows : Object.values(rows || {});
+    box.textContent = tasks.length ? tasks.slice(-12).map(x => (x.title || x.id || "") + "  [" + (x.status || "") + "]").join("\n")
+      : t("tj.empty", "No tasks yet.");
+  }
+  async function post(body) {
+    const r = await fetch("/api/journal", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() }, body: JSON.stringify(body) });
+    const doc = await r.json().catch(() => ({}));
+    return { ok: r.ok && doc.ok !== false, doc };
+  }
+  btn.addEventListener("click", async () => {
+    const inp = document.getElementById("tjTitle");
+    const title = String((inp && inp.value) || "").trim();
+    if (!title) return;
+    const out = await post({ action: "create_task", title });
+    if (out.ok && inp) inp.value = "";
+    msg(out.ok ? t("save.ok", "saved ✓") : String(out.doc.error || "failed"), !out.ok);
+    if (out.ok) refresh();
+  });
+  document.getElementById("tjScan").addEventListener("click", async () => {
+    const r = await fetch("/api/wake", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+      body: JSON.stringify({ action: "scan" }) });
+    const doc = await r.json().catch(() => ({}));
+    msg(r.ok && doc.ok !== false ? t("save.ok", "saved ✓") : String(doc.error || "failed"), !(r.ok && doc.ok !== false));
+    const box = document.getElementById("tjList");
+    if (box && r.ok) box.textContent = JSON.stringify(doc).slice(0, 2000);
+  });
+  void refresh();
+})();
+
+/* SSOT Phase D E-AIVY-5: knowledge wiki quick UI. */
+(function wireKnowledge() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => { const el = document.getElementById("knMsg"); if (!el) return;
+    el.className = "save-state" + (err ? " err" : ""); el.textContent = text || ""; };
+  const btn = document.getElementById("knSearch");
+  if (!btn) return;
+  async function kGet(q) {
+    const r = await fetch("/api/knowledge" + (q ? "?q=" + encodeURIComponent(q) : ""), {
+      headers: { "Authorization": "Bearer " + tok() } });
+    return { ok: r.ok, doc: await r.json().catch(() => ({})) };
+  }
+  async function kPost(body) {
+    const r = await fetch("/api/knowledge", { method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+      body: JSON.stringify(body) });
+    const doc = await r.json().catch(() => ({}));
+    return { ok: r.ok && doc.ok !== false, doc };
+  }
+  btn.addEventListener("click", async () => {
+    const q = String((document.getElementById("knQuery") || {}).value || "").trim();
+    const out = await kGet(q);
+    const box = document.getElementById("knResults");
+    if (!box) return;
+    if (!out.ok || out.doc.error) { msg(String(out.doc.error || "search failed"), true); return; }
+    const hits = (out.doc.search && (out.doc.search.results || out.doc.search.hits)) || [];
+    const pages = (out.doc.overview && out.doc.overview.pages) || [];
+    const rows = hits.length ? hits : pages;
+    box.textContent = rows.length ? rows.slice(0, 8).map(r => (r.title || r.slug || JSON.stringify(r))).join("\n")
+      : t("kn.none", "Nothing found yet.");
+    msg(t("save.ok", "saved ✓"));
+  });
+  document.getElementById("knSave").addEventListener("click", async () => {
+    const title = String((document.getElementById("knTitle") || {}).value || "").trim();
+    const body = String((document.getElementById("knBody") || {}).value || "");
+    if (!title) { msg(t("kn.titlePh", "Page title"), true); return; }
+    const out = await kPost({ action: "save_page", title, body });
+    msg(out.ok ? t("save.ok", "saved ✓") : String(out.doc.error || "failed"), !out.ok);
+    if (out.ok) { const b = document.getElementById("knBody"); if (b) b.value = ""; }
+  });
+})();
+
+/* SSOT Phase D E-AIVY-4: workbench preview / edit / undo / project UI. */
+(function wireWorkbench() {
+  const tok = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } };
+  const msg = (text, err) => {
+    const el = document.getElementById("wbkMsg");
+    if (!el) return;
+    el.className = "save-state" + (err ? " err" : "");
+    el.textContent = text || "";
+  };
+  const pathVal = () => String((document.getElementById("wbkPath") || {}).value || "").trim();
+  async function wbGet(path) {
+    const r = await fetch("/api/workbench?mode=preview&path=" + encodeURIComponent(path), {
+      headers: { "Authorization": "Bearer " + tok() } });
+    return { ok: r.ok, doc: await r.json().catch(() => ({})) };
+  }
+  async function wbPost(body) {
+    const r = await fetch("/api/workbench", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok() },
+      body: JSON.stringify(body) });
+    const doc = await r.json().catch(() => ({}));
+    return { ok: r.ok && doc.ok !== false, doc };
+  }
+  const previewBtn = document.getElementById("wbkPreview");
+  if (!previewBtn) return;
+  previewBtn.addEventListener("click", async () => {
+    const p = pathVal();
+    if (!p) { msg(t("wbk.pathPh", "File path"), true); return; }
+    const out = await wbGet(p);
+    const box = document.getElementById("wbkPreviewBox");
+    if (!out.ok || out.doc.ok === false) { msg(String(out.doc.error || "preview failed"), true); return; }
+    const txt = out.doc.text != null ? String(out.doc.text) : JSON.stringify(out.doc);
+    if (box) box.textContent = txt;
+    const ta = document.getElementById("wbkText");
+    if (ta && out.doc.text != null) ta.value = txt;
+    msg(t("save.ok", "saved ✓"));
+  });
+  document.getElementById("wbkSave").addEventListener("click", async () => {
+    const p = pathVal(); const ta = document.getElementById("wbkText");
+    if (!p || !ta) return;
+    const out = await wbPost({ action: "edit", path: p, text: ta.value });
+    msg(out.ok ? t("save.ok", "saved ✓") : String(out.doc.error || "failed"), !out.ok);
+  });
+  document.getElementById("wbkUndo").addEventListener("click", async () => {
+    const p = pathVal(); if (!p) return;
+    const out = await wbPost({ action: "undo", path: p });
+    msg(out.ok ? t("save.ok", "saved ✓") : String(out.doc.error || "failed"), !out.ok);
+    if (out.ok) { const r = await wbGet(p); if (r.ok && r.doc.text != null) {
+      const ta = document.getElementById("wbkText"); if (ta) ta.value = String(r.doc.text);
+      const box = document.getElementById("wbkPreviewBox"); if (box) box.textContent = String(r.doc.text); } }
+  });
+  document.getElementById("wbkRegister").addEventListener("click", async () => {
+    const root = String((document.getElementById("wbkProject") || {}).value || "").trim();
+    if (!root) return;
+    const name = root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "project";
+    const out = await wbPost({ action: "register_project", name, root });
+    msg(out.ok ? t("save.ok", "saved ✓") : String(out.doc.error || "failed"), !out.ok);
+  });
+  document.getElementById("wbkNoteAdd").addEventListener("click", async () => {
+    const note = String((document.getElementById("wbkNote") || {}).value || "").trim();
+    if (!note) return;
+    const out = await wbPost({ action: "journal", note });
+    if (out.ok) { const inp = document.getElementById("wbkNote"); if (inp) inp.value = ""; }
+    msg(out.ok ? t("save.ok", "saved ✓") : String(out.doc.error || "failed"), !out.ok);
+  });
+})();
+
 /* SSOT Phase C E-SKY-12: takeover preferences card (GET/POST /api/computer/prefs). */
 async function loadTakeoverPrefs() {
   try {
@@ -28295,6 +29132,23 @@ async function loadDevices() {
 (function wireTakeoverOverlay() {
   if (window.aidogShell && typeof window.aidogShell.onTakeoverControl === "function") {
     window.aidogShell.onTakeoverControl((action) => takeoverControl(action));
+  }
+  if (window.aidogShell && typeof window.aidogShell.assistEnter === "function") {
+    let assistSeen = false;
+    async function assistTick() {
+      try {
+        const res = await fetch("/api/computer/assist", { cache: "no-store" });
+        if (!res.ok) return;
+        const d = await res.json();
+        const on = !!(d && d.active === true);
+        if (on === assistSeen) return;
+        assistSeen = on;
+        if (on) window.aidogShell.assistEnter();
+        else if (typeof window.aidogShell.assistExit === "function") window.aidogShell.assistExit();
+      } catch (e) { /* offline console: stay quiet */ }
+    }
+    setTimeout(assistTick, 800);
+    setInterval(assistTick, 1500);
   }
   if (window.aidogShell && typeof window.aidogShell.takeoverState === "function") {
     refreshTakeoverOverlay();

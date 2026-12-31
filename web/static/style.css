@@ -3977,9 +3977,8 @@ html.shell-host #updToast { top: max(50px, calc(var(--topbar-h, 56px) + 52px)) !
    A plain visit defaults here: one sentence, one input, three status cards.
    Explicit ?view= deep links keep the full console so nothing shifts for the
    existing operator views. */
-.simple-switch { display: none; margin: 10px 2px 0; }
+.simple-switch { display: block; margin: 10px 2px 0; }
 .simple-switch .btn { width: 100%; justify-content: center; }
-body.simple-mode .simple-switch { display: block; }
 body.simple-mode .sidebar .nav-group { display: none; }
 body.simple-mode .sidebar .nav-item:not([data-view="home"]):not([data-view="chat"]):not([data-view="settings"]):not([data-view="help"]) { display: none; }
 body.simple-mode .brand .sub { display: none; }

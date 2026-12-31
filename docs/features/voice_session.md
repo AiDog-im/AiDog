@@ -264,3 +264,63 @@ persisted in localStorage `aidog_bg_listen`:
   badge.
 Keys `voice.bg.label/on` added (packs 4002). Frontend `test_bg_listen`
 BG-1…BG-3 passed (frontend gate 1536/1536).
+
+## SSOT P2: streaming PCM WebSocket + AudioWorklet capture (2026-12-31)
+
+- New `mycore/voice_stream.py` implements memory-only 16 kHz s16le PCM buffering, energy VAD with pre-roll, partial transcript intervals, silence endpointing, max-segment finalization and WAV encoding for the injected local STT function.
+- New `web/static/voice-worklet.js` captures mono PCM through an AudioWorklet and posts buffered float frames to the main thread.
+- New WebSocket endpoint `/api/voice/ws` in the loopback console: first text frame authenticates with WEB_TOKEN (no token in URL or logs), binary frames feed `PcmStream`, and the server emits `ready`, `speech_start`, `partial` and `final` JSON events. Unknown origin is rejected; raw audio is never persisted.
+- The console voice loop prefers AudioWorklet + WebSocket PCM streaming when available, and falls back to the existing WAV chunk / MediaRecorder paths on failure. Existing VF-1..VF-4 regression tests still pass.
+
+## SSOT P2 incremental: local latency metrics (2026-12-31)
+
+- `PcmStream` final events now include measured `endpoint_ms`, `stt_ms`, and first `partial` latency in `data`, using an injectable clock for deterministic tests.
+- The console keeps the newest 20 local voice samples under `localStorage["aidog_voice_metrics_v1"]` and exposes `window.vfVoiceMetrics()`: final endpoint/partial/STT timings, barge-in interruption delay, and TTS first-audio delay. Samples contain timings only, never audio or transcript text.
+
+## SSOT P2 incremental: echo-cancelled capture constraints (2026-12-31)
+
+- `getUserMedia` now requests `echoCancellation`, `noiseSuppression` and `autoGainControl` true by default, reducing TTS echo and keyboard noise while keeping barge-in path.
+- Browser localStorage metric check passed (record/read two samples); `voice_stream` module verified on the real Mac runtime Python 3.12.8 as well as on Linux.
+
+## SSOT P2 verification: live isolated WebSocket test (2026-12-31)
+
+- Started an isolated console instance on port 19999 with a temporary secrets/settings/state directory; WebSocket handshake returned 101, token auth returned `ready` with 16 kHz s16le framing, and PCM sine/silence input produced `speech_start` over the live socket.
+- N02 latency thresholds and real-microphone end-to-end still require device acceptance; see internal `docs/acceptance/P2_PROGRESS_2026-12-31.md`.
+
+## SSOT P2 tuning from real Mac SenseVoice stream test (2026-12-31)
+
+- Defaults tuned for N02 server-side targets: `silence_ms=200`, `partial_interval_ms=220`, `min_speech_ms=100`.
+- Isolated Mac server with real SenseVoice model (zh.wav streamed as 16 kHz PCM over `/api/voice/ws`, 20 ms frames in real time): 3 runs produced endpoint_ms 294.5 / 278.8 / 284.8, first_partial_ms 347.1 / 367.2 / 340.8, stt_ms ~137-142; transcript stable. (First cold run warms the model and is excluded.)
+
+## SSOT P2 verification: real browser AudioWorklet to WebSocket STT (2026-12-31)
+
+- Playwright Chromium with fake microphone audio (`/tmp/aidog-test-voice.wav`, derived from a local TTS clip) against an isolated live console instance: `vfStart()` opened `/api/voice/session`, loaded `/static/voice-worklet.js`, connected `/api/voice/ws`, and produced a final transcript routed into the voice session.
+- Observed final metric: endpoint_ms 71.1, stt_ms 70 ms, partial_to_final_ms 376 ms (first partial on cold model included model load: 2115 ms; warm Mac WS runs measured 341-367 ms). Zero page errors.
+- Remaining for N02 acceptance: warm real-microphone run, TTS first-audio <=800ms, barge-in <=150ms, multi-turn/noise/echo checks.
+
+## SSOT P2 verification: TTS first-audio and barge-in path (2026-12-31)
+
+- Real `/api/say` on an isolated server: cold edge-TTS request returned MP3 in ~3.5 s, cached repeat returned in ~15 ms (state cache). Browser `vfPumpTts` metric recorded `first_audio_ms=7` when a local audio route answered immediately; this proves the client playback metric and path, while cold provider TTS remains network-dependent.
+- Fake-audio browser run exercised the barge-in path (`event="barge_in"`) with zero page errors; however the harness audio started before TTS, so its `interrupt_ms` value is not a valid N02 interruption measurement. A controlled speech-after-TTS-start test remains required.
+
+## SSOT P2 verification: controlled barge-in timing (2026-12-31)
+
+- Controlled browser run: TTS audio (long local WAV route) started first, fake microphone input began speaking after 1.5 s of silence while TTS was still playing.
+- Result: `first_audio_ms=10`, `barge_in.interrupt_ms=0`, audio paused and state returned to listening, zero page errors. This verifies the client interruption path and timing metric under a speech-after-TTS-start scenario (device/hardware acceptance still pending).
+
+## SSOT P2 verification: multi-turn, low-noise rejection and no-audio-persistence (2026-12-31)
+
+- Browser fake-microphone multi-round run (two speech clips separated by 1.5 s silence): 2 final transcripts (`Voice Cha On.`, `Voice channel online.`), 2 user transcript rows; warm second turn `first_partial_ms=242.2`, `endpoint_ms=239.9`; first turn cold STT model load `first_partial_ms=2022.6`. Zero page errors.
+- Low-level noise run (3 s random noise amplitude 0.004): 0 `final` events, 0 barge-ins, zero page errors (VAD threshold rejected background noise).
+- After both runs the isolated state directory contained 0 `.wav/.pcm/.webm/.mp3/.ogg` files: raw voice audio was not persisted.
+
+## SSOT P2 incremental: transient/cough rejection and thinking barge-in (2026-12-31)
+
+- Server VAD now emits `speech_start` only after `min_speech_ms=80` (short 60 ms loud transient/cough is ignored; no final, no barge-in).
+- Console barge-in now also interrupts a `thinking` state (sends `barge_in`, clears thinking/audio and returns phase to listening), so speaking during model thinking cancels the turn before the new transcript.
+
+## SSOT P2 incremental: stop keeps half sentence and continue resumes (2026-12-31)
+
+- Stopping voice capture with a non-empty partial now saves the half sentence to `localStorage["aidog_voice_resume"]`, keeps one visible transcript line (no duplicate), and clears on consumption.
+- Restarting and saying a continue phrase (`继续` / `接着写` / `continue`; source uses unicode escapes) sends the preserved half sentence to the new voice session without duplicating the transcript row. Other new speech clears the stale resume text.
+- Verified in browser fixture: stop saved `明天上午十点`, one line; `接着写` posted `明天上午十点`, line count stayed 1, resume key cleared.

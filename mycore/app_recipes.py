@@ -9,6 +9,8 @@ Platform shortcuts use Mod = Cmd on macOS and Ctrl elsewhere.
 from __future__ import annotations
 
 from pathlib import Path
+import hashlib
+import re
 
 from mycore import computer_loop as cloop
 
@@ -101,8 +103,34 @@ def build_music_recipe(app: str, query: str, *,
         {"id": "enter", "kind": "key", "combo": "Enter"},
         {"id": "wait_result", "kind": "wait", "ms": 800},
     ]
+    base_plan = planner_from_steps(steps)
+
+    def _steer_query(goal: str) -> str:
+        text = str(goal or "").strip()
+        m = re.search(r"\u300a([^\u300b]{1,80})\u300b", text)
+        if m:
+            return m.group(1).strip()
+        m = re.search(r"(?:\u6362\u6210|\u6362\u4e00\u9996|\u64ad\u653e|\u653e\u9996|\u6765\u9996)[\uff1a: ]*(.+)$", text)
+        if m:
+            return m.group(1).strip().strip("\u300b\u300a\"'")[:80]
+        return q if q in text else ""
+
+    def plan(goal, obs, completed, history):
+        q2 = _steer_query(goal)
+        if q2 and q2 != q:
+            tag = hashlib.sha1(q2.encode("utf-8")).hexdigest()[:8]
+            new_steps = []
+            for a in steps:
+                b = dict(a)
+                b["id"] = tag + ":" + str(a.get("id") or "")
+                if b.get("kind") == "text":
+                    b["text"] = q2
+                new_steps.append(b)
+            return planner_from_steps(new_steps)(goal, obs, completed, history)
+        return base_plan(goal, obs, completed, history)
+
     return {"ok": True, "name": "music_search", "app": name, "query": q,
-            "steps": steps, "planner": planner_from_steps(steps),
+            "steps": steps, "planner": plan,
             "verify_task": None, "approval_required": False}
 
 

@@ -59,3 +59,5 @@
 ## 2026-12-29T11:03:28+08:00 | reflect.monthly | overlay/evolution/reflect/2026-12-29.monthly.md
 ## 2026-12-30T06:41:54+08:00 | reflect.weekly | overlay/evolution/reflect/2026-12-30.weekly.md
 ## 2026-12-30T06:41:54+08:00 | reflect.monthly | overlay/evolution/reflect/2026-12-30.monthly.md
+## 2026-12-31T15:12:07+08:00 | reflect.weekly | overlay/evolution/reflect/2026-12-31.weekly.md
+## 2026-12-31T15:12:07+08:00 | reflect.monthly | overlay/evolution/reflect/2026-12-31.monthly.md
