@@ -2407,7 +2407,9 @@ Desktop now starts the stale-console heal check in the background so the main wi
   pill appears whenever the mic remains on outside the voice page.
 - Global wake/toggle shortcut: `CommandOrControl+Shift+Space`
   (Cmd+Shift+Space on macOS) shows/focuses the window and toggles the
-  full-duplex voice session (`shell:toggle-voice` via preload).
+  full-duplex voice session (`shell:toggle-voice` via preload); when that
+  combination is already owned by another app, the shell tries
+  `CommandOrControl+Alt+Space` then `Alt+Shift+Space` (macOS `Command+Alt+Space`).
 - Desktop takeover (`computer_takeover` tool + `/api/computer/takeover`):
   the model can start/status/pause/resume/cancel/steer one bounded takeover
   job only after the owner enables Computer use in Settings

@@ -2169,24 +2169,32 @@ async function boot() {
 // the toggle. Default: Ctrl+Shift+Space (Cmd+Shift+Space on macOS).
 function registerVoiceHotkey() {
   if (SELFTEST) return;
-  const acc = process.platform === 'darwin'
-    ? 'Command+Shift+Space' : 'CommandOrControl+Shift+Space';
-  try {
-    const ok = globalShortcut.register(acc, () => {
-      try {
-        if (isAlive(state.mainWin)) {
-          if (state.mainWin.isMinimized()) state.mainWin.restore();
-          state.mainWin.show();
-          state.mainWin.focus();
-          state.mainWin.webContents.send('shell:toggle-voice');
-        } else {
-          openConsole();
-        }
-      } catch { /* ignore */ }
-    });
-    log(ok ? `voice hotkey registered: ${acc}` : `voice hotkey refused: ${acc}`);
-  } catch (err) {
-    log(`voice hotkey failed: ${err.message}`);
+  const candidates = process.platform === 'darwin'
+    ? ['Command+Shift+Space', 'Command+Alt+Space']
+    : ['CommandOrControl+Shift+Space', 'CommandOrControl+Alt+Space',
+       'Alt+Shift+Space'];
+  const handler = () => {
+    try {
+      if (isAlive(state.mainWin)) {
+        if (state.mainWin.isMinimized()) state.mainWin.restore();
+        state.mainWin.show();
+        state.mainWin.focus();
+        state.mainWin.webContents.send('shell:toggle-voice');
+      } else {
+        openConsole();
+      }
+    } catch { /* ignore */ }
+  };
+  for (const acc of candidates) {
+    try {
+      if (globalShortcut.register(acc, handler)) {
+        log(`voice hotkey registered: ${acc}`);
+        return;
+      }
+      log(`voice hotkey refused: ${acc}`);
+    } catch (err) {
+      log(`voice hotkey failed: ${acc} ${err.message}`);
+    }
   }
 }
 
