@@ -76,6 +76,13 @@ async function verifyConsole({ base, repo, env, fetchImpl, readToken, logger }) 
     });
     if (!res || !res.ok) return false;
     const body = await res.json();
+    if (repo && body && typeof body.repo === "string" && body.repo) {
+      const norm = (v) => require('path').resolve(String(v)).replace(/\\/g, '/').toLowerCase();
+      if (norm(body.repo) !== norm(repo)) {
+        if (logger) logger(`console at ${base} belongs to another AiDog folder -- refusing to attach`);
+        return false;
+      }
+    }
     const expect = crypto.createHmac('sha256', token).update(nonce).digest('hex');
     const got = body && typeof body.sig === 'string' ? body.sig : '';
     const ok = got.length === expect.length &&

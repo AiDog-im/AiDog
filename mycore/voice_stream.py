@@ -45,15 +45,16 @@ class PcmStream:
     """Endpointing + partial/final transcript producer for one voice socket."""
 
     def __init__(self, transcribe_fn=None, *, now=None,
-                 vad_rms: float = 0.008,
-                 silence_ms: int = 200,
-                 min_speech_ms: int = 80,
+                 vad_rms: float = 0.014,
+                 silence_ms: int = 240,
+                 min_speech_ms: int = 120,
                  max_segment_ms: int = 4200,
                  partial_interval_ms: int = 220,
                  pre_roll_ms: int = 160):
         self.transcribe_fn = transcribe_fn
         self._now = now or time.time
         self.vad_rms = float(vad_rms)
+        self._noise_floor = 0.0
         self.silence_ms = int(silence_ms)
         self.min_speech_ms = int(min_speech_ms)
         self.max_segment_ms = int(max_segment_ms)
@@ -146,7 +147,18 @@ class PcmStream:
     def _process_frame(self, frame: bytes) -> list[dict]:
         out: list[dict] = []
         rms = self._rms(frame)
-        voiced = rms >= self.vad_rms
+        # Adaptive noise floor: steady room noise (fans, AC, distant media)
+        # raises the threshold instead of triggering speech forever.
+        if not self._speech:
+            if self._noise_floor <= 0.0:
+                self._noise_floor = min(rms, self.vad_rms * 0.8)
+            else:
+                self._noise_floor = (0.97 * self._noise_floor
+                                     + 0.03 * min(rms, self._noise_floor * 4.0 + 0.002))
+        threshold = max(self.vad_rms, self._noise_floor * 2.3)
+        if self._speech:
+            threshold = max(self.vad_rms * 0.65, self._noise_floor * 1.5)
+        voiced = rms >= threshold
         if not self._speech:
             if not voiced:
                 if self.pre_roll_frames:

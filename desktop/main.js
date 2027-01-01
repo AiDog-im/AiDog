@@ -440,6 +440,15 @@ function setupIpc() {
     state.assistMode = true;
     state.assistFromMain = !!(state.mainWin.isVisible && state.mainWin.isVisible());
     state.assistPrevAnchor = state.hudAnchor === 'top' ? 'top' : 'bottom';
+    const tk = state.takeoverState || {};
+    const takeoverActive = !!(tk.active === true || tk.status === 'running' || tk.status === 'paused');
+    if (takeoverActive) {
+      // Takeover already has its own top control bar; do not stack the HUD badge.
+      state.assistHudShown = false;
+      if (state.assistFromMain) { try { state.mainWin.hide(); } catch { /* ignore */ } }
+      return true;
+    }
+    state.assistHudShown = true;
     let mainBounds = null;
     try { mainBounds = state.mainWin.getBounds(); } catch { /* ignore */ }
     if (!isAlive(state.hudWin)) createHudWindow(`${state.base}/app/hud.html`);
@@ -473,6 +482,7 @@ function setupIpc() {
     const prev = state.assistPrevAnchor === 'top' ? 'top' : 'bottom';
     state.assistMode = false;
     state.assistFromMain = false;
+    state.assistHudShown = false;
     const hud = state.hudWin;
     if (isAlive(hud)) {
       send(hud, 'shell:hud-command', prev === 'top' ? 'anchor:top' : 'anchor:bottom');
@@ -1290,6 +1300,10 @@ function applyTakeoverState(payload) {
   };
   show(state.takeoverGlow);
   show(state.takeoverBar);
+  if (state.assistMode && isAlive(state.hudWin)) {
+    try { state.hudWin.hide(); } catch { /* ignore */ }
+    state.assistHudShown = false;
+  }
   setTimeout(broadcastTakeoverState, 180);
 }
 

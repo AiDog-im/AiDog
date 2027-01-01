@@ -3227,6 +3227,12 @@
                 <div class="vc-row" data-vc="play"><span class="vc-name" data-i18n="vc.play">Playback</span><span class="vc-state" id="vcPlay">—</span></div>
               </div>
               <div class="stat-note vc-summary" id="vcSummary" aria-live="polite"></div>
+              <div class="ctl-row">
+                <label data-i18n="vc.noise">Noise reduction</label>
+                <input type="range" id="vcNoise" min="0" max="100" step="5" value="50" style="flex:1;min-width:120px;">
+                <input type="number" id="vcNoiseVal" min="0" max="100" step="5" value="50" style="width:72px;">
+                <span class="stat-note" data-i18n="vc.noiseHint">Higher = stronger noise filtering; lower = more sensitive.</span>
+              </div>
             </div>
             <!-- car VOICE-2: the ears. Three plain questions — which engine,
                  which whisper weight, which language — because the owner's

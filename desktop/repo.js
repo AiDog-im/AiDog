@@ -86,6 +86,17 @@ function writeCache(cacheDir, repo, fsLike) {
   }
 }
 
+// Remembered folder from the desktop's own install.json (install discovery).
+function readInstallMemory(cacheDir, fsLike) {
+  try {
+    const raw = fsLike.readFileSync(path.join(cacheDir, 'install.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    return typeof parsed.dir === 'string' ? parsed.dir : null;
+  } catch {
+    return null;
+  }
+}
+
 // Ordered candidate list for a given environment.
 // env: process.env-like; opts: { devDir, cwd, cacheDir, fsLike }
 function candidates(env, opts) {
@@ -98,6 +109,8 @@ function candidates(env, opts) {
     list.push(path.dirname(opts.cwd));
   }
   if (opts.cacheDir) {
+    const remembered = readInstallMemory(opts.cacheDir, fsLike);
+    if (remembered) list.push(remembered);
     const cached = readCache(opts.cacheDir, fsLike);
     if (cached) list.push(cached);
   }

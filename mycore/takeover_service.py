@@ -30,7 +30,12 @@ PLAN_SYSTEM = (
     "action from: click/double_click/right_click/middle_click {x,y}, "
     "activate {role,name}, setvalue {role,name,value}, scroll "
     "{x?,y?,delta}, key {combo}, text {text}, drag {x,y,x2,y2}, "
-    "focus_app/launch_app {app}, wait {ms}. Example: "
+    "focus_app/launch_app {app}, browser_open {url}, wait {ms}. "
+    "When the goal names an installed desktop application (for example "
+    "WeChat, Tencent Video, Calculator), use launch_app with the app name; "
+    "never turn an app name into a website. Use browser_open only for an "
+    "explicit URL/domain or when the user says website/webpage/official site. "
+    "Example: "
     "{\"action\": {\"kind\": \"click\", \"x\": 620, \"y\": 60}} or "
     "{\"action\": {\"kind\": \"text\", \"text\": \"hello\"}}. "
     "Each observation element may carry x,y (its center pixel) and rect; "
@@ -174,6 +179,17 @@ def plan_with_model(goal: str, obs: dict, completed: list,
         from mycore import cli, model
         cfg = cfg or cli.resolve_model_config()
         client = model.ChatClient(cfg, chat_key="computer")
+    # One-step local intents ("open Tencent Video", "open aidog.im") should
+    # not wait for a model call: route them through the same reflex grammar.
+    if not completed:
+        try:
+            from mycore import reflex as _rfx
+            _cmd = _rfx.parse(goal)
+            if isinstance(_cmd, dict) and _cmd.get("kind") in (
+                    "launch_app", "browser_open", "scroll", "key"):
+                return dict(_cmd)
+        except Exception:  # noqa: BLE001
+            pass
     bg_mode = "[mode: background" in str(goal or "")
     cands, cand_actions = build_candidates(obs, control_only=bg_mode)
     obs_brief = {
@@ -245,14 +261,20 @@ def plan_with_model(goal: str, obs: dict, completed: list,
         return dict(cand_actions[choice.strip()])
     supported = ("click", "double_click", "right_click", "middle_click",
                  "activate", "setvalue", "scroll", "key", "text", "drag",
-                 "focus_app", "launch_app", "wait", "screenshot")
+                 "focus_app", "launch_app", "browser_open", "wait", "screenshot")
 
     def _normalise(obj):
         if not isinstance(obj, dict):
             return None
         kind = obj.get("kind") or obj.get("type")
         if isinstance(kind, str) and kind in supported:
-            return dict(obj, kind=kind)
+            out = dict(obj, kind=kind)
+            if kind == "browser_open":
+                u = str(out.get("url") or "").strip()
+                if u and not u.startswith(("http://", "https://")):
+                    u = "https://" + u
+                out["url"] = u
+            return out
         # Lenient: models often wrap the verb as the key, e.g.
         # {"click": {"x": 1, "y": 2}} or {"action": {"click": "Save"}}.
         for k in supported:

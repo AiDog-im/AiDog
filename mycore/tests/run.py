@@ -41485,6 +41485,7 @@ def test_takeover_p1() -> None:
     """P1 leftovers: numbered controls, dry-run/guide modes, reflex + MCP."""
     from mycore import takeover_service as ts
     from mycore import computer_loop as cl
+    from mycore import desktop_takeover as dt
     from mycore import reflex as rfx
     from mycore import mcp_server as mcp_srv
     import tempfile
@@ -41609,6 +41610,57 @@ def test_takeover_p1() -> None:
         _ss = _md.screen_size(runner=lambda argv, timeout=15: (0, "1440x900\n", ""))
         _lg = _sg.evaluate_action({"kind": "launch_app", "app": "\u8ba1\u7b97\u5668"},
                                   {"id": "o", "epoch": 1, "window": "W"})
+        # v0.7.4 regression checks: local app routing, system browser, noise gate
+        class _NeverClient:
+            def chat(self, *a, **k):
+                raise AssertionError("model should not be called for a local one-step command")
+        loc = ts.plan_with_model("\u5e2e\u6211\u6253\u5f00 \u817e\u8baf\u89c6\u9891",
+                                 {"window": "Desktop", "elements": []}, [], [],
+                                 client=_NeverClient())
+        loc_site = ts.plan_with_model("\u6253\u5f00 aidog.im \u8fd9\u4e2a\u7f51\u7ad9",
+                                      {"window": "Desktop", "elements": []}, [], [],
+                                      client=_NeverClient())
+        check("takeover: local one-step app/site goals bypass the model",
+              loc == {"kind": "launch_app", "app": "\u817e\u8baf\u89c6\u9891"}
+              and loc_site == {"kind": "browser_open", "url": "https://aidog.im"},
+              (loc, loc_site))
+        import webbrowser as _wb
+        _saved_open = _wb.open
+        _wb_calls = []
+        try:
+            _wb.open = lambda url, new=2: (_wb_calls.append(url) or True)
+            adweb = dt.DesktopAdapter(
+                observe_fn=lambda: {"window": "W", "title": "W", "elements": [],
+                                    "screenshot_digest": "w"},
+                release_fn=lambda: {"ok": True}, marker_fn=lambda: None,
+                sleep_fn=lambda s: None)
+            web_res = adweb.act({"kind": "browser_open", "url": "https://aidog.im"})
+        finally:
+            _wb.open = _saved_open
+        check("browser_open uses the system browser rather than Playwright",
+              web_res.get("ok") is True and _wb_calls == ["https://aidog.im"],
+              (web_res, _wb_calls))
+        from mycore import voice_stream as _vs
+        import array as _arr, struct as _struct
+        def _pcm(rms, ms=20):
+            n = _vs.SAMPLE_RATE * ms // 1000
+            amp = int(max(0.0, min(1.0, rms)) * 32767)
+            a = _arr.array("h", [0] * n)
+            for i in range(0, n, 2):
+                a[i] = amp
+                if i + 1 < n: a[i + 1] = -amp
+            return a.tobytes()
+        st = _vs.PcmStream(transcribe_fn=lambda wav: {"text": "hello"})
+        ev_noise = []
+        for _ in range(8):
+            ev_noise += st.feed(_pcm(0.006))
+        ev_speech = []
+        for _ in range(12):
+            ev_speech += st.feed(_pcm(0.12))
+        kinds = [e.get("type") for e in ev_speech]
+        check("voice stream: quiet room noise does not open a speech segment",
+              not any(e.get("type") == "speech_start" for e in ev_noise)
+              and "speech_start" in kinds, (ev_noise, kinds))
         check("localized app names pass the gate and mac screen_size parses",
               _lg.get("allow") is True and _ss == (1440, 900), (_lg, _ss))
         check("aliases: remember/apply/forget work, fuzzy matches and secrets refused",
@@ -48752,7 +48804,11 @@ def test_computer_channels() -> None:
                   and RFX.parse("\u4fdd\u5b58", platform="windows")
                   == {"kind": "key", "combo": "ctrl+s"}
                   and RFX.parse("save", platform="darwin")
-                  == {"kind": "key", "combo": "cmd+s"}, "parse failed")
+                  == {"kind": "key", "combo": "cmd+s"}
+                  and RFX.parse("\u6253\u5f00 aidog.im \u8fd9\u4e2a\u7f51\u7ad9",
+                                platform="windows")
+                  == {"kind": "browser_open", "url": "https://aidog.im"},
+                  "parse failed")
             check("reflex: app aliases resolve per platform and arbitrary text falls through",
                   RFX.parse("\u6253\u5f00\u8bb0\u4e8b\u672c", platform="windows")
                   == {"kind": "launch_app", "app": "notepad"}

@@ -2590,3 +2590,12 @@ Desktop now starts the stale-console heal check in the background so the main wi
   the broadcast takeover state and the overlay maps the normalized primary
   screen target into union-display percentage coordinates.
 - Locale packs 4233 keys per pack.
+
+
+## v0.7.4 stability fixes (2027-01-01)
+
+- Watchdog status treats a fresh heartbeat state file as liveness (Windows has no pgrep) and shows `starting` during the first 60s instead of a down alert.
+- Desktop console identity: `/api/health` nonce response includes `repo`; supervisor refuses to attach to another folder's console; repo resolution prefers remembered `install.json`; server ignores foreign `AIDOG_MC_STATE`/`AIDOG_PROFILES_DIR` paths that belong to another install.
+- Takeover browser_open opens the validated URL in the system default browser (Playwright automation is no longer used for opening pages); local one-step app/site commands bypass the model; Windows app launch prefers exact Start Menu shortcuts and excludes uninstall/repair links.
+- Voice: adaptive noise floor/hysteresis VAD, Web Audio high/low-pass filters, filler-noise filtering, barge-in debounce, and a 0..100 noise-reduction slider + number box in the Media voice card (stored in localStorage, live-updated over the voice WebSocket).
+- Desktop shell: during takeover only the takeover control bar is shown; the redundant assist HUD badge is hidden; takeover causes the main console to compact and restores afterwards.

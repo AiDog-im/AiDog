@@ -115,6 +115,31 @@ def _default_observe():
             "look_note": look_why}
 
 
+def _open_system_browser(url: str) -> str:
+    """Open a validated URL in the user's default browser (no Playwright)."""
+    import webbrowser
+    from mycore import desktop_input as di
+    plat = di._platform()
+    try:
+        if plat == "macos":
+            rc, out, err = di._run(["open", url], env=di._env())
+            if rc == 0:
+                return "system-browser"
+            raise AdapterError("browser_open_failed")
+        if plat == "windows":
+            ok = webbrowser.open(url, new=2)
+            if ok:
+                return "system-browser"
+        ok = webbrowser.open(url, new=2)
+        if ok:
+            return "system-browser"
+    except AdapterError:
+        raise
+    except Exception:  # noqa: BLE001
+        pass
+    raise AdapterError("browser_open_failed")
+
+
 def _default_mouse(action, x=None, y=None, delta=0):
     from mycore import desktop_input as di
     return di.mouse(action, x, y, delta=int(delta or 0))
@@ -151,8 +176,24 @@ def _default_launch(app_name: str) -> dict:
         raise AdapterError("bad_app_name")
     if plat == "windows":
         script = (
-            "Start-Process $env:AIDOG_APP_NAME; Start-Sleep -Milliseconds 300; "
-            "'DONE'"
+            "$n = $env:AIDOG_APP_NAME; $ok = $false; "
+            "try { Start-Process -FilePath $n -ErrorAction Stop; $ok = $true } catch {} "
+            "if (-not $ok) { "
+            "  $roots = @(($env:APPDATA + '\\Microsoft\\Windows\\Start Menu\\Programs'), "
+            "             ($env:ProgramData + '\\Microsoft\\Windows\\Start Menu\\Programs')); "
+            "  $hits = @(); foreach ($r in $roots) { if (Test-Path $r) { "
+            "    $hits += Get-ChildItem -Path $r -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | "
+            "             Where-Object { $_.BaseName -like ('*' + $n + '*') } } } "
+            "  $bad = '(?i)(uninstall|unins|remove|repair|\u5378\u8f7d|\u4fee\u590d|\u5220\u9664)'; "
+            "  $valid = @($hits | Where-Object { $_.BaseName -notmatch $bad -and $_.FullName -notmatch $bad }); "
+            "  $exact = @($valid | Where-Object { $_.BaseName -ieq $n }); "
+            "  $pick = $null; "
+            "  if ($exact.Count -gt 0) { $pick = $exact[0] } "
+            "  elseif ($valid.Count -gt 0) { $pick = $valid[0] } "
+            "  if ($pick -ne $null) { "
+            "    try { Start-Process -FilePath $pick.FullName -ErrorAction Stop; $ok = $true } catch {} "
+            "  } "
+            "}; if ($ok) { Start-Sleep -Milliseconds 300; 'DONE' } else { 'FAIL' }"
         )
         rc, out, err = di._ps(di._encoded(script),
                               {**di._env(), "AIDOG_APP_NAME": name})
@@ -330,7 +371,7 @@ class DesktopAdapter:
             else:
                 from mycore import browser as _br
                 u = _br._check_url(url)
-                res = _br.open_url(u)
+                res = _open_system_browser(u)
             return {"ok": True, "browser": str(res or "")}
         if kind == "copy_then_paste":
             text = action.get("text")

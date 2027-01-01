@@ -4231,5 +4231,7 @@
   "home.deskStopped": "Stopped.",
   "home.deskDisabled": "Desktop control is off — enable it in Settings > Computer.",
   "home.deskFailed": "Could not start — check the goal or wait for the current task.",
-  "home.deskModeBg": "Background (controls only)"
+  "home.deskModeBg": "Background (controls only)",
+  "vc.noise": "Noise reduction",
+  "vc.noiseHint": "Higher = stronger noise filtering; lower = more sensitive."
 }

@@ -562,11 +562,37 @@ function vfIsStopPhrase(text) {
           "\u505c\u6b62\u8046\u542c", "\u5b89\u9759",
           "stop", "stoplistening", "shutup", "quiet"].includes(n);
 }
+function vfNoiseOnly(text) {
+  const n = vfNormSpeech(text);
+  if (!n) return true;
+  const fillers = ["\u55ef", "\u554a", "\u54e6", "\u5443", "\u5514", "\u8bf6",
+                   "\u54ce", "\u8bf6", "\u5662", "\u55b3", "\u54c8", "\u5475",
+                   "uh", "um", "mm", "hmm", "mhm", "oh", "ah", "eh", "huh"];
+  if (fillers.includes(n)) return true;
+  return /^(.)\1+$/u.test(n) && n.length <= 4;
+}
 function vfMeaningfulText(text) {
+  if (vfNoiseOnly(text)) return false;
   const n = vfNormSpeech(text);
   if (!n) return false;
   if (/[\u3400-\u9fff]/.test(n)) return true;
   return n.length >= 2;
+}
+let vfBargeTimer = null;
+function vfMayBargeIn(text, final) {
+  if (!(vfSpeaking || vfAudio || vfThinking)) return;
+  if (vfIsStopPhrase(text)) { clearTimeout(vfBargeTimer); vfBargeTimer = null; vfBargeIn(); return; }
+  if (vfNoiseOnly(text)) return;
+  const n = vfNormSpeech(text);
+  const strong = /[\u3400-\u9fff]{2,}/.test(n) || n.length >= 3;
+  if (!strong) return;
+  if (final) { clearTimeout(vfBargeTimer); vfBargeTimer = null; vfBargeIn(); return; }
+  if (vfBargeTimer) return;
+  vfBargeTimer = setTimeout(() => {
+    vfBargeTimer = null;
+    if ((vfSpeaking || vfAudio || vfThinking) && vfPartial &&
+        vfMeaningfulText(vfPartial)) vfBargeIn();
+  }, 200 + Math.round(vfNoiseLevel() * 3));
 }
 function vfIsEchoOfSpeech(text) {
   const n = vfNormSpeech(text);
@@ -637,7 +663,7 @@ async function vfPost(body) {
   } catch (e) { return { ok: false, status: 0, doc: {} }; }
 }
 
-let vsAudioCtx = null, vsAudioSrc = null, vsAudioProc = null, vsAudioZero = null;
+let vsAudioCtx = null, vsAudioSrc = null, vsAudioProc = null, vsAudioZero = null, vsAudioHp = null, vsAudioLp = null;
 let vsPcmChunks = [], vsPcmSamples = 0, vsPcmRate = 48000, vsPcmTimer = null;
 let vsWs = null, vsWorkletNode = null, vsWsChunks = [], vsWsTimer = null;
 
@@ -663,6 +689,39 @@ function vfWsFlush() {
   try { vsWs.send(out.buffer); } catch (e) {}
 }
 
+const VF_NOISE_KEY = "aidog_noise_reduction";
+function vfNoiseLevel() {
+  try {
+    const v = Number(localStorage.getItem(VF_NOISE_KEY));
+    if (Number.isFinite(v)) return Math.max(0, Math.min(100, Math.round(v)));
+  } catch (e) {}
+  return 50;
+}
+function vfSetNoiseLevel(raw, persist) {
+  const v = Math.max(0, Math.min(100, Math.round(Number(raw) || 0)));
+  try { if (persist !== false) localStorage.setItem(VF_NOISE_KEY, String(v)); } catch (e) {}
+  const rg = document.getElementById("vcNoise");
+  const nm = document.getElementById("vcNoiseVal");
+  if (rg) rg.value = String(v);
+  if (nm) nm.value = String(v);
+  if (vsWs && vsWs.readyState === 1) {
+    try { vsWs.send(JSON.stringify({ type: "noise", level: v })); } catch (e) {}
+  }
+  try {
+    if (vsAudioCtx && vsAudioHp) vsAudioHp.frequency.value = 60 + v * 1.2;
+    if (vsAudioCtx && vsAudioLp) vsAudioLp.frequency.value = 8000 - v * 30;
+  } catch (e) {}
+  return v;
+}
+(async function wireVfNoise() {
+  const rg = document.getElementById("vcNoise");
+  const nm = document.getElementById("vcNoiseVal");
+  if (!rg && !nm) return;
+  vfSetNoiseLevel(vfNoiseLevel(), false);
+  if (rg) rg.addEventListener("input", () => vfSetNoiseLevel(rg.value, true));
+  if (nm) nm.addEventListener("change", () => vfSetNoiseLevel(nm.value, true));
+})();
+
 async function vfStartStreaming(stream, ctx) {
   const tok = vfToken();
   if (!tok || typeof WebSocket === "undefined" || !ctx.audioWorklet ||
@@ -672,7 +731,7 @@ async function vfStartStreaming(stream, ctx) {
   ws.binaryType = "arraybuffer";
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("ws_timeout")), 2600);
-    ws.onopen = () => { try { ws.send(JSON.stringify({ type: "auth", token: tok })); } catch (e) {} };
+    ws.onopen = () => { try { ws.send(JSON.stringify({ type: "auth", token: tok, noise: vfNoiseLevel() })); } catch (e) {} };
     ws.onmessage = (ev) => {
       let d = {};
       try { d = JSON.parse(ev.data); } catch (e) { return; }
@@ -696,7 +755,7 @@ async function vfStartStreaming(stream, ctx) {
         if (text) {
           if (vfIgnoreHeard(text)) return;
           if (!vfWsFirstPartial) vfWsFirstPartial = performance.now();
-          if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
+          vfMayBargeIn(text, false);
           vfPartial = text;
           vsLive(text);
           vsState(t("voice.vf.hearing", "Hearing you…"), false);
@@ -714,7 +773,7 @@ async function vfStartStreaming(stream, ctx) {
           partial_to_final_ms: vfWsFirstPartial
             ? Math.round(performance.now() - vfWsFirstPartial) : null,
         });
-        if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
+        vfMayBargeIn(text, true);
         vfPartial = text;
         vsLive(text);
         vsState(t("voice.vf.hearing", "Hearing you…"), false);
@@ -726,6 +785,11 @@ async function vfStartStreaming(stream, ctx) {
   await ctx.audioWorklet.addModule("/static/voice-worklet.js");
   const node = new AudioWorkletNode(ctx, "aidog-pcm-capture");
   const src = ctx.createMediaStreamSource(stream);
+  const hp = ctx.createBiquadFilter();
+  const nl = vfNoiseLevel();
+  hp.type = "highpass"; hp.frequency.value = 60 + nl * 1.2; hp.Q.value = 0.7;
+  const lp = ctx.createBiquadFilter();
+  lp.type = "lowpass"; lp.frequency.value = 8000 - nl * 30; lp.Q.value = 0.7;
   const zero = ctx.createGain();
   zero.gain.value = 0;
   node.port.onmessage = (ev) => {
@@ -733,7 +797,8 @@ async function vfStartStreaming(stream, ctx) {
     const f = ev && ev.data;
     if (f && f.length) vsWsChunks.push(new Float32Array(f));
   };
-  src.connect(node); node.connect(zero); zero.connect(ctx.destination);
+  src.connect(hp); hp.connect(lp); lp.connect(node); node.connect(zero); zero.connect(ctx.destination);
+  vsAudioHp = hp; vsAudioLp = lp;
   vsWs = ws; vsWorkletNode = node; vsWsChunks = [];
   vsWsTimer = setInterval(vfWsFlush, 40);
   vsAudioCtx = ctx; vsAudioSrc = src; vsAudioProc = null; vsAudioZero = zero;
@@ -811,6 +876,7 @@ function vfPcmStop() {
   try { if (vsAudioProc) vsAudioProc.disconnect(); } catch (e) {}
   try { if (vsAudioSrc) vsAudioSrc.disconnect(); } catch (e) {}
   try { if (vsAudioZero) vsAudioZero.disconnect(); } catch (e) {}
+  vsAudioHp = vsAudioLp = null;
   try { if (vsAudioCtx) vsAudioCtx.close(); } catch (e) {}
   vsAudioProc = vsAudioSrc = vsAudioZero = vsAudioCtx = null;
   vsPcmChunks = []; vsPcmSamples = 0;
@@ -839,7 +905,8 @@ async function vfStart() {
   let stream = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+               channelCount: 1, sampleRate: 48000 }
     });
   } catch (e) {
     vsState(t("voice.vs.noMic",
@@ -937,6 +1004,7 @@ async function vfStart() {
 }
 
 function vfStop() {
+  clearTimeout(vfBargeTimer); vfBargeTimer = null;
   vsOn = false;
   try { if (typeof vfPcmStop === "function") vfPcmStop(); } catch (e) {}
   clearTimeout(vfSegTimer); vfSegTimer = null;
@@ -1031,9 +1099,9 @@ async function vfHear(blob) {
       }
       return;
     }
-    if (vfSpeaking || vfAudio || vfThinking) vfBargeIn();
-    clearTimeout(vfFinalTimer);
     vfPartial = vfPartial ? (vfPartial + " " + text) : text;
+    vfMayBargeIn(vfPartial, false);
+    clearTimeout(vfFinalTimer);
     vsLive(vfPartial);
     if (vfPartial.length > 160 || /[.?!。？！]$/.test(vfPartial)) {
       vfSendTranscript();

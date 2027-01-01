@@ -4231,5 +4231,7 @@
   "home.deskStopped": "已停止。",
   "home.deskDisabled": "桌面操控已关闭——请到「设置 → 电脑操控」开启。",
   "home.deskFailed": "无法开始——请检查目标或等当前任务结束。",
-  "home.deskModeBg": "后台（仅控件操作）"
+  "home.deskModeBg": "后台（仅控件操作）",
+  "vc.noise": "语音降噪强度",
+  "vc.noiseHint": "数值越高越抗噪；数值越低越灵敏。"
 }

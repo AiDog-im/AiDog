@@ -307,7 +307,7 @@ _APP_ALIASES_MAC = {
     "\u6d4f\u89c8\u5668": "Safari",
     "browser": "Safari",
 }
-_APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+-]{1,64}$")
+_APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+\-\u4e00-\u9fff]{1,64}$")
 _SHOW_NUMBERS = _phrases("show numbers|show numbers on screen|number the screen|"
                          "number controls|\u663e\u793a\u7f16\u53f7|\u6807\u51fa\u7f16\u53f7|"
                          "\u7f16\u53f7|\u6807\u53f7")
@@ -401,6 +401,23 @@ def parse(text: object, *, platform: str | None = None) -> dict | None:
     for _name, (phrases, combo) in simple.items():
         if raw in phrases:
             return {"kind": "key", "combo": combo}
+    # Website / URL intent: localized "open aidog.im" / "open aidog.im" /
+    # "open https://example.com" — route to the browser opener, not launch_app.
+    site = None
+    for prefix in ("open website ", "open url ", "\u6253\u5f00\u7f51\u7ad9 ",
+                   "\u6253\u5f00\u7f51\u9875 ", "open ", "\u6253\u5f00"):
+        if raw.startswith(prefix):
+            tail = raw[len(prefix):].strip()
+            for suffix in (" \u8fd9\u4e2a\u7f51\u7ad9", " \u8fd9\u4e2a\u7f51\u9875",
+                           " \u7f51\u7ad9", " \u7f51\u9875", " website", " url"):
+                if tail.endswith(suffix):
+                    tail = tail[:-len(suffix)].strip()
+            if tail and " " not in tail and "." in tail and not tail.startswith("."):
+                site = tail
+            break
+    if site:
+        url = site if site.startswith(("http://", "https://")) else "https://" + site
+        return {"kind": "browser_open", "url": url}
     for prefix in ("open ", "launch ", "switch to ", "\u6253\u5f00", "\u542f\u52a8", "\u5207\u5230"):
         if raw.startswith(prefix):
             app = raw[len(prefix):].strip()
@@ -470,7 +487,7 @@ def execute(cmd: object, *, adapter=None, settings: dict | None = None,
             return {"ok": False, "error": "nothing_to_repeat"}
         cmd = {"kind": "scroll", "delta": int(last["delta"]) // 2 or int(last["delta"])}
         kind = "scroll"
-    if kind not in ("scroll", "key", "launch_app"):
+    if kind not in ("scroll", "key", "launch_app", "browser_open"):
         return {"ok": False, "error": "unsupported_action"}
     verdict = _gate(cmd, settings)
     if not verdict.get("allow"):
