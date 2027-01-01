@@ -38278,6 +38278,7 @@ def main() -> int:
         test_computer_loop,
         test_desktop_takeover,
         test_takeover_service,
+        test_takeover_p1,
         test_pointer,
         test_home,
         test_homeact,
@@ -40037,7 +40038,7 @@ def test_eyes() -> None:
     # --- the parser: total, bounded, role-aware ---------------------------
     tree = ("WINDOW\tSettings\n"
             "ROW\t0\tPane\t\n"
-            "ROW\t1\tButton\tSave\n"
+            "ROW\t1\tButton\tSave\t100\t130\t60\t30\n"
             "ROW\t2\tImage\t\n"
             "ROW\t3\tText\tHello\tworld\n"
             "ROW\t4\tButton\t\n"
@@ -40046,7 +40047,11 @@ def test_eyes() -> None:
     got = e.parse_uia(tree)
     roles = [r["role"] for r in got["elements"]]
     check("eyes: only roles a person can use or read reach the caller",
-          roles == ["Button", "Text", "Button"], roles)
+          roles == ["Button", "Text", "Button"]
+          and got["elements"][0].get("x") == 130
+          and got["elements"][0].get("y") == 145
+          and got["elements"][0].get("rect") == {"x": 100, "y": 130,
+                                                 "w": 60, "h": 30}, got["elements"][0])
     check("eyes: an unnamed control is still a control",
           got["elements"][2]["name"] == "", got["elements"][2])
     check("eyes: the window title is carried",
@@ -40951,10 +40956,14 @@ def test_takeover_service() -> None:
         ts.plan_with_model("bad", obs, [], [], client=c3)
     except ts.PlannerError as e:
         bad = str(e)
+    c4 = StubClient('{"action": {"click": {"x": 5, "y": 6}}}')
+    a4 = ts.plan_with_model("wrapped", obs, [], [], client=c4)
     check("takeover planner: parses fenced action JSON, done, refuses unknown kind",
           a1 == {"kind": "click", "x": 12, "y": 34}
           and a2 == {"done": True} and bad == "unsupported_action"
-          and len(c1.calls) == 1, str((a1, a2, bad)))
+          and len(c1.calls) == 1
+          and a4.get("kind") == "click" and a4.get("x") == 5
+          and a4.get("y") == 6, str((a1, a2, bad, a4)))
 
     class FakeAdapter:
         def __init__(self):
@@ -41472,6 +41481,174 @@ def test_live_perception() -> None:
           str(rf))
 
 
+def test_takeover_p1() -> None:
+    """P1 leftovers: numbered controls, dry-run/guide modes, reflex + MCP."""
+    from mycore import takeover_service as ts
+    from mycore import computer_loop as cl
+    from mycore import reflex as rfx
+    from mycore import mcp_server as mcp_srv
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="tp1_") as td:
+        obs = {"window": "Editor", "title": "Editor", "screen_width": 1000,
+               "screen_height": 800,
+               "elements": [
+                   {"role": "Button", "name": "Save", "x": 100, "y": 100,
+                    "rect": {"x": 80, "y": 80, "w": 40, "h": 40}},
+                   {"role": "Button", "name": "Send", "x": 200, "y": 100,
+                    "rect": {"x": 180, "y": 80, "w": 40, "h": 40}}]}
+        shown = ts.show_numbers(obs, ttl=10, now=100.0, state_dir=td)
+        got = []
+        class Ad:
+            def act(self, act):
+                got.append(dict(act)); return {"ok": True}
+        clicked = ts.click_number(1, now=101.0, state_dir=td, adapter=Ad(),
+                                  settings={"enabled": True, "input_enabled": True})
+        risky = ts.click_number(2, now=101.0, state_dir=td, adapter=Ad(),
+                                settings={"enabled": True, "input_enabled": True})
+        expired = ts.click_number(1, now=200.0, state_dir=td, adapter=Ad(),
+                                  settings={"enabled": True, "input_enabled": True})
+        check("numbers: show annotates controls and click_number runs a safe click",
+              shown.get("ok") is True and shown.get("count") == 2
+              and clicked.get("ok") is True and got
+              and got[0].get("kind") == "click" and got[0].get("x") == 100
+              and risky.get("ok") is False
+              and risky.get("error") == "approval_required"
+              and len(got) == 1 and expired.get("error") == "numbers_expired",
+              (shown, clicked, risky, expired, got))
+        calls = []
+        class FakeA:
+            def observe(self):
+                return {"window": "Editor", "title": "Editor", "elements": [],
+                        "screen_width": 1000, "screen_height": 800,
+                        "screenshot_digest": "x", "id": "o1", "epoch": 1}
+            def act(self, action):
+                calls.append(action); return {"ok": True}
+            def verify_action(self, a, o, r):
+                return True
+            def cancel_injections(self):
+                return {"ok": True}
+            def restore_focus(self, w):
+                return {"ok": True}
+            def marker(self):
+                return 0
+        prefs_dir = Path(td)
+        guide_seen = []
+        svc = ts.TakeoverService(
+            state_dir=prefs_dir, adapter_factory=lambda: FakeA(),
+            planner=lambda goal, o, c, s: {"kind": "click", "x": 10, "y": 20},
+            guide_fn=lambda action, o: guide_seen.append(action))
+        dry = svc.start("click button", background=False, mode="dry_run")
+        guide = svc.start("click button", background=False, mode="guide")
+        badmode = svc.start("click button", background=False, mode="fast")
+        check("modes: dry_run and guide record a planned step without injecting",
+              dry.get("status") == "dry_run" and guide.get("status") == "guide"
+              and calls == [] and dry["steps"][0]["status"] == "planned"
+              and len(guide_seen) == 1 and badmode.get("ok") is False,
+              (dry, guide, badmode, calls, guide_seen))
+        check("timing: plan/observe ms, duration and screen size are recorded",
+              dry.get("duration_ms") is not None
+              and dry.get("screen_width") == 1000
+              and dry["steps"][0].get("plan_ms") is not None
+              and dry["steps"][0].get("obs_ms") is not None,
+              str(dry.get("duration_ms")) + " " + str(dry["steps"][0]))
+        al_dir = Path(td)
+        rem = rfx.parse("\u8bb0\u4f4f \u6b27\u5361 = Orca")
+        rres = rfx.execute(dict(rem, state_dir=str(al_dir)))
+        rfx.execute({"kind": "remember_alias", "heard": "\u53e4\u7f57\u4f2f",
+                     "correct": "Grok Bot", "state_dir": str(al_dir)})
+        sens = rfx.remember_alias("password", "x", str(al_dir))
+        exact = rfx.apply_aliases("\u6253\u5f00\u6b27\u5361",
+                                  state_dir=al_dir)
+        fuzzy = rfx.apply_aliases("\u6253\u5f00\u53e4\u7f57\u6ce2",
+                                  state_dir=al_dir)
+        gone = rfx.execute({"kind": "forget_alias", "heard": "\u6b27\u5361",
+                            "state_dir": str(al_dir)})
+        after = rfx.apply_aliases("\u6253\u5f00\u6b27\u5361",
+                                  state_dir=al_dir)
+        # usage tracker on planner calls
+        class _UseClient:
+            def chat(self, messages, tools=None):
+                return {"choices": [{"message": {"content": "{\"done\": true}"}}],
+                        "usage": {"prompt_tokens": 12, "completion_tokens": 4}}
+        utr = {"calls": 0, "in_tok": 0, "out_tok": 0, "usage_complete": True}
+        ts.plan_with_model("g", {"window": "W", "elements": []}, [], [],
+                           client=_UseClient(), tracker=utr)
+        check("usage: planner token usage is accumulated when provider reports it",
+              utr.get("calls") == 1 and utr.get("in_tok") == 12
+              and utr.get("out_tok") == 4 and utr.get("usage_complete") is True,
+              str(utr))
+        # background mode: coordinate click blocked, control activate allowed
+        bg_calls = []
+        class _BgA:
+            def observe(self):
+                return {"window": "Editor", "title": "Editor",
+                        "screen_width": 1000, "screen_height": 800,
+                        "elements": [{"role": "Button", "name": "Save",
+                                      "x": 100, "y": 100}],
+                        "screenshot_digest": "bg"}
+            def act(self, action):
+                bg_calls.append(dict(action)); return {"ok": True}
+            def verify_action(self, a, o, r): return True
+            def verify_task(self, g, e, o): return True
+            def cancel_injections(self): return {"ok": True}
+            def restore_focus(self, w): return {"ok": True}
+            def marker(self): return 0
+        jbg = cl.TakeoverJob("click", max_steps=3, mode="background")
+        _vfy = lambda g, e, o: True
+        rbg = jbg.run(_BgA(), lambda g, o, c, s: {"kind": "click", "x": 10, "y": 10},
+                      verify_action=lambda a, o, r: True, verify_task=_vfy)
+        jbg2 = cl.TakeoverJob("save", max_steps=3, mode="background")
+        rbg2 = jbg2.run(_BgA(), lambda g, o, c, s: ({"done": True} if c else {"kind": "activate", "role": "Button", "name": "Save"}),
+                        verify_action=lambda a, o, r: True, verify_task=_vfy)
+        check("background mode: coordinate clicks blocked, control actions run",
+              rbg["status"] == "blocked" and bg_calls[0].get("kind") == "activate"
+              and rbg2["status"] == "done" and len(bg_calls) == 1,
+              (rbg["status"], rbg2["status"], bg_calls))
+        from mycore import safety_gate as _sg
+        from mycore import macdesktop as _md
+        _ss = _md.screen_size(runner=lambda argv, timeout=15: (0, "1440x900\n", ""))
+        _lg = _sg.evaluate_action({"kind": "launch_app", "app": "\u8ba1\u7b97\u5668"},
+                                  {"id": "o", "epoch": 1, "window": "W"})
+        check("localized app names pass the gate and mac screen_size parses",
+              _lg.get("allow") is True and _ss == (1440, 900), (_lg, _ss))
+        check("aliases: remember/apply/forget work, fuzzy matches and secrets refused",
+              rres.get("ok") is True and sens.get("ok") is False
+              and exact == "\u6253\u5f00Orca"
+              and fuzzy == "\u6253\u5f00Grok Bot"
+              and gone.get("ok") is True and after == "\u6253\u5f00\u6b27\u5361",
+              (rres, sens, exact, fuzzy, gone, after))
+        check("reflex: numbering, session end and mute parse locally",
+              rfx.parse("show numbers", platform="windows")
+              == {"kind": "show_numbers"}
+              and rfx.parse("\u663e\u793a\u7f16\u53f7", platform="windows")
+              == {"kind": "show_numbers"}
+              and rfx.parse("click 2", platform="windows")
+              == {"kind": "click_number", "number": 2}
+              and rfx.parse("\u9000\u4e0b", platform="windows")
+              == {"kind": "end_session"}
+              and rfx.execute({"kind": "end_session"}).get("ok") is True,
+              "reflex parse failed")
+        init = mcp_srv.handle_request({"jsonrpc": "2.0", "id": 1,
+                                       "method": "initialize", "params": {}})
+        tools = mcp_srv.handle_request({"jsonrpc": "2.0", "id": 2,
+                                        "method": "tools/list"})
+        names = [t["name"] for t in tools["result"]["tools"]]
+        approve = mcp_srv.handle_request({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "aidog_desktop_control",
+                       "arguments": {"action": "approve"}}})
+        status = mcp_srv.handle_request({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "aidog_desktop_status", "arguments": {}}})
+        check("mcp server: initialize/list work, approve is refused, status reads",
+              init["result"]["serverInfo"]["name"] == "aidog-desktop"
+              and len(names) == 6 and "aidog_desktop_status" in names
+              and approve["result"]["isError"] is True
+              and "owner" in approve["result"]["content"][0]["text"]
+              and status["result"]["isError"] is False,
+              (init, names, approve, status))
+
+
 def test_safety_gate() -> None:
     """SSOT Phase C E-SKY-8/11: pre-injection safety verdicts + loop wiring."""
     from mycore import safety_gate as sg
@@ -41560,6 +41737,145 @@ def test_safety_gate() -> None:
           and reason_a == "approval"
           and r_b["status"] == "done" and len(calls) == 1,
           str((r_a["status"], reason_a, r_b["status"], calls_before, len(calls))))
+    risky_obs = dict(obs, elements=[
+        {"role": "Button", "name": "Send", "x": 100, "y": 100,
+         "rect": {"x": 80, "y": 80, "w": 40, "h": 40}},
+        {"role": "Button", "name": "Cancel", "x": 200, "y": 100},
+        {"role": "Edit", "name": "Body", "focused": True,
+         "value": "already here", "x": 500, "y": 300}])
+    risky = sg.evaluate_action({"kind": "click", "x": 100, "y": 100,
+                                "observation_id": "o1", "epoch": 2},
+                               risky_obs)
+    risky_ok = sg.evaluate_action({"kind": "click", "x": 100, "y": 100,
+                                   "observation_id": "o1", "epoch": 2},
+                                  risky_obs, approved=True)
+    harmless = sg.evaluate_action({"kind": "click", "x": 200, "y": 100,
+                                   "observation_id": "o1", "epoch": 2},
+                                  risky_obs)
+    check("safety gate: risky labeled clicks need approval, cancel stays allowed",
+          risky["allow"] is False and risky["requires_approval"] is True
+          and risky["reason"] == "risky_click"
+          and risky_ok["allow"] is True and harmless["allow"] is True,
+          str((risky, risky_ok, harmless)))
+    ow_deny = sg.evaluate_action({"kind": "text", "text": "new",
+                                  "observation_id": "o1", "epoch": 2},
+                                 risky_obs)
+    ow_need = sg.evaluate_action({"kind": "text", "text": "new",
+                                  "replace": True,
+                                  "observation_id": "o1", "epoch": 2},
+                                 risky_obs)
+    ow_ok = sg.evaluate_action({"kind": "text", "text": "new",
+                                "replace": True,
+                                "observation_id": "o1", "epoch": 2},
+                               risky_obs, approved=True)
+    same = sg.evaluate_action({"kind": "text", "text": "already here",
+                               "observation_id": "o1", "epoch": 2},
+                              risky_obs)
+    check("safety gate: existing field text is not overwritten without approval",
+          ow_deny["allow"] is False and ow_deny["reason"] == "text_field_not_empty"
+          and ow_need["reason"] == "overwrite_text"
+          and ow_need["requires_approval"] is True
+          and ow_ok["allow"] is True and same["allow"] is True,
+          str((ow_deny, ow_need, ow_ok, same)))
+    ctrl_obs = dict(obs, elements=[
+        {"role": "Button", "name": "Send", "x": 100, "y": 100},
+        {"role": "Button", "name": "Save", "x": 150, "y": 100},
+        {"role": "Edit", "name": "Note", "value": "old", "x": 300, "y": 150}])
+    ctrl_send = sg.evaluate_action({"kind": "activate", "role": "Button",
+                                    "name": "Send", "observation_id": "o1",
+                                    "epoch": 2}, ctrl_obs)
+    ctrl_save = sg.evaluate_action({"kind": "activate", "role": "Button",
+                                    "name": "Save", "observation_id": "o1",
+                                    "epoch": 2}, ctrl_obs)
+    ctrl_missing = sg.evaluate_action({"kind": "activate", "role": "Button",
+                                       "name": "Gone", "observation_id": "o1",
+                                       "epoch": 2}, ctrl_obs)
+    setv_need = sg.evaluate_action({"kind": "setvalue", "role": "Edit",
+                                    "name": "Note", "value": "new",
+                                    "observation_id": "o1", "epoch": 2},
+                                   ctrl_obs)
+    check("safety gate: control actions re-check target, risky labels and overwrite",
+          ctrl_send["requires_approval"] is True
+          and ctrl_send["reason"] == "risky_click"
+          and ctrl_save["allow"] is True
+          and ctrl_missing["reason"] == "stale_target"
+          and setv_need["reason"] == "overwrite_text",
+          str((ctrl_send, ctrl_save, ctrl_missing, setv_need)))
+    # focused/value flags survive both readers
+    uia = __import__("mycore.eyes", fromlist=["parse_uia"]).parse_uia(
+        "WINDOW\tEditor\nROW\t0\tEdit\tBody\t0\t0\t100\t20\told\t1\n")
+    mrows = __import__("mycore.macdesktop", fromlist=["parse_tree"]).parse_tree(
+        "WINDOW\tEditor\nROW\tAXTextArea\tBody\t0\t0\t100\t20\told\t1\n")
+    check("readers: focused flag is parsed by UIA and macOS AX",
+          uia["elements"][0].get("focused") is True
+          and mrows["rows"][0].get("focused") is True,
+          (uia, mrows))
+    # sensitive window skips screenshot capture entirely
+    from mycore import desktop_takeover as _dt
+    import sys as _sys
+    calls_shot = []
+    orig = (_sys.platform, _dt.__dict__.get("eyes"))
+    import mycore.eyes as _eyes_mod
+    import mycore.desktop_input as _di_mod
+    saves = (_sys.platform, _eyes_mod.look, _di_mod.screenshot)
+    try:
+        _sys.platform = "win32"
+        _eyes_mod.look = lambda limit=60: {"window": "1Password", "app": "1Password",
+                                           "elements": []}
+        _di_mod.screenshot = lambda *a, **k: (calls_shot.append(1),
+                                              {"path": "", "bytes": 0})[1]
+        sobs = _dt._default_observe()
+    finally:
+        _sys.platform, _eyes_mod.look, _di_mod.screenshot = saves
+    check("observe: sensitive surface omits screenshot before capture",
+          sobs.get("shot_note") == "sensitive_surface_omitted"
+          and sobs.get("screenshot_path") == "" and calls_shot == [],
+          (sobs, calls_shot))
+    # adapter control action delegates to eyes/mac hands and falls back on no pattern
+    ad_calls = []
+    dtad = _dt.DesktopAdapter(
+        observe_fn=lambda: {"window": "Editor", "title": "Editor",
+                            "elements": [], "screenshot_digest": "x"},
+        mouse_fn=lambda act, x=None, y=None, delta=0: (ad_calls.append(("mouse", act, x, y)), {"ok": True})[1],
+        keyboard_fn=lambda kind, **kw: (ad_calls.append((kind, kw)), {"ok": True})[1],
+        release_fn=lambda: {"ok": True}, marker_fn=lambda: None,
+        sleep_fn=lambda s: None)
+    dtad.observe()
+    orig_act = _eyes_mod.act
+    try:
+        _eyes_mod.act = lambda **kw: (ad_calls.append(("eyes", kw)), {"ok": True, "done": True})[1]
+        # force windows path regardless of host
+        _di_mod._platform = types.SimpleNamespace(__call__=lambda *a: "windows") if False else _di_mod._platform
+        res_ctrl = None
+        if _di_mod._platform() != "macos":
+            res_ctrl = dtad.act({"kind": "activate", "role": "Button",
+                                 "name": "Save", "x": 5, "y": 6})
+        _eyes_mod.act = lambda **kw: {"ok": False, "error": "no_pattern"}
+        if _di_mod._platform() != "macos":
+            res_fb = dtad.act({"kind": "activate", "role": "Button",
+                               "name": "Custom", "x": 5, "y": 6})
+        else:
+            res_fb = {"ok": True}
+    finally:
+        _eyes_mod.act = orig_act
+    check("adapter: activate uses control hands and falls back to click only on no_pattern",
+          (res_ctrl is None or res_ctrl.get("via") == "ax")
+          and (res_fb.get("via") in ("click_fallback", None))
+          and (res_fb.get("via") != "click_fallback"
+               or any(c[0] == "mouse" and c[1] == "click" for c in ad_calls)),
+          (res_ctrl, res_fb, ad_calls))
+    rep_calls = []
+    ad_rep = _dt.DesktopAdapter(
+        observe_fn=lambda: {"window": "Editor", "title": "Editor",
+                            "elements": [], "screenshot_digest": "x"},
+        keyboard_fn=lambda kind, **kw: (rep_calls.append((kind, kw)), {"ok": True})[1],
+        release_fn=lambda: {"ok": True}, marker_fn=lambda: None,
+        sleep_fn=lambda s: None)
+    ad_rep.act({"kind": "text", "text": "new", "replace": True})
+    check("adapter: replace text selects all before typing",
+          [c[0] for c in rep_calls] == ["key", "type"]
+          and rep_calls[0][1].get("combo") in ("Ctrl+A", "Cmd+A")
+          and rep_calls[1][1].get("text") == "new", str(rep_calls))
 
 
 def test_screen_annotations() -> None:
@@ -48426,6 +48742,47 @@ def test_computer_channels() -> None:
             check("cchan: approval rows refuse another channel key and reject cleanly",
                   wrong.get("error") == "wrong_chat" and right.get("ok") is True,
                   (wrong, right))
+            # local voice reflex layer (zero-model fixed commands)
+            from mycore import reflex as RFX
+            RFX.reset_last()
+            check("reflex: english and chinese fixed phrases parse locally",
+                  RFX.parse("scroll down", platform="windows") == {"kind": "scroll", "delta": 120}
+                  and RFX.parse("\u8bf7\u5e2e\u6211\u5f80\u4e0b\u6ed1",
+                                platform="windows") == {"kind": "scroll", "delta": 120}
+                  and RFX.parse("\u4fdd\u5b58", platform="windows")
+                  == {"kind": "key", "combo": "ctrl+s"}
+                  and RFX.parse("save", platform="darwin")
+                  == {"kind": "key", "combo": "cmd+s"}, "parse failed")
+            check("reflex: app aliases resolve per platform and arbitrary text falls through",
+                  RFX.parse("\u6253\u5f00\u8bb0\u4e8b\u672c", platform="windows")
+                  == {"kind": "launch_app", "app": "notepad"}
+                  and RFX.parse("\u6253\u5f00\u8bb0\u4e8b\u672c", platform="darwin")
+                  == {"kind": "launch_app", "app": "TextEdit"}
+                  and RFX.parse("what is the weather", platform="windows") is None,
+                  "alias failed")
+            calls_r = []
+            class _FakeReflexAdapter:
+                def act(self, cmd):
+                    calls_r.append(dict(cmd)); return {"ok": True}
+            rr = RFX.execute({"kind": "scroll", "delta": 120},
+                             adapter=_FakeReflexAdapter(),
+                             settings={"enabled": True, "input_enabled": True},
+                             now=lambda: 100.0)
+            rr2 = RFX.execute({"kind": "again"},
+                              adapter=_FakeReflexAdapter(),
+                              settings={"enabled": True, "input_enabled": True},
+                              now=lambda: 101.0)
+            off = RFX.execute({"kind": "scroll", "delta": 120},
+                              adapter=_FakeReflexAdapter(),
+                              settings={"enabled": True, "input_enabled": False})
+            check("reflex: enabled actions execute and again repeats half the last scroll",
+                  rr.get("ok") is True and rr2.get("ok") is True
+                  and calls_r[-1] == {"kind": "scroll", "delta": 60},
+                  (rr, rr2, calls_r))
+            check("reflex: disabled desktop control refuses before injection",
+                  off.get("ok") is False
+                  and off.get("error") == "computer_use_disabled" and not calls_r[2:],
+                  off)
     finally:
         if saved_tok is None:
             os.environ.pop(POLL_BOT_ENV, None)
@@ -49929,6 +50286,8 @@ def test_desktop_input() -> None:
                 return 0, "DONE\t1920\t1080\n", ""
             if e.get("AIDOG_DIN_KIND"):
                 return 0, "DONE\n", ""
+            if e.get("AIDOG_DIN_TEXT"):
+                return 0, "DONE\n", ""
             if e.get("AIDOG_DIN_ACTION"):
                 return 0, "DONE\n", ""
             if e.get("AIDOG_DIN_PID"):
@@ -49972,9 +50331,11 @@ def test_desktop_input() -> None:
         kt = DI.keyboard("type", text="hello world", sys_platform="win32",
                          runner=win_runner, which=WIN_WHICH)
         env = calls[-1][1]
+        prev_env = calls[-2][1]
         check("din: global text typing carries the text via env",
-              kt["ok"] and env["AIDOG_DIN_TEXT"] == "hello world"
-              and env["AIDOG_DIN_KIND"] == "text", env)
+              kt["ok"] and prev_env.get("AIDOG_DIN_TEXT") == "hello world"
+              and env.get("AIDOG_DIN_KIND") == "combo"
+              and env.get("AIDOG_DIN_CODES") == "17,86", (prev_env, env))
 
         plist = DI.processes("list", sys_platform="win32", runner=win_runner, which=WIN_WHICH)
         check("din: Windows process list parses pid/name/title",

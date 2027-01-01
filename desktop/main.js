@@ -1237,8 +1237,27 @@ function ensureTakeoverWindows() {
   }
 }
 
+function takeoverDisplayLayout() {
+  try {
+    const all = screen.getAllDisplays();
+    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+    for (const d of all) {
+      const b = d && d.bounds;
+      if (!b) continue;
+      x1 = Math.min(x1, b.x); y1 = Math.min(y1, b.y);
+      x2 = Math.max(x2, b.x + b.width); y2 = Math.max(y2, b.y + b.height);
+    }
+    const pb = screen.getPrimaryDisplay().bounds;
+    if (!Number.isFinite(x1)) return null;
+    return { union: { x: x1, y: y1, width: x2 - x1, height: y2 - y1 },
+             primary: { x: pb.x, y: pb.y, width: pb.width, height: pb.height } };
+  } catch { return null; }
+}
+
 function broadcastTakeoverState() {
-  const payload = state.takeoverState || {};
+  const base = state.takeoverState || {};
+  const layout = takeoverDisplayLayout();
+  const payload = layout ? Object.assign({}, base, { display: layout }) : base;
   for (const key of ['takeoverGlow', 'takeoverBar']) {
     const win = state[key];
     if (isAlive(win)) {

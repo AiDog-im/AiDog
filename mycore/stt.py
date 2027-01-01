@@ -55,6 +55,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import threading
@@ -86,6 +87,15 @@ SENSEVOICE_MIRROR_BASE = (
     "https://hf-mirror.com/csukuangfj/"
     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main")
 INSTALL_COMMAND = "python3 -m mycore.stt install"
+
+# Python packages the local engines need (same pins the portable runtime uses;
+# pip resolves any transitive deps). Model files alone are not enough: without
+# sherpa_onnx/av the console still reports speech recognition unavailable.
+RUNTIME_DEPS = (
+    ("sherpa_onnx", "sherpa-onnx==2.0.4"),
+    ("numpy", "numpy==2.2.6"),
+    ("av", "av==14.1.0"),
+)
 
 # Whisper's own context, in Chinese, so it answers in Simplified. Escaped on
 # purpose: source files stay ASCII (the locale packs are the only CJK files).
@@ -205,6 +215,43 @@ def _module_ok(name: str) -> bool:
     except Exception:  # noqa: BLE001 — missing dep = that engine is absent
         return False
     return True
+
+
+def missing_runtime_deps() -> list[str]:
+    """Pip requirement strings for engine packages missing on this host."""
+    return [pkg for mod, pkg in RUNTIME_DEPS if not _module_ok(mod)]
+
+
+def install_runtime_deps(packages: list[str] | None = None,
+                         progress=None) -> dict:
+    """Install the missing engine packages with this interpreter's pip."""
+    pkgs = list(packages if packages is not None else missing_runtime_deps())
+    if not pkgs:
+        return {"installed": False, "packages": []}
+    if progress:
+        try: progress("deps", 0, len(pkgs))
+        except Exception: pass
+    cmd = [sys.executable, "-m", "pip", "install", "--no-input",
+           "--disable-pip-version-check", "--no-warn-script-location", *pkgs]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        raise SttError("dependency install timed out") from None
+    except OSError as e:
+        raise SttError(f"dependency install unavailable: {type(e).__name__}") from None
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or ["no output"]
+        raise SttError(f"dependency install failed: {detail[0][:160]}")
+    # importlib caches negative results? Python module cache resets on import
+    import importlib
+    for mod, _pkg in RUNTIME_DEPS:
+        try:
+            importlib.invalidate_caches()
+        except Exception:
+            pass
+    if missing_runtime_deps():
+        raise SttError("dependency install finished but imports still fail")
+    return {"installed": True, "packages": pkgs}
 
 
 def pick_engine(prefer: str = AUTO) -> str:
@@ -628,7 +675,8 @@ def _download_mirror_files(root: Path, progress=None) -> tuple[list[str], int]:
 
 
 def install(*, url: str | None = None, root: Path | None = None,
-            progress=None, force: bool = False, mirror: bool = True) -> dict:
+            progress=None, force: bool = False, mirror: bool = True,
+            deps: bool = False) -> dict:
     """Fetch and unpack SenseVoice. Idempotent: a ready model is a no-op.
 
     Returns {"installed", "skipped", "path", "files", "bytes"}. Raises
@@ -639,8 +687,11 @@ def install(*, url: str | None = None, root: Path | None = None,
     second-guessed (fixtures stay offline)."""
     root = Path(root) if root else sensevoice_dir()
     if sensevoice_ready() and not force:
-        return {"installed": True, "skipped": True, "path": str(root),
-                "files": list(SENSEVOICE_FILES), "bytes": 0}
+        out = {"installed": True, "skipped": True, "path": str(root),
+               "files": list(SENSEVOICE_FILES), "bytes": 0}
+        if deps:
+            out["deps"] = install_runtime_deps(progress=progress)
+        return out
     files: list[str] = []
     size = 0
     if url:
@@ -670,10 +721,13 @@ def install(*, url: str | None = None, root: Path | None = None,
                 raise SttError(f"github: {primary_err}; mirror: {e}") from None
     if progress:
         progress("done", len(files), len(files))
-    return {"installed": sensevoice_ready() if root == sensevoice_dir()
-            else all((root / n).is_file() and (root / n).stat().st_size > 0
-                     for n in SENSEVOICE_FILES),
-            "skipped": False, "path": str(root), "files": files, "bytes": size}
+    out = {"installed": sensevoice_ready() if root == sensevoice_dir()
+           else all((root / n).is_file() and (root / n).stat().st_size > 0
+                    for n in SENSEVOICE_FILES),
+           "skipped": False, "path": str(root), "files": files, "bytes": size}
+    if deps:
+        out["deps"] = install_runtime_deps(progress=progress)
+    return out
 
 
 # -------------------------------------------------------------------- CLI ---
@@ -750,6 +804,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true",
                     help="re-download even when the model is already installed")
     ap.add_argument("--url", default="", help="override the archive URL")
+    ap.add_argument("--no-deps", action="store_true",
+                    help="skip installing the Python engine packages")
     args = ap.parse_args(argv)
     if args.action == "status":
         return _print_status()
@@ -766,6 +822,9 @@ def main(argv: list[str] | None = None) -> int:
         elif stage == "extract":
             _write_install_status("running", stage="extract", done=done,
                                   total=total, pid=os.getpid(), version=1)
+        elif stage == "deps":
+            _write_install_status("running", stage="deps", done=0,
+                                  total=total, pid=os.getpid(), version=1)
         elif stage == "done":
             _write_install_status("done", version=1)
 
@@ -773,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
                           pid=os.getpid(), version=1)
     try:
         got = install(progress=progress, force=args.force,
-                      url=args.url or None)
+                      url=args.url or None, deps=not args.no_deps)
     except SttError as e:
         _write_install_status("failed", reason=type(e).__name__, version=1)
         print(f"install failed: {e}", file=sys.stderr)
@@ -783,6 +842,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"installed {', '.join(got['files'])} "
               f"({got['bytes'] / 1e6:.1f} MB) -> {got['path']}")
+    deps_done = got.get("deps") or {}
+    if deps_done.get("installed"):
+        print("installed speech engine packages: "
+              + ", ".join(deps_done.get("packages") or []))
     _write_install_status("done", version=1)
     return 0
 

@@ -8091,7 +8091,9 @@ def media_capability(settings: dict) -> dict:
         # car VOICE-5: one-click model download state (presence/size only).
         try:
             st = _stt.read_install_status()
-            if st and st.get("state") == "failed" and facts.get("installed", {}).get("sensevoice"):
+            if (st and st.get("state") == "failed"
+                    and stt_blk["available"]
+                    and facts.get("installed", {}).get("sensevoice")):
                 st = {}
             if st:
                 stt_blk["install"] = {
@@ -17734,15 +17736,30 @@ class Handler(BaseHTTPRequestHandler):
                 if max_steps is not None and (
                         isinstance(max_steps, bool) or not isinstance(max_steps, int)):
                     max_steps = None
-                res = svc.start(goal, max_steps=max_steps)
+                mode = str(doc.get("mode") or "drive")
+                res = svc.start(goal, max_steps=max_steps, mode=mode)
                 return self._json(res, 200 if res.get("ok") else 409)
             if action == "status":
                 return self._json(svc.status())
             if action in ("pause", "yield", "resume", "cancel", "steer"):
                 res = svc.control(action, text=str(doc.get("text") or ""))
                 return self._json(res, 200 if res.get("ok") else 409)
+            if action == "numbers":
+                from mycore import desktop_takeover as _dt
+                try:
+                    obs = _dt._default_observe()
+                except Exception:  # noqa: BLE001
+                    return self._json({"ok": False, "error": "observe_failed"}, 503)
+                lim = doc.get("limit")
+                if isinstance(lim, bool) or not isinstance(lim, int):
+                    lim = 12
+                res = _ts.show_numbers(obs, limit=lim)
+                return self._json(res, 200 if res.get("ok") else 409)
+            if action == "click_number":
+                res = _ts.click_number(doc.get("number"))
+                return self._json(res, 200 if res.get("ok") else 409)
             return self._json({"ok": False,
-                               "error": "action must be start|status|pause|yield|resume|cancel|steer"}, 400)
+                               "error": "action must be start|status|pause|yield|resume|cancel|steer|numbers|click_number"}, 400)
         except Exception as e:  # noqa: BLE001
             sys.stderr.write(f"takeover control failed err={type(e).__name__}\n")
             return self._json({"ok": False, "error": "takeover control failed"}, 400)
@@ -18963,6 +18980,20 @@ class Handler(BaseHTTPRequestHandler):
         if action == "transcript":
             raw_text = doc.get("text") or ""
             try:
+                from mycore import reflex as _reflex
+                alias_cmd = _reflex.parse_alias_command(raw_text)
+                if alias_cmd:
+                    ares = _reflex.execute(alias_cmd)
+                    return self._json({
+                        "ok": bool(ares.get("ok")), "handled": "reflex",
+                        "reflex_action": str(alias_cmd.get("kind") or ""),
+                        "reflex_ok": bool(ares.get("ok")),
+                        "reflex_error": str(ares.get("error") or ""),
+                        "state": sess.state, "session_id": sess.id})
+                raw_text = _reflex.apply_aliases(raw_text)
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"voice alias route failed err={type(e).__name__}\n")
+            try:
                 from mycore import takeover_service as _tsv
                 svc = _tsv.get_service()
                 st = svc.status()
@@ -18981,6 +19012,19 @@ class Handler(BaseHTTPRequestHandler):
                                        "session_id": sess.id})
             except Exception as e:  # noqa: BLE001 — voice control never crashes
                 sys.stderr.write(f"voice takeover route failed err={type(e).__name__}\n")
+            try:
+                from mycore import reflex as _reflex
+                rcmd = _reflex.parse(raw_text)
+                if rcmd:
+                    rres = _reflex.execute(rcmd)
+                    return self._json({
+                        "ok": bool(rres.get("ok")), "handled": "reflex",
+                        "reflex_action": rres.get("action") or rcmd.get("kind"),
+                        "reflex_ok": bool(rres.get("ok")),
+                        "reflex_error": str(rres.get("error") or ""),
+                        "state": sess.state, "session_id": sess.id})
+            except Exception as e:  # noqa: BLE001 — reflex never breaks voice
+                sys.stderr.write(f"voice reflex route failed err={type(e).__name__}\n")
             return self._json(sess.transcript(raw_text))
         if action == "ask":
             return self._json(sess.transcript(doc.get("text") or ""))
@@ -21162,7 +21206,7 @@ class Handler(BaseHTTPRequestHandler):
             from mycore import stt as _stt
         except Exception:  # noqa: BLE001
             return self._json({"error": "speech-to-text unavailable"}, 503)
-        if _stt.sensevoice_ready():
+        if _stt.sensevoice_ready() and _stt.available():
             return self._json({"ok": True, "installed": True,
                                "state": "done"})
         # Avoid spawning a second installer while a live one is running.

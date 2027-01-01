@@ -1067,7 +1067,19 @@ async function vfSendTranscript() {
   vfResumeLineShown = false;
   if (currentView === "chat") chatBubble("user", text);
   const out = await vfPost({ action: "transcript", id: vfSid, text });
-  if (out.ok && out.doc && out.doc.handled === "takeover") {
+  if (out.ok && out.doc && out.doc.handled === "reflex") {
+    vfThinking = false;
+    const ract = String(out.doc.reflex_action || "");
+    if (ract === "end_session" || ract === "mute") {
+      vfStop();
+      vsState(t("voice.vs.idle", "mic off — tap MIC to listen"), false);
+    } else {
+      vsPhase = "listen"; vsUi();
+      vsState(out.doc.reflex_ok
+        ? t("voice.vf.didIt", "Done.")
+        : t("voice.vf.notAllowed", "I can't do that right now — desktop control is off or unavailable."), false);
+    }
+  } else if (out.ok && out.doc && out.doc.handled === "takeover") {
     vfThinking = false;
     vsPhase = "listen"; vsUi();
     const act = String(out.doc.takeover_action || "");
@@ -1825,6 +1837,9 @@ function sttInstallLine(stt) {
   if (ins.stage === "extract") {
     return t("media.stt.installExtract", "unpacking the voice pack…");
   }
+  if (ins.stage === "deps") {
+    return t("media.stt.installDeps", "installing the speech engine files…");
+  }
   const mb = (n) => (n / 1048576).toFixed(1);
   if (total > 0) {
     const pct = Math.min(100, Math.round(done * 100 / total));
@@ -1861,6 +1876,10 @@ function paintSttInstall(stt) {
   if (ins.state === "failed" && !(stt.available && stt.engine)) {
     msg.textContent = t("media.stt.installFailed",
                         "the voice pack could not be downloaded — try again");
+    msg.classList.add("err");
+  } else if (!stt.available && stt.installed && stt.installed.sensevoice) {
+    msg.textContent = t("media.stt.depsNeeded",
+      "voice pack files are present, but the speech engine package is missing — click Download voice pack again to install it");
     msg.classList.add("err");
   } else if (!btn.dataset.msgDone && stt.available && stt.engine) {
     btn.dataset.msgDone = "1";
@@ -28385,12 +28404,29 @@ async function refreshTakeoverOverlay() {
     takeoverActive = active;
     takeoverPrefs = (d.prefs && typeof d.prefs === "object") ? d.prefs : {};
     const overlayOn = takeoverPrefs.show_overlay !== false;
+    const tmode = String(d.mode || "drive");
+    let target = null;
+    if (cur && cur.params && typeof cur.params.x === "number"
+        && typeof cur.params.y === "number"
+        && typeof d.screen_width === "number" && d.screen_width > 0
+        && typeof d.screen_height === "number" && d.screen_height > 0
+        && d.status !== "done" && d.status !== "cancelled"
+        && d.status !== "unverified" && d.status !== "blocked"
+        && d.status !== "failed" && d.status !== "dry_run" && d.status !== "guide") {
+      target = { x: cur.params.x / d.screen_width,
+                 y: cur.params.y / d.screen_height };
+    }
+    const durMs = (typeof d.duration_ms === "number" && isFinite(d.duration_ms))
+      ? Math.max(0, Math.round(d.duration_ms / 1000)) : null;
+    const stepText = t("tout.step", "Step {n} of {m}")
+        .replace("{n}", String(Math.max(1, total)))
+        .replace("{m}", String(Math.max(total, 1)))
+      + (durMs !== null ? " · " + durMs + "s" : "")
+      + (tmode !== "drive" ? " · " + tmode : "");
     const labels = {
       title: paused ? t("tout.paused", "Paused — letting you work")
                     : t("tout.working", "AiDog is working"),
-      step: t("tout.step", "Step {n} of {m}")
-        .replace("{n}", String(Math.max(1, total)))
-        .replace("{m}", String(Math.max(total, 1))),
+      step: stepText,
       pause: t("tout.pause", "Pause"),
       resume: t("tout.resume", "Continue"),
       stop: t("tout.stop", "Stop"),
@@ -28402,11 +28438,13 @@ async function refreshTakeoverOverlay() {
       steps: steps, evidence: Array.isArray(d.evidence) ? d.evidence : [],
       audit: Array.isArray(d.audit) ? d.audit : [],
       yield_count: Number(d.yield_count || 0), uncertain: d.uncertain === true,
+      duration_ms: d.duration_ms, mode: tmode, usage: d.usage || {},
     });
     window.aidogShell.takeoverState({
       active: active && overlayOn, paused, status: d.status || "",
       assist_compact: String(takeoverPrefs.assist_compact || "auto"),
       action: cur ? String(cur.kind || "") : "",
+      mode: tmode, duration_ms: d.duration_ms, target,
       goal: String(d.goal || ""), labels,
     });
   } catch (e) { /* status poll is best-effort */ }
@@ -28429,8 +28467,13 @@ function paintTakeoverRecord(d) {
   btn.textContent = t("home.tasksOpen", "Open") + " · " + String(rows.length);
   list.innerHTML = rows.map(r => '<div class="tk-record-row"><b>' + escapeHtml(String(r.k)) +
     '</b><span>' + escapeHtml(String(r.v).slice(0, 300)) + '</span></div>').join("");
+  const us = (d && d.usage && typeof d.usage === "object") ? d.usage : {};
+  const tok = (us.calls > 0 && us.usage_complete !== false && typeof us.in_tok === "number")
+    ? " · " + us.in_tok + "/" + us.out_tok + " tok" : "";
   if (sum) sum.textContent = String(d.status || "") +
-    (d.paused ? " · " + t("tout.paused", "Paused — letting you work") : "");
+    (d.paused ? " · " + t("tout.paused", "Paused — letting you work") : "") +
+    (d.mode && d.mode !== "drive" ? " · " + String(d.mode) : "") +
+    (typeof d.duration_ms === "number" ? " · " + Math.round(d.duration_ms / 1000) + "s" : "") + tok;
 }
 (function wireTakeoverRecord() {
   const layer = document.getElementById("tkRecordLayer");
@@ -28442,6 +28485,60 @@ function paintTakeoverRecord(d) {
   const d = document.getElementById("tkRecordDone"); if (d) d.addEventListener("click", close);
   if (layer) layer.addEventListener("click", (ev) => { if (ev.target === layer) close(); });
 })();
+function homeDeskMsg(text) {
+  const el = document.getElementById("homeDeskMsg");
+  if (el) el.textContent = String(text || "");
+}
+async function homeDeskStart() {
+  const goalEl = document.getElementById("homeDeskGoal");
+  const modeEl = document.getElementById("homeDeskMode");
+  const goal = goalEl ? String(goalEl.value || "").trim() : "";
+  if (!goal) { homeDeskMsg(t("home.deskEmpty", "Type a goal first.")); return; }
+  const tok = localStorage.getItem(TOKEN_KEY) || "";
+  homeDeskMsg(t("home.deskStarting", "Starting…"));
+  try {
+    const r = await fetch("/api/computer/takeover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + tok },
+      body: JSON.stringify({ action: "start", goal,
+                             mode: modeEl ? String(modeEl.value || "drive") : "drive" }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (d && d.ok) {
+      homeDeskMsg(t("home.deskStarted", "Started — watch the takeover bar."));
+      if (goalEl) goalEl.value = "";
+      refreshTakeoverOverlay();
+    } else if (d && d.error === "computer_use_disabled") {
+      homeDeskMsg(t("home.deskDisabled",
+        "Desktop control is off — enable it in Settings > Computer."));
+    } else {
+      homeDeskMsg(t("home.deskFailed", "Could not start — check the goal or wait for the current task."));
+    }
+  } catch (e) {
+    homeDeskMsg(t("home.deskFailed", "Could not start — check the goal or wait for the current task."));
+  }
+}
+async function homeDeskStop() {
+  const tok = localStorage.getItem(TOKEN_KEY) || "";
+  try {
+    await fetch("/api/computer/takeover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json",
+                 "Authorization": "Bearer " + tok },
+      body: JSON.stringify({ action: "cancel" }),
+    });
+  } catch (e) {}
+  homeDeskMsg(t("home.deskStopped", "Stopped."));
+  refreshTakeoverOverlay();
+}
+(function wireHomeDesk() {
+  const start = document.getElementById("homeDeskStart");
+  const stop = document.getElementById("homeDeskStop");
+  if (start) start.addEventListener("click", () => { void homeDeskStart(); });
+  if (stop) stop.addEventListener("click", () => { void homeDeskStop(); });
+})();
+
 async function takeoverControl(action) {
   const tok = localStorage.getItem(TOKEN_KEY) || "";
   try {

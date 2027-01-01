@@ -565,8 +565,15 @@ def keyboard(kind: str, *, text: str | None = None, combo: str | None = None,
     if k == "type":
         payload = _check_text(text)
         if plat == "windows":
+            # Clipboard paste avoids the active IME/SendKeys swallowing
+            # spaces or converting Latin letters (observed on Chinese
+            # Windows: Latin spaces were eaten and letters turned into CJK).
+            clipboard_write(payload, sys_platform=plat, runner=runner,
+                            which=which)
+            codes = [VK["CTRL"], ord("V")]
             rc, out, err = _ps(_encoded(PS_KEY), {
-                **env, "AIDOG_DIN_KIND": "text", "AIDOG_DIN_TEXT": payload},
+                **env, "AIDOG_DIN_KIND": "combo",
+                "AIDOG_DIN_CODES": ",".join(str(c) for c in codes)},
                 runner=runner)
         else:
             argv = ["osascript", "-l", "JavaScript", "-e", MAC_KEY_JS,

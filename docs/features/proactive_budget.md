@@ -161,8 +161,8 @@ PROACTIVE_ERR   lane=checkin err=ModelError
   NOTHING = nothing sent and nothing spent, a model failure = one log line
   after which the leg still speaks, a live turn holds it).
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6687/6687** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6707/6707** ·
   `python3 tests/web_console_p3.py` → **1450/1450** ·
   `python3 tests/frontend_touch4.py` → **471/471** ·
-  locale packs **4214** · `python3 tests/source_lang_check.py` → 0 CJK ·
+  locale packs **4233** · `python3 tests/source_lang_check.py` → 0 CJK ·
   `python3 deploy/check_publish.py` → READY (0).

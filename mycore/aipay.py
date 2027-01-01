@@ -450,8 +450,17 @@ def _prune_caps(state: dict, now: float) -> None:
                 days.pop(k, None)
         except (ValueError, TypeError):
             days.pop(k, None)
+    # Keep recent months (a fixture clock can differ from wall clock across
+    # a month boundary); only drop entries older than ~24 months.
+    now_y, now_m = map(int, month.split("-"))
     for k in list(months):
-        if not isinstance(k, str) or k != month:
+        try:
+            ky, km = map(int, str(k).split("-"))
+            age = (now_y - ky) * 12 + (now_m - km)
+        except (TypeError, ValueError):
+            months.pop(k, None)
+            continue
+        if age < -1 or age > 24:
             months.pop(k, None)
 
 

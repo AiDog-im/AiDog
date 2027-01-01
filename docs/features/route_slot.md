@@ -119,9 +119,9 @@ id that is not a model id is refused rather than truncated.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6687/6687** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6707/6707** ·
   `python3 tests/web_console_p3.py` → **1450/1450** ·
-  `python3 tests/frontend_touch4.py` → **1536/1536** · locale packs **4214**
+  `python3 tests/frontend_touch4.py` → **1536/1536** · locale packs **4233**
   keys per pack.
 
 The lanes: core `route:` (129 legs — the three slots and their order, the

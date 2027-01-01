@@ -96,6 +96,18 @@ try {
   $pos = [System.Windows.Forms.Cursor]::Position
   Write-Output ('CURSOR' + [char]9 + $pos.X + [char]9 + $pos.Y)
 } catch { Write-Output 'CURSORUNKNOWN'; $pos = $null }
+try {
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $wcond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Window)
+  $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $wcond)
+  $wn = [Math]::Min($wins.Count, 20)
+  for ($j = 0; $j -lt $wn; $j++) {
+    $wnm = ($wins.Item($j).Current.Name -replace "[`r`n`t]", ' ').Trim()
+    if ($wnm) { Write-Output ('WINLIST' + [char]9 + $wnm) }
+  }
+} catch { }
 $node = [System.Windows.Automation.AutomationElement]::FocusedElement
 if ($node -eq $null) { Write-Output 'NOWINDOW'; exit 0 }
 while ($node -ne $null -and
@@ -112,7 +124,33 @@ for ($i = 0; $i -lt $n; $i++) {
   $e = $all.Item($i)
   $role = ($e.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
   $name = ($e.Current.Name -replace "[`r`n`t]", ' ').Trim()
-  Write-Output ('ROW' + [char]9 + $i + [char]9 + $role + [char]9 + $name)
+  $bx = ''; $by = ''; $bw = ''; $bh = ''
+  try {
+    $r = $e.Current.BoundingRectangle
+    if ($r -ne $null -and -not $r.IsEmpty -and
+        -not [double]::IsInfinity($r.Width) -and
+        -not [double]::IsInfinity($r.Height) -and
+        $r.Width -gt 0 -and $r.Height -gt 0) {
+      $bx = [int]$r.X; $by = [int]$r.Y
+      $bw = [int]$r.Width; $bh = [int]$r.Height
+    }
+  } catch { }
+  $val = ''
+  try {
+    if ($role -eq 'Edit' -or $role -eq 'Document' -or $role -eq 'ComboBox') {
+      $vp = $e.GetCurrentPattern(
+        [System.Windows.Automation.ValuePattern]::Pattern)
+      if ($vp -ne $null) {
+        $val = ([string]$vp.Current.Value -replace "[`r`n`t]", ' ')
+        if ($val.Length -gt 160) { $val = $val.Substring(0, 160) }
+      }
+    }
+  } catch { }
+  $foc = ''
+  try { if ($e.Current.HasKeyboardFocus) { $foc = '1' } } catch { }
+  Write-Output ('ROW' + [char]9 + $i + [char]9 + $role + [char]9 + $name +
+                [char]9 + $bx + [char]9 + $by + [char]9 + $bw + [char]9 + $bh +
+                [char]9 + $val + [char]9 + $foc)
 }
 # What is UNDER the pointer, walked up to the nearest thing a person could act
 # on or read (the point usually lands on an inner Text of a Button). The role
@@ -456,6 +494,10 @@ def parse_uia(text: object, *, limit: int = DEFAULT_LIMIT,
             where = _clean(fields[1], 40) if len(fields) > 1 else "unknown"
             out["under_why"] = f"the pointer could not be tested ({where})"
             continue
+        if head == "WINLIST":
+            if len(fields) >= 2:
+                out.setdefault("windows", []).append(_clean(fields[1], MAX_WINDOW_NAME))
+            continue
         if head == "NOWINDOW":
             out["why"] = "no window has focus"
             return out
@@ -469,7 +511,19 @@ def parse_uia(text: object, *, limit: int = DEFAULT_LIMIT,
             continue
         if want and role not in want:
             continue
-        rows.append({"role": role, "name": _clean(fields[3], MAX_NAME)})
+        row = {"role": role, "name": _clean(fields[3], MAX_NAME)}
+        if len(fields) >= 8 and all(str(f).strip().lstrip("-").isdigit()
+                                    for f in fields[4:8]):
+            x, y, w, h = (int(f) for f in fields[4:8])
+            if w > 0 and h > 0:
+                row["rect"] = {"x": x, "y": y, "w": w, "h": h}
+                row["x"] = x + w // 2
+                row["y"] = y + h // 2
+        if len(fields) >= 9 and str(fields[8]).strip():
+            row["value"] = _clean(fields[8], 160)
+        if len(fields) >= 10 and str(fields[9]).strip() == "1":
+            row["focused"] = True
+        rows.append(row)
     out["seen"] = len(rows)
     cap = _limit(limit)
     out["elements"] = rows[:cap]

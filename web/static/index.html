@@ -446,6 +446,24 @@
             <p class="home-big" id="homeWaitText" data-i18n="home.noWait">Nothing waiting</p>
             <button class="btn" type="button" id="homeWaitBtn" data-i18n="home.confirm">Review</button>
           </article>
+          <article class="home-card" id="homeDeskCard">
+            <span class="home-k" data-i18n="home.desk">Control this computer</span>
+            <p class="stat-note" data-i18n="home.deskHint">Say what AiDog should do on this computer.</p>
+            <input id="homeDeskGoal" maxlength="500" style="width:100%;"
+                   placeholder="e.g. open Notepad and type hello"
+                   data-i18n-ph="home.deskPh">
+            <div class="ctl-actions" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <select id="homeDeskMode">
+                <option value="drive" data-i18n="home.deskModeDrive">Drive (real input)</option>
+                <option value="dry_run" data-i18n="home.deskModeDry">Dry run (plan only)</option>
+                <option value="guide" data-i18n="home.deskModeGuide">Guide (highlight only)</option>
+                <option value="background" data-i18n="home.deskModeBg">Background (controls only)</option>
+              </select>
+              <button class="btn primary" type="button" id="homeDeskStart" data-i18n="home.deskStart">Start</button>
+              <button class="btn" type="button" id="homeDeskStop" data-i18n="home.deskStop">Stop</button>
+            </div>
+            <p class="stat-note" id="homeDeskMsg" role="status"></p>
+          </article>
           <article class="home-card">
             <span class="home-k" data-i18n="home.devices">Devices</span>
             <p class="home-big" id="homeDevText" data-i18n="home.devNeeds">Some setup needed</p>

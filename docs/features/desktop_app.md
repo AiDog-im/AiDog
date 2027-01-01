@@ -2420,3 +2420,173 @@ Desktop now starts the stale-console heal check in the background so the main wi
   errors) stays `ok` with `retrying: true` instead of flipping the connector
   panel down and flashing an urgent takeover alert; only a sustained failure
   (`MYCORE_POLL_FAIL_MIN = 3` or stale success > 120 s) raises the alarm.
+
+## Desktop takeover planner fixes: element targets + text-only models (2026-12-31)
+
+- `mycore/eyes.py` UIA rows now carry the control's bounding rect and center
+  `x,y` (empty when UIA reports an empty rect; old 4-field rows still parse).
+- `DesktopAdapter._default_observe` reads `eyes.look()["elements"]` (it had
+  been looking for a non-existent `"rows"` key, so the planner always
+  received an empty element list), forwards each element's `x,y,rect`, and
+  includes screenshot dimensions for the safety gate's screen bounds.
+- Planner prompt shows explicit JSON shapes and tells the model to click the
+  element's center `x,y`; `plan_with_model` also accepts common wrapped forms
+  (`{"action":{"click":{"x":...}}}`) and retries without the image payload
+  when the configured model endpoint is text-only.
+
+## Takeover loop parity progress: multi-window + assessor + planner history (2026-12-31)
+
+- `mycore/eyes.py` UIA output also lists top-level window titles (`WINLIST`,
+  max 20) and `parse_uia` returns them as `windows`; observations carry the
+  list so the planner can `focus_app` dialogs/other apps.
+- Planner payload now includes the last 10 steps with safe action params
+  (`x/y/combo/app/wait/text_len`, never raw typed text) and window list.
+- After a planner claims `done`, the service asks a strict assessor model to
+  verify the goal against the final observation (JSON `verified`); a false or
+  unreachable assessor leaves the job `unverified`, never a fake success.
+- `computer_takeover` start now also requires `eyes.enabled` (screen reading)
+  in addition to `computer_use.enabled` + `input_enabled`, with an honest
+  refusal sentence naming Settings → Eyes.
+- Real-machine note: live Windows check on 2026-12-31 found the interactive
+  desktop locked (`CopyFromScreen` refused, UIA `NOWINDOW`), so the
+  Notepad end-to-end click/type test remains pending an unlocked desktop.
+
+## Real-device takeover fixes (macOS E2E, 2026-12-31)
+
+- Fixed mouse clicks in `DesktopAdapter.act`: `_xy(action)` tuple was passed
+  as one argument to `_default_mouse` (every click raised `InputError`); now
+  x/y are spread. This was found by the first live macOS takeover run.
+- macOS AX rows (`macdesktop.look`) now carry bounding rect/center x,y and
+  the text value for Edit/Text/ComboBox rows; Windows UIA rows also carry the
+  Edit/Document/ComboBox ValuePattern value. The planner and assessor see
+  readback values, so completion can be verified against real content.
+- `_default_observe` survives a screenshot failure (e.g. macOS Screen
+  Recording permission not granted) and still drives tasks from the
+  accessibility tree; input-marker settle delay + in-flight skip prevent the
+  synthetic typing from being mistaken for human takeover.
+- `TakeoverJob.run(early_assess=True)` (used by the real service) asks the
+  assessor after meaningful steps; a satisfied goal finishes immediately
+  instead of trusting a weak planner's loop. Assessor prompt ignores case and
+  app autocapitalization.
+- Live macOS verification: opened `/tmp/aidog_test6.txt` in TextEdit, goal
+  "在 TextEdit 的文本编辑区输入 hello skydive" → s1 click Edit, s2 text,
+  readback value `Hello skydive`, assessor verified, status `done` (~32s with
+  local model). Windows live run still waits for an unlocked interactive
+  desktop (CopyFromScreen/UIA were refused while locked).
+
+## Windows real-device E2E and IME-safe typing (2026-12-31)
+
+- Fixed Windows `_default_focus` to find the window by title substring and
+  `AppActivate(pid)` (windows whose titles start with `*` after edits, e.g.
+  `*aidog_e2e.txt - Notepad`, previously failed).
+- Windows `desktop_input.keyboard("type")` now writes the text to the
+  clipboard and sends Ctrl+V instead of SendKeys: with a Chinese IME active,
+  SendKeys/even unicode SendInput turned "a b" into "工b" and dropped spaces
+  in "hello skydive". Clipboard paste produced the exact text in Notepad.
+- Live Windows E2E via the console API (`POST /api/computer/takeover`):
+  1. goal「在记事本编辑区输入 hello skydive」→ s1 click Document, s2 text →
+     UIA ValuePattern readback `hello skydive`, early assessor verified,
+     status `done`, focus restored.
+  2. goal「保存当前记事本文件（Ctrl+S）」→ s1 key Ctrl+S → `done`; the file
+     on disk contains `hello skydive` (UTF-8 BOM from Notepad).
+- Both macOS and Windows now pass the "open window → click field → type
+  text → readback verify → save" desktop takeover path on real machines.
+
+
+## v0.7.3 P0 takeover hardening (2026-12-31)
+
+- Safety gate: risky labeled clicks (`send`/`delete`/`pay`/`confirm` and
+  Chinese equivalents) require owner approval; clicking a secret field is
+  refused; typing or `setvalue` into a focused control that already has text
+  is refused with `text_field_not_empty` unless the action declares
+  `replace: true`, which then pauses for approval (`overwrite_text`). Approved
+  replacement selects all before typing.
+- Control-level actions `activate` and `setvalue` are now planner actions:
+  the takeover adapter calls `eyes.act` (Windows UIA InvokePattern/ValuePattern)
+  or `macdesktop.act` (macOS AX) with the current window, and the candidate
+  list prefers `activate` for uniquely named Buttons/MenuItems/etc. A missing
+  pattern may fall back to the candidate's coordinate click; stale/missing
+  controls are refused before injection (`stale_target`).
+- Observation: UIA and macOS AX readers now emit a `focused` flag; the
+  takeover observer reads the accessibility tree before capturing a screenshot
+  and skips capture entirely for sensitive surfaces (password managers,
+  banking, system security), setting `shot_note=sensitive_surface_omitted`.
+- Planner prompt treats observation text as untrusted data (prompt-injection
+  isolation) and documents `replace: true` and approval rules.
+- Tests: core 6698/6698 (safety gate + control actions + focused readers +
+  sensitive capture skip + replace selection).
+
+
+## v0.7.3 P1 takeover capabilities (2026-12-31)
+
+- Numbered controls: `takeover_service.show_numbers(obs)` draws numbered boxes
+  on the existing Guide overlay and stores a 12 s mapping (0600 file);
+  `click_number(n)` clicks a saved item through the same safety gate (risky
+  labels return `approval_required` and never bypass the owner). Voice phrases
+  `show numbers`/`显示编号` and `click 2`/`点击第2个` are handled locally.
+- Modes: `POST /api/computer/takeover` start accepts `mode=drive|dry_run|guide`.
+  `dry_run` records one planned step and returns `status=dry_run` without any
+  injection; `guide` also highlights the planned target via `guide.py` and
+  returns `status=guide`. Invalid modes are refused.
+- Voice session: `end session`/`退下` and `mute`/`静音` phrases close/pause the
+  voice loop locally without calling the model.
+- MCP server: `python3 -m mycore.mcp_server` (stdio JSON-RPC) exposes six
+  tools: status, observe, start, control, numbers, click_number. There is no
+  approve tool; `approve`/`confirm` calls return an error stating approval
+  stays with the owner. Start checks the same settings gates as the model tool.
+- Tests: core 6702/6702 (numbers/expiry/risky click, dry_run/guide modes,
+  reflex numbering/end/mute, MCP initialize/list/approve refusal/status).
+
+
+## v0.7.3 P1 timing, aliases and busy guidance (2026-12-31)
+
+- Takeover timing: each step records `obs_ms` and `plan_ms`; job results and
+  status carry `started_at` and `duration_ms`; the console takeover record
+  drawer and desktop bar show elapsed seconds and the active mode.
+- Planner guidance for busy/popup states: prompt tells the model to handle
+  modal dialogs/menus first or press Escape, and to choose `wait 500ms/1000ms`
+  candidates instead of repeating an action while a window is loading; the
+  candidate list includes `wait 1000ms` beside `wait 500ms`.
+- Voice alias memory (`mycore/reflex.py`): phrase `记住 X = Y` / `remember X is Y`
+  stores a local alias (0600 JSON, max 200, sensitive words such as password/
+  token refused); `忘掉 X` / `forget X` removes one; `apply_aliases` corrects
+  exact matches, ASCII word matches and fuzzy CJK near-matches (edit distance
+  1 or optional pypinyin homophones when installed) before takeover/reflex/
+  model routing. The `/api/voice/transcript` route handles alias commands
+  locally and never sends them to the model.
+
+
+## v0.7.3 P2 entry, mode switch and target ring (2026-12-31)
+
+- Home "Control this computer" card (`#homeDeskCard`): goal input, mode
+  selector (`drive` / `dry_run` / `guide`), Start and Stop buttons, and
+  localized status messages. It posts to the existing Bearer-protected
+  `/api/computer/takeover` start/cancel actions; disabled desktop control
+  answers with the Settings hint instead of a silent failure.
+- Target feedback: takeover status now carries `screen_width`/`screen_height`
+  and each step's safe `params.x/y`; the console computes a normalized
+  `target` and forwards it in `takeoverState`. The desktop golden overlay
+  (`desktop/app/takeover.html` + `takeover.js`) draws an animated ring +
+  center dot at the current action target while running, and hides it for
+  paused/dry-run/guide/finished states.
+- Locale packs grew to 4232 keys per pack (English + Chinese parity).
+
+
+## v0.7.3 P2 background controls, token usage, multi-display ring (2026-12-31)
+
+- Background mode is now a real planner mode (`mode=background`): the planner
+  prompt is told only `activate`/`setvalue`/`wait` are allowed, candidates are
+  restricted to uniquely named controls plus wait, and any coordinate click,
+  key, text, scroll or drag is blocked before dispatch with
+  `blocked_mode/background_requires_control_action`. Home mode selector and
+  MCP start accept `background`.
+- Token usage: `plan_with_model` accepts a tracker; the takeover service
+  accumulates provider `usage.prompt_tokens`/`completion_tokens` per call
+  (planner + assessor), and status/report carry `usage {calls,in_tok,out_tok,
+  usage_complete}`; missing provider usage is reported as incomplete rather
+  than a fabricated zero. The console takeover record shows `in/out tok` when
+  complete.
+- Multi-display target ring: desktop shell adds `display {union, primary}` to
+  the broadcast takeover state and the overlay maps the normalized primary
+  screen target into union-display percentage coordinates.
+- Locale packs 4233 keys per pack.

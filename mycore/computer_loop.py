@@ -79,8 +79,12 @@ class TakeoverJob:
     """One observe/plan/act/verify job with yield/resume and evidence."""
 
     def __init__(self, goal: str, *, state_dir=None, max_steps: int = DEFAULT_MAX_STEPS,
-                 now=None, restore_focus: bool = True, step_delay_ms: int = 0):
+                 now=None, restore_focus: bool = True, step_delay_ms: int = 0,
+                 mode: str = "drive"):
         self.goal = str(goal or "").strip()[:500]
+        self.mode = str(mode or "drive").strip().lower()
+        if self.mode not in ("drive", "dry_run", "guide", "background"):
+            raise LoopError("bad_mode")
         self.state_dir = Path(state_dir) if state_dir else None
         self.max_steps = max(1, min(int(max_steps or DEFAULT_MAX_STEPS), 100))
         self._now = now or time.time
@@ -98,6 +102,7 @@ class TakeoverJob:
         self.completed: list[str] = []
         self.yield_count = 0
         self._cancel_injections = None
+        self._started_at = None
         self.restore_focus = restore_focus is not False
         try:
             self.step_delay_ms = max(0, min(int(step_delay_ms or 0), 2000))
@@ -224,7 +229,8 @@ class TakeoverJob:
         return obs
 
     def run(self, adapter, plan_next, *, verify_action=None, verify_task=None,
-            max_retries: int = 1, approve_fn=None) -> dict:
+            max_retries: int = 1, approve_fn=None,
+            early_assess: bool = False, preview_fn=None) -> dict:
         """Drive the loop until done/paused/cancelled/failed/unverified."""
         if not callable(plan_next):
             raise LoopError("bad_planner")
@@ -235,11 +241,13 @@ class TakeoverJob:
             self._cancel_injections = None
         if self.status in ("idle", "paused"):
             self.status = "running"
+        self._started_at = float(self._now())
         first = None
         try:
             first = adapter.observe()
             if isinstance(first, dict):
-                self.previous_window = str(first.get("window") or "")
+                self.previous_window = str(first.get("app")
+                                           or first.get("window") or "")
         except Exception:  # noqa: BLE001
             pass
         self._note("start", goal_chars=len(self.goal))
@@ -252,6 +260,7 @@ class TakeoverJob:
             if self.paused:
                 self._finish_focus(adapter, "paused")
                 return self._result("paused")
+            _o0 = float(self._now())
             try:
                 obs = self._observe(adapter)
             except Exception:  # noqa: BLE001
@@ -260,6 +269,7 @@ class TakeoverJob:
                 self.save()
                 self._finish_focus(adapter, "failed")
                 return self._result("failed")
+            obs_ms = round(max(0.0, (float(self._now()) - _o0) * 1000.0), 1)
             bad = sensitive_surface(obs)
             if bad:
                 self.status = "blocked"
@@ -272,6 +282,7 @@ class TakeoverJob:
                 self._finish_focus(adapter, "paused")
                 return self._result("paused")
             goal = self.steer_text or self.goal
+            _p0 = float(self._now())
             try:
                 nxt = plan_next(goal, obs, list(self.completed), list(self.steps))
             except Exception:  # noqa: BLE001
@@ -280,6 +291,7 @@ class TakeoverJob:
                 self.save()
                 self._finish_focus(adapter, "failed")
                 return self._result("failed")
+            plan_ms = round(max(0.0, (float(self._now()) - _p0) * 1000.0), 1)
             if nxt is None or (isinstance(nxt, dict) and nxt.get("done") is True):
                 return self._finish(adapter, verify_task)
             if not isinstance(nxt, dict):
@@ -313,11 +325,42 @@ class TakeoverJob:
                 self._note("duplicate_step", step=aid)
                 self.save()
                 return self._result("failed")
+            from mycore import safety_gate as _sg
             try:
-                from mycore import safety_gate as _sg
                 verdict = _sg.evaluate_action(action, obs)
             except Exception:  # noqa: BLE001 — fail closed
                 verdict = {"allow": False, "reason": "safety_gate_error"}
+            if self.mode in ("dry_run", "guide"):
+                params = {k: action[k] for k in
+                          ("x", "y", "x2", "y2", "delta", "ms", "app", "combo",
+                           "role")
+                          if k in action and isinstance(
+                              action[k], (int, float, str))}
+                if "text" in action:
+                    params["text_len"] = len(str(action.get("text") or ""))
+                if "value" in action:
+                    params["value_len"] = len(str(action.get("value") or ""))
+                row = {"id": aid, "kind": kind, "observation_id": obs["id"],
+                       "epoch": obs["epoch"], "params": params,
+                       "status": "planned", "at": round(float(self._now()), 3),
+                       "obs_ms": obs_ms, "plan_ms": plan_ms,
+                       "uncertain": False}
+                if not verdict.get("allow"):
+                    if verdict.get("requires_approval"):
+                        row["needs_approval"] = True
+                    else:
+                        row["blocked_reason"] = str(verdict.get("reason") or "")
+                self.steps.append(row)
+                self._note("planned", step=aid, kind=kind,
+                           needs_approval=bool(row.get("needs_approval")))
+                if callable(preview_fn):
+                    try:
+                        preview_fn(action, obs)
+                    except Exception:  # noqa: BLE001 — preview is best effort
+                        pass
+                self.status = "dry_run" if self.mode == "dry_run" else "guide"
+                self.save()
+                return self._result(self.status)
             if (not verdict.get("allow") and verdict.get("requires_approval")
                     and callable(approve_fn)):
                 approved = False
@@ -341,10 +384,25 @@ class TakeoverJob:
                 self.save()
                 self._finish_focus(adapter, "blocked")
                 return self._result("blocked")
+            if self.mode == "background" and kind not in (
+                    "activate", "setvalue", "wait", "screenshot"):
+                self.status = "blocked"
+                self._note("blocked_mode", reason="background_requires_control_action")
+                self.save()
+                self._finish_focus(adapter, "blocked")
+                return self._result("blocked")
             dig = action_digest(action)
+            params = {k: action[k] for k in
+                      ("x", "y", "x2", "y2", "delta", "ms", "app", "combo")
+                      if k in action and isinstance(
+                          action[k], (int, float, str))}
+            if "text" in action:
+                params["text_len"] = len(str(action.get("text") or ""))
             row = {"id": aid, "kind": kind, "digest": dig[:16],
                    "observation_id": obs["id"], "epoch": obs["epoch"],
+                   "params": params,
                    "status": "in_flight", "at": round(float(self._now()), 3),
+                   "obs_ms": obs_ms, "plan_ms": plan_ms,
                    "uncertain": False}
             self.current = row
             self.steps.append(row)
@@ -420,6 +478,25 @@ class TakeoverJob:
             self.current = None
             self.save()
             used += 1
+            assess_kind = kind in ("text", "key", "launch_app", "focus_app",
+                                   "browser_open", "clipboard_write",
+                                   "copy_then_paste")
+            if (early_assess and callable(verify_task)
+                    and (assess_kind or len(self.completed) >= 2)):
+                try:
+                    after = self._observe(adapter)
+                except Exception:  # noqa: BLE001
+                    after = obs
+                try:
+                    verified_now = bool(verify_task(goal, list(self.evidence), after))
+                except Exception:  # noqa: BLE001
+                    verified_now = False
+                if verified_now:
+                    self.status = "done"
+                    self._note("early_verified", step=aid)
+                    self.save()
+                    self._finish_focus(adapter, "done")
+                    return self._result("done")
             if self.step_delay_ms > 0:
                 time.sleep(self.step_delay_ms / 1000.0)
         if self.status == "cancelled":
@@ -464,9 +541,18 @@ class TakeoverJob:
             self._note("focus_restore_failed", status=status)
 
     def _result(self, status: str) -> dict:
+        started = self._started_at
+        duration_ms = None
+        if started is not None:
+            duration_ms = round(max(0.0,
+                                    (float(self._now()) - started) * 1000.0), 1)
+        obs = self.observation if isinstance(self.observation, dict) else {}
         return {"status": status, "goal": self.goal,
                 "completed": list(self.completed),
                 "steps": list(self.steps), "evidence": list(self.evidence),
                 "yield_count": self.yield_count,
+                "started_at": started, "duration_ms": duration_ms,
+                "screen_width": obs.get("screen_width"),
+                "screen_height": obs.get("screen_height"),
                 "audit": list(self.audit[-30:]),
                 "uncertain": any(s.get("uncertain") for s in self.steps)}

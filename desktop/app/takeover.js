@@ -25,6 +25,28 @@
     if (mode === "bar" && labels.status) {
       document.body.dataset.status = String(labels.status);
     }
+    const tg = $("toTarget");
+    if (tg) {
+      const t = state.target;
+      const dead = ["done", "cancelled", "unverified", "blocked", "failed",
+                    "dry_run", "guide"].indexOf(String(state.status || "")) >= 0;
+      if (t && typeof t.x === "number" && typeof t.y === "number"
+          && isFinite(t.x) && isFinite(t.y) && !dead && state.active !== false) {
+        let nx = Math.max(0, Math.min(1, t.x));
+        let ny = Math.max(0, Math.min(1, t.y));
+        const lay = state.display;
+        if (lay && lay.union && lay.primary && lay.union.width > 0
+            && lay.union.height > 0) {
+          nx = (lay.primary.x - lay.union.x + nx * lay.primary.width) / lay.union.width;
+          ny = (lay.primary.y - lay.union.y + ny * lay.primary.height) / lay.union.height;
+        }
+        tg.hidden = false;
+        tg.style.left = (nx * 100) + "%";
+        tg.style.top = (ny * 100) + "%";
+      } else {
+        tg.hidden = true;
+      }
+    }
   }
   window.renderTakeover = paint;
   function ask(action) {

@@ -28,19 +28,15 @@ class AdapterError(ValueError):
         self.code = code
 
 
-APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+-]{1,64}$")
+APP_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+\-\u4e00-\u9fff]{1,64}$")
 
 
 def _default_observe():
     from mycore import eyes
     from mycore import desktop_input as di
-    shot = di.screenshot()
-    digest = ""
-    p = Path(str(shot.get("path") or ""))
-    if p.is_file():
-        digest = hashlib.sha256(p.read_bytes()).hexdigest()
     window = ""
     title = ""
+    app_name = ""
     elements = []
     look_why = ""
     try:
@@ -52,16 +48,70 @@ def _default_observe():
             facts = eyes.look(limit=60)
         window = str(facts.get("window") or "")
         title = window
-        rows = facts.get("rows") if isinstance(facts, dict) else []
+        app_name = str(facts.get("app") or "")
+        rows = facts.get("elements") if isinstance(facts, dict) else []
+        if not rows and isinstance(facts, dict):
+            rows = facts.get("rows")
         if isinstance(rows, list):
-            elements = [{"role": str(r.get("role") or ""),
-                         "name": str(r.get("name") or "")[:120]}
-                        for r in rows[:80] if isinstance(r, dict)]
+            for r in rows[:80]:
+                if not isinstance(r, dict):
+                    continue
+                row = {"role": str(r.get("role") or ""),
+                       "name": str(r.get("name") or "")[:120]}
+                if isinstance(r.get("x"), int) and isinstance(r.get("y"), int):
+                    row["x"] = r["x"]
+                    row["y"] = r["y"]
+                if isinstance(r.get("rect"), dict):
+                    row["rect"] = r["rect"]
+                if isinstance(r.get("value"), str) and r["value"]:
+                    row["value"] = r["value"][:160]
+                if r.get("focused") is True:
+                    row["focused"] = True
+                elements.append(row)
     except Exception as e:  # noqa: BLE001 — screenshot-only observation stays usable
         look_why = type(e).__name__
-    return {"window": window, "title": title, "elements": elements,
+    windows = []
+    try:
+        if isinstance(facts, dict):
+            windows = [str(w)[:120] for w in (facts.get("windows") or [])[:20]]
+    except Exception:  # noqa: BLE001
+        windows = []
+    shot = {}
+    digest = ""
+    shot_why = ""
+    # Password managers / banking / system security surfaces must not leak a
+    # screenshot to the model: skip capture entirely when the window is
+    # sensitive before writing anything.
+    if loop.sensitive_surface({"window": window, "title": title,
+                               "app": app_name}):
+        shot_why = "sensitive_surface_omitted"
+    else:
+        try:
+            shot = di.screenshot() or {}
+        except Exception as e:  # noqa: BLE001 — AX tree can still drive a task
+            shot_why = type(e).__name__
+    p = Path(str(shot.get("path") or ""))
+    if p.is_file():
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+    sw, sh = shot.get("width"), shot.get("height")
+    if not (sw and sh):
+        try:
+            import sys as _sys
+            if _sys.platform.lower().startswith("darwin"):
+                from mycore import macdesktop as _md
+                dims = _md.screen_size()
+                if dims:
+                    sw, sh = dims
+        except Exception:  # noqa: BLE001
+            pass
+    return {"window": window, "title": title, "app": app_name,
+            "elements": elements,
+            "windows": windows,
             "screenshot_digest": digest, "shot_bytes": int(shot.get("bytes") or 0),
             "screenshot_path": str(p) if p.is_file() else "",
+            "screen_width": sw,
+            "screen_height": sh,
+            "shot_note": shot_why,
             "look_note": look_why}
 
 
@@ -90,10 +140,15 @@ def _default_input_marker():
 def _default_launch(app_name: str) -> dict:
     """Start an app (or focus the running instance) using the OS launcher."""
     name = str(app_name or "").strip()
-    if not APP_NAME_RE.match(name):
-        raise AdapterError("bad_app_name")
     from mycore import desktop_input as di
     plat = di._platform()
+    try:
+        from mycore import reflex as _rfx
+        name = _rfx.resolve_app_name(name, platform=plat)
+    except Exception:  # noqa: BLE001
+        pass
+    if not APP_NAME_RE.match(name):
+        raise AdapterError("bad_app_name")
     if plat == "windows":
         script = (
             "Start-Process $env:AIDOG_APP_NAME; Start-Sleep -Milliseconds 300; "
@@ -114,14 +169,23 @@ def _default_launch(app_name: str) -> dict:
 
 def _default_focus(app_name: str) -> dict:
     name = str(app_name or "").strip()
-    if not APP_NAME_RE.match(name):
-        raise AdapterError("bad_app_name")
     from mycore import desktop_input as di
     plat = di._platform()
+    try:
+        from mycore import reflex as _rfx
+        name = _rfx.resolve_app_name(name, platform=plat)
+    except Exception:  # noqa: BLE001
+        pass
+    if not APP_NAME_RE.match(name):
+        raise AdapterError("bad_app_name")
     if plat == "windows":
         script = (
             "$ws = New-Object -ComObject WScript.Shell; "
-            "if ($ws.AppActivate($env:AIDOG_APP_NAME)) { 'DONE' } else { 'FAIL' }"
+            "$n = $env:AIDOG_APP_NAME; "
+            "$p = Get-Process | Where-Object { $_.MainWindowTitle -and "
+            "$_.MainWindowTitle -like ('*' + $n + '*') } | Select-Object -First 1; "
+            "if ($p -and $ws.AppActivate([int]$p.Id)) { 'DONE' } "
+            "elseif ($ws.AppActivate($n)) { 'DONE' } else { 'FAIL' }"
         )
         rc, out, err = di._ps(di._encoded(script),
                               {**di._env(), "AIDOG_APP_NAME": name})
@@ -172,6 +236,7 @@ class DesktopAdapter:
         out.setdefault("title", out.get("window", ""))
         out.setdefault("elements", [])
         out.setdefault("screenshot_digest", "")
+        self._last_window = str(out.get("window") or "")
         return out
 
     def marker(self):
@@ -198,14 +263,20 @@ class DesktopAdapter:
         self._guard()
         kind = str(action.get("kind") or action.get("type") or "click")
         self.calls.append({"kind": kind, "epoch": action.get("epoch")})
+        if kind in ("activate", "setvalue"):
+            return self._control(action)
         if kind == "click":
-            return self._mouse("click", _xy(action))
+            x, y = _xy(action)
+            return self._mouse("click", x, y)
         if kind == "double_click":
-            return self._mouse("double_click", _xy(action))
+            x, y = _xy(action)
+            return self._mouse("double_click", x, y)
         if kind == "right_click":
-            return self._mouse("right_click", _xy(action))
+            x, y = _xy(action)
+            return self._mouse("right_click", x, y)
         if kind == "middle_click":
-            return self._mouse("middle_click", _xy(action))
+            x, y = _xy(action)
+            return self._mouse("middle_click", x, y)
         if kind == "scroll":
             x, y = action.get("x"), action.get("y")
             return self._mouse("scroll", x, y, int(action.get("delta") or 0))
@@ -215,9 +286,14 @@ class DesktopAdapter:
             text = action.get("text")
             if not isinstance(text, str) or len(text) > 4000:
                 raise AdapterError("bad_text")
+            if action.get("replace") is True:
+                from mycore import desktop_input as di
+                combo = "Cmd+A" if di._platform() == "macos" else "Ctrl+A"
+                self._keyboard("key", combo=combo)
             return self._keyboard("type", text=text)
         if kind == "move":
-            return self._mouse("move", _xy(action))
+            x, y = _xy(action)
+            return self._mouse("move", x, y)
         if kind == "drag":
             if not callable(self._drag):
                 raise AdapterError("drag_unavailable")
@@ -268,8 +344,55 @@ class DesktopAdapter:
                 "clipboard_chars": len(text)}
         raise AdapterError("unsupported_action")
 
+    def _control(self, action: dict) -> dict:
+        kind = str(action.get("kind") or "activate")
+        role = str(action.get("role") or "")
+        name = str(action.get("name") or "")
+        if not role or not name:
+            raise AdapterError("control_target_required")
+        verb = "setvalue" if kind == "setvalue" else "activate"
+        value = action.get("value") if verb == "setvalue" else None
+        if verb == "setvalue":
+            if not isinstance(value, str) or not value or len(value) > 200:
+                raise AdapterError("bad_value")
+        win = str(action.get("window") or getattr(self, "_last_window", "") or "")
+        from mycore import desktop_input as di
+        res: dict = {}
+        try:
+            if di._platform() == "macos":
+                from mycore import macdesktop as _md
+                res = _md.act(win, role, name, verb=verb, value=value, yes=True)
+            else:
+                from mycore import eyes
+                res = eyes.act(window=win, role=role, name=name, verb=verb,
+                               value=value, yes=True)
+        except Exception as e:  # noqa: BLE001
+            res = {"ok": False, "error": type(e).__name__}
+        if res.get("ok") and res.get("done"):
+            return {"ok": True, "done": True, "via": "ax", "role": role,
+                    "name": name}
+        err = str(res.get("error") or "control_failed")
+        x, y = action.get("x"), action.get("y")
+        if (kind == "activate" and err in ("no_pattern", "no_action")
+                and not isinstance(x, bool) and not isinstance(y, bool)
+                and isinstance(x, int) and isinstance(y, int)):
+            out = self._mouse("click", x, y)
+            if isinstance(out, dict):
+                out = dict(out, via="click_fallback", role=role, name=name)
+            return out
+        raise AdapterError("control_" + err[:40])
+
     def note_action_done(self) -> None:
-        """Remember the OS input timestamp right after our own synthetic act."""
+        """Remember the OS input timestamp right after our own synthetic act.
+
+        Synthetic key/mouse events can take a few dozen ms to be reflected in
+        the OS input timestamp; wait briefly so the recorded marker is newer
+        than our own action and cannot be mistaken for human takeover.
+        """
+        try:
+            self._sleep(0.15)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.self_marker = self.marker()
         except Exception:  # noqa: BLE001

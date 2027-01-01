@@ -2169,6 +2169,16 @@ def _computer_takeover(action: object = "status", goal: object = None,
             raise ToolError("desktop input is switched off — ask the owner to "
                             "enable screenshots/mouse/keyboard in Settings > "
                             "Computer use first")
+        try:
+            from . import eyes as _eyes
+            ey_cfg, _ey_err = _eyes.live_settings()
+            if not ey_cfg.get("enabled"):
+                raise ToolError("screen reading is switched off — ask the "
+                                "owner to enable Eyes in Settings as well")
+        except ToolError:
+            raise
+        except Exception:  # noqa: BLE001 — eyes probe failure must not crash
+            pass
         ms = max_steps if (isinstance(max_steps, int)
                            and not isinstance(max_steps, bool)) else None
         res = svc.start(str(goal or ""), max_steps=ms)

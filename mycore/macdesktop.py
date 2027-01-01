@@ -94,24 +94,41 @@ def parse_tree(text: object, limit: int = DEFAULT_LIMIT) -> dict:
     """Parse tab-separated WINDOW/ROW lines from the JXA reader."""
     rows: list[dict] = []
     window = ""
+    app = ""
     seen = 0
     for line in str(text or "").splitlines():
         parts = line.split("\t")
         if not parts:
             continue
-        if parts[0] == "WINDOW":
+        if parts[0] == "APP":
+            app = _clean(parts[1] if len(parts) > 1 else "", MAX_WINDOW)
+        elif parts[0] == "WINDOW":
             window = _clean(parts[1] if len(parts) > 1 else "", MAX_WINDOW)
         elif parts[0] == "ROW" and len(parts) >= 3:
             role = ROLE_MAP.get(parts[1], parts[1])
             if role not in KEEP_ROLES:
                 continue
             name = _clean(parts[2], MAX_NAME)
-            rows.append({"role": role, "name": name})
+            row = {"role": role, "name": name}
+            if len(parts) >= 7 and all(str(f).strip().lstrip("-").isdigit()
+                                       for f in parts[3:7]):
+                x, y, w, h = (int(f) for f in parts[3:7])
+                if w > 0 and h > 0:
+                    row["rect"] = {"x": x, "y": y, "w": w, "h": h}
+                    row["x"] = x + w // 2
+                    row["y"] = y + h // 2
+            if len(parts) >= 8 and str(parts[7]).strip():
+                row["value"] = _clean(parts[7], 160)
+            if len(parts) >= 9 and str(parts[8]).strip() == "1":
+                row["focused"] = True
+            rows.append(row)
             seen += 1
     cap = max(1, min(MAX_LIMIT, int(limit or DEFAULT_LIMIT)))
     truncated = len(rows) > cap
     out = {"window": window, "rows": rows[:cap], "seen": seen,
            "truncated": truncated, "backend": "macos-ax"}
+    if app:
+        out["app"] = app
     if not window:
         out["window"] = ""
         out["why"] = "no window has focus"
@@ -159,7 +176,9 @@ function run(argv) {
     }
   } catch (e) {}
   if (!win) { return "NOWINDOW"; }
-  let out = ["WINDOW\t" + String(win.name() || "")];
+  let appName = "";
+  try { appName = String(chosen.name() || ""); } catch (e) {}
+  let out = ["APP\t" + appName, "WINDOW\t" + String(win.name() || "")];
   let count = 0;
   let seen = 0;
   function walk(el, depth) {
@@ -171,7 +190,29 @@ function run(argv) {
     if (role && role !== "AXWindow" && role !== "AXApplication") {
       seen++;
       if (["AXButton","AXTextField","AXTextArea","AXStaticText","AXMenuItem","AXMenuBarItem","AXLink","AXCheckBox","AXRadioButton","AXPopUpButton","AXComboBox","AXTabGroup","AXRow","AXCell","AXSlider","AXOutline","AXDisclosureTriangle"].indexOf(role) >= 0) {
-        out.push("ROW\t" + role + "\t" + name.replace(/\t|\n|\r/g, " "));
+        let bx = "", by = "", bw = "", bh = "";
+        try {
+          let pos = el.position();
+          let sz = el.size();
+          if (pos && pos.length >= 2 && sz && sz.length >= 2) {
+            let x = Math.round(Number(pos[0])), y = Math.round(Number(pos[1]));
+            let w = Math.round(Number(sz[0])), h = Math.round(Number(sz[1]));
+            if (isFinite(x) && isFinite(y) && w > 0 && h > 0) {
+              bx = String(x); by = String(y); bw = String(w); bh = String(h);
+            }
+          }
+        } catch (e2) {}
+        let val = "";
+        if (role === "AXTextArea" || role === "AXTextField" || role === "AXStaticText" || role === "AXComboBox") {
+          try { val = String(el.value() || "").replace(/\t|\n|\r/g, " ").slice(0, 160); } catch (e3) {}
+        }
+        let foc = "";
+        try {
+          if (el.attributes.byName("AXFocused").value() === true) { foc = "1"; }
+        } catch (e4) {}
+        out.push("ROW\t" + role + "\t" + name.replace(/\t|\n|\r/g, " ") +
+                 "\t" + bx + "\t" + by + "\t" + bw + "\t" + bh + "\t" + val +
+                 "\t" + foc);
         count++;
       }
     }
@@ -189,6 +230,15 @@ function run(argv) {
   return out.join("\n");
 }
 '''
+
+SCREEN_JS = r'''
+ObjC.import("AppKit");
+try {
+  const s = $.NSScreen.mainScreen.frame;
+  String(Math.round(Number(s.size.width))) + "x" + String(Math.round(Number(s.size.height)));
+} catch (e) { ""; }
+'''
+
 
 FIND_JS = r'''
 function run(argv) {
@@ -272,6 +322,25 @@ function run(argv) {
 def _jxa(script: str, args: list[str], runner=None) -> tuple[int, str, str]:
     argv = ["osascript", "-l", "JavaScript", "-e", script] + list(args)
     return _call(argv, runner)
+
+
+def screen_size(runner=None) -> tuple[int, int] | None:
+    """Return the main display size in points (fallback when capture is off)."""
+    rc, out, err = _jxa(SCREEN_JS, [], runner)
+    if rc != 0:
+        return None
+    text = (out or "").strip().splitlines()
+    raw = text[-1].strip() if text else ""
+    if "x" not in raw:
+        return None
+    try:
+        w, h = raw.split("x", 1)
+        wv, hv = int(w), int(h)
+    except ValueError:
+        return None
+    if wv <= 0 or hv <= 0:
+        return None
+    return wv, hv
 
 
 def _err_from(out: str, err: str, rc: int) -> str:
