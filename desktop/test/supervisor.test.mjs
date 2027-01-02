@@ -685,3 +685,15 @@ test('spawn failure records the child log next to the install', async () => {
   assert.ok(fs.existsSync(path.join(dir, 'state', 'console.log')), 'console.log created');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('verifyConsole refuses a listener whose /api/health repo differs', async () => {
+  const fetchImpl = async () => ({
+    ok: true,
+    json: async () => ({ status: 'ok', version: '0.7.4', repo: '/other/repo' }),
+  });
+  const ok = await verifyConsole({
+    base: BASE, repo: '/wanted/repo', fetchImpl,
+    readToken: () => 'test-token', logger: silent,
+  });
+  assert.equal(ok, false);
+});

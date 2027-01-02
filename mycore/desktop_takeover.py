@@ -197,8 +197,11 @@ def _default_launch(app_name: str) -> dict:
         )
         rc, out, err = di._ps(di._encoded(script),
                               {**di._env(), "AIDOG_APP_NAME": name})
-        if rc != 0 or "DONE" not in out:
+        if rc != 0:
             raise AdapterError("app_launch_failed")
+        if "DONE" not in out:
+            raise AdapterError("app_not_found" if "FAIL" in out
+                               else "app_launch_failed")
         return {"ok": True, "done": True, "app": name, "launched": True}
     if plat == "macos":
         rc, out, err = di._run(["open", "-a", name], env=di._env())
@@ -447,14 +450,17 @@ class DesktopAdapter:
             return bool(obs.get("window") or obs.get("screenshot_digest"))
         return True
 
-    def cancel_injections(self) -> dict:
-        self.generation += 1
-        self.released += 1
+    def release_inputs(self) -> dict:
         try:
             out = self._release()
         except Exception:  # noqa: BLE001
             out = {"ok": False}
         return out if isinstance(out, dict) else {"ok": True}
+
+    def cancel_injections(self) -> dict:
+        self.generation += 1
+        self.released += 1
+        return self.release_inputs()
 
     def restore_focus(self, window: str) -> dict:
         name = str(window or "").strip()

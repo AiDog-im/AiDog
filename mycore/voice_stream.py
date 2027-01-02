@@ -41,6 +41,29 @@ def meaningful_text(text: str) -> bool:
     return len(letters) >= 2
 
 
+def stream_for_noise_level(level: object, transcribe_fn=None, *,
+                           now=None) -> "PcmStream":
+    """Build a PcmStream from the 0..100 noise-reduction preference.
+
+    Higher levels raise the noise gate and lengthen endpointing so steady
+    room noise does not open or close a speech segment; lower levels are
+    more sensitive for quiet environments.
+    """
+    try:
+        lv = int(level)
+    except (TypeError, ValueError):
+        lv = 50
+    lv = max(0, min(100, lv))
+    return PcmStream(
+        transcribe_fn=transcribe_fn,
+        now=now,
+        vad_rms=round(0.005 + lv * 0.00025, 5),
+        min_speech_ms=int(80 + lv * 0.8),
+        silence_ms=int(200 + lv * 0.8),
+        partial_interval_ms=int(220 + lv * 0.6),
+    )
+
+
 class PcmStream:
     """Endpointing + partial/final transcript producer for one voice socket."""
 

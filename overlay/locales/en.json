@@ -3879,7 +3879,7 @@
   "voice.vf.steer": "Got it — I will take that in.",
   "voice.vf.sttErr": "Hearing is unavailable right now.",
   "voice.vf.err": "That did not work — try again.",
-  "tout.working": "AiDog is working",
+  "tout.working": "Working",
   "tout.paused": "Paused — letting you work",
   "tout.step": "Step {n} of {m}",
   "tout.pause": "Pause",

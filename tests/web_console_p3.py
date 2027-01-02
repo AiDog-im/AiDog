@@ -484,7 +484,7 @@ def mutating_suite(*, report=True) -> int:
     check("GET /api/status mycore runtime block",
           isinstance(ms, dict) and
           ms.get("state") in ("running", "pending(fail-closed)", "stopped") and
-          isinstance(mw, dict) and mw.get("state") in ("up", "down", "unknown") and
+          isinstance(mw, dict) and mw.get("state") in ("up", "down", "unknown", "starting") and
           isinstance(mw.get("detail"), str) and bool(mw.get("detail")),
           f"mycore={myc}")
     kpan = next((p for p in status.get("panels", []) if p.get("id") == "kernel"), {})

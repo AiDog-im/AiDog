@@ -846,28 +846,9 @@ SHIM_PRESENT = (REPO / "deploy/upstream_shim.env").exists()
 # watchdog live beside the transition stack today and are the sole source
 # after the swap. No restarts, no credentials, no machine paths in output.
 def _drop_foreign_profile_env() -> None:
-    """Ignore a foreign install's stale profile env (wrong console data).
-
-    The desktop shell may inherit a profile/state path that belongs to a
-    different AiDog folder (e.g. a leftover portable install). Binding this
-    console to that folder loads the wrong language and an empty chat list.
-    Legitimate custom/test paths do not contain another web/server.py.
-    """
+    """Ignore a foreign install's stale profile env (wrong console data)."""
     try:
-        root = REPO.resolve()
-        for key in ("AIDOG_MC_STATE", "AIDOG_PROFILES_DIR"):
-            raw = os.environ.get(key)
-            if not raw:
-                continue
-            p = Path(raw).expanduser().resolve()
-            for cand in (p, p.parent, p.parent.parent):
-                try:
-                    if ((cand / "web" / "server.py").is_file()
-                            and cand.resolve() != root):
-                        os.environ.pop(key, None)
-                        break
-                except OSError:
-                    continue
+        profile_paths.ignore_foreign_profile_env(REPO)
     except Exception:  # noqa: BLE001
         pass
 
@@ -2881,29 +2862,23 @@ def mycore_watchdog_facts() -> dict:
         facts["escalation"] = esc
     except (OSError, ValueError, TypeError):
         pass
-    # Windows has no pgrep and a stale pidfile can outlive a real watchdog;
-    # a freshly rewritten state file with targets is direct heartbeat proof.
-    try:
-        if (not facts["process"] and facts.get("age_sec") is not None
-                and facts["age_sec"] <= 90 and facts.get("targets")):
-            facts["process"] = True
-    except Exception:  # noqa: BLE001
-        pass
     lines = [ln for ln in _tail_text(MYCORE_WD_LOG, 16384).splitlines() if ln.strip()]
     if lines:
         facts["last"] = sanitize_event_text(lines[-1])
     age, targets = facts["age_sec"], facts["targets"]
-    grace = (time.time() - CONSOLE_STARTED_AT) < WD_STARTUP_GRACE_SEC
-    if not facts["process"]:
-        facts["state"] = "starting" if grace else "down"
-    elif age is None or age > MYCORE_WD_FRESH_SEC or not targets:
-        facts["state"] = "starting" if grace else "unknown"
-    elif any(v == "down" for v in targets.values()):
-        facts["state"] = "down"
-    else:
-        facts["state"] = "up"
-    if facts["state"] != "up" and grace:
-        facts["escalation"] = {"level": 0, "target": "", "reason": ""}
+    try:
+        from mycore import watchdog as _wd
+        _verdict = _wd.classify_health(
+            process=bool(facts["process"]), age_sec=age, targets=targets or {},
+            since_start=CONSOLE_STARTED_AT, now=time.time(),
+            fresh_sec=MYCORE_WD_FRESH_SEC, grace_sec=WD_STARTUP_GRACE_SEC,
+            for_process=True)
+        facts["process"] = bool(_verdict.get("process"))
+        facts["state"] = str(_verdict.get("state") or "unknown")
+        if _verdict.get("clear_escalation"):
+            facts["escalation"] = {"level": 0, "target": "", "reason": ""}
+    except Exception:  # noqa: BLE001 — status panel stays fail-soft
+        facts["state"] = "unknown"
     detail = f"mycore wd: {facts['state']}"
     if age is not None:
         detail += f", state age {age}s"
@@ -18878,14 +18853,7 @@ class Handler(BaseHTTPRequestHandler):
                 return _stt.transcribe(wav)
 
             def _mk_stream(level: int = 50):
-                lv = max(0, min(100, int(level)))
-                return _vstream.PcmStream(
-                    transcribe_fn=_transcribe,
-                    vad_rms=round(0.005 + lv * 0.00025, 5),
-                    min_speech_ms=int(80 + lv * 0.8),
-                    silence_ms=int(200 + lv * 0.8),
-                    partial_interval_ms=int(220 + lv * 0.6),
-                )
+                return _vstream.stream_for_noise_level(level, _transcribe)
             _nl = (hello or {}).get("noise")
             _nl = int(_nl) if isinstance(_nl, (int, float)) and not isinstance(_nl, bool) else 50
             stream = _mk_stream(_nl)

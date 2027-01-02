@@ -529,6 +529,15 @@ class TakeoverJob:
         return self._result(self.status)
 
     def _finish_focus(self, adapter, status: str) -> None:
+        # Always release held modifiers/buttons after any terminal state so
+        # the user's mouse/keyboard can never stay swallowed by a partial
+        # synthetic gesture (cancel, fail, paused or done).
+        try:
+            rel = getattr(adapter, "release_inputs", None)
+            if callable(rel):
+                rel()
+        except Exception:  # noqa: BLE001
+            pass
         if not self.restore_focus:
             return
         try:

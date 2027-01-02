@@ -28493,7 +28493,7 @@ async function refreshTakeoverOverlay() {
       + (tmode !== "drive" ? " · " + tmode : "");
     const labels = {
       title: paused ? t("tout.paused", "Paused — letting you work")
-                    : t("tout.working", "AiDog is working"),
+                    : t("tout.working", "Working"),
       step: stepText,
       pause: t("tout.pause", "Pause"),
       resume: t("tout.resume", "Continue"),
@@ -29439,7 +29439,7 @@ async function loadDevices() {
         const on = !!(d && d.active === true);
         if (on === assistSeen) return;
         assistSeen = on;
-        if (on) window.aidogShell.assistEnter();
+        if (on) { try { await refreshTakeoverOverlay(); } catch (e) {} window.aidogShell.assistEnter(); }
         else if (typeof window.aidogShell.assistExit === "function") window.aidogShell.assistExit();
       } catch (e) { /* offline console: stay quiet */ }
     }

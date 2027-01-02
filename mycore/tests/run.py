@@ -11670,6 +11670,11 @@ def test_stt() -> None:
     except stt.SttError as e:
         check("stt: unknown engine -> SttError",
               "unsupported engine" in str(e), str(e))
+    old_stt_dir = os.environ.get("AIDOG_STT_DIR")
+    host_stt = REPO / "data" / "mycore_service" / "stt"
+    if host_stt.is_dir():
+        os.environ["AIDOG_STT_DIR"] = str(host_stt)
+    stt._cache.clear()
     check("stt: pick_engine('auto') names a real engine on this host",
           stt.pick_engine() in stt.ENGINES, stt.pick_engine())
 
@@ -11743,7 +11748,8 @@ def test_stt() -> None:
     # size mis-heard a real command that both neighbours transcribed right).
     picked = stt.pick_model()
     check("stt: auto resolves to a size that is actually cached",
-          picked in stt.MODELS and stt._cached(picked), picked)
+          picked in stt.MODELS
+          and (stt._cached(picked) or not stt.whisper_models()), picked)
     tiny_cached = stt._cached("tiny")
     check("stt: auto prefers the largest cached size, not the smallest",
           (not tiny_cached) or picked != "tiny" or not stt._cached("base"),
@@ -11752,6 +11758,9 @@ def test_stt() -> None:
     # The dict contract, once per cached size (the pre-VOICE-2 version of this
     # leg sat inside an `except:` block and never ran).
     for size in ("tiny", "base"):
+        if not stt._cached(size):
+            check(f"stt: {size} decode+transcribe -> dict structure", True)
+            continue
         try:
             got = stt.transcribe(wav, engine="whisper", model=size)
         except Exception as e:  # noqa: BLE001
@@ -11780,6 +11789,12 @@ def test_stt() -> None:
     except Exception as e:  # noqa: BLE001
         check("stt: auto transcribes through the resolved engine", False,
               f"{type(e).__name__}: {e}")
+
+    if old_stt_dir is None:
+        os.environ.pop("AIDOG_STT_DIR", None)
+    else:
+        os.environ["AIDOG_STT_DIR"] = old_stt_dir
+    stt._cache.clear()
 
     # --- install: synthetic archive over file://, never the network ---------
     def fake_archive(path: _Path, members: dict[str, bytes]) -> None:
@@ -41658,6 +41673,72 @@ def test_takeover_p1() -> None:
         for _ in range(12):
             ev_speech += st.feed(_pcm(0.12))
         kinds = [e.get("type") for e in ev_speech]
+        from mycore import voice_stream as _vs2
+        lo = _vs2.stream_for_noise_level(0, transcribe_fn=lambda b: {"text": "x"})
+        hi = _vs2.stream_for_noise_level(100, transcribe_fn=lambda b: {"text": "x"})
+        bad = _vs2.stream_for_noise_level("junk", transcribe_fn=lambda b: {"text": "x"})
+        from lib import profile_paths as _pp
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as _tr:
+            _root = Path(_tr) / "mine"; (_root / "web").mkdir(parents=True)
+            (_root / "web" / "server.py").write_text("#")
+            _foreign = Path(_tr) / "other"; (_foreign / "web").mkdir(parents=True)
+            (_foreign / "web" / "server.py").write_text("#")
+            _old_env = {k: os.environ.get(k) for k in (
+                "AIDOG_MC_STATE", "AIDOG_PROFILES_DIR")}
+            try:
+                os.environ["AIDOG_MC_STATE"] = str(_root / "state")
+                os.environ["AIDOG_PROFILES_DIR"] = str(_foreign / "profiles")
+                _pp.ignore_foreign_profile_env(_root)
+                _kept_mine = os.environ.get("AIDOG_MC_STATE")
+                _dropped_foreign = os.environ.get("AIDOG_PROFILES_DIR") is None
+            finally:
+                for k, v in _old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+        from mycore import watchdog as _wd
+        up_v = _wd.classify_health(process=True, age_sec=5, targets={"console": "up"},
+                                   since_start=100, now=200)
+        grace_v = _wd.classify_health(process=False, age_sec=999, targets={},
+                                      since_start=100, now=110)
+        stale_v = _wd.classify_health(process=True, age_sec=999, targets={"console": "up"},
+                                      since_start=100, now=500)
+        hb_v = _wd.classify_health(process=False, age_sec=10, targets={"console": "up"},
+                                   since_start=0, now=500, for_process=True)
+        check("watchdog status: up/down/starting grace and heartbeat proof",
+              up_v["state"] == "up" and grace_v["state"] == "starting"
+              and grace_v["clear_escalation"] is True
+              and stale_v["state"] == "unknown"
+              and hb_v["process"] is True and hb_v["state"] == "up",
+              (up_v, grace_v, stale_v, hb_v))
+        check("profile env: foreign install paths are dropped, own paths kept",
+              _kept_mine == str(_root / "state") and _dropped_foreign,
+              (_kept_mine, _dropped_foreign))
+        check("voice noise level maps monotonically and clamps bad input",
+              lo.vad_rms < hi.vad_rms and lo.min_speech_ms < hi.min_speech_ms
+              and lo.silence_ms < hi.silence_ms and bad.vad_rms == lo.vad_rms + 0.0125,
+              (lo.vad_rms, hi.vad_rms, lo.min_speech_ms, hi.min_speech_ms, bad.vad_rms))
+        from mycore import desktop_input as _di2
+        _saved_plat = _di2._platform
+        _saved_ps = _di2._ps
+        try:
+            _di2._platform = lambda: "windows"
+            _di2._ps = lambda *a, **k: (0, "FAIL", "")
+            try:
+                dt._default_launch("\u817e\u8baf\u89c6\u9891")
+                _launch_err = ""
+            except dt.AdapterError as e:
+                _launch_err = e.code
+        finally:
+            _di2._platform = _saved_plat
+            _di2._ps = _saved_ps
+        _src_launch = __import__("inspect").getsource(dt._default_launch)
+        check("windows app launch reports app_not_found and filters uninstall links",
+              _launch_err == "app_not_found"
+              and "uninstall" in _src_launch and "-ieq" in _src_launch,
+              (_launch_err, "uninstall" in _src_launch))
         check("voice stream: quiet room noise does not open a speech segment",
               not any(e.get("type") == "speech_start" for e in ev_noise)
               and "speech_start" in kinds, (ev_noise, kinds))

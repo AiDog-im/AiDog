@@ -1223,6 +1223,8 @@ function ensureTakeoverWindows() {
       webPreferences: commonWebPrefs(),
     });
     try { glow.setIgnoreMouseEvents(true, { forward: true }); } catch { /* ignore */ }
+    try { glow.setIgnoreMouseEvents(true); } catch { /* ignore */ }
+    try { glow.setFocusable(false); } catch { /* ignore */ }
     try { protectFromCapture(glow); } catch { /* privacy capture exclusion is best-effort */ }
     glow.setAlwaysOnTop(true, 'screen-saver');
     glow.on('closed', () => { state.takeoverGlow = null; });

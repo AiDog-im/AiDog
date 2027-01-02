@@ -189,3 +189,20 @@ def media_dir(repo: Path = REPO) -> Path:
     """Generated media: <profile>/images, else <repo>/data/images."""
     root = profile_root(repo)
     return (root / "images") if root else Path(repo) / "data" / "images"
+
+
+def ignore_foreign_profile_env(repo: Path = REPO) -> None:
+    """Drop profile env vars that point into a different AiDog install."""
+    root = Path(repo).resolve()
+    for key in (STATE_ENV, PROFILES_DIR_ENV):
+        raw = os.environ.get(key)
+        if not raw:
+            continue
+        p = Path(raw).expanduser().resolve()
+        for cand in (p, p.parent, p.parent.parent):
+            try:
+                if (cand / "web" / "server.py").is_file() and cand.resolve() != root:
+                    os.environ.pop(key, None)
+                    break
+            except OSError:
+                continue

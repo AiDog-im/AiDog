@@ -80,6 +80,39 @@ def _hidden_process_kwargs() -> dict:
     return {}
 
 
+def classify_health(*, process: bool, age_sec, targets: dict,
+                    since_start=None, now=None, fresh_sec: int = 300,
+                    grace_sec: int = 60, for_process: bool = False) -> dict:
+    """Pure verdict for the console watchdog status panel.
+
+    Fresh state file with targets is heartbeat proof; a short startup grace
+    reports `starting` instead of a false down alert. Returns state plus the
+    grace flag so callers can clear escalation while starting.
+    """
+    if for_process and (not process) and age_sec is not None \
+            and age_sec <= 90 and targets:
+        process = True
+    clock = float(now()) if callable(now) else float(now if now is not None else __import__("time").time())
+    age = None
+    try:
+        age = None if age_sec is None else float(age_sec)
+    except (TypeError, ValueError):
+        age = None
+    grace = (since_start is not None
+             and (clock - float(since_start)) < float(grace_sec))
+    tgs = targets if isinstance(targets, dict) else {}
+    if not process:
+        state = "starting" if grace else "down"
+    elif age is None or age > fresh_sec or not tgs:
+        state = "starting" if grace else "unknown"
+    elif any(str(v).lower() == "down" for v in tgs.values()):
+        state = "down"
+    else:
+        state = "up"
+    return {"state": state, "process": bool(process),
+            "grace": bool(grace), "clear_escalation": state != "up" and grace, "age_sec": age}
+
+
 class WatchConfigError(ValueError):
     pass
 

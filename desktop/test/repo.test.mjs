@@ -175,3 +175,19 @@ test('successful resolve refreshes the cache file (best-effort)', () => {
     JSON.stringify({ repo: '/dev/repo' })
   );
 });
+
+test('remembered install.json beats a stale repo-cache.json', () => {
+  const files = new Set([SRV('/remembered/repo'), SRV('/stale/repo')]);
+  const fsLike = fakeFs(files);
+  fsLike.readFileSync = (p) => {
+    if (p === '/cache/install.json') return JSON.stringify({ dir: '/remembered/repo' });
+    if (p === '/cache/repo-cache.json') return JSON.stringify({ repo: '/stale/repo' });
+    const err = new Error('ENOENT');
+    err.code = 'ENOENT';
+    throw err;
+  };
+  const { repo: got } = repo.resolveRepo({
+    env: {}, devDir: '/missing', cwd: '/none', cacheDir: '/cache', fsLike,
+  });
+  assert.equal(got, '/remembered/repo');
+});

@@ -3879,7 +3879,7 @@
   "voice.vf.steer": "收到 — 我会把你的补充算进去。",
   "voice.vf.sttErr": "现在听不清，请稍后再试。",
   "voice.vf.err": "这次没成功，请再试一次。",
-  "tout.working": "AiDog 正在操作",
+  "tout.working": "正在操作",
   "tout.paused": "已暂停，让你先操作",
   "tout.step": "第 {n} / 共 {m} 步",
   "tout.pause": "暂停",
