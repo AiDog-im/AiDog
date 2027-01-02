@@ -3948,7 +3948,7 @@
   "top.resumeManual": "等我自己点继续",
   "top.resumeAuto": "我停手后自动继续",
   "top.hotkey": "紧急停止键",
-  "top.showOverlay": "显示金色执行光框",
+  "top.showOverlay": "显示接管控制条（测试用）",
   "top.restoreFocus": "完成后回到原来的窗口",
   "top.capture": "允许截屏观察",
   "top.privacyPause": "遇到敏感界面暂停/阻断",

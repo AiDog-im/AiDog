@@ -697,3 +697,10 @@ test('verifyConsole refuses a listener whose /api/health repo differs', async ()
   });
   assert.equal(ok, false);
 });
+
+test('HUB-7: macOS/Linux portable uses runtime/bin/python3', () => {
+  const f = installedFs({ files: { [path.join(INSTALL_DIR, 'runtime', 'bin', 'python3')]: '' } });
+  const cmd = consoleCommand(INSTALL_DIR, { platform: 'darwin', fsLike: f });
+  assert.equal(cmd.runtime, 'bundled');
+  assert.equal(cmd.cmd, path.join(INSTALL_DIR, 'runtime', 'bin', 'python3'));
+});

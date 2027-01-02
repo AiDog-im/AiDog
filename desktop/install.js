@@ -149,7 +149,9 @@ function consoleCommand(dir, opts = {}) {
   const f = opts.fsLike || fs;
   const platform = opts.platform || process.platform;
   const exe = platform === 'win32' ? 'python.exe' : 'python3';
-  const bundled = path.join(dir, 'runtime', exe);
+  const bundled = platform === 'win32'
+    ? path.join(dir, 'runtime', exe)
+    : path.join(dir, 'runtime', 'bin', exe);
   let hasBundled = false;
   try {
     hasBundled = f.statSync(bundled).isFile();

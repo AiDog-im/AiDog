@@ -16,7 +16,7 @@ SPEED_MS = {"deliberate": 450, "balanced": 120, "fast": 25}
 SPEEDS = tuple(SPEED_MS) + ("custom",)
 DEFAULTS = {
     "emergency_stop_hotkey": "Escape",
-    "show_overlay": True,
+    "show_overlay": False,   # production default: no takeover bar/glow; opt-in for testing
     "auto_resume": "manual",
     "action_speed": "balanced",
     "step_delay_ms": 120,

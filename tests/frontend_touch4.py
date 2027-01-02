@@ -18328,9 +18328,9 @@ def test_takeover_overlay(browser) -> list[str]:
           border: getComputedStyle(document.body).borderTopColor,
           shadow: getComputedStyle(document.body).boxShadow,
         })""")
-        check("TO-4 glow mode paints golden edges and hides the action bar",
+        check("TO-4 glow mode paints a light golden border and hides the action bar",
               glow["cls"] == "glow" and "255, 186, 64" in glow["border"]
-              and "255, 186, 64" in glow["shadow"]
+              and glow["shadow"] == "none"
               and page.evaluate("() => document.getElementById('toBar').style.display") == "none",
               str(glow))
         check("TO-5 overlay pages raise zero page errors", not errors, str(errors[:3]))

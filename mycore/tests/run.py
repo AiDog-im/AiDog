@@ -42051,7 +42051,7 @@ def test_takeover_config() -> None:
         loaded = tc.load(td)
         mode = tc._path(td).stat().st_mode & 0o777 if tc._path(td).exists() else 0
         check("takeover config: defaults, validated update and 0600 persistence",
-              base == tc.DEFAULTS and upd["ok"] is True
+              base == tc.DEFAULTS and base.get("show_overlay") is False and upd["ok"] is True
               and loaded["auto_resume"] == "auto" and loaded["step_delay_ms"] == 250
               and loaded["show_overlay"] is False
               and loaded["emergency_stop_hotkey"] == "F12"

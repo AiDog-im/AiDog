@@ -3948,7 +3948,7 @@
   "top.resumeManual": "Wait for me to press Continue",
   "top.resumeAuto": "Continue when I stop",
   "top.hotkey": "Emergency stop key",
-  "top.showOverlay": "Show golden overlay",
+  "top.showOverlay": "Show takeover control bar (testing)",
   "top.restoreFocus": "Return focus when done",
   "top.capture": "Capture screen",
   "top.privacyPause": "Pause on sensitive screens",

@@ -28471,7 +28471,7 @@ async function refreshTakeoverOverlay() {
     const active = d.active === true || d.status === "running" || d.status === "paused";
     takeoverActive = active;
     takeoverPrefs = (d.prefs && typeof d.prefs === "object") ? d.prefs : {};
-    const overlayOn = takeoverPrefs.show_overlay !== false;
+    const overlayOn = takeoverPrefs.show_overlay === true;
     const tmode = String(d.mode || "drive");
     let target = null;
     if (cur && cur.params && typeof cur.params.x === "number"
@@ -28509,7 +28509,8 @@ async function refreshTakeoverOverlay() {
       duration_ms: d.duration_ms, mode: tmode, usage: d.usage || {},
     });
     window.aidogShell.takeoverState({
-      active: active && overlayOn, paused, status: d.status || "",
+      active: active && overlayOn, working: active, overlay: overlayOn,
+      paused, status: d.status || "",
       assist_compact: String(takeoverPrefs.assist_compact || "auto"),
       action: cur ? String(cur.kind || "") : "",
       mode: tmode, duration_ms: d.duration_ms, target,
@@ -29310,7 +29311,7 @@ async function loadTakeoverPrefs() {
     const chk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
     set("topAutoResume", p.auto_resume || "manual");
     set("topHotkey", p.emergency_stop_hotkey || "Escape");
-    chk("topShowOverlay", p.show_overlay !== false);
+    chk("topShowOverlay", p.show_overlay === true);
     chk("topRestoreFocus", p.restore_focus !== false);
     chk("topCapture", p.capture_enabled !== false);
     chk("topPrivacyPause", p.privacy_pause !== false);

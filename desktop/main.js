@@ -441,7 +441,7 @@ function setupIpc() {
     state.assistFromMain = !!(state.mainWin.isVisible && state.mainWin.isVisible());
     state.assistPrevAnchor = state.hudAnchor === 'top' ? 'top' : 'bottom';
     const tk = state.takeoverState || {};
-    const takeoverActive = !!(tk.active === true || tk.status === 'running' || tk.status === 'paused');
+    const takeoverActive = !!(tk.working === true || tk.active === true || tk.status === 'running' || tk.status === 'paused');
     if (takeoverActive) {
       // Takeover already has its own top control bar; do not stack the HUD badge.
       state.assistHudShown = false;
@@ -1285,16 +1285,24 @@ function applyTakeoverState(payload) {
       ['auto', 'manual', 'off'].includes(s.assist_compact)) {
     state.assistCompact = s.assist_compact;
   }
-  const active = s.active === true || s.status === 'running' || s.status === 'paused';
+  const working = s.working === true || s.active === true || s.status === 'running' || s.status === 'paused';
+  const active = working && s.overlay !== false;
   try {
     if (state.tray) {
-      state.tray.setToolTip(traystate.labelFor(active ? s.status : 'idle'));
+      state.tray.setToolTip(traystate.labelFor(working ? s.status : 'idle'));
       if (process.platform === 'darwin' && typeof state.tray.setTitle === 'function') {
-        state.tray.setTitle(traystate.titleFor(s.status, active));
+        state.tray.setTitle(traystate.titleFor(s.status, working));
       }
     }
   } catch { /* tray status is best-effort */ }
-  if (!active) { hideTakeoverWindows(); return; }
+  if (!active) {
+    hideTakeoverWindows();
+    if (working && state.assistMode && isAlive(state.hudWin)) {
+      try { state.hudWin.hide(); } catch { /* ignore */ }
+      state.assistHudShown = false;
+    }
+    return;
+  }
   ensureTakeoverWindows();
   const show = (win) => {
     if (!isAlive(win)) return;
