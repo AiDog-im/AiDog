@@ -915,7 +915,7 @@ public class Rel {
 foreach($vk in @(0x10,0x11,0x12,0x5B,0x5C,0xA0,0xA1,0xA2,0xA3,0xA4,0xA5)){
   try { [Rel]::keybd_event([byte]$vk,0,2,[UIntPtr]::Zero) } catch {}
 }
-foreach($fu in @(0x0004,0x0010,0x0020)){
+foreach($fu in @(0x0004,0x0010,0x0040)){
   try { [Rel]::mouse_event([uint32]$fu,0,0,0,[UIntPtr]::Zero) } catch {}
 }
 Write-Output 'RELEASED'

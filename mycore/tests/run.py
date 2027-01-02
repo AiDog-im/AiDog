@@ -50697,6 +50697,7 @@ def test_desktop_input() -> None:
                   and DI.release_inputs("darwin", runner=lambda a, e=None: (
                       0, "", ""), which=lambda n: "/usr/bin/osascript")["ok"] is True
                   and DI.release_inputs("linux")["ok"] is False
+                  and "0x0040" in DI.PS_RELEASE and "0x0020" not in DI.PS_RELEASE
                   and DI.input_marker("linux") is None)
         finally:
             if saved_settings is None:
