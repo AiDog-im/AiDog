@@ -28529,6 +28529,19 @@ function paintTakeoverRecord(d) {
   if (d && d.goal) rows.push({ k: t("home.now", "Working"), v: d.goal });
   if (d && d.yield_count) rows.push({ k: t("tout.paused", "Paused — letting you work"), v: String(d.yield_count) });
   if (d && d.uncertain) rows.push({ k: "UNKNOWN", v: t("home.tasksTitle", "Check details") });
+  const stepRows = Array.isArray(d && d.steps) ? d.steps : [];
+  for (const s of stepRows.slice(-8)) {
+    const su = (s && s.usage && typeof s.usage === "object") ? s.usage : {};
+    const bits = [String((s && s.id) || "step"), String((s && s.kind) || ""),
+      String((s && s.status) || "")].filter(Boolean);
+    if (su.calls > 0 && typeof su.in_tok === "number" && typeof su.out_tok === "number") {
+      bits.push(String(su.calls) + " call", su.in_tok + "/" + su.out_tok + " tok");
+    }
+    if (su.cost_cny != null && Number.isFinite(Number(su.cost_cny))) {
+      bits.push(fmtCost(su.cost_cny));
+    }
+    rows.push({ k: "step", v: bits.join(" \u00b7 ") });
+  }
   for (const e of ev.slice(-8)) rows.push({ k: "evidence", v: typeof e === "string" ? e : JSON.stringify(e) });
   for (const a of au.slice(-12)) rows.push({ k: "audit", v: typeof a === "string" ? a : JSON.stringify(a) });
   if (!rows.length) { btn.hidden = true; return; }
@@ -28539,10 +28552,12 @@ function paintTakeoverRecord(d) {
   const us = (d && d.usage && typeof d.usage === "object") ? d.usage : {};
   const tok = (us.calls > 0 && us.usage_complete !== false && typeof us.in_tok === "number")
     ? " · " + us.in_tok + "/" + us.out_tok + " tok" : "";
+  const costTxt = (us.cost_cny != null && Number.isFinite(Number(us.cost_cny)))
+    ? " · " + fmtCost(us.cost_cny) : "";
   if (sum) sum.textContent = String(d.status || "") +
     (d.paused ? " · " + t("tout.paused", "Paused — letting you work") : "") +
     (d.mode && d.mode !== "drive" ? " · " + String(d.mode) : "") +
-    (typeof d.duration_ms === "number" ? " · " + Math.round(d.duration_ms / 1000) + "s" : "") + tok;
+    (typeof d.duration_ms === "number" ? " · " + Math.round(d.duration_ms / 1000) + "s" : "") + tok + costTxt;
 }
 (function wireTakeoverRecord() {
   const layer = document.getElementById("tkRecordLayer");

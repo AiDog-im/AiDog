@@ -427,9 +427,26 @@ class TakeoverService:
                     g += (" [mode: background: only activate, setvalue and "
                           "wait are allowed; no mouse clicks, typing, "
                           "scrolling or keyboard input]")
+                before = (int(_tr.get("calls") or 0),
+                          int(_tr.get("in_tok") or 0),
+                          int(_tr.get("out_tok") or 0))
                 if _p is plan_with_model:
-                    return _p(g, obs, completed, steps, tracker=_tr)
-                return _p(g, obs, completed, steps)
+                    out = _p(g, obs, completed, steps, tracker=_tr)
+                else:
+                    out = _p(g, obs, completed, steps)
+                if isinstance(out, dict):
+                    after = (int(_tr.get("calls") or 0),
+                             int(_tr.get("in_tok") or 0),
+                             int(_tr.get("out_tok") or 0))
+                    calls = after[0] - before[0]
+                    if calls > 0:
+                        out = dict(out)
+                        out["_usage"] = {
+                            "calls": calls,
+                            "in_tok": max(0, after[1] - before[1]),
+                            "out_tok": max(0, after[2] - before[2]),
+                        }
+                return out
             plan = plan_wrapped
             job = cloop.TakeoverJob(
                 text, state_dir=self._state_dir, max_steps=max_steps, now=self._now,

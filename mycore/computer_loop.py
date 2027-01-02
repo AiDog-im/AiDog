@@ -308,6 +308,9 @@ class TakeoverJob:
                 self._finish_focus(adapter, "paused")
                 return self._result("paused")
             action = dict(nxt)
+            step_usage = action.pop("_usage", None)
+            if not isinstance(step_usage, dict):
+                step_usage = None
             kind = str(action.get("kind") or action.get("type") or "click")
             if kind in BLOCKED_ACTION_KINDS:
                 self.status = "blocked"
@@ -345,6 +348,8 @@ class TakeoverJob:
                        "status": "planned", "at": round(float(self._now()), 3),
                        "obs_ms": obs_ms, "plan_ms": plan_ms,
                        "uncertain": False}
+                if step_usage is not None:
+                    row["usage"] = step_usage
                 if not verdict.get("allow"):
                     if verdict.get("requires_approval"):
                         row["needs_approval"] = True
@@ -404,6 +409,8 @@ class TakeoverJob:
                    "status": "in_flight", "at": round(float(self._now()), 3),
                    "obs_ms": obs_ms, "plan_ms": plan_ms,
                    "uncertain": False}
+            if step_usage is not None:
+                row["usage"] = step_usage
             self.current = row
             self.steps.append(row)
             self._note("dispatch", step=aid, kind=kind, digest=dig[:12])

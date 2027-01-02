@@ -17730,6 +17730,35 @@ class Handler(BaseHTTPRequestHandler):
         except _tr.TeamError as e:
             return self._json({"ok": False, "error": e.code}, 400)
 
+    def _takeover_status_with_cost(self) -> dict:
+        from mycore import takeover_service as _ts
+        st = _ts.get_service().status()
+        try:
+            settings = load_settings()
+            pricing = (settings.get("usage") or {}).get("model_pricing")
+            pricing = pricing if isinstance(pricing, dict) else {}
+            model = str((settings.get("mycore") or {}).get("model") or "?")
+
+            def add_cost(doc):
+                if not isinstance(doc, dict):
+                    return
+                it, ot = doc.get("in_tok"), doc.get("out_tok")
+                if not isinstance(it, int) or not isinstance(ot, int):
+                    return
+                cost = model_meter.estimate_cost(
+                    {"by_model": [{"model": model, "in_tokens": it,
+                                   "out_tokens": ot}]}, pricing)
+                doc["model"] = model
+                doc["cost_cny"] = cost.get("total_cny")
+
+            add_cost(st.get("usage"))
+            for step in (st.get("steps") or []):
+                if isinstance(step, dict):
+                    add_cost(step.get("usage"))
+        except Exception:  # noqa: BLE001 — cost enrichment is best effort
+            pass
+        return st
+
     def _handle_computer_takeover(self) -> None:
         """GET/POST /api/computer/takeover — desktop takeover runtime.
 
@@ -17738,8 +17767,7 @@ class Handler(BaseHTTPRequestHandler):
         cancel, steer {text}. Only one job runs at a time; sensitive
         surfaces/approval rules live in TakeoverJob + broker."""
         if self.command == "GET":
-            from mycore import takeover_service as _ts
-            return self._json(_ts.get_service().status())
+            return self._json(self._takeover_status_with_cost())
         if not self._require_token():
             return
         doc = self._read_json_body(64 * 1024)
@@ -17767,7 +17795,7 @@ class Handler(BaseHTTPRequestHandler):
                 res = svc.start(goal, max_steps=max_steps, mode=mode)
                 return self._json(res, 200 if res.get("ok") else 409)
             if action == "status":
-                return self._json(svc.status())
+                return self._json(self._takeover_status_with_cost())
             if action in ("pause", "yield", "resume", "cancel", "steer"):
                 res = svc.control(action, text=str(doc.get("text") or ""))
                 return self._json(res, 200 if res.get("ok") else 409)
