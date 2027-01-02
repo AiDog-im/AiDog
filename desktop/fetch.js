@@ -177,31 +177,60 @@ function productRoot(dir, fsLike) {
 // install screen shows real megabytes rather than a spinner.
 async function downloadTo(url, dest, onProgress, opts = {}) {
   const doFetch = opts.fetch || fetch;
-  const res = await doFetch(url, { redirect: 'follow', headers: opts.headers });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const total = Number(res.headers.get('content-length') || 0);
-  const out = fs.createWriteStream(dest);
-  let got = 0;
+  const timeoutMs = Number(opts.timeoutMs || opts.idleMs || 30000);
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer = setTimeout(() => {
+    timedOut = true;
+    try { controller.abort(); } catch { /* already aborted */ }
+  }, timeoutMs);
+  const refresh = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      try { controller.abort(); } catch { /* already aborted */ }
+    }, timeoutMs);
+  };
   try {
-    for await (const chunk of res.body) {
-      got += chunk.length;
-      if (!out.write(chunk)) {
-        await new Promise((resolve) => out.once('drain', resolve));
-      }
-      if (onProgress) onProgress(got, total);
-    }
-    await new Promise((resolve, reject) => {
-      out.end((err) => (err ? reject(err) : resolve()));
+    const res = await doFetch(url, {
+      redirect: 'follow',
+      headers: opts.headers,
+      signal: controller.signal,
     });
-  } catch (err) {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    refresh();
+    const total = Number(res.headers.get('content-length') || 0);
+    const out = fs.createWriteStream(dest);
+    let got = 0;
     try {
-      out.destroy();
-    } catch {
-      /* already closed */
+      for await (const chunk of res.body) {
+        refresh();
+        got += chunk.length;
+        if (!out.write(chunk)) {
+          await new Promise((resolve) => out.once('drain', resolve));
+        }
+        if (onProgress) onProgress(got, total);
+      }
+      await new Promise((resolve, reject) => {
+        out.end((err) => (err ? reject(err) : resolve()));
+      });
+    } catch (err) {
+      try {
+        out.destroy();
+      } catch {
+        /* already closed */
+      }
+      throw err;
+    }
+    return got;
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`download timed out after ${Math.round(timeoutMs / 1000)}s`);
     }
     throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return got;
 }
 
 // Road two: ask the API which asset is in the latest release, then stream that

@@ -691,8 +691,11 @@ function setupIpc() {
         const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
         const psAbs = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
         const psExe = fs.existsSync(psAbs) ? psAbs : 'powershell.exe';
-        const child = spawn(psExe,
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script],
+        // Spawn through `cmd /c start`: a direct detached PowerShell child
+        // was observed dying before its first line when Electron exited.
+        const child = spawn('cmd.exe',
+          ['/c', 'start', '', '/min', psExe, '-NoProfile',
+           '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script],
           { detached: true, stdio: 'ignore', cwd: tmp, windowsHide: true });
         let spawned;
         try {

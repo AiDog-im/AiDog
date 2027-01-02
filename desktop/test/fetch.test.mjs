@@ -396,6 +396,19 @@ test('HUB-12: a 404 fails loudly and writes no file at all', async () => {
   try {
     await assert.rejects(() => fetchMod.downloadTo(site.url + '/nope.zip', dest), /HTTP 404/);
     assert.equal(fsReal.existsSync(dest), false, 'nothing is created before the archive is known good');
+    let aborted = false;
+    const hangFetch = (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        aborted = true;
+        reject(new Error('aborted'));
+      });
+    });
+    await assert.rejects(
+      () => fetchMod.downloadTo('http://stall.invalid/x.zip', dest, null,
+        { fetch: hangFetch, timeoutMs: 40 }),
+      /download timed out/);
+    assert.equal(aborted, true, 'a stalled download must abort instead of hanging busy');
+    assert.equal(fsReal.existsSync(dest), false);
   } finally {
     site.close();
     fsReal.rmSync(dir, { recursive: true, force: true });
