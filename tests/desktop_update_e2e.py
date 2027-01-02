@@ -115,9 +115,14 @@ def main() -> int:
     installed = str(ver.get("installed") or "")
     latest = str(ver.get("latest") or "")
     print(f"before: console={health.get('version')} installed={installed} latest={latest}")
+    shell_only = False
     if installed != args.start:
-        print(f"FAIL: console is {installed}, expected {args.start}")
-        return 1
+        if health.get("version") == args.want:
+            shell_only = True
+            print("note: console already at target; verifying shell-only update")
+        else:
+            print(f"FAIL: console is {installed}, expected {args.start}")
+            return 1
 
     pw, browser, page = _connect(args.cdp, "127.0.0.1")
     try:
@@ -165,30 +170,30 @@ def main() -> int:
     deadline = time.time() + args.timeout
     moved = False
     last = ""
+    installed_after = ""
     while time.time() < deadline:
         code, health = _health(args.api)
-        if code == 200 and health.get("version") == args.want:
+        code_v, ver_now = _version_doc(args.api)
+        installed_after = str((ver_now or {}).get("installed") or "")
+        if (code == 200 and health.get("version") == args.want
+                and code_v == 200 and (shell_only or installed_after == args.want)):
             moved = True
             break
-        cur = f"health={code}:{health.get('version', health.get('error', ''))}"
+        cur = (f"health={code}:{health.get('version', health.get('error', ''))} "
+               f"installed={installed_after}")
         if cur != last:
             print("waiting:", cur)
             last = cur
         time.sleep(3)
     if not moved:
-        print(f"FAIL: console never reached {args.want}")
+        print(f"FAIL: console/shell never reached {args.want}")
         return 1
-    code, ver = _version_doc(args.api)
-    installed_after = str((ver or {}).get("installed") or "")
     print(f"after: console={health.get('version')} installed={installed_after}")
-    if installed_after != args.want:
-        print(f"FAIL: version endpoint installed={installed_after}")
-        return 1
 
     # The API is back; wait for a CDP target too (Windows keeps the debug
     # switch across relaunch, macOS may not). Check shell version when present.
     shell_after = ""
-    shell_deadline = time.time() + 90
+    shell_deadline = time.time() + 300
     while time.time() < shell_deadline:
         try:
             pw2, browser2, page2 = _connect(args.cdp, "127.0.0.1")

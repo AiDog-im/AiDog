@@ -486,6 +486,24 @@ def test_loop() -> None:
     check("loop: max_iters stop", res.stop == "max_iters" and res.iterations == 3)
     check("loop: stop message honest", "stopped after 3 iterations" in res.text)
 
+    # 4a2) repeated identical failing tool calls stop early and wrap up
+    class _FailChat:
+        def __init__(self): self.n = 0
+        def __call__(self, **kw):
+            self.n += 1
+            if self.n <= 4:
+                return fake_response(calls=[("read_file", {"path": "/etc/passwd"})])
+            return fake_response(text="upstream unavailable; answer from what we have")
+    fchat = _FailChat()
+    msgs = [{"role": "user", "content": "quote"}]
+    res = run_turn(msgs, fchat,
+                   build_registry(allowed_roots=["/tmp/__not_allowed__"]),
+                   max_iters=25)
+    check("loop: repeated failing tool calls trigger an early wrap-up",
+          res.stop == "final" and res.tool_calls == 4
+          and "upstream unavailable" in res.text,
+          (res.stop, res.tool_calls, res.text[:60]))
+
     # 4b) budget exhausted -> ONE tool-less wrap-up call delivers an answer
     # (owner report 2026-12-06: TG users were shown the raw guardrail notice)
     wrap = ScriptedChat(

@@ -12,6 +12,7 @@ English comments per repo i18n policy.
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -45,6 +46,13 @@ WRAPUP_PROMPT = (
 # long job alive while the turn wall clock (mycore.run_deadline, 30 min) and
 # the operator's STOP stay the hard bounds.
 SEGMENTS_PER_TURN = 3
+
+# Tool-failure circuit breaker (owner report 2027-01-02): a weak model can
+# keep retrying the same failing upstream call until the whole turn budget
+# is spent, leaving the user with typing... and no reply. Stop repeating a
+# failing call and force the tool-less wrap-up answer instead.
+MAX_IDENTICAL_TOOL_FAILS = 4
+MAX_CONSECUTIVE_TOOL_FAILS = 10
 
 
 @dataclass
@@ -274,6 +282,11 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
                           in_tok=total_in if usage_complete else None,
                           out_tok=total_out if usage_complete else None,
                           usage_complete=usage_complete and usage_calls > 0)
+
+    fail_sig = None
+    fail_sig_count = 0
+    consecutive_fails = 0
+    guard_reason = ""
 
     for it in range(1, max_iters + 1):
         iters = it
@@ -512,6 +525,31 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
             result = registry.dispatch(call["name"], call["arguments"])
             ms = int((time.monotonic() - started) * 1000)
             ok = not result.startswith("ERROR:")
+            if ok:
+                consecutive_fails = 0
+                fail_sig = None
+                fail_sig_count = 0
+            else:
+                consecutive_fails += 1
+                try:
+                    raw_args = call.get("arguments")
+                    if isinstance(raw_args, str):
+                        raw_args = json.loads(raw_args)
+                    canon = json.dumps(raw_args, sort_keys=True,
+                                       ensure_ascii=False, default=str)
+                except Exception:          # noqa: BLE001
+                    canon = str(call.get("arguments"))
+                sig = (call["name"], canon)
+                if sig == fail_sig:
+                    fail_sig_count += 1
+                else:
+                    fail_sig = sig
+                    fail_sig_count = 1
+                if (fail_sig_count >= MAX_IDENTICAL_TOOL_FAILS
+                        or consecutive_fails >= MAX_CONSECUTIVE_TOOL_FAILS):
+                    guard_reason = (f"{call['name']} failed repeatedly "
+                                    f"({fail_sig_count} identical / "
+                                    f"{consecutive_fails} consecutive)")
             chars = len(result)
             lines = result.count("\n") + 1 if chars else 0
             preview = result if len(result) <= 160 else result[:160] + "…"
@@ -520,13 +558,16 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
             emit("tool_result", {"name": call["name"], "ok": ok, "ms": ms,
                                  "chars": chars, "lines": lines})
             messages.append(_tool_result_message(call["id"], call["name"], result))
+        if guard_reason:
+            emit("tool_guard", {"reason": guard_reason})
+            break
 
     # ---- segment spent: either continue, or wrap up once ------------------
     # `wrap_up=False` is the continuation contract used by run_turn_bounded:
     # a segment that ran out of iterations hands the turn back WITHOUT a
     # wrap-up call and WITHOUT an assistant note, because the next segment
     # continues from the same messages. Nothing is shown to the user.
-    if not wrap_up:
+    if not wrap_up and not guard_reason:
         emit("segment_end", {"iters": iters, "tools": total_calls})
         return stop("max_iters", "")
     # ---- budget exhausted: one tool-less wrap-up call ---------------------
@@ -545,7 +586,7 @@ def run_turn(messages: list[dict], chat: ChatFn, registry: ToolRegistry,
                        (time.monotonic() - t_start) > run_deadline)
     if not stopped_now and not expired_now:
         messages.append({"role": "user", "content": WRAPUP_PROMPT})
-        emit("model_call", {"iteration": max_iters + 1, "wrap_up": True})
+        emit("model_call", {"iteration": iters + 1, "wrap_up": True})
         wrap_kw: dict = {"messages": messages}   # deliberately NO tools
         if on_failover:
             wrap_kw["on_failover"] = on_failover

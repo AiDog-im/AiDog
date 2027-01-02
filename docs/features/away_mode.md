@@ -87,7 +87,7 @@ typo must not look like a working switch.
 
 ## Standing gates
 
-- **Standing gates**: `python3 -m mycore.tests.run` → **6714/6714** ·
+- **Standing gates**: `python3 -m mycore.tests.run` → **6715/6715** ·
   `python3 tests/web_console_p3.py` → **1450/1450** ·
   `python3 tests/frontend_touch4.py` → **1536/1536** · locale packs **4235**
   keys per pack.
