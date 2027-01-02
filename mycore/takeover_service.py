@@ -455,7 +455,10 @@ class TakeoverService:
                 mode=mode)
             self._job = job
             self._adapter = adapter
-            self._planner = plan
+            # Keep the ORIGINAL base planner, never the wrapped closure:
+            # storing the wrapper makes the next task chain wrappers and
+            # attribute its model usage to the previous task's tracker.
+            self._planner = base_plan
             self._resume.clear()
         if not background:
             res = self._drive(job, adapter, plan)

@@ -78,9 +78,20 @@ def _connect(cdp: str, app_host: str):
         except Exception:
             continue
     if want is None:
+        # Prefer the main console window over the HUD page (/app/hud.html):
+        # only the main renderer owns the auto-update boot path.
         for page in pages:
             try:
-                if app_host in page.url:
+                u = page.url.split("?")[0].rstrip("/")
+                if app_host in u and not u.endswith("/app/hud.html"):
+                    want = page
+                    break
+            except Exception:
+                continue
+    if want is None:
+        for page in pages:
+            try:
+                if app_host in page.url and "/app/hud.html" not in page.url:
                     want = page
                     break
             except Exception:
