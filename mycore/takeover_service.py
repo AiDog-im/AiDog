@@ -98,6 +98,12 @@ def build_candidates(obs: dict, limit: int = 40,
     win = str(obs.get("window") or "")[:120] if isinstance(obs, dict) else ""
     control_roles = {"button", "menuitem", "checkbox", "radiobutton",
                      "tabitem", "hyperlink"}
+    # Background mode cannot click or type, but UIA/AX setvalue works on a
+    # named text field without taking over the mouse — expose fields as
+    # explicit setvalue candidates so a field-focused background step is
+    # possible. Password roles stay out of the candidate list.
+    field_roles = {"edit", "textfield", "text", "textbox", "combobox",
+                   "searchbox"}
     n = 0
     for e in elem_list:
         x, y = e.get("x"), e.get("y")
@@ -118,9 +124,18 @@ def build_candidates(obs: dict, limit: int = 40,
         val = e.get("value")
         if isinstance(val, str) and val:
             label += f" (value: {val[:40]})"
-        use_control = (role.strip().lower() in control_roles and name
+        role_key = role.strip().lower()
+        use_control = (role_key in control_roles and name
                        and counts.get((role, name), 0) == 1)
-        if use_control:
+        use_field = (role_key in field_roles and name
+                     and counts.get((role, name), 0) == 1)
+        if use_field and not use_control:
+            cands.append({"id": cid, "action": "setvalue", "role": role,
+                          "name": name, "x": x, "y": y, "label": label,
+                          **({"focused": True} if e.get("focused") is True else {})})
+            actions[cid] = {"kind": "setvalue", "role": role, "name": name,
+                            "window": win, "x": x, "y": y}
+        elif use_control:
             cands.append({"id": cid, "action": "activate", "role": role,
                           "name": name, "x": x, "y": y, "label": label})
             actions[cid] = {"kind": "activate", "role": role, "name": name,

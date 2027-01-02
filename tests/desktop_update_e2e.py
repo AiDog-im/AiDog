@@ -98,6 +98,8 @@ def main() -> int:
     ap.add_argument("--token-env", default="AIDOG_WEB_TOKEN")
     ap.add_argument("--allow-no-cdp-after", action="store_true",
                     help="macOS/mac swap relaunch loses the debug switch")
+    ap.add_argument("--version-file", default="",
+                    help="path to the installed shell version file (checked after swap)")
     args = ap.parse_args()
     token = os.environ.get(args.token_env, "")
     if not token:
@@ -151,6 +153,9 @@ def main() -> int:
         print("auto-update enabled; reloading the Desktop window")
         try:
             page.evaluate("(t) => localStorage.setItem('aidog_token', t)", token)
+            page.add_init_script(
+                "try{localStorage.setItem('aidog_token', %s);}catch(e){}"
+                % json.dumps(token))
         except Exception as e:
             print("token seed failed:", type(e).__name__)
         try:
@@ -190,43 +195,65 @@ def main() -> int:
         return 1
     print(f"after: console={health.get('version')} installed={installed_after}")
 
-    # The API is back; wait for a CDP target too (Windows keeps the debug
-    # switch across relaunch, macOS may not). Check shell version when present.
-    shell_after = ""
-    shell_deadline = time.time() + 300
-    while time.time() < shell_deadline:
-        try:
-            pw2, browser2, page2 = _connect(args.cdp, "127.0.0.1")
-        except Exception:
-            time.sleep(2)
-            continue
-        try:
-            if page2 is not None:
-                shell_after = page2.evaluate(
-                    "async () => { const r = await window.aidogShell.getVersion();"
-                    " return (r && r.version) || String(r || ''); }")
-                if shell_after:
+    # The API is back; wait for the installed shell version file when given,
+    # or for a CDP target (Windows keeps the debug switch across relaunch).
+    shell_verified = ""
+    if args.version_file:
+        vf_deadline = time.time() + 180
+        while time.time() < vf_deadline:
+            try:
+                with open(args.version_file, "r", encoding="utf-8") as fh:
+                    v_now = fh.read().strip()
+                if v_now == args.want:
+                    shell_verified = v_now
                     break
-        except Exception:
-            pass
-        finally:
+            except OSError:
+                pass
+            time.sleep(2)
+    if not shell_verified:
+        shell_after = ""
+        shell_deadline = time.time() + 300
+        while time.time() < shell_deadline:
             try:
-                browser2.close()
+                pw2, browser2, page2 = _connect(args.cdp, "127.0.0.1")
+            except Exception:
+                time.sleep(2)
+                continue
+            try:
+                if page2 is not None:
+                    shell_after = page2.evaluate(
+                        "async () => { const r = await window.aidogShell.getVersion();"
+                        " return (r && r.version) || String(r || ''); }")
+                    if shell_after:
+                        break
             except Exception:
                 pass
+            finally:
+                try:
+                    browser2.close()
+                except Exception:
+                    pass
+                try:
+                    pw2.stop()
+                except Exception:
+                    pass
+            time.sleep(2)
+        if shell_after:
+            shell_verified = str(shell_after)
+        elif args.version_file:
             try:
-                pw2.stop()
-            except Exception:
-                pass
-        time.sleep(2)
-    if shell_after:
-        print(f"after: shell={shell_after}")
-        if str(shell_after) != args.want:
-            print(f"FAIL: shell still {shell_after}, expected {args.want}")
+                with open(args.version_file, "r", encoding="utf-8") as fh:
+                    shell_verified = fh.read().strip()
+            except OSError:
+                shell_verified = ""
+        elif not args.allow_no_cdp_after:
+            print("FAIL: could not reconnect to the relaunched shell over CDP")
             return 1
-    elif not args.allow_no_cdp_after:
-        print("FAIL: could not reconnect to the relaunched shell over CDP")
-        return 1
+    if shell_verified:
+        print(f"after: shell={shell_verified}")
+        if shell_verified != args.want:
+            print(f"FAIL: shell still {shell_verified}, expected {args.want}")
+            return 1
     else:
         print("after: shell CDP unavailable (verify bundle Info.plist)")
 

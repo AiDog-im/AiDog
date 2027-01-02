@@ -41072,6 +41072,18 @@ def test_takeover_service() -> None:
             no_img = isinstance(cc2.calls[0][1]["content"], str)
         check("takeover planner: includes one screenshot image when present, text-only otherwise",
               img_ok and no_img, str((img_ok, no_img)))
+        cands, ca = ts.build_candidates(
+            {"window": "Editor", "elements": [
+                {"role": "Edit", "name": "Body", "x": 10, "y": 20,
+                 "focused": True},
+                {"role": "Button", "name": "Save", "x": 50, "y": 60}]},
+            control_only=True)
+        body = next((c for c in cands if c.get("name") == "Body"), None)
+        check("takeover candidates: background exposes named fields as setvalue",
+              body is not None and body.get("action") == "setvalue"
+              and body.get("focused") is True
+              and ca.get(body["id"], {}).get("kind") == "setvalue",
+              str((body, cands)))
 
         samples = ("\u505c\u6b62\u4efb\u52a1", "\u5148\u6682\u505c\u4e00\u4e0b",
                    "\u7ee7\u7eed\u505a", "\u6362\u4e00\u9996\u6b4c\u653e", "")
